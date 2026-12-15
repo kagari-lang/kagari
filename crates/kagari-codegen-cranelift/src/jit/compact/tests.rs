@@ -14,16 +14,20 @@ use kagari_exec::{
         native_call::{
             EXECUTION_CANCELLATION, JIT_STATUS_CANCELLED, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK,
         },
-        representation::ValueType::{Bool, F32, F64, I32, I64, U64},
+        representation::{
+            SlotType,
+            ValueType::{Bool, F32, F64, I32, I64, U64},
+        },
     },
     jit::{
-        BlockParams, CallArgs, CallTarget, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody,
-        JitCapacity, JitEntryFn,
-        JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StaticRoot},
-        JitSlot, JitVmCtx, Join, PollSite,
+        BlockParams, CallArgs, CallTarget, Effect,
+        Home::{Root, Scalar},
+        JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
+        JitInstruction::{self, Constant, Copy, CopyRoot, Hash, Numeric, StageRoot, StaticRoot},
+        JitSlot, JitVmCtx, Join, NativeSsa, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
-        ScalarSnapshot, ScalarSsa,
+        ScalarSnapshot,
         ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
         ScalarTrap,
     },
@@ -31,16 +35,31 @@ use kagari_exec::{
     operations::LoopPredicate,
     protocol_exec::hashing::{Part, ScalarHash, single},
 };
-use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
+use kagari_types::{
+    arithmetic::IntegerBinaryOp,
+    language::binding,
+    scalar::{BuiltinType, IntegerType},
+    ty::{NominalTy, Ty},
+};
 use std::{array, ffi::c_void, mem, ptr, sync::Mutex};
 
 const UNWRITTEN: u64 = 0xfeed_face_feed_face;
 
-fn scalars(homes: &[u16]) -> ScalarSsa {
-    ScalarSsa {
-        homes: homes.into(),
-        ..ScalarSsa::default()
+fn scalars(homes: &[u16]) -> NativeSsa {
+    NativeSsa {
+        homes: homes.iter().copied().map(Scalar).collect(),
+        ..NativeSsa::default()
     }
+}
+
+// Root-only probes use distinct immediate enum tags as inert bank contents.
+fn tag_slots(count: usize) -> Box<[SlotType]> {
+    let ty = Ty::enumeration(NominalTy {
+        declaration: binding::ordering_declaration(),
+        arguments: Vec::new(),
+        associated_types: Default::default(),
+    });
+    vec![SlotType::Value(ty); count].into_boxed_slice()
 }
 
 fn loop_inputs(back: u32, parameter: u32, inputs: [u32; 2]) -> (BlockParams, Box<[Join]>) {
@@ -239,11 +258,12 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         &mut owner,
         [
             JitBody {
-                scalars: ScalarSsa::default(),
+                ssa: NativeSsa::default(),
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
@@ -257,11 +277,12 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
-                scalars: scalars(&[0]),
+                ssa: scalars(&[0]),
                 overflow: Default::default(),
                 slots: vec![I64],
                 param_count: 1,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
@@ -275,11 +296,15 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
-                scalars: ScalarSsa::default(),
+                ssa: NativeSsa {
+                    homes: Box::new([Root(0)]),
+                    ..NativeSsa::default()
+                },
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
-                local_refs: 1,
+                ref_count: 1,
+                refs: tag_slots(1),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
@@ -329,11 +354,12 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
         &mut owner,
         [
             JitBody {
-                scalars: scalars(&[0, 1, 0]),
+                ssa: scalars(&[0, 1, 0]),
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
@@ -356,11 +382,12 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
-                scalars: scalars(&[0, 1, 2, 3, 2, 2, 2, 2]),
+                ssa: scalars(&[0, 1, 2, 3, 2, 2, 2, 2]),
                 overflow: Default::default(),
                 slots: vec![F64, F64, F64, F64],
                 param_count: 2,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
@@ -408,11 +435,12 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
-                scalars: scalars(&[0, 1]),
+                ssa: scalars(&[0, 1]),
                 overflow: Default::default(),
                 slots: vec![I32, I64],
                 param_count: 1,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
@@ -483,11 +511,12 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            scalars: scalars(&[0; 4]),
+            ssa: scalars(&[0; 4]),
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
@@ -526,14 +555,15 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         &mut owner,
         [
             JitBody {
-                scalars: ScalarSsa {
+                ssa: NativeSsa {
                     joins: counted_joins,
                     ..scalars(&[0, 1, 0, 0])
                 },
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![
@@ -564,14 +594,15 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 ],
             },
             JitBody {
-                scalars: ScalarSsa {
+                ssa: NativeSsa {
                     joins: aliased_joins,
                     ..scalars(&[0; 3])
                 },
                 overflow: Default::default(),
                 slots: vec![I32],
                 param_count: 1,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![
@@ -650,14 +681,15 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            scalars: ScalarSsa {
+            ssa: NativeSsa {
                 joins,
                 ..scalars(&[0, 1, 0, 0])
             },
             overflow: Default::default(),
             slots: vec![I32, Bool],
             param_count: 2,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![
@@ -758,11 +790,12 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            scalars: scalars(&[0]),
+            ssa: scalars(&[0]),
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![

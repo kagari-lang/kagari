@@ -11,12 +11,16 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{exec_types::GeneratedEntry, ids::FunctionRef};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    exec_types::GeneratedEntry,
+    ids::FunctionRef,
+};
 use thiserror::Error;
 
 use crate::{
     artifact::{CompactArtifact, CompactArtifactError},
-    program::{CompactFunction, Origin, SlotBank, SlotType},
+    program::{CompactFunction, Origin},
     verify::VerifiedCompactProgram,
     word::{DecodedInstruction, Opcode, Operands},
 };

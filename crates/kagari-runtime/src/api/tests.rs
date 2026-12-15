@@ -6,11 +6,12 @@ mod watchdog;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, SlotType},
+    program::CompactProgram,
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     exec_types::{PublicItem, named::NamedContract},
     exports::ExportNamespace,
 };

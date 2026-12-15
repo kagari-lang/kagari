@@ -8,7 +8,7 @@ use std::{
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, Origin, SlotType},
+    program::{CompactProgram, Origin},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
@@ -24,7 +24,7 @@ use kagari_exec::{
     abi::{
         native::NativeCodeOwner,
         native_call::{EXECUTION_CANCELLATION, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK},
-        representation::ValueType,
+        representation::{SlotType, ValueType},
     },
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::{
@@ -33,8 +33,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx, PollSite,
-        ScalarSsa, ScalarTerminator, ScalarTrap,
+        Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
+        NativeSsa, PollSite, ScalarTerminator, ScalarTrap,
     },
     native_import::{NativeImport, binding_id},
     updates::{BodyClassification, SourceRecord},
@@ -132,14 +132,15 @@ unsafe impl JitPreparation for ScalarShim {
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
         let expected = JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0]),
-                ..ScalarSsa::default()
+            ssa: NativeSsa {
+                homes: Box::new([Scalar(0)]),
+                ..NativeSsa::default()
             },
             overflow: Default::default(),
             slots: vec![ValueType::I32],
             param_count: 1,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
@@ -954,14 +955,15 @@ unsafe impl JitPreparation for BranchIdentityShim {
         assert_eq!(
             projected,
             Some(&JitBody {
-                scalars: ScalarSsa {
-                    homes: Box::new([0, 1]),
-                    ..ScalarSsa::default()
+                ssa: NativeSsa {
+                    homes: Box::new([Scalar(0), Scalar(1)]),
+                    ..NativeSsa::default()
                 },
                 overflow: Default::default(),
                 slots: vec![ValueType::I32, ValueType::I32],
                 param_count: 1,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {

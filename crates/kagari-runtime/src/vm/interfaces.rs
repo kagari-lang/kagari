@@ -1,9 +1,7 @@
 mod reflection;
 
-use kagari_bytecode::{
-    program::SlotBank,
-    word::{ResultSlot, read::PreparedInstruction},
-};
+use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
+use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
     code::{ClosureTarget, interfaces::InterfaceTarget},

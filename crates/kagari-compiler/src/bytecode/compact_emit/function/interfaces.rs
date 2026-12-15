@@ -1,12 +1,11 @@
 use super::Lowering;
 use crate::bytecode::compact_emit::{EmitError, check_limit, function_error};
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{MAX_INTERFACE_CONTRACT, Opcode, Operands},
-};
+use kagari_bytecode::word::{MAX_INTERFACE_CONTRACT, Opcode, Operands};
 use kagari_exec::{
-    call_contracts::interface::InterfaceCallContract, exec_types::InterfaceTableApplication,
+    abi::representation::{SlotBank, SlotType},
+    call_contracts::interface::InterfaceCallContract,
+    exec_types::InterfaceTableApplication,
 };
 use kagari_mir::instruction::{ConstructionTarget, MirValue, OperationResult};
 use kagari_types::ty::TyKind;

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::word::numeric::{NumericBinaryOp, NumericOp};
-use kagari_exec::jit::ArrayBounds;
+use kagari_exec::jit::{ArrayBounds, Transfer};
 use kagari_types::scalar::BuiltinType::U64;
 
 #[test]
@@ -69,7 +69,9 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     );
     body.emit(Opcode::MoveRef, Operands::Ab { a: 3, b: 2 });
     body.emit(Opcode::MoveRef, Operands::Ab { a: 0, b: 7 });
-    body.emit(Opcode::JumpBack, Operands::Jump { offset: -5 });
+    // The temporary array is first read in the loop header. It remains
+    // invariant across a backedge which replaces the other two arrays.
+    body.emit(Opcode::JumpBack, Operands::Jump { offset: -6 });
     body.emit(Opcode::ReturnRef, Operands::A { a: 1 });
     // A dead write must not disqualify r2.
     body.emit(Opcode::MoveRef, Operands::Ab { a: 2, b: 4 });
@@ -88,33 +90,68 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
         .unwrap()
         .unwrap();
-    assert!(matches!(
-        body.blocks[0].instructions.first(),
-        Some(JitInstruction::Construct(Constructor {
-            pc: 0,
-            requires_host_check: false,
-            dst: 0,
-            kind: ConstructorKind::RefArray,
-            args: CallArgs {
+    let [entry, header, ret, back] = body.blocks.as_slice() else {
+        panic!("expected the loop, its exit and its backedge");
+    };
+    let home = |id: u32| body.ssa.homes[id as usize];
+    let JitInstruction::Construct(Constructor {
+        pc: 0,
+        requires_host_check: false,
+        dst: initial,
+        kind: ConstructorKind::RefArray,
+        args:
+            CallArgs {
                 ref_base: 1,
                 roots: 1,
-                scalars: ScalarSnapshot {
-                    first: 0,
-                    base: 0,
-                    count: 0
-                }
+                scalars:
+                    ScalarSnapshot {
+                        first: 0,
+                        base: 0,
+                        count: 0,
+                    },
             },
-        }))
-    ));
-    let concat = code[ordinal].start_pc;
-    assert!(
-        body.blocks[0]
-            .instructions
-            .contains(&JitInstruction::Effect {
-                pc: concat,
-                inputs: [None, None],
-                output: None
-            })
+    }) = entry.instructions[0]
+    else {
+        panic!("expected the first array to read local r1");
+    };
+    assert_eq!((body.param_count, body.ref_count), (2, 2));
+    assert_eq!([2, initial].map(home), [Home::Root(0); 2]);
+    assert_ne!(initial, 2);
+    let constructs = entry
+        .instructions
+        .iter()
+        .filter_map(|op| match op {
+            JitInstruction::Construct(site) => Some(site.dst),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [_, fixed, old, empty] = constructs[..] else {
+        panic!("expected the four reference array constructors");
+    };
+    assert_eq!([fixed, old, empty].map(home), [2, 6, 7].map(Home::Root));
+    let concat = entry
+        .instructions
+        .iter()
+        .find_map(|op| match op {
+            JitInstruction::Effect(site) if site.pc == code[ordinal].start_pc => Some(site),
+            _ => None,
+        })
+        .expect("fused concatenation");
+    let array = concat.temporary.expect("the array precedes the string");
+    let JitSlot::Root(text) = concat.output else {
+        panic!("expected the string output")
+    };
+    assert_eq!([array, text].map(home), [Home::Root(6), Home::Root(1)]);
+    assert_ne!(array, old);
+    assert_ne!(text, 3);
+    assert_eq!(concat.inputs, [JitSlot::Empty; 3]);
+    assert_eq!(
+        concat.args,
+        CallArgs {
+            ref_base: 1,
+            roots: 1,
+            scalars: ScalarSnapshot::default()
+        }
     );
     let bindings = body
         .blocks
@@ -125,34 +162,87 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(bindings, [(2, ScalarOperand::Immediate(1))]);
-    // r0 is overwritten before its first read. At its second use the
-    // back edge can supply an empty array. Both inputs of r3 have one
-    // element. r5 changes from the wide to the short copy. r6 takes
-    // the temporary made by StrConcatN.
-    let uses = body
-        .blocks
+    assert_eq!(bindings, [(fixed, ScalarOperand::Immediate(1))]);
+    let copies = entry
+        .instructions
         .iter()
-        .flat_map(|block| &block.instructions)
         .filter_map(|op| match op {
-            JitInstruction::Array {
-                receiver, bounds, ..
-            } => Some((*receiver, *bounds)),
+            JitInstruction::CopyRoot { dst, src } => Some((*dst, *src)),
             _ => None,
         })
         .collect::<Vec<_>>();
+    let [(wide, _), (short, repeated)] = copies[..] else {
+        panic!("expected two writes to r5")
+    };
+    assert_eq!([wide, short, repeated].map(home), [5, 5, 3].map(Home::Root));
+    assert_ne!(wide, short);
+    let uses = body
+        .blocks
+        .iter()
+        .flat_map(|b| &b.instructions)
+        .filter_map(|op| match *op {
+            JitInstruction::Array {
+                receiver,
+                bounds,
+                transfer: Transfer::ReadRoot(dst),
+                ..
+            } => Some((receiver, bounds, dst)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [
+        (before, ArrayBounds::Dynamic, _),
+        (original, ArrayBounds::Exact(1), _),
+        (constant, ArrayBounds::Exact(1), _),
+        (after, ArrayBounds::Exact(1), _),
+        (temporary, ArrayBounds::Exact(1), _),
+        (same_length, ArrayBounds::Exact(1), _),
+        (varying, ArrayBounds::Dynamic, last),
+    ] = uses[..]
+    else {
+        panic!("unexpected array reads {uses:?}")
+    };
     assert_eq!(
-        uses,
-        [
-            (5, ArrayBounds::Dynamic),
-            (0, ArrayBounds::Exact(1)),
-            (2, ArrayBounds::Exact(1)),
-            (5, ArrayBounds::Exact(1)),
-            (6, ArrayBounds::Exact(1)),
-            (3, ArrayBounds::Exact(1)),
-            (0, ArrayBounds::Dynamic)
-        ]
+        (before, original, constant, after, temporary),
+        (wide, initial, fixed, short, array)
     );
+    assert_ne!(last, text);
+    assert!(
+        matches!(ret.terminator, ScalarTerminator::Return { value: JitSlot::Root(id), .. } if id == last)
+    );
+    // Both inputs of r3 have length one. Only the backedge can supply
+    // an empty array to r0. Neither parameter can reuse a producer ID.
+    let [
+        JitInstruction::CopyRoot {
+            dst: one,
+            src: source,
+        },
+        JitInstruction::CopyRoot {
+            dst: zero,
+            src: empty_source,
+        },
+    ] = back.instructions[..]
+    else {
+        panic!("expected both replacements");
+    };
+    assert_eq!((source, empty_source), (fixed, empty));
+    assert_eq!(
+        [same_length, one, varying, zero].map(home),
+        [3, 3, 0, 0].map(Home::Root)
+    );
+    assert!(![initial, zero].contains(&varying));
+    assert!(![repeated, one].contains(&same_length));
+    let join = header
+        .parameters
+        .get(&body.ssa.joins)
+        .expect("live array parameters");
+    assert_eq!(join.predecessors(), [0, 3]);
+    assert_eq!(join.parameters().len(), 2);
+    for (from, a, b) in [(0, initial, repeated), (3, zero, one)] {
+        let inputs = join.inputs(from).unwrap().collect::<Vec<_>>();
+        assert!(inputs.contains(&(varying, a)));
+        assert!(inputs.contains(&(same_length, b)));
+    }
     let canonical = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();

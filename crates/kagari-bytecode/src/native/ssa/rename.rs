@@ -1,18 +1,22 @@
-//! Scalar locals in the projected caller, in read-before-write order.
-//! Snapshots already name evaluated operands. Their window offsets, root
-//! slots and positions within an inlined callee are separate namespaces.
+//! Read caller operands before assigning their results. Substitutions
+//! can also carry already evaluated inputs or callee parameter indices.
 
 use kagari_exec::jit::{
-    EnumOp, InlineBody, InstalledOp, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
-    ScalarTerminator, Transfer,
+    CallTarget, DirectCall, EnumOp, InlineArgs, InlineBody, InstalledOp, JitInstruction, JitSlot,
+    Prefix, ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
 };
 
 pub(super) trait Rename {
     fn read(&mut self, slot: &mut u32);
 
+    fn root(&mut self, slot: &mut u32);
+
     fn write(&mut self, slot: &mut u32);
 
-    /// A preceding setter already resolved this caller value.
+    fn write_root(&mut self, slot: &mut u32);
+
+    /// An earlier operation already assigned this ID. It may still
+    /// require resolution through a block parameter.
     fn forwarded(&mut self, id: &mut u32);
 }
 
@@ -23,10 +27,19 @@ fn operand(value: &mut ScalarOperand, names: &mut impl Rename) {
     }
 }
 
-fn slot(value: &mut JitSlot, visit: impl FnOnce(&mut u32)) {
+fn input(value: &mut JitSlot, names: &mut impl Rename) {
     match value {
-        JitSlot::Scalar(id) => visit(id),
-        JitSlot::Root(_) | JitSlot::Empty => {}
+        JitSlot::Scalar(src) => names.read(src),
+        JitSlot::Root(src) => names.root(src),
+        JitSlot::Empty => {}
+    }
+}
+
+fn output(value: &mut JitSlot, names: &mut impl Rename) {
+    match value {
+        JitSlot::Scalar(dst) => names.write(dst),
+        JitSlot::Root(dst) => names.write_root(dst),
+        JitSlot::Empty => {}
     }
 }
 
@@ -34,14 +47,70 @@ fn access(transfer: &mut Transfer, names: &mut impl Rename) {
     match transfer {
         Transfer::ReadScalar(dst) => names.write(dst),
         Transfer::WriteScalar(src) => names.read(src),
-        Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => {}
+        Transfer::ReadRoot(dst) => names.write_root(dst),
+        Transfer::WriteRoot(src) => names.root(src),
+    }
+}
+
+fn target(binding: &mut CallTarget, names: &mut impl Rename) {
+    match binding {
+        CallTarget::Closure(receiver) | CallTarget::Interface { receiver, .. } => {
+            names.root(receiver)
+        }
+        CallTarget::Current(_) | CallTarget::Helper(_) | CallTarget::Native(_) => {}
+    }
+}
+
+fn direct(site: &mut DirectCall, names: &mut impl Rename) {
+    if let Some(captures) = &mut site.captures {
+        names.root(&mut captures.receiver);
+    }
+    for src in &mut site.sources {
+        names.forwarded(src);
+    }
+}
+
+fn inline(body: &mut InlineBody, args: &mut InlineArgs, names: &mut impl Rename) {
+    if let InlineArgs::Banks(args) = args {
+        match &mut args.prefix {
+            Prefix::None => {}
+            Prefix::Closure { receiver, .. } | Prefix::Interface { receiver, .. } => {
+                names.root(receiver)
+            }
+        }
+        for src in &mut args.sources {
+            names.forwarded(src);
+        }
+    }
+    match body {
+        InlineBody::Fresh { root, result, .. } => {
+            names.forwarded(root);
+            names.write(result);
+        }
+        InlineBody::Scalar { result, .. } => names.write(result),
+        InlineBody::Forward { src, result } => {
+            names.forwarded(src);
+            names.write(result);
+        }
+        // A setter indexes the callee's arguments. A getter names
+        // the caller's result directly.
+        InlineBody::Field { transfer, .. } => match transfer {
+            Transfer::ReadScalar(dst) => names.write(dst),
+            Transfer::ReadRoot(dst) => names.write_root(dst),
+            Transfer::WriteScalar(_) | Transfer::WriteRoot(_) => {}
+        },
     }
 }
 
 pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
     match op {
-        JitInstruction::Constant { dst, .. } | JitInstruction::Equal { dst, .. } => {
-            names.write(dst)
+        JitInstruction::Constant { dst, .. } => names.write(dst),
+        JitInstruction::Equal {
+            left, right, dst, ..
+        } => {
+            names.root(left);
+            names.root(right);
+            names.write(dst);
         }
         JitInstruction::Copy { src, dst } | JitInstruction::Hash { src, dst, .. } => {
             names.read(src);
@@ -55,61 +124,86 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             names.write(dst);
         }
         JitInstruction::Enum { operation, dst, .. } => match operation {
-            EnumOp::Tag { .. } | EnumOp::Scalar { .. } => names.write(dst),
-            EnumOp::Construct { .. } | EnumOp::Direct { .. } => {}
+            EnumOp::Tag { receiver, .. } | EnumOp::Scalar { receiver, .. } => {
+                names.root(receiver);
+                names.write(dst);
+            }
+            EnumOp::Construct { .. } => names.write_root(dst),
+            EnumOp::Direct { receiver } => {
+                names.root(receiver);
+                names.write_root(dst);
+            }
         },
-        JitInstruction::BindArrayLength { length, .. } => operand(length, names),
+        JitInstruction::BindArrayLength { root, length } => {
+            names.root(root);
+            operand(length, names);
+        }
         JitInstruction::Array {
-            index, transfer, ..
+            receiver,
+            index,
+            transfer,
+            ..
         } => {
+            names.root(receiver);
             names.read(index);
             access(transfer, names);
         }
-        JitInstruction::Field { transfer, .. } => access(transfer, names),
-        JitInstruction::Call(site) => slot(&mut site.result, |dst| names.write(dst)),
-        JitInstruction::Direct(site) => slot(&mut site.result, |dst| names.write(dst)),
-        JitInstruction::Dispatch(group) => {
-            // All alternatives implement one call and define one result.
-            let (first, others) = group.split_first_mut().expect("nonempty dispatch");
-            slot(&mut first.result, |dst| {
-                names.write(dst);
-                for other in others {
-                    other.result = JitSlot::Scalar(*dst);
-                }
-            });
+        JitInstruction::Field {
+            receiver, transfer, ..
+        } => {
+            names.root(receiver);
+            access(transfer, names);
         }
-        JitInstruction::Inline(site) => match &mut site.body {
-            InlineBody::Fresh { result, .. } | InlineBody::Scalar { result, .. } => {
-                names.write(result)
+        JitInstruction::Call(site) => {
+            target(&mut site.target, names);
+            output(&mut site.result, names);
+        }
+        JitInstruction::Direct(site) => {
+            direct(site, names);
+            output(&mut site.result, names);
+        }
+        JitInstruction::Dispatch(group) => {
+            // Read every candidate's receiver before assigning a shared
+            // result, which may overwrite the receiver's local.
+            for site in &mut **group {
+                direct(site, names);
             }
-            InlineBody::Forward { src, result } => {
-                names.forwarded(src);
-                names.write(result);
+            let (first, others) = group.split_first_mut().expect("nonempty dispatch");
+            output(&mut first.result, names);
+            for other in others {
+                other.result = first.result;
             }
-            // A setter indexes the callee's arguments. A getter names
-            // the caller's result directly.
-            InlineBody::Field { transfer, .. } => match transfer {
-                Transfer::ReadScalar(dst) => names.write(dst),
-                Transfer::WriteScalar(_) | Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => {}
-            },
-        },
+        }
+        JitInstruction::Inline(site) => {
+            target(&mut site.target, names);
+            inline(&mut site.body, &mut site.args, names);
+        }
         JitInstruction::Primitive { kind, .. } => match kind {
             InstalledOp::Sqrt(_, dst) | InstalledOp::Scalar(_, dst) => names.write(dst),
-            InstalledOp::ReadRoot(_) | InstalledOp::Write(_) | InstalledOp::NativeLeaf { .. } => {}
+            InstalledOp::ReadRoot(dst) | InstalledOp::NativeLeaf { dst: Some(dst), .. } => {
+                names.write_root(dst)
+            }
+            InstalledOp::Write(_) | InstalledOp::NativeLeaf { dst: None, .. } => {}
         },
-        JitInstruction::Effect { inputs, output, .. } => {
-            for src in inputs.iter_mut().flatten() {
-                names.read(src);
+        JitInstruction::Effect(effect) => {
+            for src in &mut effect.inputs {
+                input(src, names);
             }
-            if let Some(dst) = output {
-                names.write(dst);
+            if let Some(dst) = &mut effect.temporary {
+                names.write_root(dst);
             }
+            output(&mut effect.output, names);
         }
-        JitInstruction::Literal { .. }
-        | JitInstruction::StaticRoot { .. }
-        | JitInstruction::CopyRoot { .. }
-        | JitInstruction::Construct(_)
-        | JitInstruction::Allocate(_) => {}
+        JitInstruction::Literal { dst, .. } | JitInstruction::StaticRoot { dst, .. } => {
+            names.write_root(dst)
+        }
+        JitInstruction::CopyRoot { src, dst } => {
+            names.root(src);
+            names.write_root(dst);
+        }
+        JitInstruction::StageRoot { src, .. } => names.root(src),
+        JitInstruction::Construct(site) => names.write_root(&mut site.dst),
+        JitInstruction::Allocate(site) => names.write_root(&mut site.dst),
     }
 }
 
@@ -145,7 +239,7 @@ pub(super) fn terminator(op: &mut ScalarTerminator, names: &mut impl Rename) {
             names.read(limit);
             names.write(next);
         }
-        ScalarTerminator::Return { value, .. } => slot(value, |src| names.read(src)),
+        ScalarTerminator::Return { value, .. } => input(value, names),
         ScalarTerminator::Jump { .. } | ScalarTerminator::Trap { .. } => {}
     }
 }

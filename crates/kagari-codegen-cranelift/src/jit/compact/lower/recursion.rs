@@ -23,7 +23,7 @@ use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
-        JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarCondition,
+        Home, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarCondition,
         ScalarOperand as Arg, ScalarTerminator as End,
     },
     numeric_exec::payload::operation::ScalarOperation,
@@ -57,7 +57,7 @@ struct Admission {
 fn incoming(body: &JitBody, from: usize, to: usize, id: u32) -> u32 {
     body.blocks[to]
         .parameters
-        .get(&body.scalars.joins)
+        .get(&body.ssa.joins)
         .and_then(|join| join.inputs(from as u32))
         .and_then(|mut inputs| inputs.find(|&(parameter, _)| parameter == id))
         .map_or(id, |(_, value)| value)
@@ -92,15 +92,15 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
     let owner = plan.core?.id;
     if EXECUTION_CANCELLATION
         || body.param_count != 1
-        || body.local_refs != 0
+        || !body.refs.is_empty()
         || body.outgoing_refs != 0
-        || body.scalars.homes.len() > SCALAR_DEFS
+        || body.ssa.homes.len() > SCALAR_DEFS
         || body.blocks.len() > 4
         || body
-            .scalars
+            .ssa
             .homes
             .iter()
-            .any(|&home| body.slots.get(usize::from(home)) != Some(&ValueType::I32))
+            .any(|&home| !matches!(home, Home::Scalar(slot) if body.slots.get(usize::from(slot)) == Some(&ValueType::I32)))
     {
         return None;
     }
@@ -169,7 +169,7 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
         cut,
         leaf,
         ops,
-        operands: &body.scalars.operands,
+        operands: &body.ssa.operands,
         slot,
         children,
     };

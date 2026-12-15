@@ -230,9 +230,7 @@ mod tests {
     use crate::{
         artifact::CompactArtifact,
         evidence::project_evidence,
-        program::{
-            CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin, SlotType,
-        },
+        program::{CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin},
         verify::VerifiedCompactProgram,
         word::{Opcode, Operands, ResultSlot, encode, hashing::HashInput},
     };
@@ -242,6 +240,7 @@ mod tests {
         identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
     };
     use kagari_exec::{
+        abi::representation::SlotType,
         declarations::{FnDecl, TraitDef, callable::CallableImplementation},
         exec_types::{
             ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem,

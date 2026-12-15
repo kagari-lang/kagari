@@ -3,7 +3,7 @@ use crate::{
     program::ConstantOperand,
     program::{
         CompactFunction, CompactModule, CompactTarget, CompactVTable, DebugLocal, FuncDebugInfo,
-        Origin, PcOrigin, SlotBank, SlotType, SwitchCase, SwitchTable, TypedConstant,
+        Origin, PcOrigin, SwitchCase, SwitchTable, TypedConstant,
     },
     word::{CompactOp, Opcode},
 };
@@ -12,6 +12,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     declarations::{
         TypeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation, host::HostFieldRef,
     },

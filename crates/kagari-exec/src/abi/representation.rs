@@ -80,3 +80,54 @@ pub fn opaque_storage_reference(ty: &Ty) -> bool {
             | TyKind::NativeObject(_)
     )
 }
+
+/// Local value or heap cell with its exact semantic value/payload type.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SlotType {
+    Value(Ty),
+    Cell(Ty),
+}
+
+impl SlotType {
+    /// Declared type of a value or the mutable payload of a cell.
+    pub fn semantic_type(&self) -> &Ty {
+        match self {
+            Self::Value(ty) | Self::Cell(ty) => ty,
+        }
+    }
+
+    /// Only a direct array value admits array access through this local.
+    pub fn array_element(&self) -> Option<&Ty> {
+        match self {
+            Self::Value(ty) if let TyKind::Array(element) = ty.kind() => Some(element),
+            _ => None,
+        }
+    }
+
+    /// Cells always occupy the root bank, including scalar cells.
+    pub fn bank(&self) -> SlotBank {
+        match self {
+            Self::Value(ty) => SlotBank::for_value(ty),
+            Self::Cell(_) => SlotBank::Ref,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SlotBank {
+    Ref,
+    Scalar,
+}
+
+impl SlotBank {
+    /// Classifies semantic values for the dual-bank frame ABI. Unit can occupy
+    /// a scalar slot even though a Unit return has no destination. Non-builtin
+    /// values use the managed bank, including enums the runtime stores inline.
+    /// Classification does not establish executability or object allocation.
+    pub fn for_value(ty: &Ty) -> Self {
+        match ty.kind() {
+            TyKind::Builtin(builtin) if *builtin != BuiltinType::String => Self::Scalar,
+            _ => Self::Ref,
+        }
+    }
+}

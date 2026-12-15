@@ -7,13 +7,14 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, SlotBank, SlotType},
+    program::CompactProgram,
     verify::VerifiedCompactProgram,
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     exec_types::{ClosureKind, GeneratedEntry},
     ids::FunctionRef,
     updates::{BodyClassification, CallRequirement},

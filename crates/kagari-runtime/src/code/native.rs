@@ -15,11 +15,12 @@ use kagari_base::{
     },
 };
 use kagari_bytecode::{
+    program::CompactProgram,
     program::ModuleRef,
-    program::{CompactProgram, SlotBank},
     word::{DecodedInstruction, MAX_INDEX24, Operands},
 };
 use kagari_exec::{
+    abi::representation::SlotBank,
     declarations::{
         NativeDeclaration, callable::CallableImplementation, schema::future_shape_valid,
     },

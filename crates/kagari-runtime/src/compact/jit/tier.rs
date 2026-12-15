@@ -321,16 +321,17 @@ impl State {
     }
 }
 
-/// Bound CFG expansion, physical slot metadata and scalar SSA definitions.
+/// Bound CFG expansion, physical slot metadata and SSA definitions.
 /// Count edge transfers and operands, like switch payloads, outside
 /// their instruction records.
 fn charge(body: &JitBody, budget: usize) -> Option<usize> {
     let left = budget
         .checked_sub(body.slots.len())?
-        .checked_sub(body.scalars.homes.len())?
-        .checked_sub(body.scalars.operands.len())?;
+        .checked_sub(body.refs.len())?
+        .checked_sub(body.ssa.homes.len())?
+        .checked_sub(body.ssa.operands.len())?;
     let left = body
-        .scalars
+        .ssa
         .joins
         .iter()
         .try_fold(left, |rest, join| rest.checked_sub(join.input_count()))?;

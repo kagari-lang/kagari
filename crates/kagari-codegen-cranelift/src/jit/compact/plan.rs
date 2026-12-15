@@ -14,7 +14,7 @@ use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, InlineArgs, InlineBody,
+        Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, Home, InlineArgs, InlineBody,
         InlineCall, InstalledOp, JitBody, JitCapacity, JitInstruction, ScalarPrimitive,
         ScalarTerminator, Transfer,
     },
@@ -52,6 +52,7 @@ pub(super) struct Plan {
     mirrors: Vec<u32>,
     copies: usize,
     first_reentry: usize,
+    scalar_limit_exceeded: bool,
     literals: Option<u32>,
     exposure: FrameExposure,
 }
@@ -62,7 +63,7 @@ type Site = (usize, usize);
 #[derive(Default)]
 pub(super) struct Inputs {
     len: u8,
-    slots: [u32; Allocation::MAX_INPUTS],
+    sources: [u32; Allocation::MAX_INPUTS],
 }
 
 impl Inputs {
@@ -95,24 +96,14 @@ impl Inputs {
         }
         let mut slots = [0; Allocation::MAX_INPUTS];
         let sources = JitInstruction::copied_roots(before, base, count, &mut slots)?;
-        if sources.iter().any(|&src| src as usize >= locals) {
-            return None;
-        }
         Some(Self {
             len: sources.len() as u8,
-            slots,
+            sources: slots,
         })
     }
 
     pub(super) fn sources(&self) -> &[u32] {
-        &self.slots[..usize::from(self.len)]
-    }
-
-    pub(super) fn root(&self, base: u32, i: u16) -> u32 {
-        self.sources()
-            .get(usize::from(i))
-            .copied()
-            .unwrap_or(base + u32::from(i))
+        &self.sources[..usize::from(self.len)]
     }
 }
 
@@ -134,7 +125,7 @@ pub(super) fn instructions(
         let n = ops
             .iter()
             .take(Allocation::MAX_INPUTS)
-            .take_while(|op| matches!(op, JitInstruction::CopyRoot { .. }))
+            .take_while(|op| matches!(op, JitInstruction::StageRoot { .. }))
             .count();
         if n != 0
             && let Some(next) = ops.get(n)
@@ -170,6 +161,21 @@ impl Plan {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         self.exposure = FrameExposure::for_layout(body);
+        // Qualification can visit the same callee through many callers
+        // and nested paths. Reference definitions reuse their root homes.
+        if self.direct_heap && !EXECUTION_CANCELLATION && body.ssa.homes.len() > REGION_VARIABLES {
+            let mut scalars = 0;
+            for home in &body.ssa.homes {
+                check_cancel(cancel)?;
+                if matches!(home, Home::Scalar(_)) {
+                    scalars += 1;
+                    if scalars > REGION_VARIABLES {
+                        self.scalar_limit_exceeded = true;
+                        break;
+                    }
+                }
+            }
+        }
         self.first_reentry = body.blocks.len();
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
@@ -196,12 +202,8 @@ impl Plan {
                 check_cancel(cancel)?;
                 self.exposure.instruction(op);
                 match op {
-                    JitInstruction::CopyRoot { dst, .. }
-                        if latch
-                            && !EXECUTION_CANCELLATION
-                            && (*dst as usize) < body.local_refs =>
-                    {
-                        self.mirror(*dst);
+                    JitInstruction::CopyRoot { dst, .. } if latch && !EXECUTION_CANCELLATION => {
+                        self.mirror(body, *dst);
                     }
                     // All verified literal indices in this body use one table.
                     JitInstruction::Literal { owner, .. } => self.literals = Some(*owner),
@@ -213,9 +215,12 @@ impl Plan {
         Ok(())
     }
 
-    fn mirror(&mut self, slot: u32) {
-        if self.mirrors.len() < REGION_VARIABLES && !self.mirrors.contains(&slot) {
-            self.mirrors.push(slot);
+    fn mirror(&mut self, body: &JitBody, id: u32) {
+        if self.mirrors.len() < REGION_VARIABLES
+            && let Some(&Home::Root(home)) = body.ssa.homes.get(id as usize)
+            && !self.mirrors.contains(&u32::from(home))
+        {
+            self.mirrors.push(home.into());
         }
     }
 
@@ -224,8 +229,8 @@ impl Plan {
     // Physical slot numbers do not affect the bound.
     pub(super) fn mirror_roots(&self, body: &JitBody, mirror: impl FnMut(u32)) {
         let whole = self.core.is_some() || self.first_reentry == body.blocks.len();
-        if whole && body.local_refs <= REGION_VARIABLES {
-            (0..body.local_refs as u32).for_each(mirror);
+        if whole && body.refs.len() <= REGION_VARIABLES {
+            (0..body.refs.len() as u32).for_each(mirror);
         } else {
             self.mirrors.iter().copied().for_each(mirror);
         }
@@ -316,7 +321,8 @@ pub(super) fn prepare(
                 // Runtime grants no private machine credit with cancellation.
                 // An expansion takes no machine credit and would skip its poll.
                 let route = if !EXECUTION_CANCELLATION
-                    && let Some(demand) = qualify(bodies, site, MAX_LEVELS, true, &mut budget, None)
+                    && let Some(demand) =
+                        qualify(bodies, &plans, site, MAX_LEVELS, true, &mut budget, None)
                     && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
                 {
                     remaining = budget;
@@ -350,9 +356,7 @@ pub(super) fn prepare(
                 // partial expansions selected after this pass.
                 if index >= plans[i].first_reentry {
                     for &src in &site.sources {
-                        if (src as usize) < body.local_refs {
-                            plans[i].mirror(src);
-                        }
+                        plans[i].mirror(body, src);
                     }
                 }
                 plans[i].calls.push(((site.pc, site.target), route));
@@ -363,14 +367,21 @@ pub(super) fn prepare(
         for (index, site) in chains.into_iter().chain(branches) {
             check_cancel(cancel)?;
             let mut budget = remaining;
-            let plan = &mut plans[i];
             if let Some(path) = Path::choose(bodies, site, budget)
-                && let Some(demand) =
-                    qualify(bodies, site, MAX_LEVELS, true, &mut budget, Some(&path))
+                && let Some(demand) = qualify(
+                    bodies,
+                    &plans,
+                    site,
+                    MAX_LEVELS,
+                    true,
+                    &mut budget,
+                    Some(&path),
+                )
                 && !demand.has_loop
                 && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
             {
                 remaining = budget;
+                let plan = &mut plans[i];
                 if plan.expansion == Expansion::None {
                     plan.expansion = Expansion::Acyclic;
                 }
@@ -593,6 +604,7 @@ struct Demand {
 
 fn qualify(
     bodies: &[Option<JitBody>],
+    plans: &[Plan],
     site: &DirectCall,
     levels: usize,
     can_commit: bool,
@@ -604,7 +616,7 @@ fn qualify(
     // Scalar arguments already name the caller's evaluated definitions.
     if levels == 0
         || usize::from(site.extents[0]) > REGION_VARIABLES
-        || body.scalars.homes.len() > REGION_VARIABLES
+        || plans[site.target].scalar_limit_exceeded
     {
         return None;
     }
@@ -677,6 +689,7 @@ fn qualify(
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
                 | JitInstruction::CopyRoot { .. }
+                | JitInstruction::StageRoot { .. }
                 | JitInstruction::Numeric { .. }
                 // These operations read only carriers and immutable tags.
                 // A guard can still miss before committing this block.
@@ -739,7 +752,7 @@ fn qualify(
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {
-                    qualify(bodies, child, levels - 1, terminal, budget, path)?
+                    qualify(bodies, plans, child, levels - 1, terminal, budget, path)?
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
@@ -802,6 +815,7 @@ fn infallible_suffix<'a>(
                     JitInstruction::Constant { .. }
                     | JitInstruction::Copy { .. }
                     | JitInstruction::CopyRoot { .. }
+                    | JitInstruction::StageRoot { .. }
                     | JitInstruction::Equal { text: false, .. }
                     | JitInstruction::Enum {
                         operation: EnumOp::Construct { .. },

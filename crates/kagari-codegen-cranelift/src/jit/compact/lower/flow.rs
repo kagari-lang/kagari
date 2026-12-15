@@ -8,14 +8,26 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{BlockParams, JitBody, Join},
+    jit::{BlockParams, Home, JitBody, Join},
 };
 use std::collections::BTreeMap;
+
+/// Scalar definitions live in CLIF. A reference definition identifies
+/// the current collector-maintained root, never a saved object address.
+#[derive(Clone, Copy)]
+enum Binding {
+    Scalar {
+        ty: ValueType,
+        var: Variable,
+        home: u16,
+    },
+    Root(u32),
+}
 
 pub(super) struct Flow<'a> {
     pub(super) blocks: Vec<ir::Block>,
     pub(super) body: &'a JitBody,
-    values: Vec<(ValueType, Variable)>,
+    values: Vec<Binding>,
 }
 
 impl<'a> Flow<'a> {
@@ -24,14 +36,27 @@ impl<'a> Flow<'a> {
         body: &'a JitBody,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
-        let mut values = Vec::with_capacity(body.scalars.homes.len());
-        for &home in &body.scalars.homes {
+        let mut values = Vec::with_capacity(body.ssa.homes.len());
+        for &home in &body.ssa.homes {
             check_cancel(cancel)?;
-            let ty = *body
-                .slots
-                .get(usize::from(home))
-                .ok_or_else(|| internal_error("unknown scalar home"))?;
-            values.push((ty, builder.declare_var(scalar_type(ty)?)));
+            let binding = match home {
+                Home::Scalar(home) => {
+                    let ty = *body
+                        .slots
+                        .get(usize::from(home))
+                        .ok_or_else(|| internal_error("unknown scalar home"))?;
+                    Binding::Scalar {
+                        ty,
+                        var: builder.declare_var(scalar_type(ty)?),
+                        home,
+                    }
+                }
+                Home::Root(home) if usize::from(home) < body.refs.len() => {
+                    Binding::Root(home.into())
+                }
+                Home::Root(_) => return Err(internal_error("unknown root home")),
+            };
+            values.push(binding);
         }
         let mut flow = Self {
             blocks: Vec::with_capacity(body.blocks.len()),
@@ -47,9 +72,7 @@ impl<'a> Flow<'a> {
     }
 
     fn join(&self, index: usize) -> Option<&'a Join> {
-        self.body.blocks[index]
-            .parameters
-            .get(&self.body.scalars.joins)
+        self.body.blocks[index].parameters.get(&self.body.ssa.joins)
     }
 
     pub(super) fn create_block(
@@ -62,8 +85,9 @@ impl<'a> Flow<'a> {
         if let Some(join) = self.join(index) {
             for id in join.parameters() {
                 check_cancel(cancel)?;
-                let (ty, _) = self.value(id)?;
-                builder.append_block_param(block, scalar_type(ty)?);
+                if let Binding::Scalar { ty, .. } = self.binding(id)? {
+                    builder.append_block_param(block, scalar_type(ty)?);
+                }
             }
         }
         Ok(block)
@@ -81,10 +105,13 @@ impl<'a> Flow<'a> {
     ) -> Result<(), BackendCompileError> {
         builder.switch_to_block(block);
         if let Some(join) = self.join(index) {
-            for (i, id) in join.parameters().enumerate() {
+            let mut i = 0;
+            for id in join.parameters() {
                 check_cancel(cancel)?;
-                let (_, var) = self.value(id)?;
-                builder.def_var(var, builder.block_params(block)[i]);
+                if let Binding::Scalar { var, .. } = self.binding(id)? {
+                    builder.def_var(var, builder.block_params(block)[i]);
+                    i += 1;
+                }
             }
         }
         Ok(())
@@ -97,20 +124,32 @@ impl<'a> Flow<'a> {
             .ok_or_else(|| internal_error("unknown Compact JIT block target"))
     }
 
-    pub(super) fn value(&self, id: u32) -> Result<(ValueType, Variable), BackendCompileError> {
+    fn binding(&self, id: u32) -> Result<Binding, BackendCompileError> {
         self.values
             .get(id as usize)
             .copied()
-            .ok_or_else(|| internal_error("missing scalar definition"))
+            .ok_or_else(|| internal_error("missing native definition"))
     }
 
-    pub(super) fn home(&self, id: u32) -> Result<u16, BackendCompileError> {
-        self.body
-            .scalars
-            .homes
-            .get(id as usize)
-            .copied()
-            .ok_or_else(|| internal_error("missing scalar home"))
+    pub(super) fn value(&self, id: u32) -> Result<(ValueType, Variable), BackendCompileError> {
+        match self.binding(id)? {
+            Binding::Scalar { ty, var, .. } => Ok((ty, var)),
+            Binding::Root(_) => Err(internal_error("expected scalar definition")),
+        }
+    }
+
+    pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
+        match self.binding(id)? {
+            Binding::Scalar { home, .. } => Ok(home),
+            Binding::Root(_) => Err(internal_error("missing scalar home")),
+        }
+    }
+
+    pub(super) fn root(&self, id: u32) -> Result<u32, BackendCompileError> {
+        match self.binding(id)? {
+            Binding::Root(slot) => Ok(slot),
+            Binding::Scalar { .. } => Err(internal_error("expected root definition")),
+        }
     }
 }
 
@@ -155,11 +194,14 @@ impl BodyLowering<'_> {
         if let Some(join) = self.flow.join(to) {
             let inputs = join
                 .inputs(from as u32)
-                .ok_or_else(|| internal_error("missing scalar edge inputs"))?;
-            edge.args.reserve(inputs.len());
-            for (_, value) in inputs {
+                .ok_or_else(|| internal_error("missing native edge inputs"))?;
+            // A reference join already has one home on every incoming
+            // path. Read its refreshed mirror or root bank at the use.
+            for (parameter, value) in inputs {
                 check_cancel(self.cancel)?;
-                edge.args.push(self.read(value)?.1.into());
+                if let Binding::Scalar { .. } = self.flow.binding(parameter)? {
+                    edge.args.push(self.read(value)?.1.into());
+                }
             }
         }
         Ok(edge)

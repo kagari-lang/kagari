@@ -17,11 +17,14 @@ use super::{
 };
 use crate::{
     catalog::interfaces as interface_catalog,
-    program::{CompactFunction, SlotBank, SlotType},
+    program::CompactFunction,
     word::{DecodedInstruction, MAX_BANK, MAX_INTERFACE_CONTRACT, Opcode, Operands, ResultSlot},
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::exec_types::GeneratedEntry;
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    exec_types::GeneratedEntry,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},

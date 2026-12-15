@@ -1,5 +1,5 @@
 use super::{CompactOp, DecodeError, Opcode, Operands, ResultSlot, decode_at, golden};
-use crate::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 
 #[test]
 fn interface_words_keep_the_receiver_and_contract_explicit() {

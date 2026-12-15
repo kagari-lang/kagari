@@ -73,7 +73,7 @@ pub(super) fn define_linked(
     bodies: &[Option<JitBody>],
     tables: &Tables,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    if body.param_count > body.slots.len() {
+    if body.param_count > body.slots.len() || body.ref_count > body.refs.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
     let expansion = plan.expansion;
@@ -322,7 +322,7 @@ impl<'a> BodyLowering<'a> {
                 self.inline_loop(body, index, path, cancel)?;
                 continue;
             }
-            self.instructions(&block.instructions, body.local_refs, cancel)?;
+            self.instructions(&block.instructions, body.refs.len(), cancel)?;
             self.initialize_to(outgoing)?;
             self.terminator(index, &block.terminator, cancel)?;
         }
@@ -448,6 +448,7 @@ impl<'a> BodyLowering<'a> {
                 transfer,
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
+            JitInstruction::StageRoot { dst, src } => self.stage_copy(dst, src)?,
             JitInstruction::Call(site) => {
                 self.prepare_outgoing()?;
                 self.replay(
@@ -474,10 +475,7 @@ impl<'a> BodyLowering<'a> {
                 self.consumer_inputs(site.args.scalars)?;
                 self.effect(site.pc as usize, [None, None], None)?;
             }
-            JitInstruction::Effect { pc, inputs, output } => {
-                self.prepare_outgoing()?;
-                self.effect(pc, inputs, output)?;
-            }
+            JitInstruction::Effect(ref effect) => self.frame_effect(effect)?,
         }
         Ok(())
     }

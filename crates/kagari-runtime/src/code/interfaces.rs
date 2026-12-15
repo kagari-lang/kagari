@@ -12,10 +12,11 @@ use kagari_base::{
     },
 };
 use kagari_bytecode::{
-    program::{CompactFunction, CompactModule, CompactTarget, SlotType},
+    program::{CompactFunction, CompactModule, CompactTarget},
     verify::VerifiedVTableAbi,
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     call_contracts::interface::InterfaceCallContract,
     declarations::TraitDef,
     decode_limits::MAX_TABLE_RECORDS,

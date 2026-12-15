@@ -2,10 +2,10 @@
 //! Identities are scoped to this compilation unit. A declaration supplies
 //! the exact Value or Cell type, independent of the reaching definition.
 
+pub(super) mod definitions;
 pub(super) mod extent;
 mod joins;
 mod rename;
-pub(super) mod scalars;
 
 use super::{check, scalar::ProjectionError};
 use crate::verify::{
@@ -13,7 +13,7 @@ use crate::verify::{
     operands::{Outgoing, Slot},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{BlockParams, JitBlock, ScalarTerminator};
+use kagari_exec::jit::{BlockParams, Home, JitBlock, ScalarTerminator};
 use std::ops::Range;
 
 /// Window positions are independent of locals. A move binds the
@@ -103,7 +103,7 @@ pub(super) struct Graph<'a> {
     flow: &'a VerifiedFlow,
     blocks: &'a mut [JitBlock],
     starts: &'a [Option<usize>],
-    homes: &'a [u16],
+    homes: &'a [Home],
     nodes: Vec<Node>,
     incoming: Vec<u32>,
     writes: Vec<(Place, u32)>,
@@ -115,7 +115,7 @@ impl<'a> Graph<'a> {
         blocks: &'a mut [JitBlock],
         starts: &'a [Option<usize>],
         demand: Demand,
-        homes: &'a [u16],
+        homes: &'a [Home],
         cancel: &CancellationToken,
     ) -> Result<Self, ProjectionError> {
         let mut nodes = vec![Node::default(); blocks.len()];
@@ -233,7 +233,7 @@ impl<'a> Graph<'a> {
             && let Some(&id) = table
                 .dst
                 .iter()
-                .find(|&&id| self.homes[id as usize] == local)
+                .find(|&&id| self.homes[id as usize] == Home::Scalar(local))
         {
             return Value::Selected(pred, id);
         }

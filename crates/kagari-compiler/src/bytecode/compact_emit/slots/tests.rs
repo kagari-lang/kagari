@@ -1,12 +1,15 @@
 use crate::{bytecode::compact_emit::emit_with_level, tests::common};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::SlotType,
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands},
 };
-use kagari_exec::{abi::representation::ValueType, ids::FunctionRef, operations::BinaryOp};
+use kagari_exec::{
+    abi::representation::{SlotType, ValueType},
+    ids::FunctionRef,
+    operations::BinaryOp,
+};
 use kagari_mir::{
     function::{BasicBlock, MirTemp},
     ids::{BlockId, TempId},

@@ -8,7 +8,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
-use crate::program::{CompactModule, SlotBank};
+use crate::program::CompactModule;
+use kagari_exec::abi::representation::SlotBank;
 
 /// Storage for nonempty variants of one exact nominal application. Empty
 /// variants always use the existing immediate on 64-bit targets. The sole

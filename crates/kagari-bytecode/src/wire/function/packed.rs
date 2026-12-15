@@ -3,7 +3,7 @@
 
 use super::SlotRecord;
 use crate::{
-    program::{Origin, PcOrigin, SlotType},
+    program::{Origin, PcOrigin},
     wire::{
         Error,
         bounds::Bounds,
@@ -13,6 +13,7 @@ use crate::{
     word::MAX_BANK,
 };
 use kagari_base::identity::wire::{DefinitionDecoding, DefinitionEncoding};
+use kagari_exec::abi::representation::SlotType;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},

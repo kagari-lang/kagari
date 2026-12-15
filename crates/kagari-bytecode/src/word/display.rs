@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 
 use super::{
     AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, formatting::BuiltinFormat,

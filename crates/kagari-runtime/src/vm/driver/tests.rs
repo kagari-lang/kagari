@@ -625,15 +625,16 @@ mod native_return {
     use std::sync::Arc;
 
     use kagari_base::cancellation::CancellationToken;
-    use kagari_bytecode::{
-        program::SlotType,
-        word::{Opcode, Operands},
-    };
+    use kagari_bytecode::word::{Opcode, Operands};
     use kagari_exec::{
-        abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
+        abi::{
+            native::NativeCodeOwner,
+            native_call::JIT_STATUS_OK,
+            representation::{SlotType, ValueType},
+        },
         jit::{
-            JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx, ScalarSsa,
-            ScalarTerminator,
+            Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
+            NativeSsa, ScalarTerminator,
         },
     };
     use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -664,14 +665,15 @@ mod native_return {
         ) -> Result<JitImage, JitPreparationError> {
             let projected = bodies[0].as_ref();
             let expected = JitBody {
-                scalars: ScalarSsa {
-                    homes: Box::new([0]),
-                    ..ScalarSsa::default()
+                ssa: NativeSsa {
+                    homes: Box::new([Scalar(0)]),
+                    ..NativeSsa::default()
                 },
                 overflow: Default::default(),
                 slots: vec![ValueType::I32],
                 param_count: 0,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {

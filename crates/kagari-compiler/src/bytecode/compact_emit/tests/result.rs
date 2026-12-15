@@ -8,13 +8,13 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    program::{CompactProgram, Origin, SlotBank},
+    program::{CompactProgram, Origin},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_core_source::include_foundation;
-use kagari_exec::{ids::FunctionRef, updates::CallRequirement};
+use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef, updates::CallRequirement};
 use kagari_mir::{
     instruction::{Instruction, Terminator},
     passes::OptLevel,

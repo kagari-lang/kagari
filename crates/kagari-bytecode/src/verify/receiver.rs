@@ -6,10 +6,8 @@ use super::{
     Budget, KnownReceiver, ReferenceFact, VerifyError,
     flow::{Cfg, Step, Window},
 };
-use crate::{
-    program::SlotType,
-    word::{DecodedInstruction, Opcode, Operands},
-};
+use crate::word::{DecodedInstruction, Opcode, Operands};
+use kagari_exec::abi::representation::SlotType;
 
 // A long chain or a cycle only loses an optimization. No path expansion.
 const MAX_COPIES: usize = 8;

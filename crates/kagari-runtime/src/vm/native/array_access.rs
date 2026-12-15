@@ -1,6 +1,6 @@
 //! Access to exact fixed arrays rooted in the outgoing Native window.
 
-use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
     heap::GcError,

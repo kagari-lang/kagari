@@ -19,12 +19,13 @@ use self::{layout::ModuleLayout, product::Product, structure::verify_function};
 use crate::{
     catalog, evidence,
     program::ModuleRef,
-    program::{CompactFunction, CompactProgram, CompactVTable, Origin, SlotType, SwitchTable},
+    program::{CompactFunction, CompactProgram, CompactVTable, Origin, SwitchTable},
     wire::archive::IntrinsicChecks,
     word::DecodedInstruction,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::representation::SlotType,
     call_contracts::interface::InterfaceCallContract,
     declarations::{
         NativeDeclaration,

@@ -1,11 +1,8 @@
 use super::Lowering;
 use crate::bytecode::compact_emit::{EmitError, slots::slot_type};
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    program::SlotType,
-    word::{Opcode, Operands},
-};
-use kagari_exec::declarations::native::NativeStorageLayout;
+use kagari_bytecode::word::{Opcode, Operands};
+use kagari_exec::{abi::representation::SlotType, declarations::native::NativeStorageLayout};
 use kagari_mir::{
     ids::InstanceId,
     instruction::{MirValue, OperationResult},

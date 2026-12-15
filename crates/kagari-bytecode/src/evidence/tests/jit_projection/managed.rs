@@ -106,14 +106,38 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     let body = project(&program, FunctionRef::new(0), Canonical, &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!(body.param_count, 2);
-    assert_eq!((body.local_refs, body.outgoing_refs), (6, 2));
+    assert_eq!((body.param_count, body.ref_count), (2, 2));
+    assert_eq!(
+        body.refs.as_ref(),
+        program.program().functions[0].refs.as_slice()
+    );
+    let [text, other] = [2, 3];
+    assert_eq!((body.refs.len(), body.outgoing_refs), (6, 2));
     assert_eq!(body.outgoing_scalars, 2);
     let [entry, base, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, base case, and recursive block");
     };
-    let JitInstruction::Constant { dst: index, .. } = entry.instructions[0] else {
-        panic!("expected the zero index");
+    let [
+        JitInstruction::Constant { dst: index, .. },
+        JitInstruction::CopyRoot { dst: copied, .. },
+        JitInstruction::Construct(Constructor { dst: array, .. }),
+        _,
+        _,
+        JitInstruction::Effect(ref repeat),
+        JitInstruction::Effect(ref strings),
+        _,
+        _,
+        JitInstruction::Array {
+            transfer: Transfer::ReadRoot(item),
+            ..
+        },
+        _,
+    ] = entry.instructions[..]
+    else {
+        panic!("expected the array and element producers");
+    };
+    let (JitSlot::Root(replacement), JitSlot::Root(texts)) = (repeat.output, strings.output) else {
+        panic!("expected both repeated arrays");
     };
     let ScalarTerminator::Branch {
         condition: ScalarCondition::Truthy(comparison),
@@ -125,7 +149,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     };
     // Both consumers after the read see its result, while the constructor
     // captures the ingress value before that same local was overwritten.
-    let [0, loaded, 1, recursive_input, 1] = body.scalars.operands[..] else {
+    let [0, loaded, 1, recursive_input, 1] = body.ssa.operands[..] else {
         panic!("expected constructor, tuple and recursive operands in declaration order");
     };
     assert_eq!(loaded, recursive_input);
@@ -137,11 +161,14 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 dst: index,
                 bits: 0
             },
-            JitInstruction::CopyRoot { dst: 4, src: 0 },
+            JitInstruction::CopyRoot {
+                dst: copied,
+                src: text
+            },
             JitInstruction::Construct(Constructor {
                 pc: 3,
                 requires_host_check: true,
-                dst: 2,
+                dst: array,
                 kind: ConstructorKind::ScalarArray,
                 args: CallArgs {
                     ref_base: 0,
@@ -157,7 +184,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 bounds: ArrayBounds::InRange,
                 pc: 5,
                 kind: ArrayKind::I32,
-                receiver: 2,
+                receiver: array,
                 index,
                 transfer: Transfer::WriteScalar(0),
             },
@@ -165,38 +192,46 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 bounds: ArrayBounds::InRange,
                 pc: 6,
                 kind: ArrayKind::I32,
-                receiver: 2,
+                receiver: array,
                 index,
                 transfer: Transfer::ReadScalar(loaded),
             },
-            effect(7, [Some(loaded), Some(1)], None),
-            effect(8, [Some(1), None], None),
+            effect(
+                7,
+                [JitSlot::Scalar(loaded), JitSlot::Scalar(1), JitSlot::Empty],
+                JitSlot::Root(replacement)
+            ),
+            effect(
+                8,
+                [JitSlot::Root(copied), JitSlot::Scalar(1), JitSlot::Empty],
+                JitSlot::Root(texts)
+            ),
             // Only r3 has one constructor. Capture its count on success.
             JitInstruction::BindArrayLength {
-                root: 3,
+                root: texts,
                 length: ScalarOperand::Slot(1)
             },
             JitInstruction::Array {
                 bounds: ArrayBounds::Dynamic,
                 pc: 9,
                 kind: ArrayKind::Ref,
-                receiver: 3,
+                receiver: texts,
                 index,
-                transfer: Transfer::WriteRoot(1),
+                transfer: Transfer::WriteRoot(other),
             },
             JitInstruction::Array {
                 bounds: ArrayBounds::Dynamic,
                 pc: 10,
                 kind: ArrayKind::Ref,
-                receiver: 3,
+                receiver: texts,
                 index,
-                transfer: Transfer::ReadRoot(4),
+                transfer: Transfer::ReadRoot(item),
             },
             JitInstruction::Equal {
                 pc: 11,
                 dst: comparison,
-                left: 4,
-                right: 0,
+                left: item,
+                right: text,
                 text: true,
                 invert: false,
             },
@@ -206,7 +241,9 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         panic!("expected the exact recursive target and its bank inputs");
     };
     assert_eq!((site.pc, site.target, site.captures), (17, 0, None));
-    assert_eq!(site.result, JitSlot::Root(4));
+    let JitSlot::Root(result) = site.result else {
+        panic!("expected recursive root result");
+    };
     assert_eq!(
         site.args,
         CallArgs {
@@ -220,22 +257,46 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         }
     );
     // Interleaved and reversed moves retain declaration order in each bank.
-    assert_eq!(site.sources.as_ref(), [4, 1]);
+    assert_eq!(site.sources.as_ref(), [item, other]);
     assert_eq!(
         recursive.terminator,
         ScalarTerminator::Return {
             pc: 19,
-            value: JitSlot::Root(4)
+            value: JitSlot::Root(result)
         }
     );
+    let JitInstruction::Construct(Constructor { dst: tuple, .. }) = base.instructions[1] else {
+        panic!("expected tuple");
+    };
+    // r2 and r4 are overwritten. The recursive arguments are captured
+    // before the result takes over r4.
+    let roots = [
+        text,
+        other,
+        copied,
+        array,
+        replacement,
+        texts,
+        item,
+        result,
+        tuple,
+    ];
+    assert_eq!(
+        roots.map(|id| body.ssa.homes[id as usize]),
+        [0, 1, 4, 2, 2, 3, 4, 4, 5].map(Home::Root)
+    );
+    assert_ne!(array, replacement);
+    assert_ne!(copied, item);
+    assert_ne!(item, result);
+    assert_ne!(copied, result);
     assert_eq!(
         base.instructions,
         [
-            JitInstruction::CopyRoot { dst: 6, src: 0 },
+            JitInstruction::StageRoot { dst: 6, src: text },
             JitInstruction::Construct(Constructor {
                 pc: 23,
                 requires_host_check: true,
-                dst: 5,
+                dst: tuple,
                 kind: ConstructorKind::Tuple,
                 args: CallArgs {
                     ref_base: 6,
@@ -253,14 +314,14 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         base.terminator,
         ScalarTerminator::Return {
             pc: 25,
-            value: JitSlot::Root(0)
+            value: JitSlot::Root(text)
         }
     );
 
     let inline = project(&program, FunctionRef::new(0), Inline, &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!(inline.scalars, body.scalars);
+    assert_eq!(inline.ssa, body.ssa);
     assert_eq!(inline.blocks[0].instructions, entry.instructions);
     assert_eq!(inline.blocks[1].instructions, base.instructions);
 }

@@ -1,7 +1,7 @@
 //! Additional low-level witnesses for scheduler and Task await contracts.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{

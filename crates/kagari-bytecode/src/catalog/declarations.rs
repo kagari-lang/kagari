@@ -8,7 +8,7 @@ use crate::{
         storage::{self, Storage},
         type_error,
     },
-    program::{CompactFunction, CompactModule, CompactProgram, SlotType},
+    program::{CompactFunction, CompactModule, CompactProgram},
     verify::{VerifiedVTableAbi, VerifyError},
 };
 use kagari_base::{
@@ -16,6 +16,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     declarations::{
         TraitDef,
         applications::ApplicationValidator,

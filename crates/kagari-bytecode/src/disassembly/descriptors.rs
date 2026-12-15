@@ -2,12 +2,12 @@
 
 use crate::{
     disassembly::presentation::{DisplayContext, quoted, values},
-    program::{CompactFunction, CompactModule, CompactTarget, SlotBank, TypedConstant},
+    program::{CompactFunction, CompactModule, CompactTarget, TypedConstant},
     verify::VerifiedCompactProgram,
     word::{DecodedInstruction, Opcode, Operands},
 };
 use kagari_base::identity::ModuleIdentity;
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{abi::representation::SlotBank, ids::FunctionRef};
 use kagari_types::ty::Ty;
 use std::{
     collections::BTreeMap,

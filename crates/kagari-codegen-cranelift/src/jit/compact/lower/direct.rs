@@ -371,7 +371,7 @@ impl BodyLowering<'_> {
         let roots = if EXECUTION_CANCELLATION {
             usize::from(site.extents[0])
         } else {
-            body.local_refs
+            body.refs.len()
         };
         let users = usize::from(site.args.roots);
         let args = users + captures.len();

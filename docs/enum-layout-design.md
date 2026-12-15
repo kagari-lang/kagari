@@ -122,7 +122,7 @@ GC edge. Keep an explicit discriminant; a scalar word needs no pointer marker.
 
 - **P0 — ownership.** `kagari-exec` defines the shared representation rules,
   canonical encodings and executable layout evidence. The compiler applies them
-  before slot allocation and signature lowering. [SlotBank::for_value](../crates/kagari-bytecode/src/program.rs)
+  before slot allocation and signature lowering. [SlotBank::for_value](../crates/kagari-exec/src/abi/representation.rs)
   sees a `Ty`, not the applied variant layouts; changing its default is insufficient.
   The [verifier](../crates/kagari-bytecode/src/verify/structure.rs) independently
   checks evidence against executable layouts, operand banks, signatures and

@@ -6,14 +6,14 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::{program::SlotBank, verify::VerifiedCompactProgram, wire, word::Opcode};
+use kagari_bytecode::{verify::VerifiedCompactProgram, wire, word::Opcode};
 use kagari_compiler::{
     bytecode::compact_emit,
     source::{admission::CheckedCompilation, program::lower_program_with_demands},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
+    abi::{native_call::EXECUTION_CANCELLATION, representation::SlotBank},
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         executable::ExecutableModule,

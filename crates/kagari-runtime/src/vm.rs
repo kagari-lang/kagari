@@ -32,11 +32,12 @@ mod tests;
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::ResultSlot;
 #[cfg(test)]
 use kagari_bytecode::{program::Origin, word::Opcode};
-use kagari_bytecode::{program::SlotBank, word::ResultSlot};
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION, exec_types::ConcreteFunctionIdentity,
+    abi::{native_call::EXECUTION_CANCELLATION, representation::SlotBank},
+    exec_types::ConcreteFunctionIdentity,
     ids::FunctionRef,
 };
 use kagari_types::{

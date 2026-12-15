@@ -1,10 +1,8 @@
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    program::SlotBank,
-    word::{Opcode, read::PreparedInstruction},
-};
+use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},

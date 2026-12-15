@@ -48,16 +48,29 @@ to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original
 Compact word offsets across renumbering.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
-It has no serialization format. Scalar operands and destinations name
-body-local SSA definitions. The first `param_count` IDs denote ingress
-in capture and parameter order. A definition's home supplies its
-declared carrier and, for local effects, the physical adapter offset.
+It has no serialization format. Local scalar and reference operands
+and destinations name body-local SSA definitions. The first
+`param_count` IDs denote scalar ingress. The next `ref_count` IDs
+denote reference ingress. Each bank places captures before parameters.
+A definition's home supplies its declared carrier and, for local effects,
+the physical adapter offset. Reference declarations distinguish a
+[value from a cell](../../crates/kagari-exec/src/abi/representation.rs).
+Each local write defines a new ID, including a temporary array written
+before the final string. An effect preserves the position of each
+input even if a range endpoint is omitted.
+
+A local reference parameter joins definitions of the same home.
+A staged root instead records its evaluated source and its absolute
+outgoing destination. An elided staging operation must keep that
+source available for replay. Publish delayed writes before a possible
+collection. Reacquire physical addresses and reload mirrored roots
+afterwards, including when a logical definition spans the call.
 A window parameter takes its type from a representative declaration.
 Use the consumer's actual window offset for publication. Never index
 the physical bank with a definition ID.
 
 Each call or constructor names an ordered
-[operand range](../../crates/kagari-bytecode/src/native/ssa/scalars.rs)
+[operand range](../../crates/kagari-bytecode/src/native/ssa/definitions.rs)
 shared by expansion, private calls, installed primitives and recovery.
 A scalar move into the window aliases its evaluated input. A later
 write creates a new definition. It cannot change the earlier operand.
@@ -71,7 +84,7 @@ own values. A successful fused step defines a new index on both exits.
 Use the actual projected predecessor after branch folding, including
 an introduced residual switch. Multiple keys can share that edge.
 These records belong to their body until compilation
-or disposal of a queued input. The tiered worker counts scalar
+or disposal of a queued input. The tiered worker counts declarations,
 definitions, arguments and transfers against its existing work budget.
 
 Canonical and optimizing projections preserve surviving synchronous

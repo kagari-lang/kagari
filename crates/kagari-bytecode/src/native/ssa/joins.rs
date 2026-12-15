@@ -5,12 +5,13 @@
 use super::{Graph, Place, Value, check, rename::Rename};
 use crate::{native::scalar::ProjectionError, verify::operands::Slot};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::Join;
+use kagari_exec::jit::{Home, Join};
 
 /// Thread unresolved reads by position while projecting. Each record
 /// is the block and the previous read of this position. The verified
 /// instruction and operand budgets keep these temporary references
-/// (numbered down from u32::MAX) disjoint from executable IDs.
+/// disjoint from executable IDs. Reserve u32::MAX for an unfilled
+/// entry while gathering adjacent root copies.
 #[derive(Default)]
 pub(super) struct Requests {
     heads: Vec<u32>,
@@ -29,7 +30,7 @@ impl Requests {
         let index = self.records.len() as u32;
         self.records.push((block, self.heads[pos]));
         self.heads[pos] = index;
-        !index
+        !(index + 1)
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -39,17 +40,23 @@ impl Requests {
 
 #[derive(Default)]
 pub(in crate::native) struct Joins {
-    pub(super) homes: Vec<u16>,
+    pub(super) homes: Vec<Home>,
     pub(super) pool: Vec<Join>,
     resolved: Vec<u32>,
 }
 
 impl Rename for Joins {
     fn read(&mut self, id: &mut u32) {
-        if let Some(&value) = self.resolved.get(!*id as usize) {
+        if let Some(&value) = self.resolved.get((!*id).wrapping_sub(1) as usize) {
             *id = value;
         }
     }
+
+    fn root(&mut self, id: &mut u32) {
+        self.read(id);
+    }
+
+    fn write_root(&mut self, _: &mut u32) {}
 
     fn forwarded(&mut self, id: &mut u32) {
         self.read(id);
@@ -62,6 +69,7 @@ pub(super) fn resolve(
     graph: &mut Graph<'_>,
     writes: &[u32],
     pending: &Requests,
+    scalars: usize,
     locals: usize,
     cancel: &CancellationToken,
 ) -> Result<Joins, ProjectionError> {
@@ -85,8 +93,10 @@ pub(super) fn resolve(
     };
     for (pos, &head) in pending.heads.iter().enumerate() {
         check(cancel)?;
-        let place = if pos < locals {
+        let place = if pos < scalars {
             Place::Local(Slot::Scalar(pos as u16))
+        } else if pos < locals {
+            Place::Local(Slot::Root((pos - scalars) as u16))
         } else {
             Place::Window(Slot::Scalar((pos - locals) as u16))
         };
@@ -188,6 +198,12 @@ impl Walk<'_, '_> {
             if let Some(&pred) = self.graph.predecessors(block).get(i) {
                 let id = match self.graph.input(pred, block, place) {
                     Value::Ingress(Place::Local(Slot::Scalar(slot))) => slot.into(),
+                    Value::Ingress(Place::Local(Slot::Root(slot))) => {
+                        self.graph.flow.inputs[1] + u32::from(slot)
+                    }
+                    // StrConcatN defines its array immediately before
+                    // the final string. Both share one original ordinal.
+                    Value::Temporary(at) => self.writes[at] - 1,
                     Value::Write(at) => {
                         let mut id = self.writes[at];
                         self.output.read(&mut id);
@@ -203,7 +219,7 @@ impl Walk<'_, '_> {
                         frame.low = frame.low.min(entry.rank);
                         entry.value
                     }
-                    _ => unreachable!("verified scalar definition"),
+                    _ => unreachable!("verified definition"),
                 };
                 self.inputs.push(id);
                 continue;
@@ -279,7 +295,8 @@ impl Walk<'_, '_> {
             let id = unique.unwrap_or_else(|| {
                 let parameter = (self.graph.homes.len() + self.output.homes.len()) as u32;
                 let home = match place {
-                    Place::Local(Slot::Scalar(home)) => home,
+                    Place::Local(Slot::Scalar(home)) => Home::Scalar(home),
+                    Place::Local(Slot::Root(home)) => Home::Root(home),
                     // All window inputs have one verified type. Clean
                     // backedges exclude cyclic window definitions.
                     Place::Window(Slot::Scalar(_)) => {

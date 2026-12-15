@@ -3,7 +3,6 @@
 use super::{Checker, is_never, is_unit};
 use crate::{
     catalog::{callee, helper, ordinary_native},
-    program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Control, Effect, Step, Window},
@@ -23,7 +22,9 @@ use Opcode::{
 };
 use kagari_base::identity::DefinitionKind;
 use kagari_exec::{
-    declarations::native::NativeStorageLayout, exec_types::GeneratedEntry,
+    abi::representation::{SlotBank, SlotType},
+    declarations::native::NativeStorageLayout,
+    exec_types::GeneratedEntry,
     operations::object_identity_type,
 };
 use kagari_types::{

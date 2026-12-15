@@ -3,8 +3,8 @@
 use std::{fmt, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SlotBank;
 use kagari_bytecode::verify::layout::{EnumStorage, field_position};
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},

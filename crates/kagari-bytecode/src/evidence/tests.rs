@@ -7,8 +7,7 @@ use crate::{
     program::ConstantOperand,
     program::ModuleRef,
     program::{
-        CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank,
-        SlotType, TypedConstant,
+        CompactFunction, CompactModule, CompactProgram, DebugLocal, Origin, PcOrigin, TypedConstant,
     },
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
@@ -20,6 +19,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     declarations::{
         FieldDef, FnDecl, TraitDef, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,

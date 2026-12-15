@@ -36,13 +36,15 @@ mod source {
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::{
         program::ConstantOperand,
-        program::{CompactFunction, Origin, SlotType},
+        program::{CompactFunction, Origin},
         verify::{VerifiedCompactProgram, VerifyError},
         wire,
         word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
     };
     use kagari_exec::{
-        abi::representation::builtin_representation, ids::FunctionRef, operations::BinaryOp,
+        abi::representation::{SlotType, builtin_representation},
+        ids::FunctionRef,
+        operations::BinaryOp,
         updates::CallRequirement,
     };
     use kagari_mir::{

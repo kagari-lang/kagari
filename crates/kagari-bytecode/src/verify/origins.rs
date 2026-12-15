@@ -1,10 +1,13 @@
 use super::{Budget, VerifyError, charge, product::Product, require, structure::control::Starts};
 use crate::{
-    program::{CompactFunction, Origin, PcOrigin, SlotBank},
+    program::{CompactFunction, Origin, PcOrigin},
     word::DecodedInstruction,
 };
 use kagari_base::identity::ModuleIdentity;
-use kagari_exec::source::{AuthoredDeclaration, manifest::SourceManifest};
+use kagari_exec::{
+    abi::representation::SlotBank,
+    source::{AuthoredDeclaration, manifest::SourceManifest},
+};
 use std::{collections::BTreeMap, iter::Peekable, mem::size_of, slice::Iter};
 
 pub(super) struct Origins<'a> {

@@ -9,8 +9,8 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
-use kagari_bytecode::program::SlotBank;
 use kagari_exec::{
+    abi::representation::SlotBank,
     declarations::{
         NativeDeclaration,
         callable::CallableImplementation,

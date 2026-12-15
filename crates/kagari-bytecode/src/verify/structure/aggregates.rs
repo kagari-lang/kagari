@@ -2,7 +2,6 @@
 
 use super::{Checker, Layout};
 use crate::{
-    program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Effect, Window},
@@ -11,7 +10,10 @@ use crate::{
     word::{AggregateMember, Opcode},
 };
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_exec::layout::StructFieldLayout;
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    layout::StructFieldLayout,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},

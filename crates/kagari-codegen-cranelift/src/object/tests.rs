@@ -5,11 +5,13 @@ use kagari_codegen::compact::CompactJitCompiler;
 use kagari_exec::{
     abi::representation::ValueType::F64,
     jit::{
-        CallArgs, CallSite, CallTarget, JitBlock, JitBody,
+        CallArgs, CallSite, CallTarget,
+        Home::Scalar,
+        JitBlock, JitBody,
         JitInstruction::{Call, Numeric},
-        JitSlot,
+        JitSlot, NativeSsa,
         ScalarOperand::Slot,
-        ScalarSnapshot, ScalarSsa,
+        ScalarSnapshot,
         ScalarTerminator::Return,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
@@ -29,15 +31,16 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
 
     let bodies = [
         Some(JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0, 1, 0]),
+            ssa: NativeSsa {
+                homes: Box::new([Scalar(0), Scalar(1), Scalar(0)]),
                 operands: Box::new([2]),
                 joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![F64, F64],
             param_count: 2,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 1024,
             blocks: vec![JitBlock {
@@ -76,11 +79,12 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
         None,
         Some(JitBody {
-            scalars: ScalarSsa::default(),
+            ssa: NativeSsa::default(),
             overflow: Default::default(),
             slots: Vec::new(),
             param_count: 0,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {

@@ -16,7 +16,7 @@ use kagari_base::{
     identity::{ModuleIdentity, definition::DefinitionId, references::DefinitionReferenceError},
 };
 use kagari_bytecode::{
-    program::{CompactFunction, CompactModule, CompactProgram, DebugLocal, SlotBank, SlotType},
+    program::{CompactFunction, CompactModule, CompactProgram, DebugLocal},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
         VerifyError,
@@ -30,6 +30,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     declarations::collection::CollectionDemand,
     decode_limits::MAX_FUNCTIONS,
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},

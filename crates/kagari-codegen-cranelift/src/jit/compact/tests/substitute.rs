@@ -1,5 +1,6 @@
 use super::*;
 use crate::jit::compact::plan::REGION_BUDGET;
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
     heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
@@ -53,15 +54,16 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
         &mut owner,
         [JitBody {
             // The second branch overwrites slot one before its call.
-            scalars: ScalarSsa {
-                homes: Box::new([0, 1, 2, 0, 1, 0, 0]),
+            ssa: NativeSsa {
+                homes: Box::new([0, 1, 2, 0, 1, 0, 0].map(Scalar)),
                 operands: Box::new([0, 1, 2, 0, 4, 2]),
                 joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![I32; 3],
             param_count: 3,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 4,
             blocks: vec![
@@ -162,11 +164,15 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
-        scalars: scalars(&[0]),
+        ssa: NativeSsa {
+            homes: Box::new([Scalar(0), Root(0)]),
+            ..NativeSsa::default()
+        },
         overflow: Default::default(),
         slots: vec![Bool],
         param_count: 1,
-        local_refs: 1,
+        ref_count: 0,
+        refs: Box::new([SlotType::Value(Ty::builtin(BuiltinType::String))]),
         outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![
@@ -186,7 +192,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 instructions: vec![Literal {
                     pc: 18,
                     owner: 42,
-                    dst: 0,
+                    dst: 1,
                     index: 0,
                 }],
                 terminator: Return {
@@ -226,22 +232,34 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         if banked {
             site.args.ref_base = 2;
         }
-        let mut instructions = vec![Constant { dst: 0, bits: 1 }, Direct(Box::new(site))];
+        let value = u32::from(banked);
+        let mut instructions = vec![
+            Constant {
+                dst: value,
+                bits: 1,
+            },
+            Direct(Box::new(site)),
+        ];
         if banked {
             // Child root zero is disjoint from parent root zero even
             // though its physical window is part of the same bank.
-            instructions.push(CopyRoot { src: 0, dst: 1 });
+            instructions.push(CopyRoot { src: 0, dst: 2 });
         }
         JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0]),
-                operands: Box::new([0]),
+            ssa: NativeSsa {
+                homes: if banked {
+                    Box::new([Root(0), Scalar(0), Root(1)])
+                } else {
+                    Box::new([Scalar(0)])
+                },
+                operands: Box::new([value]),
                 joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![Bool],
             param_count: 0,
-            local_refs: if banked { 2 } else { 0 },
+            ref_count: usize::from(banked),
+            refs: if banked { tag_slots(2) } else { Box::new([]) },
             outgoing_refs: 0,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
@@ -371,8 +389,8 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
         // Each operation defines a new value in the same physical local.
         let result = instructions.len() as u32;
         Some(JitBody {
-            scalars: ScalarSsa {
-                homes: vec![0; instructions.len() + 1].into_boxed_slice(),
+            ssa: NativeSsa {
+                homes: vec![Scalar(0); instructions.len() + 1].into_boxed_slice(),
                 operands: if outgoing_scalars == 0 {
                     Box::new([])
                 } else {
@@ -383,7 +401,8 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars,
             blocks: vec![JitBlock {
@@ -530,11 +549,12 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
         Some(JitBody {
-            scalars: ScalarSsa::default(),
+            ssa: NativeSsa::default(),
             overflow: Default::default(),
             slots: vec![],
             param_count: 0,
-            local_refs,
+            ref_count: 0,
+            refs: tag_slots(local_refs),
             outgoing_refs,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
@@ -569,7 +589,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             },
             Equal {
                 pc: 12,
-                dst: 0,
+                dst: 2,
                 left: 0,
                 right: 1,
                 text: false,
@@ -577,19 +597,19 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             },
         ],
         Branch {
-            condition: Truthy(0),
+            condition: Truthy(2),
             yes: 1,
             no: 2,
         },
     )
     .unwrap();
     trapping.slots = vec![Bool];
-    trapping.scalars = scalars(&[0]);
+    trapping.ssa.homes = Box::new([Root(0), Root(1), Scalar(0)]);
     trapping.blocks.extend([
         JitBlock {
             parameters: Default::default(),
             staged_entry: 0,
-            instructions: vec![CopyRoot { src: 0, dst: 34 }],
+            instructions: vec![StageRoot { src: 0, dst: 34 }],
             terminator: Jump {
                 target: 2,
                 poll: None,
@@ -608,25 +628,53 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         dst: 0,
     }];
     dirty.extend((1..40).map(|dst| CopyRoot { src: 0, dst }));
+    let mut dirty = body(40, 0, dirty, done()).unwrap();
+    dirty.ssa.homes = (0..40).map(Root).collect();
     let mut outer = body(33, 1, vec![call(3, 1, [33, 2], 1, 2)], done()).unwrap();
     outer.slots = vec![I32; 2];
-    let (parameters, joins) = loop_inputs(0, 2, [3, 0]);
-    outer.scalars = ScalarSsa {
-        joins,
-        ..scalars(&[0, 1, 0, 0])
+    // The second iteration must copy the new root through the same header
+    // that carries the index. Only the first iteration sees the ingress tag.
+    let mut parameters = BlockParams::default();
+    let mut joins = Vec::new();
+    let predecessors = [0, BlockParams::ENTRY];
+    parameters.push(&mut joins, &predecessors, 3, [8, 0]);
+    parameters.push(&mut joins, &predecessors, 4, [7, 2]);
+    outer.ssa = NativeSsa {
+        homes: Box::new([
+            Scalar(0),
+            Scalar(1),
+            Root(0),
+            Scalar(0),
+            Root(0),
+            Root(32),
+            Root(1),
+            Root(0),
+            Scalar(0),
+        ]),
+        joins: joins.into_boxed_slice(),
+        operands: Box::new([]),
     };
     outer.param_count = 2;
+    outer.ref_count = 1;
     outer.blocks.insert(
         0,
         JitBlock {
             parameters,
             staged_entry: 0,
-            instructions: vec![CopyRoot { src: 0, dst: 32 }, CopyRoot { src: 32, dst: 1 }],
+            instructions: vec![
+                CopyRoot { src: 4, dst: 5 },
+                CopyRoot { src: 5, dst: 6 },
+                StaticRoot {
+                    pc: 0,
+                    slot: Some(0),
+                    dst: 7,
+                },
+            ],
             terminator: ForLoop {
                 predicate: LoopPredicate::Less,
                 pc: 1,
-                index: 2,
-                next: 3,
+                index: 3,
+                next: 8,
                 limit: 1,
                 step: 1,
                 back: 0,
@@ -642,7 +690,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             vec![call(5, 2, [1, 0], 40, 0), call(8, 3, [1, 0], 2, 38)],
             done(),
         ),
-        body(40, 0, dirty, done()),
+        Some(dirty),
         Some(trapping),
         // Enter the same kind of core via C. The first effect relocates
         // its bank. Its child then borrows all 40 outgoing slots.
@@ -650,11 +698,13 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             1,
             40,
             vec![
-                Effect {
+                JitInstruction::Effect(Box::new(Effect {
                     pc: 1,
-                    inputs: [None, None],
-                    output: None,
-                },
+                    inputs: [JitSlot::Empty; 3],
+                    temporary: None,
+                    output: JitSlot::Empty,
+                    args: CallArgs::default(),
+                })),
                 call(4, 2, [1, 0], 40, 0),
             ],
             done(),
@@ -670,7 +720,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     for (second, staged) in [(held, held), (other, ptr::null_mut())] {
         let cells = [held, second];
         let mut roots = [ptr::null_mut(); 74];
-        roots[0] = held;
+        roots[0] = other;
         let mut scalars = [0; 3];
         let mut sites = [u32::MAX; 2];
         let mut banks = JitBanks {
@@ -771,34 +821,49 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     assert_eq!(fresh[1..], [ptr::null_mut(); 40]);
 }
 
+fn buffer(element: Ty) -> Ty {
+    let module = ModuleIdentity::new("kagari-alloc", ["buffer"]).unwrap();
+    let declaration = DefinitionId::root(module)
+        .and_then(|root| root.child(DefinitionKind::NativeType, "Buffer", 0))
+        .unwrap();
+    Ty::native_object(NominalTy {
+        declaration,
+        arguments: vec![element],
+        associated_types: Default::default(),
+    })
+}
+
 #[test]
 fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0, 1]),
+            ssa: NativeSsa {
+                homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
                 operands: Box::new([0]),
                 joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![U64, I32],
             param_count: 1,
-            local_refs: 33,
+            ref_count: 1,
+            refs: vec![SlotType::Value(buffer(Ty::builtin(BuiltinType::I16))); 33]
+                .into_boxed_slice(),
             outgoing_refs: 33,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
                 parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![
-                    // Use a wide local bank with an unstaged last slot. Stage a
-                    // root outside the actual argument to test full retirement.
-                    CopyRoot { src: 32, dst: 65 },
-                    CopyRoot { src: 32, dst: 33 },
+                    // Read from the high local. Stage one root outside the
+                    // actual argument to test full retirement.
+                    CopyRoot { src: 1, dst: 2 },
+                    StageRoot { src: 2, dst: 65 },
+                    StageRoot { src: 2, dst: 33 },
                     Primitive {
                         pc: 3,
-                        kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 1),
+                        kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 3),
                         args: CallArgs {
                             ref_base: 33,
                             roots: 1,
@@ -812,7 +877,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                 ],
                 terminator: Return {
                     pc: 5,
-                    value: JitSlot::Scalar(1),
+                    value: JitSlot::Scalar(3),
                 },
             }],
         }],
@@ -826,7 +891,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         (1, 1, (JIT_STATUS_OK, (-128i64) as u64)),
     ] {
         let mut roots = [ptr::null_mut(); 66];
-        roots[32] = ptr;
+        roots[0] = ptr;
         let mut scalars = [index, 0, UNWRITTEN];
         let mut banks = JitBanks {
             sites: ptr::null_mut(),
@@ -849,6 +914,8 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             assert_eq!(scalars[2], index);
             ptr
         };
+        assert_eq!(roots[0], ptr);
+        assert_eq!(roots[1..32], [ptr::null_mut(); 31]);
         assert_eq!(roots[32..34], [ptr, staged]);
         assert_eq!(roots[34..65], [ptr::null_mut(); 31]);
         assert_eq!(roots[65], staged);
@@ -858,26 +925,31 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
 #[test]
 fn installed_buffer_checks_retention_before_committing_a_reference() {
     let mut owner = host_module();
+    let element = Ty::array(Box::new(Ty::builtin(BuiltinType::String)));
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0]),
+            ssa: NativeSsa {
+                homes: Box::new([Scalar(0), Root(0), Root(1)]),
                 operands: Box::new([0]),
                 joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,
-            local_refs: 2,
+            ref_count: 2,
+            refs: Box::new([
+                SlotType::Value(buffer(element.clone())),
+                SlotType::Value(element),
+            ]),
             outgoing_refs: 2,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
                 parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![
-                    CopyRoot { src: 0, dst: 2 },
-                    CopyRoot { src: 1, dst: 3 },
+                    StageRoot { src: 1, dst: 2 },
+                    StageRoot { src: 2, dst: 3 },
                     Primitive {
                         pc: 3,
                         kind: InstalledOp::Write(ArrayKind::Ref),
@@ -941,19 +1013,28 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
     // Source match emits variant tests. A verified source-free caller may
     // instead request the u32 ordinal without selecting any variant first.
     let mut owner = host_module();
+    let module = DefinitionId::root(ModuleIdentity::new("test", ["tags"]).unwrap()).unwrap();
     let [direct, boxed, scalar] = compile(
         &mut owner,
         [
-            TagStorage::Direct(1),
-            TagStorage::Header,
-            TagStorage::Immediate,
+            ("Direct", TagStorage::Direct(1)),
+            ("Boxed", TagStorage::Header),
+            ("Scalar", TagStorage::Immediate),
         ]
-        .map(|storage| JitBody {
-            scalars: scalars(&[0]),
+        .map(|(name, storage)| JitBody {
+            ssa: NativeSsa {
+                homes: Box::new([Root(0), Scalar(0)]),
+                ..NativeSsa::default()
+            },
             overflow: Default::default(),
             slots: vec![I64],
             param_count: 0,
-            local_refs: 1,
+            ref_count: 1,
+            refs: Box::new([SlotType::Value(Ty::enumeration(NominalTy {
+                declaration: module.child(DefinitionKind::Enum, name, 0).unwrap(),
+                arguments: Vec::new(),
+                associated_types: Default::default(),
+            }))]),
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
@@ -961,7 +1042,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
                 staged_entry: 0,
                 instructions: vec![Enum {
                     pc: 2,
-                    dst: 0,
+                    dst: 1,
                     operation: EnumOp::Tag {
                         receiver: 0,
                         storage,
@@ -970,7 +1051,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
                 }],
                 terminator: Return {
                     pc: 3,
-                    value: JitSlot::Scalar(0),
+                    value: JitSlot::Scalar(1),
                 },
             }],
         }),

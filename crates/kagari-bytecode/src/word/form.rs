@@ -8,7 +8,7 @@ use super::{
         RESULT_KIND_SHIFT, result_slot,
     },
 };
-use crate::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 
 #[derive(Clone, Copy)]
 pub(super) enum Form {

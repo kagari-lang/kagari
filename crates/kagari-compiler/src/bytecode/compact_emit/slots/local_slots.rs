@@ -1,7 +1,7 @@
 //! Coalesce stable local reads and adjacent assignments into their frame slots.
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_mir::{
     function::{MirFunction, MirTy},
     ids::LocalId,

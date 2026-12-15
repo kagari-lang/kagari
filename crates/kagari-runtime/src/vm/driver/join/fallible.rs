@@ -1,6 +1,6 @@
 //! Core Result policy for a private pair of checked script Futures.
 
-use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::ty::Ty;
 
 use crate::{

@@ -3,7 +3,7 @@
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::representation::opaque_storage_reference,
+    abi::representation::{SlotBank, opaque_storage_reference},
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
@@ -16,7 +16,7 @@ use std::collections::{HashMap, hash_map::Entry};
 
 use super::ProjectionError;
 use crate::{
-    program::{CompactFunction, SlotBank},
+    program::CompactFunction,
     verify::layout::{EnumStorage, ModuleLayout, TailPlan},
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
 };

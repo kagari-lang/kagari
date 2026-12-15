@@ -1,4 +1,4 @@
-//! Assign executable scalar definitions in evaluation order. An outgoing
+//! Assign local definitions in evaluation order. An outgoing
 //! move is an alias, including when an intervening write changes its home.
 //! Only reads reaching the start of a block need predecessor resolution.
 
@@ -16,15 +16,16 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallArgs, JitBlock, JitInstruction, Join, ScalarSnapshot, ScalarSsa, ScalarTerminator,
+    CallArgs, Home, JitBlock, JitInstruction, Join, NativeSsa, ScalarSnapshot, ScalarTerminator,
 };
 
-pub(in crate::native) struct Scalars {
-    pub(in crate::native) homes: Vec<u16>,
+pub(in crate::native) struct Definitions {
+    pub(in crate::native) homes: Vec<Home>,
     operands: Vec<u32>,
     joins: Vec<Join>,
     block: u32,
     at: usize,
+    scalars: usize,
     locals: usize,
     // Block ID and latest definition for each local and outgoing position.
     current: Vec<(u32, u32)>,
@@ -32,21 +33,30 @@ pub(in crate::native) struct Scalars {
     pending: Requests,
 }
 
-impl Scalars {
-    pub(in crate::native) fn new(flow: &VerifiedFlow, locals: usize) -> Self {
-        let inputs = flow.inputs[1];
+impl Definitions {
+    pub(in crate::native) fn new(flow: &VerifiedFlow, scalars: usize, roots: usize) -> Self {
+        let [root_inputs, scalar_inputs] = flow.inputs;
+        let homes = (0..scalar_inputs)
+            .map(|id| Home::Scalar(id as u16))
+            .chain((0..root_inputs).map(|id| Home::Root(id as u16)))
+            .collect();
         let mut current = Vec::new();
         let backedge = flow.jumps_to_entry();
         if !backedge {
-            current.extend((0..inputs).map(|id| (0, id)));
+            current.extend((0..scalar_inputs).map(|id| (0, id)));
+            if root_inputs > 0 {
+                current.resize(scalars, (u32::MAX, 0));
+                current.extend((0..root_inputs).map(|id| (0, scalar_inputs + id)));
+            }
         }
         Self {
-            homes: (0..inputs).map(|id| id as u16).collect(),
+            homes,
             operands: Vec::new(),
             joins: Vec::new(),
             block: 0,
             at: 0,
-            locals,
+            scalars,
+            locals: scalars + roots,
             current,
             writes: if flow.len() > 1 || backedge {
                 vec![0; flow.operands.operations.len()]
@@ -57,8 +67,8 @@ impl Scalars {
         }
     }
 
-    pub(in crate::native) fn into_ssa(self) -> ScalarSsa {
-        ScalarSsa {
+    pub(in crate::native) fn into_ssa(self) -> NativeSsa {
+        NativeSsa {
             homes: self.homes.into_boxed_slice(),
             operands: self.operands.into_boxed_slice(),
             joins: self.joins.into_boxed_slice(),
@@ -172,7 +182,14 @@ impl Scalars {
         graph: &mut Graph<'_>,
         cancel: &CancellationToken,
     ) -> Result<Joins, ProjectionError> {
-        joins::resolve(graph, &self.writes, &self.pending, self.locals, cancel)
+        joins::resolve(
+            graph,
+            &self.writes,
+            &self.pending,
+            self.scalars,
+            self.locals,
+            cancel,
+        )
     }
 
     pub(in crate::native) fn finish(
@@ -202,15 +219,26 @@ impl Scalars {
     }
 }
 
-impl Rename for Scalars {
+impl Rename for Definitions {
     fn read(&mut self, slot: &mut u32) {
         *slot = self.get(*slot as usize);
     }
 
+    fn root(&mut self, slot: &mut u32) {
+        *slot = self.get(self.scalars + *slot as usize);
+    }
+
     fn write(&mut self, slot: &mut u32) {
         let id = self.homes.len() as u32;
-        self.homes.push(*slot as u16);
+        self.homes.push(Home::Scalar(*slot as u16));
         self.define(*slot as usize, id);
+        *slot = id;
+    }
+
+    fn write_root(&mut self, slot: &mut u32) {
+        let id = self.homes.len() as u32;
+        self.homes.push(Home::Root(*slot as u16));
+        self.define(self.scalars + *slot as usize, id);
         *slot = id;
     }
 

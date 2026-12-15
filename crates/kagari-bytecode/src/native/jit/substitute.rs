@@ -2,12 +2,12 @@
 //! original call remains the only fallback, including for a getter miss.
 use super::{CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
 use crate::{
-    program::{CompactTarget, CompactVTable, SlotBank},
+    program::{CompactTarget, CompactVTable},
     verify::{ReferenceFact, inline::terminal_store},
     word::Operands,
 };
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
+    abi::{native_call::EXECUTION_CANCELLATION, representation::SlotBank},
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
@@ -257,13 +257,14 @@ impl Projection<'_> {
         let args = direct_sources(args)?;
         let root = *args.sources.get(receiver as usize)?;
         let before = &block[..block.len().checked_sub(args.sources.len())?];
-        if let Some(src) = stored_scalar(before.last()?, root, layout, |i| self.scalars.operand(i))
-        {
+        if let Some(src) = stored_scalar(before.last()?, root, layout, |i| {
+            self.definitions.operand(i)
+        }) {
             return Some(InlineBody::Forward { src, result });
         }
 
         // A one-word direct root map proves the removed suffix is exactly
-        // CopyRoot. Only a scalar-only constructor can skip storage checks.
+        // StageRoot. Only a scalar-only constructor can skip storage checks.
         if receiver != 0
             || args.sources.len() != 1
             || args.inputs.scalars.count != 0

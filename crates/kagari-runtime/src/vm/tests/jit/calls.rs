@@ -3,14 +3,14 @@ use std::{cell::Cell, sync::Arc};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::{
     native::jit::{CallPolicy, project},
-    program::{CompactProgram, ModuleRef, SlotType},
+    program::{CompactProgram, ModuleRef},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
     abi::{
         native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
-        representation::ValueType,
+        representation::{SlotType, ValueType},
     },
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper},

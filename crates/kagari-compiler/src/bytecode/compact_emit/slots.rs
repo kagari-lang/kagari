@@ -2,10 +2,8 @@ use crate::bytecode::compact_emit::{
     EmitError, check_cancel, check_limit, function_error, liveness::Interval,
 };
 use kagari_base::{cancellation::CancellationToken, span::Span};
-use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{EncodeError, MAX_BANK},
-};
+use kagari_bytecode::word::{EncodeError, MAX_BANK};
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_mir::{
     function::{MirFunction, MirTy},
     ids::{LocalId, TempId},

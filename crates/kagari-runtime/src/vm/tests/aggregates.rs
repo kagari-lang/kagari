@@ -1,8 +1,9 @@
 use kagari_bytecode::{
-    program::{CompactFunction, Origin, SlotType},
+    program::{CompactFunction, Origin},
     verify::VerifyError,
     word::{AggregateMember, DecodedInstruction, decode_at, encode},
 };
+use kagari_exec::abi::representation::SlotType;
 
 use crate::code::{LinkError, aggregate::AggregateSite};
 

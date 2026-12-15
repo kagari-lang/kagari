@@ -8,11 +8,12 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
         [0, 1].map(|id| {
             let (low, lo, hi) = inputs[id];
             JitBody {
-                scalars: scalars(&[0, 0, 1, 1]),
+                ssa: scalars(&[0, 0, 1, 1]),
                 overflow: Default::default(),
                 slots: vec![I32, I32],
                 param_count: 1,
-                local_refs: 0,
+                ref_count: 0,
+                refs: Box::new([]),
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![

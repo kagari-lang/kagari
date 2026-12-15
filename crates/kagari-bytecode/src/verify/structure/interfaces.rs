@@ -1,7 +1,6 @@
 use super::Checker;
 use crate::{
     catalog::interfaces,
-    program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Effect, Window},
@@ -9,6 +8,7 @@ use crate::{
     },
     word::{Opcode, ResultSlot},
 };
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::ty::{NominalTy, TyKind};
 
 impl Checker<'_, '_> {

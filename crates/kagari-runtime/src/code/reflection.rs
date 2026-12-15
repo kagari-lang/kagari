@@ -5,9 +5,9 @@ mod inherent;
 use std::collections::HashSet;
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_bytecode::program::SlotBank;
 use kagari_bytecode::verify::layout::field_position;
 use kagari_exec::{
+    abi::representation::SlotBank,
     declarations::TypeDefKind,
     exec_types::{PublicItem, named::NamedContract},
     exports::{

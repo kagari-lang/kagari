@@ -8,13 +8,14 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::{CompactProgram, SlotType},
+    program::CompactProgram,
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
+    abi::representation::SlotType,
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },

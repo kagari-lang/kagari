@@ -19,17 +19,18 @@ pub(super) fn root_window(
     pointer: ir::Type,
 ) -> Result<Range<u32>, BackendCompileError> {
     let end = body
-        .local_refs
+        .refs
+        .len()
         .checked_add(body.outgoing_refs)
         .and_then(|end| u32::try_from(end).ok())
         .ok_or_else(|| internal_error("invalid Compact JIT root window"))?;
     if let Some(last) = end.checked_sub(1) {
         offset(last, pointer.bytes())?;
     }
-    Ok(body.local_refs as u32..end)
+    Ok(body.refs.len() as u32..end)
 }
 
-// Physical banks only. Region arguments go through load_root or load_staged.
+// Physical banks only. Region arguments use the current private mirror.
 pub(super) fn bank_word(
     builder: &mut FunctionBuilder<'_>,
     bank: ir::Value,

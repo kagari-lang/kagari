@@ -1,11 +1,11 @@
 use super::Lowering;
 use crate::bytecode::compact_emit::EmitError;
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{Opcode, Operands},
+use kagari_bytecode::word::{Opcode, Operands};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    native_import::{NativeImport, foundation::FoundationNative},
 };
-use kagari_exec::native_import::{NativeImport, foundation::FoundationNative};
 use kagari_mir::instruction::MirValue;
 use kagari_types::ty::{Ty, TyKind};
 

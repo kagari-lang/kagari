@@ -269,7 +269,7 @@ impl BodyLowering<'_> {
             after,
             latch,
         } = path;
-        let locals = body.local_refs;
+        let locals = body.refs.len();
         let block = &body.blocks[head];
         self.instructions(before, locals, cancel)?;
         let miss = self.try_inline(site)?;
@@ -328,7 +328,8 @@ impl BodyLowering<'_> {
         // miss may have moved them, so reacquire the current bank.
         let base = self.roots();
         for (i, &src) in sources.iter().enumerate() {
-            let word = bank_word(&mut self.builder, base, src)?;
+            let slot = self.flow.root(src)?;
+            let word = bank_word(&mut self.builder, base, slot)?;
             self.store_word(base, ref_base + i as u32, word)?;
         }
         Ok(())

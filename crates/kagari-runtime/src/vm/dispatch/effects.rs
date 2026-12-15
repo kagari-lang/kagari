@@ -1,9 +1,9 @@
 //! Dispatch operations that can use the heap, a provider, or another frame.
 
-use kagari_bytecode::{
-    program::SlotBank,
-    word::{Opcode, formatting::BuiltinFormat, hashing::HashInput, read::PreparedInstruction},
+use kagari_bytecode::word::{
+    Opcode, formatting::BuiltinFormat, hashing::HashInput, read::PreparedInstruction,
 };
+use kagari_exec::abi::representation::SlotBank;
 
 use super::FrameEffect;
 use crate::{

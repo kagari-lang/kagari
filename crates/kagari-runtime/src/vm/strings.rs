@@ -1,5 +1,6 @@
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{program::SlotBank, word::formatting::BuiltinFormat};
+use kagari_bytecode::word::formatting::BuiltinFormat;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::scalar::{BuiltinType, error::ScalarError};
 use std::fmt::{self, Write};
 
