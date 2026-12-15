@@ -44,9 +44,10 @@ pub(super) struct Plan {
     /// not clear staged roots. A pending child can reconstruct its empty
     /// suffix before staging a transfer. Unplanned bodies stay eager.
     pub(super) deferred_roots: bool,
-    /// Local roots carried through loop copies. Blocks before the first
-    /// possible re-entry always keep the physical bank up to date.
-    copies: u32,
+    /// Physical locals mirrored in SSA. Only the first `copies` entries
+    /// may defer a loop copy until the next observable transfer.
+    mirrors: Vec<u32>,
+    copies: usize,
     first_reentry: usize,
     literals: Option<u32>,
 }
@@ -167,7 +168,6 @@ impl Plan {
         body: &JitBody,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        const { assert!(DirectCall::BANK_LIMIT <= u32::BITS as usize) };
         self.deferred_roots = true;
         self.first_reentry = body.blocks.len();
         for (index, block) in body.blocks.iter().enumerate() {
@@ -192,12 +192,8 @@ impl Plan {
                     JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {
                         self.deferred_roots = false;
                     }
-                    JitInstruction::CopyRoot { dst, .. }
-                        if latch
-                            && !EXECUTION_CANCELLATION
-                            && (*dst as usize) < DirectCall::BANK_LIMIT =>
-                    {
-                        self.copies |= 1 << dst;
+                    JitInstruction::CopyRoot { dst, .. } if latch && !EXECUTION_CANCELLATION => {
+                        self.mirror(*dst);
                     }
                     // All verified literal indices in this body use one table.
                     JitInstruction::Literal { owner, .. } => self.literals = Some(*owner),
@@ -205,14 +201,33 @@ impl Plan {
                 }
             }
         }
+        self.copies = self.mirrors.len();
         Ok(())
     }
 
-    pub(super) fn delayed_copies(&self, index: usize) -> u32 {
-        if index < self.first_reentry {
-            0
+    fn mirror(&mut self, slot: u32) {
+        if self.mirrors.len() < DirectCall::BANK_LIMIT && !self.mirrors.contains(&slot) {
+            self.mirrors.push(slot);
+        }
+    }
+
+    // Keep a complete bounded bank for machine callees and acyclic
+    // entries. Loop callers prioritize carried copies, then arguments.
+    // Physical slot numbers do not affect the bound.
+    pub(super) fn mirror_roots(&self, body: &JitBody, mirror: impl FnMut(u32)) {
+        let whole = self.core.is_some() || self.first_reentry == body.blocks.len();
+        if whole && body.local_refs <= DirectCall::BANK_LIMIT {
+            (0..body.local_refs as u32).for_each(mirror);
         } else {
-            self.copies
+            self.mirrors.iter().copied().for_each(mirror);
+        }
+    }
+
+    pub(super) fn delayed_copies(&self, index: usize) -> &[u32] {
+        if index < self.first_reentry {
+            &[]
+        } else {
+            &self.mirrors[..self.copies]
         }
     }
 
@@ -269,7 +284,12 @@ pub(super) fn prepare(
         let mut remaining = REGION_BUDGET;
         let mut chains = Vec::new();
         let mut branches = Vec::new();
-        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+        let ops = body
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(i, b)| b.instructions.iter().map(move |op| (i, op)));
+        for (index, op) in ops {
             check_cancel(cancel)?;
             let (sites, dynamic) = match op {
                 JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
@@ -319,6 +339,15 @@ pub(super) fn prepare(
                 } else {
                     continue;
                 };
+                // Preserve an argument across the call guard, including
+                // partial expansions selected after this pass.
+                if index >= plans[i].first_reentry {
+                    for &src in site.sources.iter().take(usize::from(site.params[0])) {
+                        if (src as usize) < body.local_refs {
+                            plans[i].mirror(src);
+                        }
+                    }
+                }
                 plans[i].calls.push(((site.pc, site.target), route));
             }
         }

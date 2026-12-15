@@ -311,23 +311,23 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         pc: 18,
         value: JitSlot::Empty,
     };
-    // The outer copy must be visible when its grandchild traps.
-    // The middle frame owns locals [2, 3) and outgoing [3, 5).
-    // The first child dirties [3, 7). The second needs two null locals
-    // and two empty outgoing slots at the same base before its trap.
+    // Both loop destinations must be visible at the grandchild trap,
+    // including one beyond the private call bank limit. The middle
+    // frame owns local 33 and the next two outgoing slots. Its first
+    // child dirties [34, 38). Its second needs that whole window clean.
     let mut dirty = vec![StaticRoot {
         pc: 11,
         slot: 0,
         dst: 0,
     }];
     dirty.extend((1..4).map(|dst| CopyRoot { src: 0, dst }));
-    let mut outer = body(2, 1, vec![call(3, 1, [2, 2], 1, 2)], done()).unwrap();
+    let mut outer = body(33, 1, vec![call(3, 1, [33, 2], 1, 2)], done()).unwrap();
     outer.slots = vec![I32; 2];
     outer.param_count = 2;
     outer.blocks.insert(
         0,
         JitBlock {
-            instructions: vec![CopyRoot { src: 0, dst: 1 }],
+            instructions: vec![CopyRoot { src: 0, dst: 32 }, CopyRoot { src: 32, dst: 1 }],
             terminator: ForLoop {
                 predicate: LoopPredicate::Less,
                 pc: 1,
@@ -355,7 +355,7 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         .compile_jit(&bodies, &CancellationToken::default())
         .unwrap();
     let held = ptr::without_provenance_mut(5);
-    let mut roots = [ptr::null_mut(); 7];
+    let mut roots = [ptr::null_mut(); 38];
     roots[0] = held;
     let mut scalars = [0; 2];
     let mut sites = [u32::MAX; 2];
@@ -377,16 +377,18 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
     ctx.finish = Some(stop);
     let mut out = UNWRITTEN;
     let entry = image.entry(0).unwrap();
-    // SAFETY: both admitted call levels fit. The outer scalar pair, seven
+    // SAFETY: both admitted call levels fit. The outer scalar pair, all
     // root words and static cell live through this non-collecting invocation.
     let status = unsafe { entry.invoke(&mut ctx, [0, 2].as_ptr(), &mut out) };
     assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
     assert_eq!(ctx.direct_entries, 3);
     assert_eq!(sites, [3, 8]);
     assert_eq!(banks.pending, 2);
-    assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(3));
+    assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(34));
     assert_eq!(roots[..2], [held, held]);
-    assert_eq!(roots[2..], [ptr::null_mut(); 5]);
+    assert_eq!(roots[2..32], [ptr::null_mut(); 30]);
+    assert_eq!(roots[32], held);
+    assert_eq!(roots[33..], [ptr::null_mut(); 5]);
 }
 
 #[test]
@@ -403,7 +405,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
                 instructions: vec![
-                    // The final local is beyond the SSA prefix. Also stage a
+                    // Use a wide local bank with an unstaged last slot. Stage a
                     // root outside the actual argument to test full retirement.
                     CopyRoot { src: 32, dst: 35 },
                     StageBank { dst: 2, src: 0 },

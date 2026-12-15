@@ -106,7 +106,7 @@ impl<'a> BodyLowering<'a> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
         let [refs, scalars] = site.extents.map(usize::from);
         let outgoing = root_window(body, self.pointer)?;
-        let mut root_vars = Vec::with_capacity(refs);
+        let mut root_vars = BTreeMap::new();
         let mut lengths = BTreeMap::new();
         let order = path.and_then(|p| p.blocks(site));
         let region = Region {
@@ -134,7 +134,7 @@ impl<'a> BodyLowering<'a> {
                     lengths.insert(index as u32, bound);
                 }
             }
-            root_vars.push(v);
+            root_vars.insert(index as u32, v);
         }
         let mut slots = Vec::with_capacity(scalars);
         for (index, &ty) in body.slots.iter().enumerate() {

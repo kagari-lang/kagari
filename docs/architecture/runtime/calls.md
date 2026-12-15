@@ -266,21 +266,29 @@ child starts at 8, publication fills 6 and 7 without overwriting the
 descendant's arguments. A later sibling must initialize its own locals
 again. A returned child can leave live words in any part of this suffix.
 
-The backend mirrors a bounded prefix of the current local roots in SSA.
-Only copies to locals carried by a loop may defer a physical write.
-The call plan marks these destinations at compile time. No dirty bit
-is stored in the activation. Earlier blocks with no possible incoming
-deferred copy write through. A copy never delays a payload mutation.
+Mirror a complete local bank in SSA if it fits one direct frame and
+either has a private machine entry or has no possible re-entry.
+Other bodies use the same bound, first for deferred loop copies,
+then for local arguments crossing call guards in the same interval.
+The bound counts distinct slots, independent of their physical index.
+The plan never defers an outgoing slot. For example, a loop
+rotating slots 42 and 43 can keep both in SSA without loading
+slots 0 through 41 on every return. Private expansions have their own
+complete local map. No dirty bit is stored in the activation.
 
-Before ordinary handoff or a local trap, publish the selected locals
+Only a copy to a selected loop destination may defer a physical write.
+Blocks with no possible incoming deferred copy write through. A copy
+never delays a payload mutation.
+
+Before ordinary handoff or a local trap, publish loop destinations
 before preparing outgoing operands. Before a machine call, publish them
 without clearing arguments. A grandchild can expose the whole chain.
 A normal return publishes them for the receiving frame. A stateful
-callback may replace either the bank or its contents. Refresh the SSA
-prefix on success. On failure the old base may already be invalid, so
-never publish from a common error block. Polling builds and unplanned
-bodies stay eager. A noncollecting leaf consumes only explicit words
-or its already staged inputs.
+callback may replace either the bank or its contents. Refresh the bank
+base and mirrored locals on success. On failure the old base may
+already be invalid, so never publish from a common error block.
+Polling builds and unplanned bodies stay eager. A noncollecting leaf
+consumes only explicit words or its already staged inputs.
 
 Prefilling child slot zero writes the child's window and
 leaves parent local zero unchanged. A private expansion has independent

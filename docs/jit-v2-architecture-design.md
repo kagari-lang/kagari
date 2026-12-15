@@ -5034,3 +5034,99 @@ reloads that inflate this graph.
 Twelve backend, seven SDK and three cancellable cases passed,
 including wrapping KBC, nested stores, late faults, aliasing and
 host reentry. Local gates passed. Other targets remain for CI.
+
+### JV101 Mirror loop-carried roots by slot
+
+The JV50 root prefix conflated two bounds. A machine child has at
+most 32 words in a bank. A loop may have just two carried roots,
+at physical indices 42 and 43. The prefix kept unrelated values live
+while publishing the actual rotation every trip. Each stateful
+continuation generated 32 loads even in an ordinary caller preparing
+a long list of arguments. Some never reached native code, but all
+entered the compiler. In Bounce's outer body, pre-optimization CLIF
+had 7556 load.i64 instructions, now 1239.
+
+Reuse the JV61 entry decision, JV89 copy proof and [Cranelift's
+sealed SSA](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/ssa.rs#L191-L218).
+The [plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+bounds the number of distinct candidates, independent of slot index.
+Replace the bit mask with a list of indices. Lowering associates
+those physical slots with SSA variables. Keep complete short banks at
+machine entries or when no re-entry is possible. Otherwise prioritize
+loop copies, then explicit call operands in the JV89 interval. Keep
+the physical base live separately. See [publication and renewal](architecture/runtime/calls.md#same-image-machine-calls).
+No change in initialization, capacity, cancellation, root visibility
+or wire ABI. No runtime data structure added.
+
+**Matched width probe.** JV100 machine and checked release protocol.
+Build a standalone main with kg build. Allocate 26 or 42 distinct
+Position objects with one mutable i32 field x initialized to 1
+through n. Keep all alive by summing every get(p) = p.x after the
+loop. Use 500000 checked iterations starting at zero. In read, add
+get(p0) to the running sum. In swap, initialize a and b with p0
+and p1, add get(a), then rotate through a temporary. In write, add
+p1.x to p0.x then negate p1.x. Check the triangular sum plus
+500000, 750000 or zero, returning 1 on success. Reuse the AWFY JIT
+worker with each standalone KBC solely as a timing harness. Exclude
+these inputs from AWFY scores. Five alternating fresh 2+7 pairs,
+µs, native observations separate from execution.
+
+| Form | Locals | JV100 | Here | Paired range |
+|---|---:|---:|---:|---:|
+| Read | 26 | 700.63 | 312.17 | 0.442–0.459 |
+| Read | 42 | 700.88 | 313.67 | 0.444–0.449 |
+| Swap | 29 | 757.46 | 312.54 | 0.413–0.425 |
+| Swap | 45 | 1020.33 | 331.67 | 0.317–0.325 |
+| Write | 26 | 1223.46 | 1220.67 | 0.995–0.999 |
+| Write | 42 | 1223.38 | 1222.42 | 0.965–1.003 |
+
+Observations unchanged. In the last swap ARM64 VCode now keeps the
+sum, limit and rotation in registers. The field load and overflow
+branch remain. Dropping all mirrors on wide frames instead cost 16%
+on this input, 4.6% keeping just the base. Applying the sparse rule
+even at small private entries cut total link time by 7.9% in six
+pairs but hurt Richards by 27.3%, Towers by 5.9% and CD by 6.5% in
+two 1+3 pairs against keeping all short banks. Reject that variant.
+
+**Call operands.** Omitting these cost 7.6% on Bounce in three
+1+3 pairs against JV100, then 4.2% in five 3+5 pairs. After the
+array read joins its recovery, a partially expanded call reloaded
+the just-stored receiver from slot 1. Mirroring only full expansions
+left the caller byte-identical, paired ratio 1.000 (0.953–1.030).
+Include planned machine calls as well and the load disappears.
+Eight 3+6 pairs against copies alone gave 27.42 → 26.62 ms, ratio
+0.951 (0.902–1.013). Preserve the write. Do not infer the entire
+time difference from this one load.
+
+Keep a short bank in a body with no possible re-entry too. Omitting
+it added a second root read to the random generator. Storage cost
+1.012 in three 1+3 pairs, 1.013 in four 2+5 pairs. Final Storage
+VCode again matches JV100. Three final JV30 1+3 pairs against
+JV100 with equal KBC and native frame counts. Bounce 0.966,
+Storage 0.994, Towers 1.000, JSON 1.003, Richards 1.001, DeltaBlue
+1.001, CD 0.998 and Havlak 1.006.
+
+JV100 preparation protocol, fourteen artifacts. Six pairs against
+JV100, medians of totals, verify 104.53 → 104.99 ms, link with JIT
+291.70 → 285.59 (paired 0.979, 0.929–1.017), code 481496 → 481168 B.
+Bounce link 21.74 → 16.48. Seven pairs against JV99, verify
+104.12 → 104.50, link 272.98 → 285.44 (1.042, 1.030–1.049),
+code 486360 → 481168 B. CD still spends 59.81 → 70.14 in link.
+
+Four JV38 pairs over 17 checked kernels gave 1.001 geometric mean.
+Initial 1.036 and 1.029 on integer arrays and the indexed window
+became 1.000 and 1.002 in seven focused pairs. Window VCode matched.
+Strengthen the pending sibling case to publish above slot 31 on
+a nested trap and read a renewed mirrored value before overwriting it
+in the banked callback case. Omitting the high publication or the
+successful refresh failed the respective assertions in isolation.
+Restored, six backend and eleven SDK cases passed, plus three and five
+under cancellation. Independent ownership review confirmed only the
+copy prefix may defer. Local gates passed. +23 production and +3 test
+lines. Cross-platform coverage remains with CI.
+
+Next isolate full-heap work at unchanged admission rules and measure
+the cost of scanning separately from the number of cycles. Then
+move the dense-choice proof ahead of call planning if it can replace
+the late recognizer. Revisit mutable fields and indexed windows with
+the original checked paths as recovery.

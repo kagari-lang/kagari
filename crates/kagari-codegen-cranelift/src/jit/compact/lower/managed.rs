@@ -6,6 +6,7 @@ mod substitute;
 use std::{mem::offset_of, ops::Range};
 
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_frontend::FunctionBuilder;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
@@ -26,8 +27,8 @@ fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
         .ok_or_else(|| internal_error("Compact bank offset exceeds CLIF range"))
 }
 
-// The window belongs to the active body. Its start can be beyond the
-// prefix cached in SSA. Check the complete extent before narrowing slots.
+// Check the entire physical window before narrowing any slot, even
+// when only a few locals have SSA definitions.
 pub(super) fn root_window(
     body: &JitBody,
     pointer: ir::Type,
@@ -41,6 +42,21 @@ pub(super) fn root_window(
         offset(last, pointer.bytes())?;
     }
     Ok(body.local_refs as u32..end)
+}
+
+// Physical banks only. Region arguments go through load_root or load_staged.
+pub(super) fn bank_word(
+    builder: &mut FunctionBuilder<'_>,
+    bank: ir::Value,
+    src: u32,
+) -> Result<ir::Value, BackendCompileError> {
+    let word = builder.func.dfg.value_type(bank);
+    Ok(builder.ins().load(
+        word,
+        MemFlagsData::trusted(),
+        bank,
+        offset(src, word.bytes())?,
+    ))
 }
 
 impl BodyLowering<'_> {
@@ -123,12 +139,12 @@ impl BodyLowering<'_> {
 
     pub(super) fn refresh_roots(&mut self) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
-        if !self.root_vars.is_empty() {
+        if self.outgoing_refs.start != 0 {
             let roots = self.physical_roots();
             self.builder.def_var(self.root_base, roots);
-            for i in 0..self.root_vars.len() {
-                let value = self.bank_word(roots, i as u32)?;
-                self.builder.def_var(self.root_vars[i], value);
+            for (&i, &var) in &self.root_vars {
+                let value = bank_word(&mut self.builder, roots, i)?;
+                self.builder.def_var(var, value);
             }
         }
         Ok(())
@@ -136,7 +152,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn roots(&mut self) -> ir::Value {
         debug_assert!(self.region.is_none());
-        if self.root_vars.is_empty() {
+        if self.outgoing_refs.start == 0 {
             self.physical_roots()
         } else {
             self.builder.use_var(self.root_base)
@@ -144,14 +160,14 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn load_root(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
-        if let Some(&var) = self.root_vars.get(src as usize) {
+        if let Some(&var) = self.root_vars.get(&src) {
             return Ok(self.builder.use_var(var));
         }
         if self.region.is_some() {
             return Err(internal_error("unknown private root"));
         }
         let roots = self.roots();
-        self.bank_word(roots, src)
+        bank_word(&mut self.builder, roots, src)
     }
 
     /// Region outputs follow the typed locals as packed words. A
@@ -165,7 +181,7 @@ impl BodyLowering<'_> {
             return self.read_as(slot, ValueType::U64);
         }
         let base = *bank.get_or_insert_with(|| self.scalar_bank());
-        self.bank_word(base, slot)
+        bank_word(&mut self.builder, base, slot)
     }
 
     pub(super) fn input_scalar(
@@ -182,21 +198,6 @@ impl BodyLowering<'_> {
             return self.read_bits(src);
         }
         self.load_staged(bank, base + u32::from(i))
-    }
-
-    // Physical storage only. Region arguments go through load_root
-    // or load_staged and cannot enter a collecting constructor.
-    pub(super) fn bank_word(
-        &mut self,
-        bank: ir::Value,
-        src: u32,
-    ) -> Result<ir::Value, BackendCompileError> {
-        Ok(self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            bank,
-            offset(src, self.pointer.bytes())?,
-        ))
     }
 
     pub(super) fn clear_outgoing(&mut self) -> Result<(), BackendCompileError> {
@@ -220,7 +221,7 @@ impl BodyLowering<'_> {
         dst: u32,
         value: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        if let Some(&var) = self.root_vars.get(dst as usize) {
+        if let Some(&var) = self.root_vars.get(&dst) {
             self.builder.def_var(var, value);
             if self.region.is_some() {
                 // The same typed parameter may now name a different fixed array.
@@ -262,7 +263,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
         let base = self.header_word(self.runtime, offset_of!(JitBanks, static_roots));
-        let value = self.bank_word(base, slot)?;
+        let value = bank_word(&mut self.builder, base, slot)?;
         // A ready value may be an immediate enum. Cold, initializing and
         // failed cells all retain null and need the original effect.
         let ready = self.builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
@@ -284,8 +285,8 @@ impl BodyLowering<'_> {
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
-        if self.region.is_none() && dst < u32::BITS && self.copies & (1 << dst) != 0 {
-            self.builder.def_var(self.root_vars[dst as usize], value);
+        if self.region.is_none() && self.copies.contains(&dst) {
+            self.builder.def_var(self.root_vars[&dst], value);
             return Ok(());
         }
         self.store_root(dst, value)
@@ -295,14 +296,11 @@ impl BodyLowering<'_> {
     // local or a later write-through value. Never publish outgoing slots.
     pub(super) fn publish_copies(&mut self) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
-        let mut copies = self.copies;
-        if copies == 0 {
+        if self.copies.is_empty() {
             return Ok(());
         }
         let base = self.roots();
-        while copies != 0 {
-            let dst = copies.trailing_zeros();
-            copies &= copies - 1;
+        for &dst in self.copies {
             let value = self.load_root(dst)?;
             self.store_word(base, dst, value)?;
         }

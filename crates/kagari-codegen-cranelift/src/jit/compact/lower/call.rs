@@ -2,6 +2,7 @@
 
 use super::{
     BodyLowering, Ingress, import_callback,
+    managed::bank_word,
     numeric::{Exit, Operand},
 };
 use crate::{
@@ -353,7 +354,7 @@ impl BodyLowering<'_> {
             // no live SSA copies across the fast edge.
             let base = self.roots();
             for (i, &src) in roots.iter().enumerate() {
-                let word = self.bank_word(base, src)?;
+                let word = bank_word(&mut self.builder, base, src)?;
                 self.store_word(base, bases[0] + i as u32, word)?;
             }
         }

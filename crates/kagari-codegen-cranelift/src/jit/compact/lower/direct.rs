@@ -1,6 +1,6 @@
 //! Same-image direct calls overlap the caller's outgoing area with the
 //! child's Scratch frame. The result stays in registers until publication.
-use super::{BodyLowering, call::capacity, check_cancel, import_callback};
+use super::{BodyLowering, call::capacity, check_cancel, import_callback, managed::bank_word};
 use crate::{
     internal_error,
     jit::compact::{
@@ -424,7 +424,7 @@ impl BodyLowering<'_> {
                         return Err(internal_error("unstaged closure argument"));
                     }
                     if bank == 1 && target.words.is_some() {
-                        inputs.push(self.bank_word(banks[1], i as u32)?);
+                        inputs.push(bank_word(&mut self.builder, banks[1], i as u32)?);
                     }
                     continue;
                 } else {

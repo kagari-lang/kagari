@@ -33,8 +33,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        DirectCall, JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition,
-        ScalarOperand, ScalarTerminator, ScalarTrap,
+        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
+        ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
 };
@@ -116,7 +116,7 @@ pub(super) fn define_linked(
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
         root_base,
-        root_vars: Vec::new(),
+        root_vars: BTreeMap::new(),
         outgoing_refs: managed::root_window(body, pointer)?,
         builder,
         overflow: body.overflow,
@@ -128,7 +128,7 @@ pub(super) fn define_linked(
         calls,
         effects: None,
         direct_calls,
-        copies: 0,
+        copies: &[],
         region: None,
         array_lengths: BTreeMap::new(),
         bodies,
@@ -231,7 +231,7 @@ struct BodyLowering<'a> {
     overflow: OverflowPolicy,
     slots: Vec<(ValueType, Variable)>,
     root_base: Variable,
-    root_vars: Vec<Variable>,
+    root_vars: BTreeMap<u32, Variable>,
     outgoing_refs: Range<u32>,
     blocks: Vec<ir::Block>,
     vmctx: ir::Value,
@@ -240,7 +240,7 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls<'a>,
-    copies: u32,
+    copies: &'a [u32],
     region: Option<Region<'a>>,
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
@@ -261,20 +261,19 @@ fn import_callback<const N: usize>(
     builder.import_signature(sig)
 }
 
-impl BodyLowering<'_> {
+impl<'a> BodyLowering<'a> {
     fn emit_body(
         &mut self,
         body: &JitBody,
         ingress: Ingress,
         kernel: Option<&Kernel>,
-        plan: &Plan,
+        plan: &'a Plan,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        // Bound reload work at each continuation. Cover every local of
-        // an admitted direct child. Wider bodies keep the rest in Scratch.
-        for _ in 0..body.local_refs.min(DirectCall::BANK_LIMIT) {
-            self.root_vars.push(self.builder.declare_var(self.pointer));
-        }
+        plan.mirror_roots(body, |slot| {
+            self.root_vars
+                .insert(slot, self.builder.declare_var(self.pointer));
+        });
         self.refresh_roots()?;
         for (index, &ty) in body.slots.iter().enumerate() {
             check_cancel(cancel)?;

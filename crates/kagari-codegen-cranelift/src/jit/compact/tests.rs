@@ -1009,9 +1009,10 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                         slot: 1,
                         dst: 1,
                     },
+                    // Snapshot the renewed loop destination before replacing it.
+                    CopyRoot { src: 2, dst: 4 },
                     CopyRoot { src: 1, dst: 2 },
                     CopyRoot { src: 0, dst: 3 },
-                    CopyRoot { src: 2, dst: 4 },
                     StageBank { src: 2, dst: 3 },
                 ],
                 terminator: Return {
@@ -1037,7 +1038,8 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let new_static = [none, a];
         let mut roots = [a, none, none, none, none];
         let mut scalars = [0; 4];
-        let mut moved = [b, none, none, none, none];
+        let c = ptr::without_provenance_mut(9);
+        let mut moved = [b, none, c, none, none];
         let mut grown = [0; 4];
         let mut trace = BankTrace {
             banks: JitBanks {
@@ -1079,9 +1081,9 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         assert_eq!(
             moved,
             if success {
-                [b, a, a, b, a]
+                [b, a, a, b, c]
             } else {
-                [b, none, none, none, none]
+                [b, none, c, none, none]
             }
         );
         assert_eq!(grown, [0, 0, 0, if success { result } else { 0 }]);
