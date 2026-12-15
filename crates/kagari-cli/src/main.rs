@@ -12,6 +12,7 @@ mod tool_config;
 use crate::{
     args::{Cli, Command},
     formatting::project as format_project,
+    report::Report,
 };
 use kagari::error::EmbeddingError;
 use kagari_runtime::compact::HostError;
@@ -22,17 +23,25 @@ use kagari_stdlib::io as script_io;
 use std::{
     env, fs,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
 fn main() -> ExitCode {
     let cli = Cli::parse(env::args_os()).unwrap_or_else(|error| error.exit());
+    let output = cli.output;
     match run_cli(cli) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "{error}");
-            ExitCode::from(error.exit_code())
+        Err(CliError::Reported(code)) => ExitCode::from(code),
+        Err(CliError::Source(diagnostics)) => {
+            if let Err(error) = Report::write_source_failure(&diagnostics, output) {
+                let _ = writeln!(io::stderr().lock(), "failed to write diagnostics: {error}");
+            }
+            ExitCode::FAILURE
+        }
+        Err(CliError::Message { code, message }) => {
+            let _ = writeln!(io::stderr().lock(), "{message}");
+            ExitCode::from(code)
         }
     }
 }
@@ -51,18 +60,17 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             aot::run(&bundle)
         }
         Command::Project { action, options } => project::run(action, options, cli.jit),
-        Command::SyntaxOnly { source, format } => checking::syntax_only(&source, format),
-        Command::Check { source, format } => checking::source(&source, format),
-        Command::Lint {
-            source,
-            format,
-            policy,
-        } => checking::lint_source(&source, format, &policy),
-        Command::LintProject { project, policy } => checking::lint_project(
-            &project,
-            &env::current_dir().map_err(|error| CliError::message(1, error.to_string()))?,
-            &policy,
-        ),
+        Command::SyntaxOnly { source } => checking::syntax_only(&source).finish(cli.output),
+        Command::Check { source } => checking::source_report(&source, None).finish(cli.output),
+        Command::Lint { source, policy } => {
+            checking::source_report(&source, Some(&policy)).finish(cli.output)
+        }
+        Command::CheckProject { project } => {
+            checking::project_report(&project, &current_dir()?, None).finish(cli.output)
+        }
+        Command::LintProject { project, policy } => {
+            checking::project_report(&project, &current_dir()?, Some(&policy)).finish(cli.output)
+        }
         Command::ListRules => explain::list_rules(),
         Command::Explain { query } => explain::run(&query),
         Command::BuildSource {
@@ -136,53 +144,44 @@ fn output_bindings() -> script_io::OutputBindings {
     })
 }
 
-fn print_embedding_diagnostics(report: &DiagnosticReport) -> CliError {
-    for diagnostic in report.records() {
-        match diagnostic
-            .span
-            .and_then(|span| report.source(span).map(|file| (file, span)))
-        {
-            Some((file, span)) => eprintln!(
-                "{}: {}: {} at {}..{}",
-                file.name(),
-                diagnostic.code,
-                diagnostic.message,
-                span.range.start,
-                span.range.end
-            ),
-            None => eprintln!("{}: {}", diagnostic.code, diagnostic.message),
-        }
-    }
-    let hint = explain::hint(report.records().iter().map(|d| d.code.as_str()));
-    CliError::message(1, format!("diagnostics emitted{hint}"))
+fn current_dir() -> Result<PathBuf, CliError> {
+    env::current_dir().map_err(|error| CliError::message(1, error.to_string()))
 }
 
-fn print_embedding_error(error: impl Into<EmbeddingError>) -> CliError {
+fn embedding_error(error: impl Into<EmbeddingError>) -> CliError {
     let error = error.into();
     if let Some(report) = error.diagnostics() {
-        print_embedding_diagnostics(report)
+        CliError::Source(report.clone())
     } else {
         CliError::message(1, format!("{}: {error:?}", error.code()))
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
-struct CliError {
-    code: u8,
-    message: String,
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error("{message}")]
+    Message { code: u8, message: String },
+
+    #[error("source compilation failed")]
+    Source(DiagnosticReport),
+
+    #[error("command failed with status {0}")]
+    Reported(u8),
 }
 
 impl CliError {
     fn message(code: u8, message: impl Into<String>) -> Self {
-        Self {
+        Self::Message {
             code,
             message: message.into(),
         }
     }
 
     fn exit_code(&self) -> u8 {
-        self.code
+        match self {
+            Self::Message { code, .. } | Self::Reported(code) => *code,
+            Self::Source(_) => 1,
+        }
     }
 }
 
@@ -208,7 +207,8 @@ mod tests {
             parse(args),
             Cli {
                 command,
-                jit: false
+                jit: false,
+                output: Default::default(),
             }
         );
     }
@@ -229,6 +229,13 @@ mod tests {
         #[case] command: Command,
         #[case] jit: bool,
     ) {
-        assert_eq!(parse(args), Cli { command, jit });
+        assert_eq!(
+            parse(args),
+            Cli {
+                command,
+                jit,
+                output: Default::default()
+            }
+        );
     }
 }

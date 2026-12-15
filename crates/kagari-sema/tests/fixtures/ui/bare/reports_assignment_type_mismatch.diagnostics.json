@@ -21,7 +21,7 @@
         }
       }
     ],
-    "message": "assignment type mismatch: expected `i32`, found `bool`",
+    "message": "assignment type mismatch",
     "notes": [],
     "helps": [],
     "suggestions": [],

@@ -1,5 +1,6 @@
 use crate::{
     args::{ProjectAction, ProjectArgs},
+    checking::project_report,
     compact::runtime_engine,
     project::{locate, output::Product, run_from},
 };
@@ -91,7 +92,12 @@ fn product_files(products: &[Product]) -> BTreeSet<PathBuf> {
 fn project_builds_select_roots_and_store_independent_artifacts() {
     let directory = fixture();
     // The unselected tool's bad body is irrelevant to this check.
-    run_from(ProjectAction::Check, Default::default(), false, &directory).unwrap();
+    assert_eq!(
+        project_report(&Default::default(), &directory, None)
+            .summary
+            .succeeded,
+        1
+    );
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
     run_from(ProjectAction::Run, Default::default(), false, &directory).unwrap();
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
@@ -112,12 +118,9 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         packages: vec!["tool".into()],
         ..Default::default()
     };
-    assert!(
-        run_from(ProjectAction::Check, tool.clone(), false, &directory)
-            .unwrap_err()
-            .to_string()
-            .contains("diagnostics")
-    );
+    let report = project_report(&tool, &directory, None);
+    assert_eq!(report.summary.failed, 1);
+    assert!(report.has_diagnostic("E0229", "return type mismatch"));
     fs::write(
         directory.join("tool/src/lib.kgr"),
         "pub fn tool() -> i32 { 19 }",
@@ -247,12 +250,9 @@ fn project_discovery_bounds_and_locked_failures_precede_compilation() {
         locked: true,
         ..Default::default()
     };
-    assert!(
-        run_from(ProjectAction::Check, args, false, &directory)
-            .unwrap_err()
-            .to_string()
-            .contains("existing lock")
-    );
+    let report = project_report(&args, &directory, None);
+    assert_eq!(report.summary.incomplete, 1);
+    assert!(report.has_diagnostic("KG_INPUT", "existing lock"));
     assert!(!directory.join("Kagari.lock").exists());
     assert!(!directory.join("target").exists());
     let args = ProjectArgs {
@@ -293,15 +293,13 @@ fn project_discovery_bounds_and_locked_failures_precede_compilation() {
 
 #[test]
 fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
-    use crate::checking::project_report;
-
     let directory = fixture();
     let all = ProjectArgs {
         workspace: true,
         ..Default::default()
     };
     fs::write(directory.join("app/src/lib.kgr"), "mod hidden; fn broken(").unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(
         report.summary.failed, 1,
@@ -317,12 +315,12 @@ fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
         "pub fn answer() -> i32 { rules::value() }",
     )
     .unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 0);
     assert_eq!(report.summary.failed, 1);
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
     fs::remove_file(directory.join("app/src/lib.kgr")).unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(report.summary.failed, 1);
     assert_eq!(report.summary.succeeded, 1);

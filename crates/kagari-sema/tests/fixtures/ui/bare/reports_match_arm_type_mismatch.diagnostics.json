@@ -21,7 +21,7 @@
         }
       }
     ],
-    "message": "match arm type mismatch: expected `i32`, found `bool`; supply a result type for interface conversion",
+    "message": "match arm type mismatch",
     "notes": [],
     "helps": [],
     "suggestions": [],

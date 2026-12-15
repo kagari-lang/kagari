@@ -21,7 +21,7 @@
         }
       }
     ],
-    "message": "return type mismatch in function `foo`: expected `i32`, found `bool`",
+    "message": "return type mismatch in function `foo`",
     "notes": [],
     "helps": [],
     "suggestions": [],

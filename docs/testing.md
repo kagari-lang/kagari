@@ -143,7 +143,7 @@ reject lost/stale/foreign/ambiguous locations, not normalize them into matching
 #### CLI streams and normalization
 
 CLI sources pair with explicit mode-specific `.stdout`, `.stderr` and `.exit`
-expectations, including empty streams and failed-command stderr footers. Tests run
+expectations, including empty stderr for failing JSON reports. Tests run
 the actual `kg` binary. Compare human streams byte-for-byte. JSON mode validates
 one complete object per line, with all public fields, ordered diagnostics/labels,
 terminal summary and process status; it is not reduced to the parser/HIR schema.

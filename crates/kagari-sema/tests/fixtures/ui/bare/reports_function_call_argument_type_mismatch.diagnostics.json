@@ -21,7 +21,7 @@
         }
       }
     ],
-    "message": "argument type mismatch for parameter `value` in `add_one`: expected `i32`, found `bool`",
+    "message": "argument type mismatch for parameter `value` in `add_one`",
     "notes": [],
     "helps": [],
     "suggestions": [],

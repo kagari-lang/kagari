@@ -53,6 +53,7 @@ impl Project {
         run(
             Command::new(env!("CARGO_BIN_EXE_kg"))
                 .current_dir(&self.0)
+                .env_remove("CLICOLOR_FORCE")
                 .args(args),
             TIMEOUT,
             STREAM_BYTES,

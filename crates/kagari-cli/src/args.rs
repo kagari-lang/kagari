@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::report::MessageFormat;
+use crate::report::{Color, MessageFormat};
 use clap::{
     ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
@@ -24,13 +24,38 @@ use std::{
 pub(crate) struct Cli {
     pub command: Command,
     pub jit: bool,
+    pub output: OutputOptions,
+}
+
+#[derive(Args, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[group(id = "diagnostics", multiple = true)]
+#[command(next_help_heading = "Diagnostic output")]
+pub(crate) struct OutputOptions {
+    /// Select the diagnostic format. Only check and lint support newline-delimited JSON.
+    #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
+    pub message_format: MessageFormat,
+
+    /// Control color in human and short diagnostics.
+    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
+    pub color: Color,
+}
+
+impl OutputOptions {
+    fn text_only(self, command: &str) -> Result<Self, Error> {
+        if self.message_format == MessageFormat::Json {
+            return Err(Error::raw(
+                ErrorKind::InvalidValue,
+                format!("kg {command} accepts only human or short for --message-format"),
+            ));
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     Lint {
         source: PathBuf,
-        format: MessageFormat,
         policy: Policy,
     },
     LintProject {
@@ -59,11 +84,12 @@ pub(crate) enum Command {
     },
     SyntaxOnly {
         source: PathBuf,
-        format: MessageFormat,
     },
     Check {
         source: PathBuf,
-        format: MessageFormat,
+    },
+    CheckProject {
+        project: ProjectArgs,
     },
     BuildSource {
         source: PathBuf,
@@ -100,14 +126,12 @@ pub(crate) enum DisassemblyMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectAction {
-    Check,
     Build(ArtifactKind),
     Run,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProjectArgs {
-    pub message_format: MessageFormat,
     pub manifest: Option<PathBuf>,
     pub input_root: Option<PathBuf>,
     pub packages: Vec<String>,
@@ -292,6 +316,9 @@ struct RunArgs {
 
     #[command(flatten)]
     resolution: Resolution,
+
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 }
 
 #[derive(Args)]
@@ -323,6 +350,9 @@ struct BuildArgs {
 
     #[command(flatten)]
     resolution: Resolution,
+
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 }
 
 #[derive(Args)]
@@ -335,9 +365,8 @@ struct CheckArgs {
     #[arg(long, requires = "target")]
     syntax_only: bool,
 
-    /// Select human or newline-delimited JSON diagnostics.
-    #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
-    message_format: MessageFormat,
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 
     #[command(flatten)]
     selection: Selection,
@@ -370,7 +399,7 @@ struct LintArgs {
     target: Option<PathBuf>,
 
     /// List available lint rules. Use `kg explain <RULE>` for details.
-    #[arg(long, conflicts_with_all = ["target", "selection", "resolution", "message_format", "allow", "warn", "deny"])]
+    #[arg(long, conflicts_with_all = ["target", "selection", "resolution", "diagnostics", "allow", "warn", "deny"])]
     list_rules: bool,
 
     /// Allow a rule (repeatable).
@@ -385,9 +414,8 @@ struct LintArgs {
     #[arg(short = 'D', value_name = "RULE", value_parser = deny_lint)]
     deny: Vec<DenyLint>,
 
-    /// Select human or newline-delimited JSON diagnostics.
-    #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
-    message_format: MessageFormat,
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 
     #[command(flatten)]
     selection: Selection,
@@ -432,28 +460,31 @@ impl Cli {
             .try_get_matches_from(args)
             .map_err(argument_error)?;
         let options = Arguments::from_arg_matches(&matches)?;
-        let command = match options.command {
+        let (output, command) = match options.command {
             Operation::Run(args) => return args.into_cli(),
-            Operation::Build(args) => args.into_command()?,
-            Operation::Check(args) => args.into_command()?,
-            Operation::Fmt(args) => args.into_command()?,
-            Operation::Lint(args) => args.into_command(
-                matches
+            Operation::Build(args) => (args.diagnostics.text_only("build")?, args.into_command()?),
+            Operation::Check(args) => (args.diagnostics, args.into_command()?),
+            Operation::Fmt(args) => (OutputOptions::default(), args.into_command()?),
+            Operation::Lint(args) => {
+                let lint = matches
                     .subcommand_matches("lint")
-                    .expect("parsed lint command"),
-            ),
-            Operation::Explain { query } => Command::Explain { query },
-            Operation::Inspect(args) => args.into_command(),
+                    .expect("parsed lint command");
+                (args.diagnostics, args.into_command(lint))
+            }
+            Operation::Explain { query } => (OutputOptions::default(), Command::Explain { query }),
+            Operation::Inspect(args) => (OutputOptions::default(), args.into_command()),
         };
         Ok(Self {
             command,
             jit: false,
+            output,
         })
     }
 }
 
 impl RunArgs {
     fn into_cli(self) -> Result<Cli, Error> {
+        let output = self.diagnostics.text_only("run")?;
         let command = if self.aot {
             Command::RunAot {
                 bundle: self.target.expect("--aot requires a target"),
@@ -503,6 +534,7 @@ impl RunArgs {
         Ok(Cli {
             command,
             jit: self.jit && !self.no_jit,
+            output,
         })
     }
 }
@@ -555,21 +587,16 @@ impl BuildArgs {
 
 impl CheckArgs {
     fn into_command(self) -> Result<Command, Error> {
-        let format = self.message_format;
         let Some(source) = self.target else {
-            return Ok(Command::Project {
-                action: ProjectAction::Check,
-                options: ProjectArgs {
-                    message_format: format,
-                    ..self.selection.project(self.resolution)
-                },
+            return Ok(Command::CheckProject {
+                project: self.selection.project(self.resolution),
             });
         };
         require_source(&source, "check")?;
         if self.syntax_only {
-            Ok(Command::SyntaxOnly { source, format })
+            Ok(Command::SyntaxOnly { source })
         } else {
-            Ok(Command::Check { source, format })
+            Ok(Command::Check { source })
         }
     }
 }
@@ -626,19 +653,11 @@ impl LintArgs {
             .overrides
             .extend(overrides.into_iter().map(|(_, entry)| entry));
 
-        let format = self.message_format;
         if let Some(source) = self.target {
-            Command::Lint {
-                source,
-                format,
-                policy,
-            }
+            Command::Lint { source, policy }
         } else {
             Command::LintProject {
-                project: ProjectArgs {
-                    message_format: format,
-                    ..self.selection.project(self.resolution)
-                },
+                project: self.selection.project(self.resolution),
                 policy,
             }
         }

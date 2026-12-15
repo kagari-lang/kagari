@@ -310,6 +310,12 @@ impl SourceFile {
         })
     }
 
+    /// Borrow a zero-based line from this revision without its LF or CRLF terminator.
+    /// A final line break leaves an empty last line. Out-of-range lines return `None`.
+    pub fn line_text(&self, line: usize) -> Option<&str> {
+        self.content.lines.line_text(self.text(), line)
+    }
+
     pub fn position(&self, offset: usize, encoding: PositionEncoding) -> Option<Position> {
         self.content
             .lines

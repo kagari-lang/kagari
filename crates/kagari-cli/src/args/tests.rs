@@ -1,5 +1,5 @@
-use super::{Cli, Command, DisassemblyMode, FormatArgs, ProjectAction, ProjectArgs};
-use crate::report::MessageFormat;
+use super::{Cli, Command, DisassemblyMode, FormatArgs, OutputOptions, ProjectAction, ProjectArgs};
+use crate::report::{Color, MessageFormat};
 use clap::{Error, error::ErrorKind};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_lint::{policy::Level, registry::LintId};
@@ -68,11 +68,54 @@ fn argument_errors_do_not_echo_control_characters(#[case] args: &[&str]) {
 
 #[rstest]
 #[case::frozen_build(&["build", "--frozen", "-p", "game", "--manifest-path", "project/Kagari.toml"], Command::Project { action: ProjectAction::Build(ArtifactKind::Package), options: ProjectArgs { packages: vec!["game".into()], locked: true, offline: true, manifest: Some("project/Kagari.toml".into()), ..Default::default() } })]
-#[case::json_source_check(&["check", "main.kgr", "--message-format", "json"], Command::Check { source: "main.kgr".into(), format: MessageFormat::Json })]
+#[case::project_check(&["check", "--workspace"], Command::CheckProject { project: ProjectArgs { workspace: true, ..Default::default() } })]
 #[case::fmt_dash(&["fmt", "-", "--max-width", "80"], Command::Format { source: "-".into(), options: FormatArgs { max_width: Some(80), ..Default::default() } })]
 #[case::fmt_stdin_flag(&["fmt", "--stdin"], Command::Format { source: "-".into(), options: FormatArgs::default() })]
 fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Command) {
     assert_eq!(parse(args).unwrap().command, expected);
+}
+
+#[test]
+fn source_check_keeps_output_options_separate_from_the_command() {
+    let cli = parse(&["check", "main.kgr", "--message-format", "json"]).unwrap();
+    assert_eq!(
+        cli.command,
+        Command::Check {
+            source: "main.kgr".into()
+        }
+    );
+    assert_eq!(cli.output.message_format, MessageFormat::Json);
+    assert_eq!(cli.output.color, Color::Auto);
+}
+
+#[rstest]
+#[case::lint(&["lint", "--message-format=short", "--color=always"], MessageFormat::Short, Color::Always)]
+#[case::build(&["build", "--color", "never"], MessageFormat::Human, Color::Never)]
+#[case::run(&["run", "main.kgr", "--message-format", "short"], MessageFormat::Short, Color::Auto)]
+fn diagnostic_output_options(
+    #[case] args: &[&str],
+    #[case] message_format: MessageFormat,
+    #[case] color: Color,
+) {
+    assert_eq!(
+        parse(args).unwrap().output,
+        OutputOptions {
+            message_format,
+            color
+        }
+    );
+}
+
+#[rstest]
+#[case::run(&["run", "main.kgr", "--message-format=json"], ErrorKind::InvalidValue)]
+#[case::build(&["build", "--message-format=json"], ErrorKind::InvalidValue)]
+#[case::list_rules(&["lint", "--list-rules", "--color=auto"], ErrorKind::ArgumentConflict)]
+#[case::fmt(&["fmt", "--color=always"], ErrorKind::UnknownArgument)]
+#[case::inspect(&["inspect", "main.kbc", "--message-format=short"], ErrorKind::UnknownArgument)]
+fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case] kind: ErrorKind) {
+    let error = parse(args).unwrap_err();
+    assert_eq!(error.kind(), kind, "{args:?}: {error}");
+    assert_eq!(error.exit_code(), 2);
 }
 
 #[rstest]

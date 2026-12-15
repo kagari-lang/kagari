@@ -6,7 +6,7 @@ mod writeback;
 use crate::{
     CliError,
     args::FormatArgs,
-    report::{MessageFormat, Report},
+    report::Report,
     tool_config::{FormatConfig, Newline as ConfigNewline},
 };
 use kagari_format::{FormatError, Newline, Options, format};
@@ -27,7 +27,7 @@ pub(crate) fn run(path: &Path, args: &FormatArgs) -> Result<(), CliError> {
             error.to_string(),
         );
     }
-    report.finish(MessageFormat::Human)
+    report.finish(Default::default())
 }
 
 fn run_into(path: &Path, args: &FormatArgs, report: &mut Report) -> io::Result<()> {

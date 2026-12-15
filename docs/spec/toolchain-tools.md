@@ -1,7 +1,7 @@
 # Toolchain tools
 
-`kg` requires one of six explicit subcommands: `run`, `build`, `check`, `fmt`,
-`lint` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list;
+Run `kg` with an explicit subcommand such as `run`, `build`, `check`, `fmt`,
+`lint`, `explain` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list.
 `kg help <COMMAND>` and `kg <COMMAND> --help` (or `-h`) print command-specific
 help. Help goes to stdout and exits 0. With no arguments, `kg` prints usage to
 stderr and exits 2. Unknown subcommands and bare file paths are usage errors.
@@ -142,8 +142,10 @@ before semantic checking. CLI source commands analyze Native registrations direc
 check and lint do not publish generated declaration files or emit executables.
 
 Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
-and diagnostics to stderr; `--check` is rejected with stdin. Check/lint support
-`--message-format human|json`; fmt reports to stderr. `check --syntax-only`
+and diagnostics to stderr. It rejects `--check` with stdin. Check and lint support
+`--message-format human|short|json`. Build and run accept human and short
+diagnostics during compilation. These four commands accept `--color auto|always|never`.
+Formatting and inspection keep their own output options. `check --syntax-only`
 requires one `.kgr` file and reports parser diagnostics without resolving imports,
 installing providers or checking types. Rule help loads no project or engine.
 These tools reject execution/JIT/output options. There is no autofix mode.
@@ -310,9 +312,27 @@ applicable filesystem permissions is not promised.
 
 ## Output contracts
 
-Source-tool human diagnostics use retained source excerpts and one-based positions; tabs use
-four-column stops and Unicode text is preserved. The presentation record and
-renderer require neither HIR objects nor a runtime. See [diagnostic ownership](error-reporting.md#source-tool-diagnostics).
+Human and short diagnostics go to stderr. Both use one-based line numbers
+and UTF-8 byte columns. Short output emits one escaped line per diagnostic,
+including its primary label and any distinct root context. A successful
+check with no diagnostics is silent in short mode. For example, checking
+`fn f() -> i32 { true }` can report the following.
+
+```text
+/work/main.kgr:1:17: error[E0229]: return type mismatch in function `f`: expected `i32`, found `bool` (main.kgr)
+```
+
+Human output groups labels by physical revision, shows primary ranges with
+`^` and related ones with `-`, and previews each suggested alternative as a
+group. It reads retained text through the line index. Tabs advance to the
+next four-cell stop. Markers follow whole grapheme clusters and escaped
+controls, including in cropped excerpts. Narrow terminals can show just
+locations and messages. See [diagnostic ownership](error-reporting.md#source-tool-diagnostics).
+
+Color defaults to auto on capable interactive stderr outside CI. A nonempty
+`NO_COLOR` disables auto color, including when a nonempty `CLICOLOR_FORCE`
+other than `0` requests color on a pipe. Explicit `always` or `never` overrides
+these environment defaults for text diagnostics. JSON is always uncolored.
 
 JSON output is newline-delimited objects on stdout, ending with one summary.
 Every diagnostic includes `slug`, which is null for lints and operational
@@ -345,8 +365,10 @@ machine-readable finding. For a successful standalone check:
 ```
 
 The summary's `exit_code` matches the process result. Argument parsing errors occur
-before a report exists and use the ordinary stderr usage/error path. A failing
-reported command may additionally print its short final error on stderr.
+before a report exists and use the ordinary stderr usage/error path. After
+writing a report the command returns its status without printing a second
+error. Stream write failures remain errors. A failed compilation never
+starts the requested program.
 
 ## Static initializer tooling
 

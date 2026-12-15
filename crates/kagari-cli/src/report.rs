@@ -1,26 +1,38 @@
 //! Terminal and JSON rendering use only presentation records and retained text.
 
-use crate::{CliError, explain};
+mod human;
+mod terminal;
+
+use crate::{CliError, args::OutputOptions, explain};
 use clap::ValueEnum;
 use kagari_source::{
     diagnostic::Severity,
     identity::FileSpan,
     line_index::PositionEncoding,
-    presentation::{Applicability, DiagnosticRecord, LabelStyle},
+    presentation::{Applicability, DiagnosticRecord, DiagnosticReport, LabelStyle},
     source::SourceFile,
 };
 use serde::{Serialize, Serializer};
 use serde_json::to_writer;
 use std::{
-    fmt::Write as _,
     io::{self, Write},
+    sync::Arc,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum MessageFormat {
     #[default]
     Human,
+    Short,
     Json,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Color {
+    #[default]
+    Auto,
+    Always,
+    Never,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,7 +44,7 @@ pub(crate) struct Location {
     start: Position,
     end: Position,
     #[serde(skip)]
-    excerpt: String,
+    source: Arc<SourceFile>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -132,6 +144,19 @@ impl Report {
                 warnings: 0,
                 exit_code: 0,
             },
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_diagnostic(&self, code: &str, text: &str) -> bool {
+        self.records
+            .iter()
+            .any(|record| record.code == code && record.message.contains(text))
+    }
+
+    pub fn extend(&mut self, context: &str, report: &DiagnosticReport) {
+        for record in report.records() {
+            self.diagnostic(context, record.clone(), |span| report.source(span));
         }
     }
 
@@ -236,73 +261,85 @@ impl Report {
         });
     }
 
-    pub fn finish(mut self, format: MessageFormat) -> Result<(), CliError> {
+    pub fn finish(mut self, options: OutputOptions) -> Result<(), CliError> {
         if self.summary.exit_code == 0 && (self.summary.failed > 0 || self.summary.incomplete > 0) {
             self.summary.exit_code = 1;
         }
         self.records.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
-        let hint = match format {
-            MessageFormat::Human => {
-                explain::hint(self.records.iter().map(|record| record.code.as_str()))
-            }
-            MessageFormat::Json => String::new(),
+        let result = match options.message_format {
+            MessageFormat::Json => self.write_json(io::stdout().lock()),
+            MessageFormat::Human | MessageFormat::Short => self.write_terminal(options, true),
         };
-        let write = || -> io::Result<()> {
-            match format {
-                MessageFormat::Json => {
-                    let stdout = io::stdout();
-                    let mut output = stdout.lock();
-                    for record in &self.records {
-                        to_writer(&mut output, record)?;
-                        writeln!(output)?;
-                    }
-                    to_writer(&mut output, &self.summary)?;
-                    writeln!(output)
-                }
-                MessageFormat::Human => {
-                    let stderr = io::stderr();
-                    let mut output = stderr.lock();
-                    for record in &self.records {
-                        writeln!(output, "{}", human(record))?;
-                    }
-                    if self.summary.command != "fmt" {
-                        let errors = self.summary.errors;
-                        let warnings = self.summary.warnings;
-                        writeln!(
-                            output,
-                            "{errors} error{}, {warnings} warning{}",
-                            if errors == 1 { "" } else { "s" },
-                            if warnings == 1 { "" } else { "s" },
-                        )?;
-                    }
-                    let suffix = if self.summary.exit_code == 0 {
-                        hint.as_str()
-                    } else {
-                        ""
-                    };
-                    writeln!(
-                        output,
-                        "{}: {} succeeded, {} failed, {} incomplete{suffix}",
-                        self.summary.command,
-                        self.summary.succeeded,
-                        self.summary.failed,
-                        self.summary.incomplete
-                    )
-                }
-            }
-        };
-        write().map_err(|error| CliError::message(1, error.to_string()))?;
-        if self.summary.exit_code == 0 {
-            Ok(())
-        } else {
-            let mut message = self
-                .records
-                .first()
-                .map(|record| format!("diagnostics emitted: {}", record.message))
-                .unwrap_or_else(|| "diagnostics emitted".into());
-            message.push_str(&hint);
-            Err(CliError::message(self.summary.exit_code, message))
+        result.map_err(|error| {
+            CliError::message(1, format!("failed to write diagnostics: {error}"))
+        })?;
+        match self.summary.exit_code {
+            0 => Ok(()),
+            status => Err(CliError::Reported(status)),
         }
+    }
+
+    // Build and run own their product and program streams separately.
+    pub fn write_source_failure(
+        diagnostics: &DiagnosticReport,
+        options: OutputOptions,
+    ) -> io::Result<()> {
+        let mut report = Self::new("compile");
+        report.extend("", diagnostics);
+        report.records.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+        report.write_terminal(options, false)
+    }
+
+    fn write_json(&self, mut output: impl Write) -> io::Result<()> {
+        for record in &self.records {
+            to_writer(&mut output, record)?;
+            writeln!(output)?;
+        }
+        to_writer(&mut output, &self.summary)?;
+        writeln!(output)?;
+        output.flush()
+    }
+
+    fn write_terminal(&self, options: OutputOptions, show_summary: bool) -> io::Result<()> {
+        let screen = terminal::detect(options.message_format, options.color);
+        let mut output = io::stderr().lock();
+        if options.message_format == MessageFormat::Short {
+            for record in &self.records {
+                writeln!(output, "{}", short(record, screen.color))?;
+            }
+            return output.flush();
+        }
+        for record in &self.records {
+            writeln!(
+                output,
+                "{}",
+                human::render(record, screen.width, screen.color)
+            )?;
+        }
+        if self.summary.command != "fmt" {
+            let errors = self.summary.errors;
+            let warnings = self.summary.warnings;
+            writeln!(
+                output,
+                "{errors} error{}, {warnings} warning{}",
+                if errors == 1 { "" } else { "s" },
+                if warnings == 1 { "" } else { "s" },
+            )?;
+        }
+        if show_summary {
+            writeln!(
+                output,
+                "{}: {} succeeded, {} failed, {} incomplete",
+                self.summary.command,
+                self.summary.succeeded,
+                self.summary.failed,
+                self.summary.incomplete
+            )?;
+        }
+        if let Some(hint) = explain::hint(self.records.iter().map(|record| record.code.as_str())) {
+            writeln!(output, "{hint}")?;
+        }
+        output.flush()
     }
 }
 
@@ -331,7 +368,6 @@ fn location(span: FileSpan, source: &SourceFile) -> Option<Location> {
     }
     let start = source.position(span.range.start, PositionEncoding::Utf8)?;
     let end = source.position(span.range.end, PositionEncoding::Utf8)?;
-    let line = source.text().lines().nth(start.line).unwrap_or("");
     Some(Location {
         path: source.name().replace('\\', "/"),
         revision: span.revision.0,
@@ -345,74 +381,55 @@ fn location(span: FileSpan, source: &SourceFile) -> Option<Location> {
             line: end.line,
             column: end.character,
         },
-        excerpt: line.into(),
+        source: Arc::new(source.clone()),
     })
 }
 
-fn human(record: &Record) -> String {
-    let mut text = format!("{}[{}]: {}", record.severity, record.code, record.message);
-    if !record.context.is_empty() {
-        let _ = write!(text, " ({})", record.context);
+fn title(record: &Record, color: bool) -> String {
+    let mut tag = format!("{}[{}]", record.severity, human::escape(&record.code));
+    if color {
+        let style = if record.severity == "error" { 31 } else { 33 };
+        tag = format!("\x1b[{style}m{tag}\x1b[0m");
     }
-    if let Some(location) = &record.location {
-        let message = record
-            .labels
-            .iter()
-            .find(|label| label.style == LabelStyle::Primary && label.location.is_some())
-            .map_or("", |label| label.message.as_str());
-        render_location(&mut text, location, '^', message);
-    }
-    for label in &record.labels {
-        if let Some(location) = &label.location {
-            if label.style == LabelStyle::Secondary {
-                render_location(&mut text, location, '-', &label.message);
-            }
-        } else if !label.message.is_empty() {
-            let _ = write!(text, "\n  = {} (location unavailable)", label.message);
-        }
-    }
-    for note in &record.notes {
-        let _ = write!(text, "\n  = {note}");
-    }
-    for help in record.helps.iter().chain(
-        record
-            .suggestions
-            .iter()
-            .map(|suggestion| &suggestion.message),
-    ) {
-        let _ = write!(text, "\n  = help: {help}");
-    }
-    text
+    format!("{tag}: {}", human::escape(&record.message))
 }
 
-fn render_location(text: &mut String, location: &Location, marker: char, label: &str) {
-    let mut column = 0;
-    let mut expanded = String::new();
-    let mut caret = 0;
-    for (offset, ch) in location.excerpt.char_indices() {
-        if offset < location.start.column {
-            caret = column + if ch == '\t' { 4 - column % 4 } else { 1 };
-        }
-        if ch == '\t' {
-            let spaces = 4 - column % 4;
-            expanded.push_str(&" ".repeat(spaces));
-            column += spaces;
-        } else {
-            expanded.push(ch);
-            column += 1;
-        }
+fn context(record: &Record) -> String {
+    if record.context.is_empty()
+        || record
+            .location
+            .as_ref()
+            .is_some_and(|loc| loc.path == record.context.replace('\\', "/"))
+    {
+        String::new()
+    } else {
+        format!(" ({})", human::escape(&record.context))
     }
-    let _ = write!(
-        text,
-        "\n  --> {}:{}:{}\n   | {expanded}\n   | {}{marker}",
-        location.path,
-        location.start.line + 1,
-        location.start.column + 1,
-        " ".repeat(caret)
-    );
-    if !label.is_empty() {
-        let _ = write!(text, " {label}");
+}
+
+fn short(record: &Record, color: bool) -> String {
+    let prefix = record
+        .location
+        .as_ref()
+        .map_or_else(String::new, |location| {
+            format!(
+                "{}:{}:{}: ",
+                human::escape(&location.path),
+                location.start.line + 1,
+                location.start.column + 1
+            )
+        });
+    let mut line = format!("{prefix}{}", title(record, color));
+    if let Some(label) = record
+        .labels
+        .iter()
+        .find(|label| label.style == LabelStyle::Primary && !label.message.is_empty())
+    {
+        line.push_str(": ");
+        line.push_str(&human::escape(&label.message));
     }
+    line.push_str(&context(record));
+    line
 }
 
 #[cfg(test)]
@@ -427,6 +444,20 @@ mod tests {
     };
     use serde_json::json;
 
+    fn render(record: &Record) -> String {
+        human::render(record, 100, false)
+    }
+
+    #[test]
+    fn short_escapes_operational_messages_and_root_contexts() {
+        let mut untrusted = Report::new("check");
+        untrusted.operational("root\nnext", "KG_INPUT", "line\r\n\x1b[2J");
+        assert_eq!(
+            short(&untrusted.records[0], false),
+            r"error[KG_INPUT]: line\r\n\x1b[2J (root\nnext)"
+        );
+    }
+
     #[test]
     fn rendering_uses_retained_revision_without_hir_or_process_ids() {
         let source = SourceFile::new("unicode.kgr", "// π\r\n\tbroken\n");
@@ -439,16 +470,16 @@ mod tests {
         assert_eq!(json["location"]["start"]["line"], 1);
         assert_eq!(json["location"]["start"]["column"], 1);
         assert!(json["location"].get("file").is_none());
-        assert!(human(&report.records[0]).contains("    broken"));
+        assert!(render(&report.records[0]).contains("    broken"));
         let mut details = record.clone();
         record.span.as_mut().unwrap().revision.0 += 1;
         record.labels.clear();
         report.source_diagnostic("app", record, &source);
         assert!(report.records[1].location.is_none());
         assert!(!report.records[1].notes.is_empty());
-        assert!(!human(&report.records[1]).contains("broken"));
+        assert!(!render(&report.records[1]).contains("broken"));
         assert_eq!(
-            human(&report.records[0]),
+            render(&report.records[0]),
             include_str!("../tests/fixtures/report/valid.human")
         );
         assert_eq!(
@@ -456,7 +487,7 @@ mod tests {
             include_str!("../tests/fixtures/report/valid.json")
         );
         assert_eq!(
-            human(&report.records[1]),
+            render(&report.records[1]),
             include_str!("../tests/fixtures/report/unavailable.human")
         );
         assert_eq!(
@@ -527,7 +558,7 @@ mod tests {
             }])
         );
         assert!(json["notes"][0].as_str().unwrap().contains("stale rename"));
-        let text = human(rendered);
+        let text = render(rendered);
         assert_eq!(text.matches("--> unicode.kgr:").count(), 1);
         assert!(text.contains("^ unknown name"));
         assert!(text.contains("- primary"));

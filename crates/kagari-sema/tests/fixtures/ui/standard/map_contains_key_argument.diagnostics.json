@@ -21,7 +21,7 @@
         }
       }
     ],
-    "message": "argument type mismatch for parameter `key` in `contains_key`: expected `String`, found `i32`",
+    "message": "argument type mismatch for parameter `key` in `contains_key`",
     "notes": [],
     "helps": [],
     "suggestions": [],

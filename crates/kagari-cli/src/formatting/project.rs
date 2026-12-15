@@ -5,7 +5,7 @@ use crate::{
     args::{FormatArgs, ProjectArgs},
     formatting::{format_captured, options, writeback::CapturedFile},
     project::locate,
-    report::{MessageFormat, Report},
+    report::Report,
     tool_config::ToolConfig,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -29,7 +29,7 @@ fn run_from(args: &ProjectArgs, format: &FormatArgs, cwd: &Path) -> Result<(), C
         report.summary.exit_code = error.exit_code();
         report.operational("", "KG_FORMAT_INPUT", error.to_string());
     }
-    report.finish(MessageFormat::Human)
+    report.finish(Default::default())
 }
 
 fn project_into(

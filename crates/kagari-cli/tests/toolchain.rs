@@ -476,20 +476,60 @@ fn syntax_only_reports_parse_errors_without_semantic_checking() {
     assert_eq!(json.len(), 1, "{json:?}");
     assert_eq!(json[0]["succeeded"], 1);
 
-    let semantic = project.run(&["check", "ill-typed.kgr", "--message-format", "json"]);
+    let semantic = project.run(&[
+        "check",
+        "ill-typed.kgr",
+        "--message-format",
+        "json",
+        "--color",
+        "always",
+    ]);
+    assert!(semantic.stderr.is_empty(), "{semantic:?}");
     assert_eq!(semantic.status.code(), Some(1), "{semantic:?}");
     let json = records(&semantic);
     assert_eq!(json[0]["code"], "E0229");
     assert_eq!(json[0]["slug"], "return-type-mismatch");
 
-    let build = project.run(&["build", "ill-typed.kgr"]);
+    let build = project.run(&["build", "ill-typed.kgr", "--color", "never"]);
     assert_eq!(build.status.code(), Some(1), "{build:?}");
     let message = String::from_utf8(build.stderr).unwrap();
-    assert!(message.contains("E0229: return type mismatch"), "{message}");
+    assert_eq!(
+        message
+            .matches("error[E0229]: return type mismatch")
+            .count(),
+        1,
+        "{message}"
+    );
+    assert_eq!(message.matches("expected `i32`, found `bool`").count(), 1);
+    assert!(
+        message.contains("--- return type `i32` established here"),
+        "{message}"
+    );
     assert!(
         message.ends_with("For more information, try `kg explain E0229`.\n"),
         "{message}"
     );
+
+    let short = project.run(&[
+        "run",
+        "ill-typed.kgr",
+        "--message-format",
+        "short",
+        "--color",
+        "never",
+    ]);
+    assert_eq!(short.status.code(), Some(1));
+    assert!(short.stdout.is_empty());
+    let line = String::from_utf8(short.stderr).unwrap();
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert!(line.ends_with("ill-typed.kgr:1:18: error[E0229]: return type mismatch in function `broken`: expected `i32`, found `bool`\n"), "{line}");
+
+    let colored = project.run(&["check", "ill-typed.kgr", "--color", "always"]);
+    assert_eq!(colored.status.code(), Some(1));
+    assert!(colored.stdout.is_empty());
+    let colored = String::from_utf8(colored.stderr).unwrap();
+    assert!(colored.contains("\x1b[31m^^^^\x1b[0m"), "{colored}");
+    assert!(!colored.contains("\x1b[2K"));
 
     let malformed = project.run(&[
         "check",

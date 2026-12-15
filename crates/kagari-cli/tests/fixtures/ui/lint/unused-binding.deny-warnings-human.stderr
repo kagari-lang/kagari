@@ -1,9 +1,8 @@
 error[unused_binding]: `unused` is never read (script.kgr)
   --> $FIXTURE/script.kgr:1:15
-   | fn good(){val unused=1;}
-   |               ^
+ 1 | fn good(){val unused=1;}
+   |               ^^^^^^
   = The initializer may have effects. No deletion or executable edit is suggested. Writes alone are not reads.
 1 error, 0 warnings
 lint: 0 succeeded, 1 failed, 0 incomplete
-diagnostics emitted: `unused` is never read
 For more information, try `kg explain unused_binding`.

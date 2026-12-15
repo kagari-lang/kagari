@@ -1,13 +1,8 @@
 //! Required checks and recoverable acquisition reporting share existing SDK analysis.
 
 use crate::{
-    CliError,
-    args::ProjectArgs,
-    compact::source_session,
-    project::locate,
-    read_source,
-    report::{MessageFormat, Report},
-    tool_config::ToolConfig,
+    CliError, args::ProjectArgs, compact::source_session, project::locate, read_source,
+    report::Report, tool_config::ToolConfig,
 };
 use kagari::{engine::source::analysis::SourceAnalysis, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
@@ -22,11 +17,7 @@ use kagari_source::{diagnostic::Severity, presentation::DiagnosticRecord};
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::path::Path;
 
-pub(crate) fn source(path: &Path, format: MessageFormat) -> Result<(), CliError> {
-    source_report(path, None).finish(format)
-}
-
-pub(crate) fn syntax_only(path: &Path, format: MessageFormat) -> Result<(), CliError> {
+pub(crate) fn syntax_only(path: &Path) -> Report {
     let mut report = Report::new("check");
     let result = (|| {
         let source = read_source(path)?;
@@ -49,18 +40,10 @@ pub(crate) fn syntax_only(path: &Path, format: MessageFormat) -> Result<(), CliE
         Ok(())
     })();
     request_error(&mut report, result);
-    report.finish(format)
+    report
 }
 
-pub(crate) fn lint_source(
-    path: &Path,
-    format: MessageFormat,
-    policy: &Policy,
-) -> Result<(), CliError> {
-    source_report(path, Some(policy)).finish(format)
-}
-
-fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
+pub(crate) fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
     let mut report = Report::new(if policy.is_some() { "lint" } else { "check" });
     let result = (|| {
         let source = read_source(path)?;
@@ -77,17 +60,6 @@ fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
     })();
     request_error(&mut report, result);
     report
-}
-
-pub(crate) fn lint_project(
-    args: &ProjectArgs,
-    cwd: &Path,
-    policy: &Policy,
-) -> Result<(), CliError> {
-    let mut report = Report::new("lint");
-    let result = project_into(args, cwd, &mut report, Some(policy));
-    request_error(&mut report, result);
-    report.finish(args.message_format)
 }
 
 /// Mandatory checking and optional rules consume the very same analysis handle.
@@ -154,13 +126,9 @@ fn analyze(
     cancelled
 }
 
-pub(crate) fn project(args: &ProjectArgs, cwd: &Path) -> Result<(), CliError> {
-    project_report(args, cwd).finish(args.message_format)
-}
-
-pub(crate) fn project_report(args: &ProjectArgs, cwd: &Path) -> Report {
-    let mut report = Report::new("check");
-    let result = project_into(args, cwd, &mut report, None);
+pub(crate) fn project_report(args: &ProjectArgs, cwd: &Path, policy: Option<&Policy>) -> Report {
+    let mut report = Report::new(if policy.is_some() { "lint" } else { "check" });
+    let result = project_into(args, cwd, &mut report, policy);
     request_error(&mut report, result);
     report
 }
@@ -257,9 +225,7 @@ fn acquisition_error(report: &mut Report, context: &str, error: &PackageError) {
 
 fn semantic_error(report: &mut Report, context: &str, error: &EmbeddingError) {
     if let Some(diagnostics) = error.diagnostics() {
-        for record in diagnostics.records() {
-            report.diagnostic(context, record.clone(), |span| diagnostics.source(span));
-        }
+        report.extend(context, diagnostics);
     } else {
         report.operational(context, &error.code(), format!("{error:?}"));
     }
@@ -269,6 +235,10 @@ fn request_error(report: &mut Report, result: Result<(), CliError>) {
     if let Err(error) = result {
         report.summary.incomplete += 1;
         report.summary.exit_code = error.exit_code();
+        if let CliError::Source(diagnostics) = error {
+            report.extend("", &diagnostics);
+            return;
+        }
         report.operational(
             "",
             if error.exit_code() == 2 {

@@ -85,22 +85,16 @@ fn nearest(query: &str) -> Option<&'static str> {
     suggestion
 }
 
-/// Append a single hint for an emitted compiler code, falling back to a lint.
-pub(crate) fn hint<'a>(codes: impl IntoIterator<Item = &'a str>) -> String {
+/// Select a single hint for an emitted compiler code, falling back to a lint.
+pub(crate) fn hint<'a>(codes: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let mut lint = None;
     for code in codes {
         if lookup(code).is_some_and(|spec| spec.code.as_str() == code) {
-            return format!("\nFor more information, try `kg explain {code}`.");
+            return Some(format!("For more information, try `kg explain {code}`."));
         }
         if lint.is_none() {
             lint = LintId::parse(code);
         }
     }
-    match lint {
-        Some(id) => format!(
-            "\nFor more information, try `kg explain {}`.",
-            id.rule().name
-        ),
-        None => String::new(),
-    }
+    lint.map(|id| format!("For more information, try `kg explain {}`.", id.rule().name))
 }

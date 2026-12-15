@@ -140,7 +140,10 @@ cargo run -p kagari-cli -- run path/to/main.kapp
 For source-tool/project commands, omit the file to select project members;
 `--workspace` selects the workspace.
 `fmt` changes layout, `check` enforces language rules, and `lint` adds six optional
-rules. See [source tools](docs/spec/toolchain-tools.md) for configuration, JSON,
+rules. Use `kg check --message-format short` for one line per finding or
+`kg check --message-format json` for machine-readable records on stdout.
+Run `kg explain E0204` to look up an error without loading a project.
+See [source tools](docs/spec/toolchain-tools.md) for configuration, JSON,
 suppressions, source acquisition and writeback guarantees.
 
 Start with `kg --help`. For a standalone file, `kg build FILE.kgr` writes

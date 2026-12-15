@@ -95,6 +95,9 @@ impl Projection<'_> {
         let kind = &diagnostic.kind;
         if let Some(label) = record.labels.first_mut() {
             label.message = primary_message(kind);
+            if let Some(title) = conflict_title(kind) {
+                record.message = title;
+            }
         }
         if let DiagnosticKind::ArgumentTypeMismatch {
             origin: Some(origin),
@@ -231,6 +234,26 @@ impl Projection<'_> {
             );
         }
     }
+}
+
+// Only shorten the title when the primary label can carry the concrete types.
+fn conflict_title(kind: &DiagnosticKind) -> Option<String> {
+    Some(match kind {
+        DiagnosticKind::ArgumentTypeMismatch {
+            parameter_name,
+            function_name,
+            ..
+        } => {
+            format!("argument type mismatch for parameter `{parameter_name}` in `{function_name}`")
+        }
+        DiagnosticKind::ReturnTypeMismatch { function_name, .. } => {
+            format!("return type mismatch in function `{function_name}`")
+        }
+        DiagnosticKind::AssignmentTypeMismatch { .. } => "assignment type mismatch".into(),
+        DiagnosticKind::IfBranchTypeMismatch { .. } => "if branch type mismatch".into(),
+        DiagnosticKind::MatchArmTypeMismatch { .. } => "match arm type mismatch".into(),
+        _ => return None,
+    })
 }
 
 fn primary_message(kind: &DiagnosticKind) -> String {

@@ -94,9 +94,10 @@ fn file_build_inspect_and_run_share_one_artifact_after_source_deletion() {
     );
 
     let encoded = cli(&["run".as_ref(), artifact.as_os_str()]).unwrap_err();
-    assert_eq!(encoded, direct);
-    assert_eq!(encoded.exit_code(), 1);
-    assert_eq!(encoded.to_string(), "Result::Err: original");
+    for outcome in [encoded, direct] {
+        assert!(matches!(outcome, CliError::Message { code: 1, .. }));
+        assert_eq!(outcome.to_string(), "Result::Err: original");
+    }
     assert_eq!(fs::read(&artifact).unwrap(), bytes);
 
     // Keep the envelope and selector valid, but break a different executable body.
@@ -246,7 +247,8 @@ fn scalar_tail_trap_reports_elided_callers() {
         source.as_os_str(),
     ])
     .unwrap_err();
-    assert_eq!(checked, error);
+    assert!(matches!(checked, CliError::Message { code: 1, .. }));
+    assert_eq!(checked.to_string(), trace);
     cli(&["run".as_ref(), "--release".as_ref(), source.as_os_str()]).unwrap();
 }
 

@@ -15,11 +15,10 @@ integer. A developer should be able to locate the argument, see which declaratio
 imposed the constraint and decide whether a suggested replacement is appropriate.
 An editor and an embedded game console need the same evidence as the terminal.
 
-The current [argument checker](../crates/kagari-sema/src/typeck/body/calls.rs#L516)
-records the argument range, names and displayed types. The [presentation adapter](../crates/kagari-source/src/presentation.rs)
-can bind that range to one source file. The [CLI renderer](../crates/kagari-cli/src/report.rs#L277)
-then draws one caret and prints a generic primary label. By that point the
-identity and source location of the selected parameter have been lost.
+The [argument checker](../crates/kagari-sema/src/typeck/body/calls.rs)
+retains the selected parameter identity. The [projection](../crates/kagari-sema/src/db/diagnostics.rs)
+binds its declaration in the current snapshot. The [CLI renderer](../crates/kagari-cli/src/report.rs)
+uses detached records and retained text for both the caller and callee.
 
 ### Target output
 
@@ -318,12 +317,12 @@ byte coordinates even when a control character expands to several cells.
 
 #### Streams and ordering
 
-The current [Report](../crates/kagari-cli/src/report.rs) sorts at finish.
-[Build output](../crates/kagari-cli/src/project.rs#L28) separately prints
-product paths. [Main](../crates/kagari-cli/src/main.rs#L29) prints every returned
-CLI error. Give an already reported failure a status-only exit path. Keep
-usage, configuration and genuine write failures visible. Remove the duplicate
-`diagnostics emitted` footer from both report and source compilation paths.
+The [report](../crates/kagari-cli/src/report.rs) sorts at finish and returns
+a status-only error after writing a failed check or lint report. The
+[command entrypoint](../crates/kagari-cli/src/main.rs) presents compilation
+failures through the same renderer. Usage, configuration and write failures
+remain visible. [Build output](../crates/kagari-cli/src/project.rs) prints
+product paths separately pending DX03.
 
 | Mode | Contract |
 | --- | --- |
@@ -694,8 +693,31 @@ SDK reload and analyzer publication and action regressions. Structure,
 formatting, workspace Clippy and whitespace checks passed after replacing
 a redundant clone in a test. Full workspace and platform coverage stay in CI.
 
-The richer human renderer, short output, status-only exit path, editor
-publication and actions remain open.
+The [text renderer](../crates/kagari-cli/src/report/human.rs) now groups
+ranges by physical file and revision. It reads indexed lines and maps byte
+offsets to escaped grapheme clusters with `unicode-segmentation` 1.14 and
+`unicode-width` 0.2.3. Display cells approximate terminal rendering. Actual
+fonts can differ. `terminal_size` 0.4.4 probes stderr. If no width is available,
+use 100 columns. Windows auto color only observes the existing console
+mode. The [output contract](spec/toolchain-tools.md#output-contracts) covers
+the new short format, color precedence and status-only exit. Compilation
+failures during build and run use the same rendering path. Product reporting,
+progress and build JSON remain in DX03.
+
+Local renderer and process tests exercised the same display path on distinct
+files, overlapping and folded ranges, UTF-8 columns, CJK, tabs, combining
+marks, emoji, control text, CRLF, EOF, narrow output, stale origins, grouped
+edit previews and color through pipes. Project discovery, source-free runs,
+trap locations and formatting were sampled after separating check from
+build dispatch. Source index and semantic UI tests passed. Manual runs of
+`kg check` verified the integer replacement preview and conflicting color
+environment variables. Structure, formatting, workspace Clippy and
+whitespace checks passed after simplifying terminal probe imports. Live
+terminals, other platforms and the full workspace suite remain CI scope.
+
+Editor publication and version-checked actions remain in DX02. Audit
+errors containing unresolved types such as `Vec<<error>>` in the existing
+`vec_push_arity` fixture during DX04 recovery.
 
 1. Extend the detached record and bind primary, related and edit locations at
    the producer handoff. Implement the first-wave cases in §3.2.

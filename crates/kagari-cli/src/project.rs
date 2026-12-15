@@ -7,7 +7,7 @@ mod tests;
 use crate::{
     CliError,
     args::{ProjectAction, ProjectArgs},
-    checking, compact, print_embedding_error,
+    compact, embedding_error,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
@@ -42,10 +42,6 @@ fn run_from(
     jit: bool,
     cwd: &Path,
 ) -> Result<Vec<output::Product>, CliError> {
-    if action == ProjectAction::Check {
-        checking::project(&args, cwd)?;
-        return Ok(Vec::new());
-    }
     let cancel = CancellationToken::default();
     let (source, directory) = locate(&args, cwd)?;
     let options = ProjectOptions {
@@ -94,7 +90,7 @@ fn run_from(
     for inputs in project.programs().values() {
         let checked = session
             .compile_package(inputs, &cancel)
-            .map_err(print_embedding_error)?;
+            .map_err(embedding_error)?;
         let ProjectAction::Build(kind) = action else {
             compact::run_checked(&checked, args.script, jit, &cancel)?;
             return Ok(Vec::new());

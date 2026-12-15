@@ -21,7 +21,7 @@
         }
       }
     ],
-    "message": "if branch type mismatch: expected `i32`, found `bool`; supply a result type for interface conversion",
+    "message": "if branch type mismatch",
     "notes": [],
     "helps": [],
     "suggestions": [],

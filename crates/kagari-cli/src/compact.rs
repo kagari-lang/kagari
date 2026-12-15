@@ -6,7 +6,7 @@ mod tests;
 
 use self::input::Artifacts;
 use crate::{
-    CliError, args::ScriptBuild, output_bindings, print_embedding_error, read_source,
+    CliError, args::ScriptBuild, embedding_error, output_bindings, read_source,
     write_source_artifact,
 };
 #[cfg(feature = "jit")]
@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 pub(crate) mod entry;
 
 pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession, CliError> {
-    SourceSession::standard(None, cancel).map_err(print_embedding_error)
+    SourceSession::standard(None, cancel).map_err(embedding_error)
 }
 
 pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
@@ -39,7 +39,7 @@ pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliEr
         cancel,
     )
     .map(|providers| providers.into_engine())
-    .map_err(|error| print_embedding_error(EmbeddingError::Registration { error }))
+    .map_err(|error| embedding_error(EmbeddingError::Registration { error }))
 }
 
 pub(crate) fn build_source(
@@ -76,7 +76,7 @@ pub(crate) fn check_file(
     engine
         .analyze_source(read_source(path)?, cancel)
         .and_then(|analysis| analysis.check(cancel))
-        .map_err(print_embedding_error)
+        .map_err(embedding_error)
 }
 
 fn export_options(script: ScriptBuild, cancel: &CancellationToken) -> ArtifactOptions {
@@ -97,7 +97,7 @@ pub(crate) fn export_artifact(
     script: ScriptBuild,
     cancel: &CancellationToken,
 ) -> Result<CompactArtifact, CliError> {
-    source::export(checked, export_options(script, cancel)).map_err(print_embedding_error)
+    source::export(checked, export_options(script, cancel)).map_err(embedding_error)
 }
 
 pub(crate) fn run_checked(
@@ -108,7 +108,7 @@ pub(crate) fn run_checked(
 ) -> Result<(), CliError> {
     require_jit_feature(jit)?;
     let program = source::prepare(checked, &export_options(script, cancel).lowering)
-        .map_err(print_embedding_error)?;
+        .map_err(embedding_error)?;
     let engine = runtime_engine(cancel)?;
     entry::run(&link(engine, program, jit, cancel)?, false, cancel)
 }
