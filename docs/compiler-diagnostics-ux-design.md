@@ -127,7 +127,7 @@ lint policy. Do not create a second warning for an existing lint.
 #### Failure classification
 
 Keep the [SDK error variants](../crates/kagari/src/failure.rs) and the
-[interop error boundary](native-interop-ergonomics-design.md#error-boundaries)
+[interop error boundary](spec/embedding-api.md#error-boundaries)
 intact. Classify failures where they arise. Only static language checks of
 Host and Native contracts use the E04xx allocation.
 

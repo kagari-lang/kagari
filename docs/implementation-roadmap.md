@@ -1935,24 +1935,18 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-Active rollout. NI01, DX01, DX02, NI02 and NI03 passed focused local acceptance. NI04 is active. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
-[diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan) and
-[incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
-designs own their individual phases. The sequence below coordinates their
-handoffs. JIT optimization has a separate owner and schedule. These phases
-preserve existing backend behavior without requiring JIT changes or speed targets.
+IB01 is active. The [embedding API](spec/embedding-api.md) owns Value,
+Native and Host behavior. The [diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan)
+and [incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
+designs own the remaining phases. JIT optimization has a separate owner.
 
 | Order | Phases | Handoff |
 | --- | --- | --- |
-| 1 | NI01 | Define registration, synchronous methods, conversion demands and the [callback-free provider contract](native-interop-ergonomics-design.md#provider-contract). |
-| 2 | DX01 → DX02 | Classify failures, retain revision-bound evidence before filtering and expose reports to SDK, CLI and editor consumers. Doing this early reduces SDK rework. |
-| 3 | NI02 → NI03 → NI04 | Extend the same declarations for async calls and Shared snapshots. Validate Host integration and measure boundary costs. |
-| 4 | IB01 | Give `kg`, `kgc` and source builds a shared driver contract, effective options and provider inputs. |
-| 5 | DX03 → DX04 | Connect observers to that driver. Define root outcomes, independent failures and reporting before introducing persistent products. |
-| 6 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
-| 7 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
+| 1 | IB01 | Give `kg`, `kgc` and source builds a shared driver, effective options and [provider inputs](spec/embedding-api.md#registered-module-identity). |
+| 2 | DX03 → DX04 | Connect observers to the driver. Define root outcomes, independent failures and reporting before introducing persistent products. |
+| 3 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
+| 4 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
 
-DX01–DX02 can proceed independently of the async and Shared implementation.
 DX03–DX04 exercise existing root operations first. Verify cache replay and
 blocked dependency reporting when IB03 and IB05 respectively supply those paths.
 
@@ -1963,11 +1957,43 @@ behavior. Keep detailed negative cases with their owning subsystem.
 
 | Scenario | Required observations |
 | --- | --- |
-| [Skill purchase](native-interop-ergonomics-design.md#game-server) · IB04 | Compile against the exported game contract and run the stripped package with actual bindings. Verify a checked player operation, a business rejection and an async transport failure at the await site. |
-| [Configuration replacement](native-interop-ergonomics-design.md#35-script-reload-and-host-data-updates) · IB03 | Replacing table contents alone leaves the provider fingerprint unchanged. Retained projections see old data and new lookups see the replacement. Editing the formula invalidates the script independently. |
+| [Skill purchase](../crates/kagari/tests/sdk_values/game.rs) · IB04 | Compile against the exported game contract and run the stripped package with actual bindings. Verify a checked player operation, a business rejection and an async transport failure at the await site. |
+| [Configuration replacement](spec/embedding-api.md#rust-snapshot-ownership) · IB03 | Replacing table contents alone leaves the provider fingerprint unchanged. Retained projections see old data and new lookups see the replacement. Editing the formula invalidates the script independently. |
 | Provider change · IB04 | After an exact hit, change `Player.add_gold` from `i32` to `i64`. Check a typed caller against both contracts, compare CLI and editor diagnostics and fix the caller. A new engine loads the new product. The original installation rejects the incompatible update and remains usable. |
 | Workspace · IB05 | Vary worker order with a shared dependency, a blocked root and a successful sibling. Preserve deterministic reports, current immutable paths and root counts. Contrast an unrelated acquired package with a participating provider. |
 | Repeated source reload · IB05 | Start from source, update with cached inputs, edit again, fail a candidate and publish one more source edit. Check replay and retained call selection, the failed candidate's own excerpts after eviction, and ordinary calls using the latest successful body. |
+
+### Host integration follow-ups
+
+The [embedding guide](spec/embedding-api.md) covers installed providers,
+checked scoped arguments and snapshots. The [boundary measurements](../benchmarks/README.md#host-interop)
+compare per-object and batch updates. Full platform and backend matrices
+remain with CI. Keep these extensions separate from incremental builds.
+
+1. **Actor data and entity lookup.** A shared installation can serve several
+   worlds. Keep services on the installation, world data on the actor and
+   request identity and deadlines on the call. Evaluate scoped access like
+   [Wasmtime Caller](https://docs.wasmtime.dev/api/wasmtime/struct.Caller.html#method.data_mut)
+   with Kagari's additional loan, reentry and suspension checks. Start with
+   host-issued keys containing world, slot and generation. Extend the
+   [purchase scenario](../crates/kagari/tests/sdk_values/game.rs) to reject
+   foreign worlds and stale keys with the same local ID. Resolve anew after
+   suspension without retaining direct Host access.
+2. **Callbacks and subscriptions.** Check installation, signature, actor and
+   capture eligibility before rooting a callable. Reject scoped Host captures.
+   Dispatch by generation, release payload loans before calls and release
+   callback roots once on cancellation or owner teardown. Preserve admitted
+   invocations independently. Extend the [window scenario](../crates/kagari/tests/sdk_values/ui.rs)
+   to check that a named handler selects new code after reload while an existing
+   closure retains its body and capture. Discard queued clicks after slot reuse.
+3. **UI and owned resources.** Keep thread-affine command application on the
+   owning loop and handle a closed loop explicitly. Before allowing general
+   non-Copy resources, define indirect allocation accounting, retained edges,
+   exclusive edits and non-reentrant teardown on the correct thread. Extend
+   [asset processing](../crates/kagari/tests/sdk_values/automation.rs) with an
+   image buffer, an owned snapshot for saving and idempotent close during a
+   save. Check no borrow spans the wait, later edits fail and storage releases
+   once, including GC fallback.
 
 ## Async blocks, structured concurrency and Runtime API
 

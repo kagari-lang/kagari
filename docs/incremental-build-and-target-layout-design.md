@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Queued in the joint rollout.** IB01 follows NI04. The
+> **Active in the joint rollout.** IB01 is in progress. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
@@ -210,7 +210,7 @@ verification to both package and application delivery before publication.
 ### Host inputs
 
 Use the [provider capture](spec/packages.md#authored-native-provider-captures)
-and [interop models](native-interop-ergonomics-design.md) to distinguish three
+and [interop models](spec/embedding-api.md#ownership-models) to distinguish three
 inputs.
 
 | Input | Authority |
@@ -219,7 +219,7 @@ inputs.
 | Compile-time Host contract | Exact provider identity, modules, types, callable schemas, visibility, access and loan requirements, with validated declaration evidence |
 | Runtime installation | Authorized Rust implementations, object ownership, scoped access and binding checks |
 
-Use the [NI01 provider contract](native-interop-ergonomics-design.md#provider-contract)
+Use the [provider contract](spec/embedding-api.md#registered-module-identity)
 for in-memory requests. IB04 defines the external encoding, export and
 bounded validation of those same facts. A directory of editor `.kgr` files
 cannot supply the contract. Preserve the resolved signature and parameter
@@ -407,7 +407,7 @@ their transitive effects before marking consumers fresh. Check all bodies
 required by participation even if execution never calls them. Record the
 participation fingerprint and candidate reads in semantic validity checks.
 
-A [collection adapter](native-interop-ergonomics-design.md#31-value-collections)
+A [collection adapter](spec/embedding-api.md#value-collections)
 can add executable edges absent from script call sites. Preserve the exact
 constructor and exporter demands through metadata, specialization and
 source-free delivery. Invalidate semantic consumers on contract changes

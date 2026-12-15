@@ -62,9 +62,10 @@ and [examples](../../crates/kagari/examples).
 
 Core and Alloc are included. Defaults enable `source` and `native`. A host
 loading only binary packages or applications can turn defaults off. Select
-optional features on the same dependency, including when it is renamed. Add `derive`
-for `HostType`, `NativeType`, `NativeData`, `KagariType` and `KagariValue`. Enable `serde`
-as well for `KagariSchema`. Derive expansions use the SDK's hidden support
+optional features on the same dependency, including when it is renamed.
+Add `derive` for `HostType`, `NativeType`, `SharedType`, `NativeData`,
+`KagariType` and `KagariValue`. Enable `serde` as well for `KagariSchema`.
+Derive expansions use the SDK's hidden support
 module so the host need not depend directly on implementation crates.
 `kagari::advanced` exposes explicit cancellation, conversion policies, reflection
 and Host adapters, source sessions and package inputs, and trusted AOT admission
@@ -98,6 +99,30 @@ Initialization can fail at build time. `link_aot` takes a previously authenticat
 and loaded bundle, a policy and a cancellation token. See the
 [trusted host](../../crates/kagari/examples/aot_host.rs). Native deployment
 requires separate trust in executable code.
+
+## Ownership models
+
+Choose a representation by deciding who keeps the data alive and where a
+write should land. A single call can combine all three models.
+
+| Model | Registration on `ModuleBuilder` | What the actor holds |
+| --- | --- | --- |
+| Value | `value_type::<T>()` | An ordinary script value converted directly from Rust fields. Changing a copied field leaves the Rust input unchanged. |
+| Native | `native_type::<T>()` or `shared_type::<T>()` | A managed object owning a Rust payload or a strong share of an immutable snapshot. Only an authorized exclusive loan can edit an owned payload. |
+| Host | `host_type::<T>()` | A checked proxy. An authorized write changes the live Rust object. The host controls the lifetime of the capability. |
+
+For example, copy a request into the actor, retain a configuration entry
+as `Shared<Skill>` and update a live player in a synchronous Host method.
+If the update depends on an asynchronous reply, send an owned player ID
+and acquire fresh checked access when applying the reply. Any reservation
+that spans the wait belongs to the service.
+
+Passing a DTO by value copies its ordinary data without an intermediate
+byte stream. Explicit `advanced::NativeRoot<T>` fields preserve object identity.
+Roots keep actor-local objects or [Host proxies](host-interop.md#external-host-access-and-scope)
+alive. A `NativeRef<'call, T>` lasts only for the callback. A
+[Shared snapshot](#rust-snapshot-ownership) has its own Rust owner and can
+outlive the actor.
 
 ## Registering modules and values
 
@@ -156,6 +181,8 @@ for a loose document with that identity. Matching field names alone never
 grant access. See [value interop](../../crates/kagari/examples/value_interop.rs)
 and [Serde](../../crates/kagari/examples/serde_interop.rs).
 
+### Value collections
+
 For direct `KagariValue` fields, owned calls and module callbacks, `Vec<T>`,
 `Box<[T]>`, `VecDeque<T>` and sets convert to packed `[T]`. Maps convert
 to `[(K, V)]`. Both tree and hash containers use their Rust iteration order.
@@ -165,7 +192,11 @@ registered record or a structural value such as `Option<Score>`. Nested
 declarations use the enclosing installation's bindings.
 
 Conversion charges the container and each child against the node budget.
-Decoding snapshots immediate elements before visiting them. For a map or
+Depth and string byte limits apply recursively. Encoding roots reference
+elements before publishing the array. Decoding snapshots the immediate
+scalar values or references before visiting them. If a visitor replaces
+a later element through another alias, the decoder still visits the
+original element. This snapshot is shallow. For a map or
 set, a duplicate under the destination's key or element rules fails at the
 second occurrence. The error identifies its zero-based index and any
 enclosing fields. A failed output conversion discards the partial Rust
@@ -182,15 +213,19 @@ can use `get` and `insert` directly. Unannotated fields keep the array
 representation. The adapter accepts a pair-array carrier and follows the
 script map's equality and replacement rules when constructing the map.
 
-The compiler retains the two concrete batch operations whenever the DTO's
-module participates. Installation checks both declarations and executable
-signatures, including when loading stripped bytecode. A matching record
-alone cannot provide a missing exporter. Conversion runs one ordinary
-synchronous script call per field in each direction. Both the collection
-and its temporary array consume a node and a level of nesting. The input
-stage precedes the requested function, though an adapter may already have
-run. Its completed effects survive a later failure. The error retains the
-field path and the failing script location when available.
+The compiler retains the public synchronous `HashMap<K, V>::from_entries`
+constructor and `to_entries(self)` exporter whenever the DTO's module
+participates, even if no script names them. Installation checks the exact
+provider, concrete type arguments and signatures in both directions,
+including when loading stripped bytecode. A matching record alone cannot
+provide a missing exporter. Encoding roots the pair array before calling
+the constructor. Decoding roots the exported array before visiting it.
+Each direction runs one ordinary script call per field, outside payload
+loans and borrowed string views. Both the collection and its temporary
+array consume a node and a level of nesting. A conversion error retains
+the field path and the failing script location when available.
+
+### Synchronous callbacks and typed calls
 
 Module callbacks registered with `func` or `func_with_ctx` accept up to
 eight user arguments. A Native or Host `method` accepts up to six. The injected
@@ -202,9 +237,10 @@ script's business result instead.
 
 A context callback using a `NativeRef` can name the shared call lifetime
 explicitly, as in the [module tests](../../crates/kagari/src/module/tests.rs).
-Register a synchronous `method` in the same module as its receiver. A method
-on an installed Native or Host can take `&T` or `&mut T` for one callback.
-The declaration, Rust payload and access must match. For example, after
+Register a synchronous `method` in the same module as its receiver. An
+owned Native or Host receiver can take `&T` or `&mut T` for one callback.
+A Shared receiver permits only `&T`. The declaration, Rust payload and
+access must match. For example, after
 `m.host_type::<Player>()?`, a method can take a borrowed message and return
 a registered score with `m.method("Player", "send", |p: &mut Player, text: &str| p.send(text))?`.
 The [Host call contract](host-interop.md#function-registration) stages owned
@@ -213,26 +249,37 @@ Use `host_func` with a `HostFn` for explicit handle arguments and reentry.
 
 Use `T` for independent snapshots or `Root<T>` to preserve identity across
 calls and collections. Pass a root argument as `(&root,)`. `actor.root(value)`
-creates a lease and `actor.read_root(&root)` takes a fresh snapshot. Conversion
-failure during output decoding preserves completed script mutations. Inspect
-`ExecutionError::conversion_stage()` for the boundary. Configure
+creates a lease and `actor.read_root(&root)` takes a fresh snapshot. See
+[error boundaries](#error-boundaries) for conversion failures. Configure
 `with_conversion_limits` separately from `with_runtime_limits`. Both
-`actor()` and `actor_with_limits(limits)` inherit the conversion budget. An
-explicit actor override affects execution resources only.
+`actor()` and `actor_with_limits(limits)` inherit the conversion budget.
+Use `Runtime::with_conversion_limits` to override it on one actor.
 
 ### Registered module identity
 
+The [resolved module declarations](../../crates/kagari/src/module.rs)
+describe the script-visible provider independently of its Rust callbacks.
+Source checking, editor export and the registration fingerprint use the
+same resolved owners. Module and method registration order is immaterial.
+Field, variant and parameter order within a declaration remains significant.
+In the [module example](../../crates/kagari/src/module/tests.rs), two
+receivers define `multiplier`. Their exact owners distinguish the calls
+even after source removal and registration in reverse order.
+
 With the `source` feature, `engine.registered_modules_fingerprint()` returns
 a 32-byte digest of the custom modules registered with the builder, or
-`None` if there are none. Within one SDK build, the same modules registered
-in different orders produce the same digest. Changing a field type or
-receiver loan changes it. Changing the Rust type behind an identical Value
-schema or the state captured by a callback leaves it unchanged.
+`None` if there are none. Compare digests within one SDK build. The
+[fingerprint](../../crates/kagari/src/module/fingerprint.rs) covers declaration
+identities, Value schemas, storage and field access, Shared projections,
+call signatures, receiver loans, async results and required collection
+operations. Changing the Rust type behind an identical Value schema, a
+callback capture, a spawner or the contents of a snapshot leaves it unchanged.
 
-The digest excludes built-in providers, importer aliases, source documents
-and script-owned DTO authorizations. A build must also account for those
-inputs where applicable. Each installation still validates its own bindings.
-A matching digest grants no access and cannot approve a reload.
+Built-in providers, importer aliases, source documents and script-owned
+DTO authorizations are separate build inputs. An editor export can supply
+names and signatures for diagnostics. Neither that export nor a matching
+digest grants authority to call Rust or approves a reload. Each installation
+validates its own [bindings and imports](#authored-source-providers).
 
 ### Rust snapshot ownership
 
@@ -262,8 +309,11 @@ getter in the script module. For example, `skill.damage` calls
 `skill.get_damage()`. Keep that method name free when registering other
 methods. Use `#[kagari(skip)]` to omit a field from both forms. A nested
 record needs its own Shared registration. A projected record retains
-the original owner. Reading a string materializes only that member,
-checking the actor's conversion limit before copying bytes.
+the original owner. Field access evaluates its receiver once and keeps
+the field expression's location for failures. The linked operation calls
+the installed getter without embedding a Rust field offset. Reading a
+string materializes only that member, checking the actor's conversion
+limit before copying bytes.
 
 Use `module.method("Skill", "damage_at", |s: &Skill, level: i32| ...)`
 for a read. The adapter checks the payload tag and retains a snapshot
@@ -272,8 +322,9 @@ callbacks and DTO fields carry `Shared<Skill>` by value. Encoding creates
 an actor-local Native slot. Decoding clones the handle after checking
 the installed type. Neither operation copies the table. GC releases each
 slot's share and an outstanding Rust handle remains valid independently.
-Replacing a host table affects new lookups. Script reload changes ordinary
-calls without changing any retained payload or its Rust layout.
+The host budgets the backing table separately from the actor's handles.
+See the [projection safety contract](host-interop.md#snapshot-projection-safety)
+and [reload rules](#hot-reload-api).
 
 [SharedList, SharedMap and SharedSet](../../crates/kagari-runtime/src/native/shared/collections.rs)
 are readonly Rust views constructed with `From` on a shared collection.
@@ -291,9 +342,11 @@ traps on bounds failure. Scalar elements copy, strings obey conversion
 limits and projected records retain the original allocation.
 
 Let the compiler infer the view type. Each module generates names such as
-`SharedMap0` and `SharedList1` from its projected fields. A collision with
-an explicit declaration fails installation. A script view belongs to its
-actor. Pass a registered `Shared<T>` to a worker to share the underlying
+`SharedMap0` and `SharedList1` from its projected fields. Identical Rust
+views in different modules have distinct script identities and storage
+tags. A collision with an explicit declaration fails installation.
+Script views stay local to their actor and cannot serve as detached DTO
+fields. Pass a registered `Shared<T>` to a worker to share the underlying
 data across actors.
 
 ## Source packages
@@ -469,6 +522,30 @@ functions retain a declaration and a binding domain rather than freezing its bod
 
 ## Error and diagnostic model
 
+### Error boundaries
+
+Use the [SDK error variants](../../crates/kagari/src/failure.rs) to identify
+the failing operation. For instance, a script calling an unknown method
+gets a source diagnostic. A verified import whose installed receiver loan
+differs fails at link time. A live receiver already held under a conflicting
+loan produces `RuntimeErrorKind::HostBorrowConflict` during execution.
+
+| Boundary | How to handle failure |
+| --- | --- |
+| Engine setup, compilation, installation, linking or binding | Inspect `kagari::Error`. A rejected update leaves the published installation unchanged. |
+| Actor call or drive | Inspect `ExecutionError::kind()` and the available location. Preserve cancellation through the initiating API. |
+| Typed conversion | When present, `conversion_stage()` identifies `Input { index }` with a zero-based argument index or `Output` for a return or producer reply. The underlying cause still determines the error kind. |
+| Pending service failure | Publish transport errors with `Completion::fail(HostError)`. The caller sees `HostCallFailure` at the script await. |
+| Business rejection | Return a script `Result::Err`. The call succeeds with that value and script can use `match` or `?`. |
+
+Input conversion failure prevents entry into the requested function.
+Earlier effects, including those of a [collection adapter](#value-collections), survive.
+An output failure after a Host method changed a player leaves the change
+in place. The receiver loan has ended and a subsequent call can borrow
+the player again.
+
+### Source reports
+
 SDK source preparation reports [compiler codes, slugs and source revisions](error-reporting.md#source-tool-diagnostics).
 With the `source` feature, call `diagnostics()` on an `Error`, `EmbeddingError`
 or `SourceUpdateError` to borrow a failed candidate's report. Read the ordered
@@ -491,7 +568,9 @@ Enable the optional `diagnostic-help` feature to call
 `kagari::error::explain("argument-type-mismatch")`. The result borrows
 static Markdown and is `None` for unknown queries, lint names and runtime
 codes. This feature can be selected independently of `source`.
-Verification and linking report structured executable/admission failures.
+
+### Execution traces
+
 `ExecutionError` has a `RuntimeErrorKind`, the available origin, and optional
 bounded async provenance. Debug or attached source text can augment locations
 without changing executable results or authority.
@@ -523,6 +602,17 @@ installation can fail this check.
 Preserved statics and capabilities remain actor-local. An older
 execution or pending Future retains its body and environment, while ordinary
 inner calls select current implementations. See [module activation](module-activation.md).
+
+An engine fixes its Rust-provided types, fields, methods, payload layouts
+and access contracts at installation. A script update requiring a missing
+field or method fails before publication. Changing that Rust contract
+requires a new installation.
+
+For example, a reload can change `cfg.damage * 2` to `cfg.damage * 3`.
+Independently the host can replace the table used for new lookups. An
+existing `Shared<Skill>` still reads the original damage even when passed
+to the new formula. New lookups use the replacement table. Neither change
+migrates existing objects.
 
 ## Source updates
 
@@ -677,11 +767,24 @@ not scheduling slices or hard deadlines. Default-off active execution has no
 interruption guarantee; ingress/lifecycle and queued/waiting retirement still
 check cancellation independently. GC is allocation-driven, not a fairness poll.
 
-The [long-running actor example](../../crates/kagari/examples/async_tasks/admission.rs)
-uses a bounded inbox and retains a task per admitted player. Its one-shot
-driver waker, host input and shutdown signal share a notification channel.
-A full request queue cannot block shutdown or worker notifications. The
-host chooses the admission limit and owns rejection and retry policy.
+### Driving a long-running actor
+
+The [actor example](../../crates/kagari/examples/async_tasks/admission.rs)
+keeps a bounded inbox and retains a task per admitted player. The host
+chooses queue and in-flight limits, rejection and retry policy. Keep
+shutdown and worker notifications deliverable when the inbox is full.
+
+1. Admit a bounded batch, call `drive_ready()`, collect outcomes, release
+   capacity and drain task failures and overflow counts with `take_task_event()`.
+2. On `Waiting`, arm `set_task_waker` before sleeping. Registration rechecks
+   readiness. The one-shot wake requests another drive. Listen for new host
+   input and shutdown as well, even when all current tasks are parked.
+   On `Idle`, no active work remains.
+3. On shutdown, stop admission, cancel owned tasks or close their scopes,
+   then drive retirement. Late replies cannot resume retired work. The host
+   reconciles any external effects already completed.
+
+Limiting admission does not bound the duration of a drive.
 `advanced::TaskScopeRoot` carries a rooted scope when script code needs to
 spawn related work, as in the [two-service host](../../crates/kagari/examples/async_tasks/host.rs).
 
@@ -728,19 +831,23 @@ completion and a producer cancellation token. No script runs on the sending
 thread. The actor materializes an accepted value when driven.
 
 The codec must support owned conversion and the Rust reply must be
-`Send + 'static`. An actor-local Native root nested in a record, variant or
-collection prevents transfer even if the Rust type is `Send`. An installed
+`Send + 'static`. Eligibility covers the complete schema, including all
+variants, recursive fields and collection entries. For example,
+`Result<Vec<Score>, String>` cannot cross if `Score` contains an actor-local
+Native root, even when the producer intends to send `Err`. An installed
 `Shared<T>` carries its independent immutable owner and is eligible, including
 as the direct output of `pending::<Shared<T>>()`. Missing or ineligible
 schemas reject pending input creation with `ModuleValidation`. Only the
 receiving actor retains the code lease needed to convert a structural
-reply. It consumes the message once, checks cancellation, enforces the
-actor's conversion limits and roots the result before resuming the caller.
+reply. A parked await and a scheduled join both consume the Rust message
+once, check cancellation, enforce conversion limits and root the result
+before resuming. The sender never runs a script collection adapter.
 Conversion errors retain `ConversionStage::Output` and any earlier effects.
 
-`complete(value)` returns `Ok(true)` if publication won. A duplicate or
-retired endpoint returns `Ok(false)`. `fail(HostError)` competes for the same
-slot and reports whether it won. Dropping an unfinished endpoint cancels
+`complete(value)` returns `Ok(true)` if publication won. Actor-side conversion
+can still fail. A duplicate or retired endpoint returns `Ok(false)`, including
+while the actor is converting the first reply. `fail(HostError)` competes
+for the same slot and reports whether it won. Dropping an unfinished endpoint cancels
 its waits. The winning publication wakes the registered driver. A string
 producer supports separate inputs via `actor.pending_string_waiter(&completion)`
 even after success. Cancelling one input leaves the producer available for
