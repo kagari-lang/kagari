@@ -1,8 +1,9 @@
 # Unified native execution architecture for Cranelift JIT and LLVM AOT
 
-**Target architecture and acceptance plan, NA00–NA09.** Pending activation.
-The reference checkout is `d68388753`. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
-assigns current work to the [native plan](jit-v2-architecture-design.md).
+**Active architecture and acceptance plan, NA00–NA09.** [NA00](#na00-baseline-and-attribution)
+started on 2026-12-15 at `e6f933387`. The design reference was `d68388753`.
+The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
+assigns shared execution and performance acceptance to this plan.
 The [execution contract](spec/execution.md), [backend contract](spec/codegen-backend.md)
 and [JIT ABI](spec/jit.md) describe the running system until the corresponding
 migrations land. The [product decisions](#product-decisions) govern the target.
@@ -799,9 +800,9 @@ These probes establish no throughput result.
 
 ## Migration and acceptance
 
-On activation, move the corresponding work from the
-[active review](jit-v2-architecture-design.md#acceptance-and-working-order)
-into these checkpoints. Reuse valid evidence and carry open regressions.
+These checkpoints take over the [JIT v2 review](jit-v2-architecture-design.md#acceptance-and-working-order).
+Keep its reference studies, interpreter regression, scalar staging cliff,
+retained dispatch gap and pending platform checks in scope.
 Keep [LLVM deployment](llvm-aot-design.md#implementation-and-evidence)
 as the owner of LA00–LA09 packaging, toolchain and loader acceptance.
 An LLVM scalar prototype can use the existing projection independently.
@@ -828,6 +829,160 @@ Keep changes in language behavior separate from backend performance.
 | NA07 | Close synchronous gaps against the final native model. Optimize current and retained code and remove temporary synchronous bridges. | Run the synchronous scorecard and sustained ticks. Meet the JIT [reload budgets](#hot-reload-acceptance) and first AWFY milestone. Report mixed async execution explicitly. Carry every remaining performance miss into NA09 with a measured cause or open hypothesis. |
 | NA08 | Deliver [async native lowering](#async-native-lowering) for Cranelift JIT and LLVM AOT on the shared continuation contract. | Prove native entry and resume on both backends, including stripped input, real suspension, collection, cancellation, failure and v1/v2 resumption with current native callees. Verify no suspension bookkeeping appears on ordinary synchronous edges. |
 | NA09 | Meet final performance and coverage requirements on the integrated product. Remove remaining migration bridges and obsolete paths. | Recheck the scorecard, [multi-update server run](#sustained-server-run), semantics, target ABI, mixed stacks, AOT deployment and retirement. Resolve regressions and obtain required independent and CI evidence before closing the plan. |
+
+### NA00 baseline and attribution
+
+Run on Apple M1 Max, 10 logical CPUs, 32 GiB, macOS 26.6.2 arm64.
+Rust and Cargo 1.100.0, LLVM 23.1.5, Cranelift 0.137.1, locked workspace
+Release with default build parallelism, SDK source, stdlib and eager JIT,
+checked script arithmetic, cancellation off and normal GC. Serial fresh
+processes, one driver thread, no affinity or thermal control. Save
+[release workers](../benchmarks/README.md#jit-isolation-controls) before
+changing the compiler. Keep diagnostics out of timed workers.
+
+**Checked AWFY at `e6f933387`.** Repeat the [full protocol](jit-v2-architecture-design.md#full-checked-controls)
+with Zulu HotSpot 17.0.7+7, default compilation, `-Xss16m`, rotating
+engine order, two rounds, 30 warmups and 11 samples. Setup took 11.61 s
+including 8.59 s Cargo and 1.79 s for 14 uncached KBCs with four producers.
+Workers took 156.87 s. All 28 independent probes saw only JIT frames.
+These probes disable private dispatch. Timings use unobserved execution.
+Median process medians in ms, ratio of medians, then paired ratios.
+Micro **2.020×**, macro **2.881×**, overall **2.293×**. All three exceed
+the NA07 gates. The largest individual gaps are Storage and Havlak.
+
+| Case | JIT | HotSpot | Ratio | Round 1 | Round 2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sieve | 34.414 | 31.446 | 1.094 | 1.100 | 1.089 |
+| mandelbrot | 38.655 | 38.328 | 1.009 | 1.009 | 1.008 |
+| nbody | 27.295 | 15.029 | 1.816 | 1.823 | 1.809 |
+| queens | 22.432 | 11.275 | 1.989 | 1.970 | 2.010 |
+| permute | 27.565 | 17.430 | 1.582 | 1.587 | 1.576 |
+| list | 32.072 | 17.607 | 1.822 | 1.815 | 1.829 |
+| towers | 45.509 | 17.573 | 2.590 | 2.585 | 2.594 |
+| bounce | 24.370 | 11.003 | 2.215 | 2.213 | 2.217 |
+| storage | 156.531 | 18.432 | 8.492 | 8.586 | 8.400 |
+| json | 126.135 | 55.265 | 2.282 | 2.302 | 2.262 |
+| richards | 90.279 | 73.117 | 1.235 | 1.235 | 1.234 |
+| deltablue | 38.374 | 10.281 | 3.732 | 3.731 | 3.734 |
+| cd | 89.322 | 25.564 | 3.494 | 3.501 | 3.487 |
+| havlak | 166.886 | 30.888 | 5.403 | 5.098 | 5.749 |
+
+**Cold placements.** Use the [width and placement probes](../benchmarks/README.md#cold-sites-and-reload).
+The saved Release worker uses the same engine as AWFY. Four fresh alternating
+pairs, two warmups, five samples, 10 ms target batches for call placement,
+one tree workload per Storage sample. Times are medians of process medians
+in ms. Ratios are the median and range of within-pair ratios.
+
+| Shape | Smaller | Larger | Larger / smaller | Range |
+| --- | ---: | ---: | ---: | ---: |
+| Last hot, 128/129 | 0.00953 | 1.59737 | 167.909 | 166.255–168.282 |
+| Last hot, one rare call | 0.00954 | 1.59388 | 167.384 | 165.051–167.816 |
+| First hot, 128/129 | 0.06158 | 0.06453 | 1.044 | 0.543–1.055 |
+| First hot, one rare call | 0.06223 | 0.06510 | 1.043 | 1.030–1.068 |
+| Reference 16/17 | 31.058 | 31.397 | 1.011 | 1.002–1.024 |
+| Reference 16/17, rare | 31.652 | 32.292 | 1.019 | 0.992–1.040 |
+| Scalar 26/27 | 31.064 | 142.791 | 4.597 | 4.553–4.659 |
+| Scalar 23/24, rare | 31.043 | 145.351 | 4.689 | 4.558–4.746 |
+
+The rare scalar probe now reads every argument and checks the first leaf.
+Nine locals move the boundary to 23/24. At 25, 26 and 64 all three
+already take the slow route (145.94, 145.37 and 146.11 ms). The
+[projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+compares locals plus maximum outgoing scalars to the 32-word stage when
+choosing a recursive target. Increasing an untaken arm from 26 to 27
+removed all 1,092,163 private entries in the cold invocation. The recursive
+PC alone then made 1,092,000 Runtime transfers. The solved reference case
+kept 1,092,171 private entries at both widths. Preserve interpreter storage
+in NA02.
+
+For `op(value, delta)`, Compact preserves the checked target and both inputs.
+[Projection](../crates/kagari-bytecode/src/native/jit.rs) reduces the
+ordinary edge to a PC and argument window, then reads the instruction again
+for substitution. With 128 earlier sites its expansion budget prevents
+even a private call. The last-hot body has 128 Inline operations in both
+products. PC 1023 of 128 sites emits guarded checked addition at +0x1830.
+At 129 sites PC 1031 emits two stack stores, a Runtime `blr` at +0x1864,
+status test and result reload. Text grows only from 12,988 to 13,000 bytes.
+The first unobserved invocation transfers 15,000 times in both cases.
+After two warmups the smaller transfers zero times at the hot PC and the
+larger still transfers 15,000 times. Reversing placement retains 15,001
+private entries in both warm runs, including calls to the enclosing step.
+One pair was noisy. A loop-priority heuristic would put those cold sites
+first. NA01 must preserve ordinary targets independently of expansion.
+
+**Reload.** Repeating the [Windows protocol](#windows-reload-baseline)
+on arm64 with the original worker gave 209.793× (208.051–211.937) for
+old/fresh closures with different final additions. The following measurements
+use the [matched handler](../benchmarks/examples/embedding_jit/reload.rs)
+on the same engine. Both return 12,507,510. A separate update checks biases
+10 and 20 with a changed helper. The unrelated update changes only main,
+whose result must become 915. Keep the public call, checked arithmetic,
+one actor per side and identical state inventory. Use the
+[Scratch control](jit-v2-architecture-design.md#publication-admission-and-retained-code)
+only for attribution. Four pairs, production/control order ABBA and reversed
+actor order on even pairs. Time per invocation in ns. Setup medians for
+production were 62.72 ms for v1 export, 9.08 ms load with JIT, 9.50 ms
+update preparation, 90.71 µs publication, 14.92 µs adoption with first
+call and 271 ns immediate repeat.
+
+| Comparison | Numerator / denominator, ns | Ratio | Range |
+| --- | ---: | ---: | ---: |
+| Subscribed / fixed, one helper | 150.68 / 95.69 | 1.579 | 1.574–1.592 |
+| Same, both borrowing Scratch | 151.16 / 153.85 | 0.994 | 0.976–1.001 |
+| Subscribed / fixed, 5,000 calls | 3304 / 3239 | 1.019 | 0.999–1.065 |
+| Same, both borrowing Scratch | 3301 / 3333 | 0.998 | 0.972–1.011 |
+| Unrelated update / before | 3317 / 3307 | 1.002 | 0.999–1.025 |
+| Repeated / one update | 3307 / 3295 | 1.004 | 1.003–1.006 |
+| Current with old / fresh state | 3315 / 3303 | 1.001 | 0.997–1.020 |
+| Old / fresh closure, one helper | 383.66 / 155.32 | 2.472 | 2.451–2.527 |
+| Old / fresh closure, 5,000 calls | 552726 / 2603 | 212.383 | 206.651–215.642 |
+| Same, both borrowing Scratch | 548954 / 2614 | 208.796 | 206.495–211.770 |
+
+With [hand-written CLIF](../benchmarks/examples/raw_cranelift/kernels.rs)
+at Speed and a header test, the inline, direct and preselected indirect
+loops took 3.896, 6.321 and 6.272 µs (ranges 3.857–3.961, 6.259–6.440,
+6.246–6.327). Their 96/112/120 bytes contain no call, a `bl` at +0x4c
+and a `blr x23` at +0x50 respectively. The latter two call a 28-byte
+checked helper. This isolates post-selection arithmetic and transfer.
+The raw worker lacks actor entry, roots and recoverable faults.
+
+The old 356-byte body still contains its v1 expansion. [Admission](../crates/kagari-runtime/src/vm/jit.rs)
+correctly excludes it but also zeroes all private credit. Its miss stores
+the argument, passes PC 6, calls Runtime at +0x100, checks status and
+reloads the result. The independent trace counted 5,000 CallDirect
+transfers from wire 17, 5,002 outer entries versus one fresh. This is
+110.55 ns per iteration including entry and accumulation. Bind current
+targets and their effects at admission in NA03. Granting the old image
+ordinary credit would run stale code.
+
+Unused Host registration ratios for direct arithmetic, calls, structs and
+reference arrays were 1.005, 1.001, 1.001 and 1.007. Unchanged allocations
+after/before publication measured 0.997 and 1.000. The mismatched direct
+loop changed its addend and measured 1.494 (1.484–1.497). Keep it out
+of the unchanged-code comparison. With the [tick protocol](../benchmarks/examples/game_tick/README.md#sampling-and-validation)
+and four alternating fixed/subscribed pairs, production subscribed/fixed
+p50 was 1792/1750 ns (1.024×) for one actor and 15084/14667 ns
+(1.030×, 1.020–1.037) for eight. Both borrowing Scratch gave 1.000×
+and 0.997×. All tick results and final states matched. Use the full
+Host and language comparison separately.
+
+**Design review.** From scratch we would keep independent verification,
+installed binding authority and exact fault PCs. We would reject using
+expansion quota, unrelated storage demand or a single credit word to
+decide ordinary target availability. The measurements isolate three
+different failures. No change to thresholds, interpreter banks or old
+image permissions is justified.
+
+**Checkpoint scope.** The benchmark-only change passed both observed
+and ordinary release checks, including identical closure work, queued,
+cold and parked owners, helper selection, 64-argument staging and all
+eight placement/width probes. The 15 AWFY and matched driver tests,
+structure, fmt, workspace all-target Clippy and diff checks passed.
+NA00 remains open for the full hand-CLIF, Go and Host comparisons.
+Windows replication, Linux, full workspace tests and exhaustive platform
+and backend coverage remain CI gates. The measured actor pair retains
+one set of computations each. Many owners, real native resumes, sustained
+updates and final deployment remain unverified.
 
 ### Evidence at each checkpoint
 

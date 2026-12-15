@@ -408,8 +408,8 @@ comparisons in `J06`). Async state-machine compilation, Tiered/hotness
 compilation, non-Windows AOT dynamic loaders, LLVM, and speculative
 deoptimization remain outside `J01`–`J06`. NC remains an independent migration.
 
-The [native compilation and managed execution plan](jit-v2-architecture-design.md)
-owns the [A–G review and migration](jit-v2-architecture-design.md#acceptance-and-working-order).
+The [JIT v2 review](jit-v2-architecture-design.md#acceptance-and-working-order)
+supplies the experiments and ownership analysis for the unified migration.
 The [reference window](jit-v2-architecture-design.md#outgoing-capacity-and-site-admission)
 and [Host retention](jit-v2-architecture-design.md#host-history-and-typed-storage-checks)
 changes are in place. The [scalar discontinuity](jit-v2-architecture-design.md#scalar-staging-remains-open)
@@ -422,10 +422,13 @@ acceptance with the existing native plan. Linux, Windows native
 execution, the real Windows DLL and full CI remain separate gates.
 
 [Unified native execution](native-execution-architecture-design.md#migration-and-acceptance)
-defines NA00–NA09 as the successor migration. It is pending activation.
+owns the active NA00–NA09 migration. Start with [NA00 controls](native-execution-architecture-design.md#na00-baseline-and-attribution).
+[LLVM deployment](llvm-aot-design.md#implementation-and-evidence) owns
+the LA00–LA09 toolchain, packaging and compiler-free loader gates. Keep the
+verified scalar prototype independent until the NA01 handoff.
 [Removing the logical call-depth quota](native-execution-architecture-design.md#call-depth-and-storage)
 is decided for the interpreter, JIT and AOT. Keep actual storage and machine
-stack protection. The active plan owns the transition until handoff.
+stack protection during NA02.
 Migrate [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
 independently of each other and of backend performance changes. NA07 is a
@@ -2287,7 +2290,6 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
-| [LLVM AOT](llvm-aot-design.md) | LA00–LA09 start with a verified scalar Windows bundle and extend to managed calls, Reloadable deployment and optimization. Static and Reloadable builds retain Runtime and GC. Consume the [shared integer policy](spec/value-semantics.md#explicit-integer-arithmetic) from the artifact. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work

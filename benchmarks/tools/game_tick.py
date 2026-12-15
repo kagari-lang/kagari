@@ -50,7 +50,8 @@ def workers(out, metadata):
     files = [*SOURCE.glob("*.rs"), SOURCE / "world.kgr", SOURCE / "tick.go", SOURCE / "GameTick.java",
              Path(__file__), go, example, *out.glob("GameTick*.class")]
     metadata["sha256"] = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
-    return dict(rust=[str(example), "rust"], jit=[str(example), "jit"], issued=[str(example), "issued"],
+    return dict(rust=[str(example), "rust"], fixed=[str(example), "fixed"],
+                jit=[str(example), "jit"], issued=[str(example), "issued"],
                 host=[str(example), "host"],
                 vm=[str(example), "vm"], go=[str(go)], java=["java", "-cp", str(out), "GameTick"])
 
@@ -135,7 +136,7 @@ def main():
         expected = oracle(actors, args.seed)
         for name, argv in commands.items():
             run_one(out, f"check-{actors}-{name}", argv, actors, PROBE, args.seed, expected,
-                    observe=name in ("vm", "jit", "issued", "host"))
+                    observe=name in ("vm", "fixed", "jit", "issued", "host"))
         print(f"Verified actor count {actors} with {PLAYERS} players each", flush=True)
         if args.check:
             continue

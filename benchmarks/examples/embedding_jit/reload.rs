@@ -174,12 +174,13 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     assert_eq!(SOURCE.matches("helper(13) + 300").count(), 1);
     let next = SOURCE
         .replace("value + 1", "value + 2")
-        .replace("total + 10", "total + 20")
         .replace("helper(reply) + 100", "helper(reply) + 200")
         .replace("helper(13) + 300", "helper(13) + 600");
 
     let v1 = setup("install", "export_v1", || engine.export_bytes(SOURCE))?;
     let v2 = setup("install", "export_v2", || engine.export_bytes(&next))?;
+    let unrelated = next.replace("helper(13) + 600", "helper(13) + 900");
+    let v3 = setup("install", "export_v3", || engine.export_bytes(&unrelated))?;
     let program = setup("install", "load_jit", || engine.load_bytes(&v1))?;
     assert!(program.overflow_checks());
     let current = program.bind::<(i32,), i32>("current")?;
@@ -213,15 +214,15 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
         matched.parked.origin().image_id
     );
     let mut rows = [
-        ("old", &mut live, suspended, 10),
-        ("fresh", &mut fresh, matched, 20),
+        ("old", &mut live, suspended),
+        ("fresh", &mut fresh, matched),
     ];
     if reverse {
         rows.reverse();
     }
-    for (label, actor, state, bias) in rows {
+    for (label, actor, state) in rows {
         sums(actor, label, current, 2, None, check);
-        sums(actor, label, retained, 2, Some(bias), check);
+        sums(actor, label, retained, 2, Some(10), check);
         state.finish(actor, label, 2, check)?;
         actor.call(release, ())?;
         assert_eq!(actor.call(retained, (1,))?, -1);
@@ -242,5 +243,28 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
         )?;
     }
     sums(&mut live, "repeated", current, 2, None, check);
+
+    // Change only main. Confirm adoption independently of the unchanged loop.
+    transition(&shared, &mut live, current, "unrelated", &v3, 2)?;
+    sums(&mut live, "unrelated", current, 2, None, check);
+    let entry = live.start_entry(&CancellationToken::default())?;
+    assert_eq!(live.drive_ready()?, DriveStatus::Idle);
+    assert_eq!(
+        entry.outcome().unwrap().result().unwrap().scalar::<i32>(),
+        Some(915)
+    );
+
+    if check {
+        // Distinguish selected bodies separately from timing identical handlers.
+        live.call(retain, ())?;
+        let tagged = SOURCE.replace("total + 10", "total + 20");
+        let bytes = engine.export_bytes(&tagged)?;
+        transition(&shared, &mut live, current, "tagged", &bytes, 1)?;
+        sums(&mut live, "selected", retained, 1, Some(10), true);
+        live.call(release, ())?;
+        live.call(retain, ())?;
+        sums(&mut live, "created", retained, 1, Some(20), true);
+        live.call(release, ())?;
+    }
     Ok(())
 }

@@ -1,8 +1,8 @@
 # LLVM AOT for Kagari
 
-**Queued design, LA00–LA09.** No LLVM producer, new SDK option or language
-change is active. The [roadmap](implementation-roadmap.md#other-queued-designs)
-owns activation. [AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
+**Deployment track, LA00–LA09.** The [unified migration](native-execution-architecture-design.md#migration-and-acceptance)
+owns shared execution contracts and timing of integration. The LLVM producer
+and its SDK options are still unimplemented. [AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
 [execution](spec/execution.md) and [module activation](spec/module-activation.md)
 remain authoritative. This proposal covers offline production builds.
 

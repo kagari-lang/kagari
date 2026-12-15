@@ -162,18 +162,17 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   existing opt-in JIT (J01–J05), Windows AOT (J06), synchronous JIT entries
   in scheduled execution (J07) and their native coverage requirements.
 - [Native compilation and managed execution](jit-v2-architecture-design.md)
-  owns the compiler and execution review, performance gates, fact ownership,
-  ABI, GC and reload experiments. [Historical JIT controls](jit-v2-architecture-design.md#jv07-final-evidence)
+  records the compiler review, proof ownership, ABI, GC and reload experiments. [Historical JIT controls](jit-v2-architecture-design.md#jv07-final-evidence)
   retain their original scope.
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and
-  compiler-free hosts. LA00–LA09 remain queued. [Script overflow settings](spec/toolchain-tools.md#script-integer-overflow) are shared across backends.
+  compiler-free hosts. LA00–LA09 own deployment evidence. [Script overflow settings](spec/toolchain-tools.md#script-integer-overflow) are shared across backends.
 - [Unified native execution architecture](native-execution-architecture-design.md)
   defines the [final native model](native-execution-architecture-design.md#final-architecture)
   and staged migration NA00–NA09. NA07 covers synchronous execution,
   NA08 delivers compiled async entry and resume on both backends, and
   NA09 requires [integrated acceptance](native-execution-architecture-design.md#closing-the-plan).
-  Activation is pending.
+  NA00 is active.
 - [Numeric library CI acceptance](implementation-roadmap.md#numeric-standard-library):
   integer policies and bounded f32/f64 utilities/math are installed; the lasting
   contracts are indexed above. Full workspace and feature/backend/platform acceptance

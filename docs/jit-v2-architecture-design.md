@@ -1,7 +1,7 @@
 # Kagari native compilation and managed execution
 
-**Active design and acceptance.** This plan owns the compiler, managed
-execution and Cranelift performance review. [The roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
+**JIT v2 review and evidence.** The [unified native plan](native-execution-architecture-design.md#migration-and-acceptance)
+now owns implementation and acceptance. [The roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
 separates it from synchronous coverage, CI and [LLVM deployment](llvm-aot-design.md).
 The last numbered series ends at `911b55711`. Its detailed JV00–JV105
 experiments remain in Git at that revision. The [original controls](#historical-controls-before-jv00),
@@ -20,30 +20,13 @@ leaves here? Keep those answers distinct across the [pipeline](#execution-owners
 
 ### Acceptance and working order
 
-| Phase | Exit evidence |
-|---|---|
-| A · Audit and baseline | Current revision and owners, full checked suite, native kernel controls, paired shape perturbations, actual text and dynamic routes. |
-| B · Reference systems | Pinned primary implementations and matching mechanisms, dependencies, differences and rejected transfers. |
-| C · Fact ownership | Map source through machine code, mark proof lifetimes and loss, separate independent validation from repeated semantic inference. |
-| D · Alternatives | Compare sealed facts, bound MIR input, reconstructed SSA and a separate optimization view on one checked computation. Isolate window policy, call admission, state publication and allocation hypotheses. |
-| E · Migration | Replace selected mechanisms at their owner. Recover exact inputs, roots, leases and fault origins through observation, GC, pressure, reentry and cancellation. Remove obsolete paths. |
-| F · Integrated evaluation | Recheck all official inputs and kernel controls, Go and matched managed controls, stability, reload, Host and game workloads. Report preparation, code size, memory, throughput and tails separately. |
-| G · Independent acceptance | Independent safety and evidence review, repair findings, run affected scenarios and repository gates. For every missed target state the measured gap, causal limits and next decision. |
-
-Use elapsed time divided by the named reference. The first engineering
-targets are 1.10 for the equivalent hand-CLIF geometric mean and
-1.30 / 1.80 / 1.50 for full AWFY micro / macro / all against warmed
-HotSpot. The [successor scorecard](native-execution-architecture-design.md#scorecard)
-uses these as intermediate milestones and requires ≤1.20 overall at NA09.
-Until handoff, keep the per-kernel
-screens of 1.10 for computation, 1.15 for proved fields and arrays,
-1.30 for irreducible calls and recursion. A surviving call requires
-machine evidence. Preserve the [paired worker protocol](../benchmarks/README.md#jit-isolation-controls).
-Check unused Host registration and compatible reload at 1.10, investigate
-repeatable VM increases above 3% overall or 5% individually. Do not change
-a workload or recovery contract to meet a score. An unsupported or noisy
-comparison remains open. Full workspace tests, exhaustive feature matrices
-and other platforms including actual Windows DLL execution belong to CI.
+The [NA00–NA09 migration](native-execution-architecture-design.md#migration-and-acceptance)
+takes over the A–G review. NA00 uses the baseline and reference studies
+(A–B). NA01–NA06 own proof tracing, alternatives and replacement (C–E).
+NA07–NA09 integrate both backends and require independent review (F–G).
+Use the [active scorecard](native-execution-architecture-design.md#scorecard)
+and [reload budgets](native-execution-architecture-design.md#hot-reload-acceptance)
+for new decisions. Earlier screens below describe their original experiments.
 
 Classify a delta by its actual cause. Distinguish required semantics (A),
 removable checks (B), ABI or state protocol (C), lost facts (D), Runtime

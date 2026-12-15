@@ -129,6 +129,11 @@ const COLLECTIONS: [(&str, i32, i32); 3] = [
     ("map_expanded_full", ROWS, 47995),
     ("map_expanded_clustered", ROWS, 47995),
 ];
+const RELOAD: [(&str, i32, i32); 3] = [
+    ("reload_inline", 5000, 12_507_510),
+    ("reload_direct", 5000, 12_507_510),
+    ("reload_indirect", 5000, 12_507_510),
+];
 const READERS: [&str; 3] = ["read_first", "read_second", "read_third"];
 static PALETTE: &[u8; 256] = b"\
     OAJDIBNGFLCKPEMHBFCIADOEMKJPGLNHLKCJBMIAHPGDFONEIMGFJDPHELOACNKB\
@@ -206,6 +211,8 @@ fn compile<const LATCH: bool>(
     .chain(CASES.map(|case| case.0))
     .chain(READERS)
     .chain(["vec_expanded_reserved", "map_expanded"])
+    .chain(["reload_helper"])
+    .chain(RELOAD.map(|case| case.0))
     {
         let name = label.strip_suffix("_bounded").unwrap_or(label);
         let mut ctx = module.make_context();
@@ -241,6 +248,7 @@ fn compile<const LATCH: bool>(
                 | "struct_field_flat_rw"
                 | "struct_field_rw"
                 | "forms_indirect"
+                | "reload_indirect"
                 | "interface_poly"
                 | "interface_poly_scalarized"
         ) {
@@ -261,6 +269,7 @@ fn compile<const LATCH: bool>(
                 Some(ids["palette_step_switch"])
             }
             "calls" => Some(ids["mix"]),
+            "reload_direct" => Some(ids["reload_helper"]),
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
             "forms_helper" => Some(ids["step"]),
@@ -293,6 +302,7 @@ fn compile<const LATCH: bool>(
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
+        "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
         "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
             return (0..n)
                 .zip(PALETTE.iter().cycle())
@@ -460,6 +470,7 @@ fn main() {
     let mut overflow_checks = true;
     let mut collections = false;
     let mut recursion = false;
+    let mut reload = false;
     let mut reverse = false;
     let mut latch = false;
     for arg in args {
@@ -469,6 +480,7 @@ fn main() {
             "--overflow-checks=off" => overflow_checks = false,
             "--collections" => collections = true,
             "--recursion" => recursion = true,
+            "--reload" => reload = true,
             "--reverse" => reverse = true,
             "--latch" => latch = true,
             _ => panic!("unknown option {arg}"),
@@ -476,8 +488,17 @@ fn main() {
     }
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
-    assert!(!(collections && recursion), "select one kernel group");
-    let mut cases = if collections {
+    assert!(
+        [collections, recursion, reload]
+            .into_iter()
+            .filter(|&v| v)
+            .count()
+            <= 1,
+        "select one kernel group"
+    );
+    let mut cases = if reload {
+        RELOAD.to_vec()
+    } else if collections {
         COLLECTIONS.to_vec()
     } else if recursion {
         CASES
@@ -662,9 +683,14 @@ fn main() {
                     unsafe { f(n, object.as_mut_ptr()) }
                 });
             }
-            "forms_indirect" => {
+            "forms_indirect" | "reload_indirect" => {
                 let f: unsafe extern "C" fn(i32, *const u8) -> i32 = unsafe { mem::transmute(ptr) };
-                let step = module.get_finalized_function(ids["step"]);
+                let helper = if kernel == "reload_indirect" {
+                    "reload_helper"
+                } else {
+                    "step"
+                };
+                let step = module.get_finalized_function(ids[helper]);
                 measure(case, check, |n| unsafe { f(n, step) });
             }
             "interface_poly" | "interface_poly_scalarized" => {
