@@ -43,6 +43,7 @@ pub(super) enum Expansion {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) direct_heap: bool,
     pub(super) expansion: Expansion,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
@@ -126,9 +127,16 @@ impl Inputs {
 pub(super) fn instructions(
     mut ops: &[JitInstruction],
     locals: usize,
+    direct_heap: bool,
 ) -> impl Iterator<Item = (&JitInstruction, Inputs)> {
     iter::from_fn(move || {
         let (op, tail) = ops.split_first()?;
+        // A Runtime consumer needs the original moves, including
+        // the payload of a candidate immediate enum.
+        if !direct_heap {
+            ops = tail;
+            return Some((op, Inputs::default()));
+        }
         let n = ops
             .iter()
             .take(Allocation::MAX_INPUTS)
@@ -152,6 +160,19 @@ pub(super) fn instructions(
 }
 
 impl Plan {
+    /// Both object and JIT emission use the target module's heap layout.
+    pub(super) fn direct_heap(module: &impl Module) -> bool {
+        let isa = module.isa();
+        isa.pointer_bytes() == 8 && isa.endianness() == Endianness::Little
+    }
+
+    pub(super) fn new(direct_heap: bool) -> Self {
+        Self {
+            direct_heap,
+            ..Self::default()
+        }
+    }
+
     fn scan(
         &mut self,
         module: &mut impl Module,
@@ -257,7 +278,8 @@ pub(super) fn prepare(
     cancel: &CancellationToken,
 ) -> Result<(Vec<Plan>, Tables), BackendCompileError> {
     let mut tables = Tables::default();
-    let mut plans: Vec<_> = (0..bodies.len()).map(|_| Plan::default()).collect();
+    let direct_heap = Plan::direct_heap(module);
+    let mut plans: Vec<_> = (0..bodies.len()).map(|_| Plan::new(direct_heap)).collect();
     let mut overflow = None;
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
@@ -267,7 +289,7 @@ pub(super) fn prepare(
         }
         plans[i].scan(module, body, &mut tables, cancel)?;
     }
-    if module.isa().pointer_bytes() != 8 || module.isa().endianness() != Endianness::Little {
+    if !direct_heap {
         return Ok((plans, tables));
     }
     // A machine edge can target an earlier, later or recursive declaration.

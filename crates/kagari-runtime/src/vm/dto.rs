@@ -4,7 +4,7 @@ use std::{fmt, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::program::SlotBank;
-use kagari_bytecode::verify::layout::{EnumStorage, field_position, inline_variant};
+use kagari_bytecode::verify::layout::{EnumStorage, field_position};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -149,9 +149,10 @@ fn enum_storage(lease: &CodeLease, ty: &Ty) -> Result<EnumStorage, Fault> {
                 .dto_schemas
                 .for_declaration(&nominal.declaration)
                 .ok_or(Fault::InvalidAggregateLayout)?;
-            Ok(EnumStorage::classify(
-                schema.variants.iter().map(|v| v.payload.as_slice()),
-            ))
+            Ok(
+                EnumStorage::classify(schema.variants.iter().map(|v| v.payload.as_slice()))
+                    .for_root_bits(usize::BITS),
+            )
         }
         Err(_) => Err(Fault::InvalidAggregateLayout),
     }
@@ -358,13 +359,16 @@ impl Execution<'_> {
             self.reject_host_storage(refs)?;
         }
         if let FieldTag::Enum(tag) = tag {
-            if storage.direct_tag() == Some(tag) {
+            let carrier = storage
+                .variant(tag, [refs.len(), scalars.len()])
+                .for_root_bits(usize::BITS);
+            if let EnumStorage::Direct(_) = carrier {
                 return match (refs, scalars) {
                     ([edge], []) => Ok(*edge),
                     _ => Err(Fault::InvalidAggregateLayout),
                 };
             }
-            if inline_variant([refs.len(), scalars.len()], storage == EnumStorage::Scalar) {
+            if carrier == EnumStorage::Scalar {
                 let payload = match (refs, scalars) {
                     ([], []) => None,
                     ([], [bits]) => Some(*bits),

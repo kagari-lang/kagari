@@ -75,10 +75,7 @@ pub fn project_image(
     check(cancel)?;
     let functions = &program.program().functions;
     let mut targets = Targets::default();
-    if calls == CallPolicy::Inline
-        && !EXECUTION_CANCELLATION
-        && cfg!(all(target_pointer_width = "64", target_endian = "little"))
-    {
+    if calls == CallPolicy::Inline && !EXECUTION_CANCELLATION {
         for (id, f) in functions.iter().enumerate() {
             check(cancel)?;
             if !f.is_async

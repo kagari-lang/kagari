@@ -2040,6 +2040,51 @@ constructor misses, bank renewal, precise faults, collection and reentry.
 Structure, formatting, workspace Clippy, links and diff checks passed.
 Full suites, platform execution and feature matrices remain in CI.
 
+### NA01 heap layout selection
+
+Previously the verifier's pointer width decided whether an enum with
+one array payload could reuse a root. Bytecode also discarded a checked
+array access on a build host without little-endian 64-bit words. For
+example, both incoming lengths in the [mask loop](#na01-full-width-array-bounds)
+can cover the index regardless of the compiler's own pointer size.
+The destination decides whether it can use the packed layout.
+
+**From scratch.** Keep that proof with the operation. As in
+[Cranelift 0.137.1 TargetIsa](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/mod.rs#L453-L481),
+use the module's target triple for physical assumptions.
+[LLVM 20.1 data layout](https://releases.llvm.org/20.1.0/docs/LangRef.html#data-layout)
+also requires optimizers and final code generation to agree. Neither
+compiler chooses Kagari's root encoding. [Verified payload shapes](../crates/kagari-bytecode/src/verify/layout.rs)
+survive projection. Runtime resolves actual storage at aggregate and
+DTO binding, including boxed nonempty variants and boxed empty tags
+on narrow roots. Cranelift selects the managed access route for both
+object and JIT emission. Other layouts keep the original operations
+through Runtime. Literal loads now retain their own word PC. Installed
+primitives still require an actual compatible Runtime. Keep same-process
+ABI and object platform constraints. This does not enable cross deployment.
+
+**Checks.** The frontend-free native enum provider suite, DTO round
+trip and enum heap quota passed. The provider suite runs under
+`scripts/check_features.py --native-enums-only`. Its tests are absent
+from the ordinary SDK binary. Passed 17 projection, five Cranelift,
+seven Runtime and eleven SDK scenarios, including wrong variants, layout renumbering,
+signed array reads, retained literals, guarded writes and dynamic
+closures. A temporary experiment forced both the linker and module
+planner to use Runtime heap operations on the NA00 arm64 host. Four
+of nine default SDK cases passed. Five reached the correct values
+and then failed the expected count for an enabled substitution.
+For example a closure call took seven physical entries instead of
+five. With the existing cancellation build's exact non-inlined
+expectations, all eleven passed on the forced route. Restoring the
+normal route passed all eleven default cases without changing tests.
+This is a control on the adapter, not execution on a different CPU.
+
+Against 16da2f0a6 the same Release diagnostic probe for cold scalar
+26/27 and rare 24/64 matched all 64 arm64 blobs and warm private
+counts. No timing claim. Structure, fmt, workspace Clippy, links
+and diff checks passed. Actual narrow and big-endian execution was
+not run. Full suites and supported platform matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

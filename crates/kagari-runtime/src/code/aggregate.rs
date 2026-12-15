@@ -14,7 +14,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     program::{CompactModule, SlotBank, SlotType},
-    verify::layout::{EnumPlan, EnumStorage, ModuleLayout, TailPlan, inline_variant},
+    verify::layout::{EnumPlan, EnumStorage, ModuleLayout, TailPlan},
     word::{AggregateMember, CompactOp, Opcode, Operands, read::PreparedInstruction},
 };
 use kagari_exec::{
@@ -248,15 +248,19 @@ impl AggregateContracts {
         plans: ModuleLayout,
         cancel: &CancellationToken,
     ) -> Result<ModuleAggregates, LinkError> {
-        let ModuleLayout { structures, enums } = plans;
+        let ModuleLayout {
+            structures,
+            mut enums,
+        } = plans;
         for layout in &module.structures {
             poll(cancel)?;
             self.insert(&layout.declaration, &layout.arguments, || {
                 LayoutContract::Struct(layout.fields.clone())
             });
         }
-        for (layout, plan) in module.enumerations.iter().zip(&enums) {
+        for (layout, plan) in module.enumerations.iter().zip(&mut enums) {
             poll(cancel)?;
+            plan.storage = plan.storage.for_root_bits(usize::BITS);
             self.insert(&layout.declaration, &layout.arguments, || {
                 LayoutContract::Enum(EnumContract {
                     variants: layout.variants.clone(),
@@ -533,17 +537,16 @@ impl ModuleAggregates {
                         let plan = &self.enums[index];
                         let tag = variant as u16;
                         let counts = plan.variants[variant as usize].counts;
-                        if plan.storage.direct_tag() == Some(tag) {
-                            AggregateSite::DirectRef
-                        } else if inline_variant(counts, plan.storage == EnumStorage::Scalar) {
-                            AggregateSite::InlineEnum {
+                        match plan.storage.variant(tag, counts).for_root_bits(usize::BITS) {
+                            EnumStorage::Direct(_) => AggregateSite::DirectRef,
+                            EnumStorage::Scalar => AggregateSite::InlineEnum {
                                 tag,
                                 payload: counts[1] != 0,
+                            },
+                            EnumStorage::Boxed if counts == [1, 0] => {
+                                AggregateSite::BoxEdge { tag }
                             }
-                        } else if counts == [1, 0] {
-                            AggregateSite::BoxEdge { tag }
-                        } else {
-                            AggregateSite::Construct { tag, counts }
+                            EnumStorage::Boxed => AggregateSite::Construct { tag, counts },
                         }
                     }
                 }

@@ -54,15 +54,8 @@ pub(crate) fn define(
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    define_linked(
-        module,
-        symbol,
-        body,
-        cancel,
-        Plan::default(),
-        &[],
-        &Tables::default(),
-    )
+    let plan = Plan::new(Plan::direct_heap(module));
+    define_linked(module, symbol, body, cancel, plan, &[], &Tables::default())
 }
 
 pub(super) fn define_linked(
@@ -127,6 +120,7 @@ pub(super) fn define_linked(
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
+        direct_heap: plan.direct_heap,
         cancel,
         scalar_end: body.slots.len() + body.outgoing_scalars,
         outgoing_words: BTreeMap::new(),
@@ -246,6 +240,7 @@ enum Ingress {
 }
 
 struct BodyLowering<'a> {
+    direct_heap: bool,
     cancel: &'a CancellationToken,
     scalar_end: usize,
     outgoing_words: BTreeMap<u32, Variable>,
@@ -328,7 +323,8 @@ impl<'a> BodyLowering<'a> {
             self.builder.switch_to_block(self.blocks[index]);
             self.staged_end = self.staged_limit(block.staged_entry)?;
             let outgoing = self.successor_limit(body, &block.terminator, cancel)?;
-            if block.staged_entry == 0
+            if self.direct_heap
+                && block.staged_entry == 0
                 && outgoing == self.outgoing_refs.start
                 && let Some(path) = InlineLoop::select(body, index, &mut recovery_budget)
             {
@@ -388,7 +384,7 @@ impl<'a> BodyLowering<'a> {
         locals: usize,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        for (instruction, inputs) in plan::instructions(ops, locals) {
+        for (instruction, inputs) in plan::instructions(ops, locals, self.direct_heap) {
             check_cancel(cancel)?;
             self.instruction(instruction, &inputs, cancel)?;
             self.consumed(instruction);
@@ -451,7 +447,7 @@ impl<'a> BodyLowering<'a> {
                 text,
                 invert,
             } => self.equal(pc, dst, [left, right], text, invert)?,
-            JitInstruction::Literal { dst, index, .. } => self.literal(dst, index)?,
+            JitInstruction::Literal { pc, dst, index, .. } => self.literal(pc, dst, index)?,
             JitInstruction::StaticRoot { pc, slot, dst } => self.static_root(pc, slot, dst)?,
             JitInstruction::Enum { pc, dst, operation } => {
                 self.enumeration(pc, dst, operation, inputs)?

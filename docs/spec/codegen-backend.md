@@ -60,6 +60,15 @@ entry. An absent target, an unlinked object or an admission miss uses
 the original Runtime operation. Reconstruct any deferred arguments in
 verified bank order before that transfer.
 
+Managed access candidates describe the 64-bit little-endian heap
+encoding. Verification classifies enum payloads from admitted types
+independently of the machine doing the verification. The executing
+Runtime selects storage for its root width. A backend uses the actual
+target layout for physical access. On incompatible heaps, replay the
+original operation at its word PC using the checked inputs, including
+any scalar payload. Publish pending copies before transferring control.
+A literal belongs to its executing lease on either path.
+
 Custom implementations of
 [`JitPreparation`](../../crates/kagari-runtime/src/compact/jit.rs)
 now accept `&[Option<JitBody>]` after linking. Consume the supplied

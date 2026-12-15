@@ -29,6 +29,9 @@ impl BodyLowering<'_> {
         root: u32,
         count: ScalarOperand,
     ) -> Result<(), BackendCompileError> {
+        if !self.direct_heap {
+            return Ok(());
+        }
         // The sole writer dominates each direct use. Re-executing the
         // constructor in a loop captures the new allocation's count.
         let length = match count {
@@ -180,7 +183,16 @@ impl BodyLowering<'_> {
         self.recover(miss, |this| this.effect(pc, [None, None], None))
     }
 
-    pub(super) fn literal(&mut self, dst: u32, index: u32) -> Result<(), BackendCompileError> {
+    pub(super) fn literal(
+        &mut self,
+        pc: usize,
+        dst: u32,
+        index: u32,
+    ) -> Result<(), BackendCompileError> {
+        if !self.direct_heap {
+            self.prepare_outgoing()?;
+            return self.effect(pc, [None; 2], None);
+        }
         let base = self.header_word(self.vmctx, offset_of!(JitVmCtx, constants));
         let value = self.builder.ins().load(
             self.pointer,
@@ -239,6 +251,15 @@ impl BodyLowering<'_> {
         index: Option<u32>,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
+        self.recover(miss, |this| this.access_effect(pc, index, transfer))
+    }
+
+    fn access_effect(
+        &mut self,
+        pc: usize,
+        index: Option<u32>,
+        transfer: Transfer,
+    ) -> Result<(), BackendCompileError> {
         let mut inputs = [index, None];
         let output = match transfer {
             Transfer::WriteScalar(src) => {
@@ -248,7 +269,7 @@ impl BodyLowering<'_> {
             Transfer::ReadScalar(dst) => Some(dst),
             Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => None,
         };
-        self.recover(miss, |this| this.effect(pc, inputs, output))
+        self.effect(pc, inputs, output)
     }
 
     pub(super) fn write_bits(
@@ -287,6 +308,10 @@ impl BodyLowering<'_> {
         layout: FieldLayout,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
+        if !self.direct_heap {
+            self.prepare_outgoing()?;
+            return self.access_effect(pc, None, transfer);
+        }
         let offset = displacement(layout, transfer)?;
         let ptr = self.load_root(receiver)?;
         let miss = self.variant_guard(ptr, layout);
@@ -400,6 +425,10 @@ impl BodyLowering<'_> {
                 != matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_))
         {
             return Err(internal_error("invalid managed array transfer"));
+        }
+        if !self.direct_heap {
+            self.prepare_outgoing()?;
+            return self.access_effect(pc, Some(index), transfer);
         }
         let position = self.read_bits(index)?;
         let ptr = self.load_root(receiver)?;
@@ -725,6 +754,10 @@ impl BodyLowering<'_> {
         text: bool,
         invert: bool,
     ) -> Result<(), BackendCompileError> {
+        if !self.direct_heap {
+            self.prepare_outgoing()?;
+            return self.effect(pc, [None; 2], Some(dst));
+        }
         let a = self.load_root(left)?;
         let b = self.load_root(right)?;
         let (same, miss) = if text {
