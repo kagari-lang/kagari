@@ -419,7 +419,15 @@ impl PreparedInstruction {
         self.payload = site;
     }
 
-    /// The `ABx` or `Index24` table index. A linked switch indexes its own body's sites.
+    /// Bind an `Await` to its verified suspension site in the owning body.
+    /// The original operand, result lanes and instruction length stay intact.
+    pub fn relocate_await(&mut self, site: u32) {
+        assert_eq!(self.opcode(), Opcode::Await);
+        self.payload = site;
+    }
+
+    /// The `ABx` or `Index24` table index. A linked switch or await indexes
+    /// its own body's switch or suspension sites respectively.
     #[inline]
     pub fn index(self) -> u32 {
         self.payload

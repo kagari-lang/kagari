@@ -113,8 +113,11 @@ fn host_carrier(ty: &Ty, tuples: bool, has_host: &mut bool) -> bool {
 pub struct ParkLiveness {
     /// Function-relative word PC of the instruction start (including a `Wide` prefix).
     pub pc: u32,
-    refs: Box<[u64]>,
-    watched: Box<[u64]>,
+    /// Original decoded operation in this function. Its input identifies
+    /// the awaitable. Its write, if any, defines the successful resume value.
+    pub ordinal: u32,
+    ref_words: usize,
+    masks: Box<[u64]>,
 }
 
 impl ParkLiveness {
@@ -122,7 +125,7 @@ impl ParkLiveness {
     /// Excludes the overwritten result and the independently rooted awaitable
     /// unless the continuation itself needs that operand.
     pub fn ref_mask(&self) -> &[u64] {
-        &self.refs
+        &self.masks[..self.ref_words]
     }
 
     /// Reference locals needed only by the debugger, with the same bit layout as
@@ -130,7 +133,7 @@ impl ParkLiveness {
     /// These bits are disjoint from `ref_mask` and are not required for execution.
     /// An empty mask means there are no watched reference locals in the body.
     pub fn watch_mask(&self) -> &[u64] {
-        &self.watched
+        &self.masks[self.ref_words..]
     }
 }
 

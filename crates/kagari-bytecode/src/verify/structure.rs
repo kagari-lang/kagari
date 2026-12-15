@@ -111,6 +111,7 @@ pub(super) fn verify_function<'a>(
             Operands::CallClosure { .. } => inspect_receivers = true,
             Operands::Await { .. } => parks.push(liveness::await_site(
                 instruction.start_pc as u32,
+                index as u32,
                 function.refs.len(),
                 &watches,
                 budget,
@@ -144,9 +145,7 @@ pub(super) fn verify_function<'a>(
             .map(|slot| slot as u32),
         budget,
     )?;
-    liveness::derive(
-        &mut parks, ref_count, &decoded, &steps, &flow, &watches, budget,
-    )?;
+    liveness::derive(&mut parks, ref_count, &steps, &flow, &watches, budget)?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     let Receivers {
         calls,
