@@ -2395,6 +2395,53 @@ Havlak artifacts returned 1 with full observed JIT coverage. This is
 a correctness sample, not an updated scorecard. The Windows object
 fixture was migrated. Its execution and full matrices remain in CI.
 
+### NA01 block-owned arguments
+
+**Decision from scratch.** Yes to one predecessor list per destination
+and one column per parameter. The previous projection sorted a global
+list of four-word records. Lowering then reconstructed block signatures
+from it. For two keys reaching the same destination, the verified graph
+already knows the unique source block. Keep that source once, append the
+evaluated inputs in predecessor order and consume the same signature
+for ordinary entries, restarts and cloned loops. Charge every incoming
+value. The four-byte handle follows Cranelift 0.137.1
+[EntityList](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/entity/src/list.rs#L11-L67).
+Here the body seals its pool once and drops all columns together. It
+needs no recycling. Write the handle directly to the destination.
+Installing even empty handles from a side table took 1.63 vs 1.46 ms
+on a chain with no arguments.
+
+**Evidence.** Same [projection protocol](#na01-shared-projected-definitions)
+and machine as above, four alternating pairs against ceb00a45a. Seed
+128 locals with 1. At each diamond test the first against 2, reversing
+the branch on even steps. One arm replaces all locals with 3 on odd
+steps or 1 on even steps. Pass all 128 to a surviving fold of first
+plus last minus 1. Each join needs 256 inputs even though only two
+affect the answer. All three stripped programs returned 1 in the VM
+and JIT with two observed native frames each.
+
+| Diamonds | Projection and drop, us | Retained bytes | Peak bytes |
+| ---: | ---: | ---: | ---: |
+| 1 | 27.92 → 25.67 | 17,663 → 16,159 | 32,449 → 30,229 |
+| 32 | 649.55 → 467.63 | 328,159 → 280,031 | 528,021 → 444,617 |
+| 128 | 2,823.91 → 1,982.90 | 1,289,695 → 1,097,183 | 2,070,933 → 1,737,545 |
+
+The 32,768-jump chain took 1.45 → 1.46 ms with identical memory.
+The 193-site kernel matched every arm64 byte against the preceding
+[hand-CLIF comparison](#na01-executable-scalar-definitions). Narrow
+joins can cost more space. Retained projection bytes rose from 125,302
+to 129,190 there and from 981,395 to 984,571 across 14 AWFY artifacts.
+A vector in every body had raised the latter to 1,001,115 before
+sealing. The product of live positions and incoming edges still matters
+before tier admission. Keep that preparation cost open alongside the
+earlier projection regressions. No new admission limit.
+
+**Checks.** Passed 18 projection, 18 Cranelift, four cancellation, 18
+Runtime and 13 SDK cases. Repeated projection, SDK and stripped controls
+after writing handles directly. Selection, precise faults, long chains
+and staging kept their oracles. Structure, fmt, workspace Clippy, links
+and diff checks passed. Windows execution and full matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

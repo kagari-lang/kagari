@@ -16,13 +16,13 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallArgs, EdgeArgument, JitBlock, JitInstruction, ScalarSnapshot, ScalarSsa, ScalarTerminator,
+    CallArgs, JitBlock, JitInstruction, Join, ScalarSnapshot, ScalarSsa, ScalarTerminator,
 };
 
 pub(in crate::native) struct Scalars {
     pub(in crate::native) homes: Vec<u16>,
     operands: Vec<u32>,
-    transfers: Box<[EdgeArgument]>,
+    joins: Vec<Join>,
     block: u32,
     at: usize,
     locals: usize,
@@ -43,7 +43,7 @@ impl Scalars {
         Self {
             homes: (0..inputs).map(|id| id as u16).collect(),
             operands: Vec::new(),
-            transfers: Box::default(),
+            joins: Vec::new(),
             block: 0,
             at: 0,
             locals,
@@ -61,7 +61,7 @@ impl Scalars {
         ScalarSsa {
             homes: self.homes.into_boxed_slice(),
             operands: self.operands.into_boxed_slice(),
-            transfers: self.transfers,
+            joins: self.joins.into_boxed_slice(),
         }
     }
 
@@ -169,7 +169,7 @@ impl Scalars {
 
     pub(in crate::native) fn resolve(
         &self,
-        graph: &Graph<'_>,
+        graph: &mut Graph<'_>,
         cancel: &CancellationToken,
     ) -> Result<Joins, ProjectionError> {
         joins::resolve(graph, &self.writes, &self.pending, self.locals, cancel)
@@ -197,7 +197,7 @@ impl Scalars {
             joins.read(id);
         }
         self.homes.extend(joins.homes);
-        self.transfers = joins.transfers.into_boxed_slice();
+        self.joins = joins.pool;
         Ok(())
     }
 }

@@ -5,7 +5,7 @@
 use super::{Graph, Place, Value, check, rename::Rename};
 use crate::{native::scalar::ProjectionError, verify::operands::Slot};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::EdgeArgument;
+use kagari_exec::jit::Join;
 
 /// Thread unresolved reads by position while projecting. Each record
 /// is the block and the previous read of this position. The verified
@@ -40,7 +40,7 @@ impl Requests {
 #[derive(Default)]
 pub(in crate::native) struct Joins {
     pub(super) homes: Vec<u16>,
-    pub(super) transfers: Vec<EdgeArgument>,
+    pub(super) pool: Vec<Join>,
     resolved: Vec<u32>,
 }
 
@@ -59,7 +59,7 @@ impl Rename for Joins {
 }
 
 pub(super) fn resolve(
-    graph: &Graph<'_>,
+    graph: &mut Graph<'_>,
     writes: &[u32],
     pending: &Requests,
     locals: usize,
@@ -71,9 +71,9 @@ pub(super) fn resolve(
     // A window move may alias a local block input. Resolve all locals
     // first. No local definition depends on a staged position's ID.
     let mut walk = Walk {
+        entries: vec![None; graph.blocks.len()],
         graph,
         writes,
-        entries: vec![None; graph.blocks.len()],
         stack: Vec::new(),
         open: Vec::new(),
         merges: Vec::new(),
@@ -97,7 +97,6 @@ pub(super) fn resolve(
             i = next;
         }
     }
-    walk.output.transfers.sort_unstable();
     Ok(walk.output)
 }
 
@@ -140,18 +139,20 @@ struct Frame {
     merges: usize,
 }
 
-struct Walk<'a> {
-    graph: &'a Graph<'a>,
+struct Walk<'a, 'body> {
+    graph: &'a mut Graph<'body>,
     writes: &'a [u32],
     entries: Vec<Option<Entry>>,
     stack: Vec<Frame>,
-    inputs: Vec<(u32, u32)>,
+    inputs: Vec<u32>,
     open: Vec<u32>,
-    merges: Vec<EdgeArgument>,
+    // Destination and provisional value. The position within a group
+    // is the predecessor position already established by the graph.
+    merges: Vec<(u32, u32)>,
     output: Joins,
 }
 
-impl Walk<'_> {
+impl Walk<'_, '_> {
     fn push(&mut self, place: Place, block: u32) {
         let rank = self.open.len() as u32;
         self.open.push(block);
@@ -166,12 +167,6 @@ impl Walk<'_> {
             base: self.inputs.len(),
             merges: self.merges.len(),
         });
-        if block == 0 {
-            let Place::Local(Slot::Scalar(slot)) = place else {
-                unreachable!("initialized scalar entry")
-            };
-            self.inputs.push((EdgeArgument::ENTRY, slot.into()));
-        }
     }
 
     // Iterative Tarjan traversal over the dependencies for one place.
@@ -189,9 +184,10 @@ impl Walk<'_> {
         while let Some(frame) = self.stack.last_mut() {
             check(cancel)?;
             let block = frame.block as usize;
-            let i = self.inputs.len() - frame.base - usize::from(block == 0);
+            let i = self.inputs.len() - frame.base;
             if let Some(&pred) = self.graph.predecessors(block).get(i) {
-                let id = match self.graph.input(pred as usize, block, place) {
+                let id = match self.graph.input(pred, block, place) {
+                    Value::Ingress(Place::Local(Slot::Scalar(slot))) => slot.into(),
                     Value::Write(at) => {
                         let mut id = self.writes[at];
                         self.output.read(&mut id);
@@ -200,7 +196,7 @@ impl Walk<'_> {
                     Value::Selected(_, id) => id,
                     Value::Parameter(parent, _) => {
                         let Some(entry) = self.entries[parent].filter(|e| e.place == place) else {
-                            self.inputs.push((pred, !(parent as u32)));
+                            self.inputs.push(!(parent as u32));
                             self.push(place, parent as u32);
                             continue;
                         };
@@ -209,7 +205,7 @@ impl Walk<'_> {
                     }
                     _ => unreachable!("verified scalar definition"),
                 };
-                self.inputs.push((pred, id));
+                self.inputs.push(id);
                 continue;
             }
             let frame = self.stack.pop().expect("active block");
@@ -228,21 +224,16 @@ impl Walk<'_> {
     // differing inputs until the whole cyclic component is closed.
     fn join(&mut self, frame: &Frame, cancel: &CancellationToken) -> Result<(), ProjectionError> {
         let mut first = None;
-        for &(_, value) in &self.inputs[frame.base..] {
+        for &value in &self.inputs[frame.base..] {
             check(cancel)?;
             let value = canonical(&mut self.entries, value);
             if value == !frame.block || first == Some(value) {
                 continue;
             }
             if first.is_some() {
-                for &(from, value) in &self.inputs[frame.base..] {
+                for &value in &self.inputs[frame.base..] {
                     check(cancel)?;
-                    self.merges.push(EdgeArgument {
-                        from,
-                        to: frame.block,
-                        parameter: !frame.block,
-                        value,
-                    });
+                    self.merges.push((frame.block, value));
                 }
                 return Ok(());
             }
@@ -271,9 +262,9 @@ impl Walk<'_> {
             return Ok(());
         }
         let mut unique = None;
-        for edge in &*edges {
+        for &(_, source) in &*edges {
             check(cancel)?;
-            let value = canonical(&mut self.entries, edge.value);
+            let value = canonical(&mut self.entries, source);
             if (!value as usize) < self.entries.len() {
                 continue;
             }
@@ -283,7 +274,7 @@ impl Walk<'_> {
             }
             unique = Some(value);
         }
-        for group in edges.chunk_by(|a, b| a.to == b.to) {
+        for group in edges.chunk_by(|a, b| a.0 == b.0) {
             check(cancel)?;
             let id = unique.unwrap_or_else(|| {
                 let parameter = (self.graph.homes.len() + self.output.homes.len()) as u32;
@@ -292,7 +283,7 @@ impl Walk<'_> {
                     // All window inputs have one verified type. Clean
                     // backedges exclude cyclic window definitions.
                     Place::Window(Slot::Scalar(_)) => {
-                        let id = canonical(&mut self.entries, group[0].value) as usize;
+                        let id = canonical(&mut self.entries, group[0].1) as usize;
                         self.graph
                             .homes
                             .get(id)
@@ -304,16 +295,21 @@ impl Walk<'_> {
                 self.output.homes.push(home);
                 parameter
             });
-            self.entries[group[0].to as usize].as_mut().unwrap().value = id;
+            self.entries[group[0].0 as usize].as_mut().unwrap().value = id;
         }
         if unique.is_none() {
-            for edge in &*edges {
-                check(cancel)?;
-                self.output.transfers.push(EdgeArgument {
-                    parameter: canonical(&mut self.entries, edge.parameter),
-                    value: canonical(&mut self.entries, edge.value),
-                    ..*edge
-                });
+            for group in edges.chunk_by_mut(|a, b| a.0 == b.0) {
+                let block = group[0].0 as usize;
+                for (_, value) in group.iter_mut() {
+                    check(cancel)?;
+                    *value = canonical(&mut self.entries, *value);
+                }
+                self.graph.blocks[block].parameters.push(
+                    &mut self.output.pool,
+                    self.graph.nodes[block].predecessors(&self.graph.incoming),
+                    self.entries[block].unwrap().value,
+                    group.iter().map(|&(_, value)| value),
+                );
             }
         }
         self.merges.truncate(frame.merges);

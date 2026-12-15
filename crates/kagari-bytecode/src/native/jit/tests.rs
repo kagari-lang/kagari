@@ -29,8 +29,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind, DirectCall,
-        EdgeArgument, InlineArgs, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
+        BlockParams, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
+        DirectCall, InlineArgs, JitBody, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
         ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
@@ -43,6 +43,28 @@ use kagari_types::{
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
+
+// Each join here has one demanded scalar. Keep all its predecessors,
+// including the implicit ABI entry and the distinct residual switch.
+fn scalar_edges(body: &JitBody) -> Vec<(usize, u32, u32, u32)> {
+    let mut edges = Vec::new();
+    for (to, block) in body.blocks.iter().enumerate() {
+        let Some(join) = block.parameters.get(&body.scalars.joins) else {
+            continue;
+        };
+        let mut parameters = join.parameters();
+        let parameter = parameters.next().expect("one block parameter");
+        assert_eq!(parameters.next(), None);
+        for &from in join.predecessors() {
+            let mut args = join.inputs(from).expect("incoming arguments");
+            let (id, value) = args.next().unwrap();
+            assert_eq!(id, parameter);
+            assert_eq!(args.next(), None);
+            edges.push((to, from, id, value));
+        }
+    }
+    edges
+}
 
 #[test]
 fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits() {
@@ -442,21 +464,8 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     assert_eq!(closure.scalars.homes[lhs as usize], 0);
     assert_eq!(closure.scalars.homes[dst as usize], 0);
     assert_eq!(
-        closure.scalars.transfers[..],
-        [
-            EdgeArgument {
-                from: 2,
-                to: 0,
-                parameter: lhs,
-                value: dst
-            },
-            EdgeArgument {
-                from: EdgeArgument::ENTRY,
-                to: 0,
-                parameter: lhs,
-                value: 0
-            },
-        ]
+        scalar_edges(&closure),
+        [(0, 2, lhs, dst), (0, BlockParams::ENTRY, lhs, 0)]
     );
     assert_eq!(
         back.terminator,
@@ -545,7 +554,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
         panic!("expected folded switch");
     };
-    let args = body.scalars;
+    let args = &body.scalars;
     let first = 0;
     let other = body
         .blocks
@@ -595,28 +604,23 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         panic!("missing outliers")
     };
     assert_eq!((a, b), (select.target, select.target));
-    let merged = args
-        .transfers
-        .iter()
-        .find(|edge| edge.to == *default as u32)
+    let merged = body.blocks[*default]
+        .parameters
+        .get(&args.joins)
         .expect("the default merges two different arguments")
-        .parameter;
+        .parameters()
+        .next()
+        .unwrap();
     assert_ne!(merged, input);
     assert_eq!(args.homes[merged as usize], 0);
-    let edge = |from: usize, to: usize, parameter, value| EdgeArgument {
-        from: from as u32,
-        to: to as u32,
-        parameter,
-        value,
-    };
     assert_eq!(
-        args.transfers[..],
+        scalar_edges(&body),
         [
-            edge(0, select.target, input, first),
-            edge(*default, select.target, input, merged),
-            edge(outlier, *default, merged, other),
-            edge(select.default, *default, merged, first),
-            edge(select.default, select.target, input, first),
+            (*default, outlier as u32, merged, other),
+            (*default, select.default as u32, merged, first),
+            (select.target, 0, input, first),
+            (select.target, *default as u32, input, merged),
+            (select.target, select.default as u32, input, first),
         ]
     );
 }
@@ -681,7 +685,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
-    let args = projected.scalars;
+    let args = &projected.scalars;
     let [input] = args.operands[..] else {
         panic!("expected one joined scalar");
     };
@@ -729,13 +733,10 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     assert_eq!(flag, a);
     assert_ne!(input, a);
     assert_ne!(input, b);
-    let edge = |from: usize, value: u32| EdgeArgument {
-        from: from as u32,
-        to: yes as u32,
-        parameter: input,
-        value,
-    };
-    assert_eq!(args.transfers[..], [edge(left, a), edge(right, b)]);
+    assert_eq!(
+        scalar_edges(&projected),
+        [(yes, left as u32, input, a), (yes, right as u32, input, b)]
+    );
 }
 
 #[test]

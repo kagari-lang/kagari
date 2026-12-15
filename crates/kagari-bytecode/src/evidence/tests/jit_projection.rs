@@ -28,8 +28,8 @@ use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, EdgeArgument, JitBody, JitInstruction, JitSlot,
-        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator,
+        CallArgs, CallSite, CallTarget, JitBody, JitInstruction, JitSlot, ScalarCondition,
+        ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     numeric_exec::{
         NumericConversion,
@@ -57,13 +57,24 @@ fn definitions<const N: usize>(body: &JitBody, mut ids: [u32; N], homes: [u16; N
     assert!(ids.windows(2).all(|pair| pair[0] != pair[1]), "{ids:?}");
 }
 
-fn edge(from: u32, to: u32, parameter: u32, value: u32) -> EdgeArgument {
-    EdgeArgument {
-        from,
-        to,
-        parameter,
-        value,
+// Observe the ordered bindings on every projected edge, independently
+// of how a block stores or shares its parameter and argument lists.
+fn bindings(body: &JitBody) -> Vec<(usize, u32, u32, u32)> {
+    let mut result = Vec::new();
+    for (to, block) in body.blocks.iter().enumerate() {
+        let Some(join) = block.parameters.get(&body.scalars.joins) else {
+            continue;
+        };
+        for &from in join.predecessors() {
+            let mut params = join.parameters();
+            for (id, value) in join.inputs(from).expect("incoming arguments") {
+                assert_eq!(params.next(), Some(id));
+                result.push((to, from, id, value));
+            }
+            assert_eq!(params.next(), None);
+        }
     }
+    result
 }
 
 #[test]
@@ -623,10 +634,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         panic!("expected the shared return");
     };
     definitions(&body, [0, 1, result, merged], [0, 1, 1, 1]);
-    assert_eq!(
-        body.scalars.transfers[..],
-        [edge(0, 1, merged, 1), edge(2, 1, merged, result)]
-    );
+    assert_eq!(bindings(&body), [(1, 0, merged, 1), (1, 2, merged, result)]);
 }
 
 #[test]
@@ -987,26 +995,26 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
     };
     assert_eq!((prior, bound), (index, limit));
     // The poll block merges the unmodified index with the step's exit.
-    let carried = body
-        .scalars
-        .transfers
-        .iter()
-        .find(|x| x.from == 5 && x.to == 1 && x.parameter == index)
-        .unwrap()
-        .value;
+    let carried = back
+        .parameters
+        .get(&body.scalars.joins)
+        .expect("loop latch")
+        .parameters()
+        .next()
+        .unwrap();
     definitions(
         &body,
         [initial, limit, condition, index, next, carried],
         [0, 1, 2, 0, 0, 0],
     );
     assert_eq!(
-        body.scalars.transfers[..],
+        bindings(&body),
         [
-            edge(0, 1, index, initial),
-            edge(4, 5, carried, index),
-            edge(5, 1, index, carried),
-            edge(6, 1, index, next),
-            edge(6, 5, carried, next),
+            (1, 0, index, initial),
+            (1, 5, index, carried),
+            (1, 6, index, next),
+            (5, 4, carried, index),
+            (5, 6, carried, next),
         ]
     );
 }
@@ -1107,8 +1115,8 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     assert_eq!(bound, limit);
     definitions(&body, [initial, limit, index, next], [256, 0, 256, 256]);
     assert_eq!(
-        body.scalars.transfers[..],
-        [edge(0, 1, index, initial), edge(1, 1, index, next)]
+        bindings(&body),
+        [(1, 0, index, initial), (1, 1, index, next)]
     );
     assert!(matches!(
         exit.instructions.as_slice(),

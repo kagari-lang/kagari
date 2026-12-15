@@ -191,10 +191,11 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
         [s.slot, s.dst[0], s.dst[1], fallback, copy, left, right, sum],
         [0, 0, 1, 0, 1, 0, 1, 1],
     );
-    assert_eq!(body.scalars.transfers.len(), 4);
+    let inputs = bindings(&body);
+    assert_eq!(inputs.len(), 4);
     for (id, hit, miss) in [(left, s.dst[0], fallback), (right, s.dst[1], copy)] {
-        assert!(body.scalars.transfers.contains(&edge(0, 2, id, hit)));
-        assert!(body.scalars.transfers.contains(&edge(1, 2, id, miss)));
+        assert!(inputs.contains(&(2, 0, id, hit)));
+        assert!(inputs.contains(&(2, 1, id, miss)));
     }
     assert_eq!(
         join.terminator,
