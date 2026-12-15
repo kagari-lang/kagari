@@ -12,7 +12,7 @@ use crate::{
     protocol_exec::hashing::ScalarHash,
 };
 
-/// One projected synchronous body. Root indices name initialized bank storage.
+/// One projected synchronous body. Every root read requires initialized storage.
 /// The scalar ingress prefix contains captures followed by parameters, excluding
 /// references owned by Runtime.
 #[derive(Debug, PartialEq, Eq)]
@@ -595,8 +595,11 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 /// Prefix of the Runtime invocation for entries that use managed operations.
 /// Roots follow the current frame, including admitted child windows in spare
 /// Scratch capacity. Initialize every local before entry and start with
-/// null outgoing roots. Consuming callbacks retire the whole outgoing
-/// window. Other successful callbacks preserve it, even across relocation.
+/// null outgoing roots on public entry. Only a pending private window
+/// without staged roots may defer its clear until a transfer. Publication
+/// fills gaps between initialized local banks and sees complete outgoing
+/// roots at the youngest frame. Consuming callbacks retire the whole window.
+/// Other successful callbacks preserve it, even across relocation.
 /// The scalar base stays at the last published frame. Pending children share
 /// one staging window. Locals are SSA values, and every call consumes the
 /// caller's entire outgoing window. A child must read its full argument
@@ -783,8 +786,11 @@ impl JitEntry {
     /// The function must implement the JIT ABI for its exact projected body,
     /// report its word PCs and bound its own machine frame by `stack_bytes`.
     /// Direct calls must consume machine and logical capacity before entry,
-    /// keep the exact target alive in this image, initialize all roots,
-    /// stage scalar operands and restore the parent only on success. A pure
+    /// keep the exact target alive in this image and initialize all root
+    /// locals before entry. Initialize arguments before use and the youngest
+    /// outgoing roots before publication. The publisher must initialize
+    /// skipped parent slots before extending the root bank. Stage scalar
+    /// operands and restore the parent only on success. A pure
     /// subtree may prepay all capacity at once if it cannot exit to Runtime
     /// before success. No pending frame or raw address may escape the invocation.
     /// `code_bytes` includes private implementations and entry adapters.

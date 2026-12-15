@@ -170,7 +170,7 @@ flowchart LR
     E --> W[Current caller windows and credit]
     W --> A{Depth, machine stack and both bank ends fit}
     A -->|No| B[Original call and PC]
-    A -->|Yes| F[Initialize child roots and pass scalar arguments]
+    A -->|Yes| F[Initialize child locals and pass scalar arguments]
     F --> P[Append parent PC to spare frame storage]
     P --> C[Private entry with remaining credit]
     C -->|Unpublished success| R[Protect result and retire outgoing roots]
@@ -201,11 +201,24 @@ The worker for the current frame implements an already counted call.
 The guard rejects zero credit, including observation and inactive
 images. Cancellation builds keep all polls on the ordinary route.
 
-The reference bank overlaps the caller's outgoing suffix. Read captures
-before filling the prefix and clear all remaining child roots. The
-initialized roots may extend beyond the vector length into admitted spare
-capacity. Empty user windows start at the parent's outgoing base even
-with captures.
+The reference bank overlaps the caller's outgoing suffix. Empty user
+windows start at that same base even with captures. Read captures before
+filling the prefix. Initialize every child local, including unused ones,
+even beyond the current vector length in admitted spare capacity.
+
+The [plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+fixes each machine target's entry obligations before selecting calls.
+A pending child with no surviving outgoing root copy may leave a short
+outgoing suffix untouched. Only the private, unobservable suffix may
+contain unspecified words. Restore it to null **before** staging operands
+on a miss or handing off a trap. A transfer preserves earlier partial
+arguments in every other body. Polling builds use full initialization.
+
+For example a child can use slots 4 and 5 as locals and reserve slots
+6 through 9. Its caller has already initialized 4 and 5. If the next
+child starts at 8, publication fills 6 and 7 without overwriting the
+descendant's arguments. A later sibling must initialize its own locals
+again. A returned child can leave live words in any part of this suffix.
 
 The backend mirrors a bounded prefix of the current local roots in SSA.
 Every definition also updates its physical slot. A stateful callback can
@@ -214,12 +227,13 @@ fresh prefix. Prefilling child slot zero writes the child's window and
 leaves parent local zero unchanged. A private expansion has independent
 SSA slots and cannot collect. A miss reconstructs its arguments from the
 parent's physical locals. A successful expansion can omit outgoing root
-clears only when the window is known empty or private. Real children and
-ordinary calls still retire the full window.
+clears only when the window is known empty or private. Consuming calls
+always retire the full window logically.
 
-Scalar locals are SSA values. A machine entry takes up to two words in
-registers or reads its full parameter prefix from the supplied snapshot
-or bank before it can write any stage. Each [invocation](../../../crates/kagari-exec/src/jit.rs)
+Scalar locals are SSA values. An acyclic entry accepts up to three
+scalar words in registers, or two with Windows fastcall. Wider entries
+and loops read the full prefix from the supplied snapshot or bank
+before writing any stage. Each [invocation](../../../crates/kagari-exec/src/jit.rs)
 owns one 32-word scalar stage, the maximum direct frame extent. While
 any child is pending only the youngest can stage operands. Each
 [consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
@@ -281,8 +295,9 @@ that block. No return or failure of an actual child can retry the call.
 
 When the pending count is still nonzero on success, no collecting
 or reentrant operation intervened. Restore the parent root base and
-depth, protect the returned word at its destination and then clear
-outgoing roots. On publication or failure the completion callback
+depth and protect the returned word at its destination. Clear outgoing
+roots unless the caller itself remains pending with a private suffix.
+On publication or failure the completion callback
 receives the control word and only a scalar result, zero otherwise.
 For a published reference, Runtime validates the actual PC, origin
 and opcode and reads the original root from Scratch. A numerical

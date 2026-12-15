@@ -408,7 +408,10 @@ impl BodyLowering<'_> {
                 arg_count,
                 result,
                 self_tail,
-            } => self.call(pc, arg_base, arg_count, result, self_tail, cancel)?,
+            } => {
+                self.prepare_outgoing()?;
+                self.call(pc, arg_base, arg_count, result, self_tail, cancel)?;
+            }
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
@@ -423,9 +426,13 @@ impl BodyLowering<'_> {
                 scalar_base,
             } => self.primitive(pc, kind, [receiver, scalar_base], inputs)?,
             JitInstruction::CallWithBanks { pc, scalar_result } => {
+                self.prepare_outgoing()?;
                 self.call_with_banks(pc, scalar_result)?;
             }
-            JitInstruction::Effect { pc, inputs, output } => self.effect(pc, inputs, output)?,
+            JitInstruction::Effect { pc, inputs, output } => {
+                self.prepare_outgoing()?;
+                self.effect(pc, inputs, output)?;
+            }
         }
         Ok(())
     }
@@ -565,6 +572,8 @@ impl BodyLowering<'_> {
         trap: ScalarTrap,
         pc: usize,
     ) -> Result<ir::Value, BackendCompileError> {
+        // A scalar trap publishes the youngest frame during finish.
+        self.prepare_outgoing()?;
         let status = trap
             .status(pc)
             .ok_or_else(|| internal_error("Compact word PC exceeds native status range"))?;

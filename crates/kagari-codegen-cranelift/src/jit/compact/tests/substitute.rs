@@ -253,6 +253,104 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
 }
 
 #[test]
+fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
+    // Stop without publishing. This leaves the triggering child's live
+    // window untouched for inspection at the first Runtime boundary.
+    unsafe extern "C" fn stop(_: *mut c_void, control: u64, _: u64) -> i32 {
+        let status = (control >> 32) as i32;
+        if ScalarTrap::from_status(status).is_some() {
+            status
+        } else {
+            JIT_STATUS_ENGINE_FAULT
+        }
+    }
+
+    let call = |pc, target, locals: u8, outgoing: u8| {
+        let words = locals + outgoing;
+        Direct(Box::new(DirectCall {
+            captures: None,
+            pc,
+            target,
+            result: JitSlot::Empty,
+            snapshot: None,
+            sources: Box::new([]),
+            bases: [1, 0],
+            params: [0, 0],
+            ends: [u32::from(words), 0],
+            consumed: [u32::from(locals), 0],
+            extents: [words, 0],
+        }))
+    };
+    let body = |local_refs, outgoing_refs, instructions, terminator| {
+        Some(JitBody {
+            overflow: Default::default(),
+            slots: vec![],
+            param_count: 0,
+            local_refs,
+            outgoing_refs,
+            outgoing_scalars: 0,
+            blocks: vec![JitBlock {
+                instructions,
+                terminator,
+            }],
+        })
+    };
+    let done = || Return {
+        pc: 18,
+        value: JitSlot::Empty,
+    };
+    // The middle frame owns locals [1, 2) and outgoing [2, 4).
+    // The first child dirties [2, 6). The second needs two null locals
+    // and two empty outgoing slots at the same base before its trap.
+    let mut dirty = vec![StaticRoot {
+        pc: 11,
+        slot: 0,
+        dst: 0,
+    }];
+    dirty.extend((1..4).map(|dst| CopyRoot { src: 0, dst }));
+    let bodies = [
+        body(1, 1, vec![call(3, 1, 1, 2)], done()),
+        body(1, 2, vec![call(5, 2, 4, 0), call(8, 3, 2, 2)], done()),
+        body(4, 0, dirty, done()),
+        body(2, 2, vec![], Trap { pc: 17 }),
+    ];
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&bodies, &CancellationToken::default())
+        .unwrap();
+    let held = ptr::without_provenance_mut(5);
+    let mut roots = [ptr::null_mut(); 6];
+    roots[0] = held;
+    let mut sites = [u32::MAX; 2];
+    let mut banks = JitBanks {
+        sites: sites.as_mut_ptr(),
+        roots: roots.as_mut_ptr(),
+        static_roots: ptr::from_ref(&held),
+        ..JitBanks::default()
+    };
+    let mut ctx = JitVmCtx::new(
+        ptr::from_mut(&mut banks).cast(),
+        unexpected_poll,
+        unexpected_call,
+        unexpected_effect,
+    );
+    ctx.capacity = JitCapacity::available(2, 2, [5, 0]);
+    ctx.finish = Some(stop);
+    let mut out = UNWRITTEN;
+    let entry = image.entry(0).unwrap();
+    // SAFETY: both admitted call levels fit. All six root words and the
+    // committed static cell live through this non-collecting invocation.
+    let status = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
+    assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
+    assert_eq!(ctx.direct_entries, 3);
+    assert_eq!(sites, [3, 8]);
+    assert_eq!(banks.pending, 2);
+    assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(2));
+    assert_eq!(roots[0], held);
+    assert_eq!(roots[1..], [ptr::null_mut(); 5]);
+}
+
+#[test]
 fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let mut owner = host_module();
     let [entry] = compile(

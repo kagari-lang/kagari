@@ -70,6 +70,9 @@ impl BodyLowering<'_> {
         let join = self.builder.create_block();
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(miss);
+        // Clear before reconstructing the original call or constructor
+        // operands. A later effect must preserve every staged argument.
+        self.prepare_outgoing()?;
         fallback(self)?;
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);

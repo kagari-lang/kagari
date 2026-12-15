@@ -1,18 +1,17 @@
 //! Internal machine entries use the platform register convention with
 //! two word results. Rust only calls the ordinary C entry adapter.
-use super::check_cancel;
 use crate::internal_error;
 use cranelift_codegen::{
     Context, RelocTarget,
     ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, types},
+    isa::CallConv,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
-use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
-    jit::{JitBody, JitInstruction, JitSlot, JitVmCtx, ScalarTerminator},
+    jit::{JitBody, JitSlot, JitVmCtx, ScalarTerminator},
 };
 use std::{iter::repeat_n, mem::offset_of};
 
@@ -23,7 +22,18 @@ use std::{iter::repeat_n, mem::offset_of};
 pub(super) struct Target {
     pub(super) id: FuncId,
     pub(super) literals: Option<u32>,
-    pub(super) words: Option<usize>,
+    pub(super) words: Option<u8>,
+    /// When present, initialize just this many root locals on entry.
+    /// The callee will clear the unstaged suffix before any transfer.
+    pub(super) root_prefix: Option<u8>,
+}
+
+impl Target {
+    pub(super) fn inputs(self, ctx: ir::Value, credit: ir::Value) -> Vec<ir::Value> {
+        let mut values = Vec::with_capacity(2 + usize::from(self.words.unwrap_or(1)));
+        values.extend([ctx, credit]);
+        values
+    }
 }
 
 pub(super) fn has_loop(body: &JitBody) -> bool {
@@ -38,24 +48,23 @@ pub(super) fn has_loop(body: &JitBody) -> bool {
 pub(super) fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
-    cancel: &CancellationToken,
+    literals: Option<u32>,
+    root_prefix: Option<u8>,
 ) -> Result<Target, BackendCompileError> {
-    let mut literals = None;
-    for op in child.blocks.iter().flat_map(|b| &b.instructions) {
-        check_cancel(cancel)?;
-        if let JitInstruction::Literal { owner, .. } = op {
-            // All verified indices in a body belong to one table.
-            literals = Some(*owner);
-            break;
-        }
-    }
     // A long-lived precolored argument can force moves on every back edge.
-    let words = (child.param_count <= 2 && !has_loop(child)).then_some(child.param_count);
     let mut sig = module.make_signature();
+    let limit = if sig.call_conv == CallConv::WindowsFastcall {
+        2
+    } else {
+        3
+    };
+    let words = (child.param_count <= limit && !has_loop(child)).then_some(child.param_count as u8);
     let ptr = module.target_config().pointer_type();
     sig.params.extend([ptr, types::I64].map(AbiParam::new));
     match words {
-        Some(n) => sig.params.extend(repeat_n(AbiParam::new(types::I64), n)),
+        Some(n) => sig
+            .params
+            .extend(repeat_n(AbiParam::new(types::I64), usize::from(n))),
         None => sig.params.push(AbiParam::new(ptr)),
     }
     sig.returns.extend([AbiParam::new(types::I64); 2]);
@@ -66,6 +75,7 @@ pub(super) fn declare_core(
         id,
         words,
         literals,
+        root_prefix,
     })
 }
 
@@ -124,12 +134,12 @@ pub(super) fn adapter(
     b.switch_to_block(entry);
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
     let available = credit(&mut b, ctx);
-    let mut inputs = vec![ctx, available];
+    let mut inputs = core.inputs(ctx, available);
     if let Some(words) = core.words {
         for i in 0..words {
             inputs.push(
                 b.ins()
-                    .load(types::I64, MemFlagsData::trusted(), args, i as i32 * 8),
+                    .load(types::I64, MemFlagsData::trusted(), args, i32::from(i) * 8),
             );
         }
     } else {

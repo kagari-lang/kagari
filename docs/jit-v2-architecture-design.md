@@ -5206,3 +5206,68 @@ Compiler-free plain and cancellable JIT, diagnostic and workspace
 Clippy, format, structure and diff checks passed. CI retains platform
 coverage. Next examine redundant initialization on ordinary calls,
 retaining the partial-input and late-miss witnesses.
+
+### JV61 Initialize root windows at their first observable use
+
+A recursive list walk passed four roots, filled nine more with nulls
+and cleared another four on return. Four of the nine were the child's
+own outgoing arguments. A pending child can replace them before any
+observation. [HotSpot 17.0.7+7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp#L232-L246)
+assigns argument-root responsibility to the callee. Kagari keeps
+initialized locals in Scratch and only collects at explicit transfers.
+There is no register map or implicit safepoint.
+
+[Plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+identifies literal ownership and surviving physical copies first. Only
+then assign immutable machine entry requirements to forward, recursive
+and dynamic edges. One short optional prefix replaces duplicated caller
+and callee decisions. Clear **all** locals other than actual inputs.
+Require a real root frame, no surviving prepared root, an outgoing
+suffix within the existing clear bound and no cancellation poll.
+Admit both full windows and keep the argument displacement unchanged.
+See [handoff and publication](architecture/runtime/calls.md#same-image-machine-calls)
+for the proof through a wider descendant. Successful private returns
+can still dirty an earlier slot. Never use old padding as an implicit
+null. The [trap witness](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+reuses a wider child's dirty slots for two locals and two outgoing
+slots, then inspects them at the next child's exact failure PC.
+
+The private scalar entry also admits three words plus context and
+credit on [AArch64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/abi.rs#L180-L185)
+and System V x64. Keep two on [Windows x64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/abi.rs#L947-L966)
+and the original bank for loops and wider calls. Adapter and child use
+the same input builder. No change to C ingress, statuses or wire layout.
+
+JV30 short checked screens, two pairs per step, all native.
+Reusing already-null parent slots alone gave 0.994 over seven cases,
+Storage 0.948. Child-owned clearing instead gave 0.920 on List, Towers,
+Storage, Bounce and Richards. A separate private depth argument with a
+return sentinel gave 0.945 on those five plus Havlak, including a noisy
+Richards pair. After child-owned clearing that design only gave 0.996
+on seven cases, Storage 1.022 and List 1.002. Reject the sentinel and
+additional depth protocol. A third scalar word alone moved Towers by
+−2.3%, and with the experimental depth argument by −3.0%. Moving the
+root decision to the plan initially gave 1.029 against child-owned
+clearing with a Havlak range of 0.984–1.186. Keep absolute measurements
+within pairs because host load and elapsed times varied across screens.
+
+Final vs JV60, ten full inputs, two pairs, time ratio 0.951.
+List 69.86 → 60.98 ms, Towers 52.04 → 49.16, Bounce 49.23 → 46.39,
+Storage 214.94 → 199.11, Richards 99.98 → 93.34, CD 108.91 → 106.06,
+Havlak 310.06 → 300.44. Queens 1.001, Permute 0.969, DeltaBlue 0.984.
+
+Four further pairs against child-owned clearing, Towers 0.983
+(0.975–0.995), Storage 1.008 (1.000–1.015), Havlak 1.004
+(0.968–1.037). Keep one plan despite the small Storage cost. Avoid
+duplicating the initialization test in the prologue and at every
+caller. The one-minute host load exceeded 40 after a build. No concurrent
+benchmarks or controlled thermal conditions. No non-Apple timings.
+
+Independent review covered overlapping siblings, closure capture
+prefixes, publication gaps, root arguments interrupted by allocation,
+opaque C contexts, guards and callback failures. Seven backend and
+sixteen SDK cases passed, plus three backend and six SDK cases with cancellation.
+Frontend-free JIT with and without cancellation, diagnostic Clippy and
+local acceptance checks passed. Public C and Win64 AOT execution on
+other platforms remain CI scope. Next share the repeated callback
+signatures and inspect surviving loop back edges.

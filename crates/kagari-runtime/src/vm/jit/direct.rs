@@ -19,9 +19,11 @@ const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 ///
 /// # Safety
 /// The admitted PCs occupy the high end of spare frame storage, one per
-/// call in entry order. Every child initialized its complete root window.
-/// The current effect or call has staged its scalar operands. No bank
-/// or frame allocation may move until commit.
+/// call in entry order. Every child's root locals and the youngest
+/// outgoing window are initialized. Skipped ancestor suffixes become
+/// null below before any root length can grow. The executing instruction
+/// has staged its scalar operands. No bank or frame allocation may move
+/// until commit.
 pub(super) unsafe fn publish(
     sites: *const u32,
     count: usize,
@@ -101,8 +103,9 @@ pub(super) unsafe fn publish(
     let base = caller.scalar_base as usize;
     scratch.set_scalar_end(base);
     scratch.scalars.extend_from_slice(&staged[..ends[1] - base]);
-    // SAFETY: each root window starts within the previous initialized
-    // extent. No intermediate shrink may discard a wider descendant.
+    // SAFETY: every local prefix, intervening gap and the youngest
+    // outgoing suffix are initialized. A wider descendant can extend
+    // beyond the ends of all its ancestors.
     unsafe {
         slots.add(count).write(caller);
         scratch.frames.set_len(depth + count);

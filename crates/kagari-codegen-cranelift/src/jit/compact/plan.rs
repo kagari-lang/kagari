@@ -32,9 +32,11 @@ pub(super) enum Call {
 pub(super) struct Plan {
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
-    /// A whole-body proof for successful substitutions only. An
-    /// independently lowered body without this scan stays conservative.
+    /// No outgoing CopyRoot survives. A successful substitution need
+    /// not clear staged roots. A pending child can reconstruct its empty
+    /// suffix before staging a transfer. Unplanned bodies stay eager.
     pub(super) deferred_roots: bool,
+    literals: Option<u32>,
 }
 
 // Word PC within this caller, then the concrete target in the same image.
@@ -160,12 +162,19 @@ impl Plan {
         &mut self,
         module: &mut impl Module,
         body: &JitBody,
-        cancel: &CancellationToken,
     ) -> Result<Target, BackendCompileError> {
         if let Some(core) = self.core {
             return Ok(core);
         }
-        let core = abi::declare_core(module, body, cancel)?;
+        // Cooperative cancellation can expose any pending frame at a poll.
+        // Preserve full entry initialization for it and for opaque scalar entries.
+        let root_prefix = u8::try_from(body.local_refs).ok().filter(|&locals| {
+            !EXECUTION_CANCELLATION
+                && self.deferred_roots
+                && locals != 0
+                && (1..=JitBody::CLEAR_LIMIT).contains(&body.outgoing_refs)
+        });
+        let core = abi::declare_core(module, body, self.literals, root_prefix)?;
         self.core = Some(core);
         Ok(core)
     }
@@ -185,18 +194,31 @@ pub(super) fn prepare(
             return Err(internal_error("mixed integer policies in one JIT image"));
         }
         plans[i].deferred_roots = true;
-        let mut remaining = REGION_BUDGET;
         for (op, _) in body
             .blocks
             .iter()
             .flat_map(|b| instructions(&b.instructions, body.local_refs))
         {
             check_cancel(cancel)?;
-            let (sites, dynamic) = match op {
+            // All verified literal indices in this body use one table.
+            match op {
                 JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {
                     plans[i].deferred_roots = false;
-                    continue;
                 }
+                JitInstruction::Literal { owner, .. } => plans[i].literals = Some(*owner),
+                _ => {}
+            }
+        }
+    }
+    // A machine edge can target an earlier, later or recursive declaration.
+    // Its entry obligations must be fixed before selecting any such edge.
+    for (i, body) in bodies.iter().enumerate() {
+        check_cancel(cancel)?;
+        let Some(body) = body else { continue };
+        let mut remaining = REGION_BUDGET;
+        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+            check_cancel(cancel)?;
+            let (sites, dynamic) = match op {
                 JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
                 JitInstruction::Dispatch(group) => (group.as_ref(), true),
                 _ => continue,
@@ -220,11 +242,11 @@ pub(super) fn prepare(
                     remaining = budget;
                     // Keep the public result pointer out of an expanded loop.
                     if demand.has_loop {
-                        plans[i].declare(module, body, cancel)?;
+                        plans[i].declare(module, body)?;
                     }
                     Call::Expand(need)
                 } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {
-                    Call::Machine(plans[site.target].declare(module, child, cancel)?, need)
+                    Call::Machine(plans[site.target].declare(module, child)?, need)
                 } else {
                     continue;
                 };

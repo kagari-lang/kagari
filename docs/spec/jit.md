@@ -144,8 +144,11 @@ area with the child's roots after checking logical and machine resources.
 Both complete bank extents still count against the limits. A pending
 child can use a private scalar stage because calls consume the whole
 outgoing window. Preserve partially staged arguments across any
-non-consuming operation. It must retain the precise
-parent PC and all live bank contents. Before any collection, reentry or
+non-consuming operation. Retain the precise parent PC and all live bank
+contents. Initialize all root locals before entry. An unstaged private
+suffix may remain uninitialized until first use. Publication initializes
+skipped slots and includes the youngest frame's full outgoing bank.
+Before any collection, reentry or
 error inspection, publish every pending frame in order. On success the
 verified terminal determines the result slot. A private caller may
 take a copy of the selected reference only while the child is pending.

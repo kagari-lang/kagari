@@ -484,7 +484,8 @@ impl Invocation<'_, '_> {
                 if self.banks.pending != 0 {
                     let count = mem::take(&mut self.banks.pending);
                     // SAFETY: the executing chain initialized the pending
-                    // PCs, complete root windows and live scalar operands.
+                    // PCs, root locals, youngest outgoing roots and
+                    // live scalar operands. Publication clears any gaps.
                     unsafe {
                         direct::publish(
                             self.banks.sites,

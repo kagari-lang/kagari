@@ -63,9 +63,25 @@ struct Child {
 }
 
 impl BodyLowering<'_> {
-    // A fresh frame has an empty outgoing window. Only a surviving
-    // CopyRoot can leave arguments staged across instructions. Real
-    // children and slow calls clear their own window on completion.
+    fn private_outgoing(&self) -> bool {
+        self.direct_calls
+            .plan
+            .core
+            .is_some_and(|target| target.root_prefix.is_some())
+    }
+
+    // Initialize before reconstructing any operands. Clearing at the
+    // callback itself could discard a just-restored argument.
+    pub(super) fn prepare_outgoing(&mut self) -> Result<(), BackendCompileError> {
+        debug_assert!(self.region.is_none());
+        if self.private_outgoing() {
+            self.clear_outgoing()?;
+        }
+        Ok(())
+    }
+
+    // Private expansions neither stage additional physical roots nor
+    // expose a deferred outgoing window.
     pub(super) fn retire_inline(&mut self) -> Result<(), BackendCompileError> {
         if self.region.is_some() || self.direct_calls.plan.deferred_roots {
             return Ok(());
@@ -73,7 +89,7 @@ impl BodyLowering<'_> {
         self.clear_outgoing()
     }
 
-    pub(super) fn fallback_call(
+    fn fallback_call(
         &mut self,
         site: &DirectCall,
         cancel: &CancellationToken,
@@ -112,6 +128,7 @@ impl BodyLowering<'_> {
             .iter()
             .any(|site| self.direct_calls.plan.route(site).is_some())
         {
+            self.prepare_outgoing()?;
             return self.fallback_call(first, cancel);
         }
         let miss = self.builder.create_block();
@@ -169,6 +186,7 @@ impl BodyLowering<'_> {
             self.builder.ins().jump(done, &[]);
         }
         self.builder.switch_to_block(miss);
+        self.prepare_outgoing()?;
         self.fallback_call(first, cancel)?;
         self.builder.ins().jump(done, &[]);
         self.builder.switch_to_block(done);
@@ -184,6 +202,7 @@ impl BodyLowering<'_> {
             return self.expand(site, parent.miss, cancel);
         }
         let Some(route) = self.direct_calls.plan.route(site) else {
+            self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };
         let miss = self.miss_block();
@@ -234,7 +253,7 @@ impl BodyLowering<'_> {
         }
         self.require(ready, miss);
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
-        let frame = self.enter_child(site, credit, target.words)?;
+        let frame = self.enter_child(site, credit, target)?;
         let call = self.builder.ins().call(function, &frame.inputs);
         let results = self.builder.inst_results(call);
         Ok(Some([results[0], results[1], frame.roots]))
@@ -293,6 +312,16 @@ impl BodyLowering<'_> {
         if let JitSlot::Root(dst) = site.result {
             self.store_root(dst, bits)?;
         }
+        if self.private_outgoing() {
+            // A public or already published caller must return a clean
+            // window. Only a still pending caller can defer this clear.
+            let clean = self.builder.create_block();
+            self.builder.set_cold_block(clean);
+            self.builder
+                .ins()
+                .brif(previous, completed, &[], clean, &[]);
+            self.builder.switch_to_block(clean);
+        }
         self.clear_outgoing()?;
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
@@ -306,7 +335,7 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         credit: ir::Value,
-        words: Option<usize>,
+        target: abi::Target,
     ) -> Result<Child, BackendCompileError> {
         let flags = MemFlagsData::trusted();
         let roots = self.roots();
@@ -340,7 +369,7 @@ impl BodyLowering<'_> {
         let inputs = self.populate(
             site,
             credit,
-            words,
+            target,
             [top, args],
             [&captured_refs, &captured_scalars],
         )?;
@@ -371,32 +400,33 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         credit: ir::Value,
-        words: Option<usize>,
+        target: abi::Target,
         banks: [ir::Value; 2],
         captures: [&[ir::Value]; 2],
     ) -> Result<Vec<ir::Value>, BackendCompileError> {
-        let mut inputs = Vec::with_capacity(4);
-        inputs.extend([self.vmctx, credit]);
+        let mut inputs = target.inputs(self.vmctx, credit);
         let arity = usize::from(site.params[1]) + captures[1].len();
-        if let Some(n) = words {
-            if n != arity {
+        if let Some(n) = target.words {
+            if usize::from(n) != arity {
                 return Err(internal_error("inconsistent direct scalar arity"));
             }
         } else {
             inputs.push(banks[1]);
         }
+        let roots = usize::from(target.root_prefix.unwrap_or(site.extents[0]));
         let zero = self.builder.ins().iconst(types::I64, 0);
         let mut sources = site.sources.iter();
         for bank in 0..2 {
             let count = site.params[bank];
             let end = site.extents[bank];
             let prefix = captures[bank];
-            if usize::from(count) + prefix.len() > usize::from(end)
+            let limit = if bank == 0 { roots } else { arity };
+            if usize::from(count) + prefix.len() > limit
+                || limit > usize::from(end)
                 || usize::from(end) > DirectCall::BANK_LIMIT
             {
                 return Err(internal_error("invalid direct argument window"));
             }
-            let limit = if bank == 0 { usize::from(end) } else { arity };
             for i in 0..limit {
                 let value = if let Some(&capture) = prefix.get(i) {
                     capture
@@ -406,7 +436,7 @@ impl BodyLowering<'_> {
                     if !prefix.is_empty() {
                         return Err(internal_error("unstaged closure argument"));
                     }
-                    if bank == 1 && words.is_some() {
+                    if bank == 1 && target.words.is_some() {
                         inputs.push(self.bank_word(banks[1], i as u32)?);
                     }
                     continue;
@@ -420,7 +450,7 @@ impl BodyLowering<'_> {
                         self.read_bits(src)?
                     }
                 };
-                if bank == 1 && words.is_some() {
+                if bank == 1 && target.words.is_some() {
                     inputs.push(value);
                 } else {
                     // Child indices (including its scalar stage) are never
