@@ -35,8 +35,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
-        ScalarTerminator, ScalarTrap,
+        CallArgs, JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition,
+        ScalarOperand, ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
 };
@@ -453,15 +453,25 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::StageBank { dst, src } => self.stage_bank(dst, src)?,
             JitInstruction::Stage { outgoing, src } => self.stage(outgoing, src)?,
-            JitInstruction::Call {
-                pc,
-                arg_base,
-                arg_count,
-                result,
-                self_tail,
-            } => {
+            JitInstruction::Call(site) => {
                 self.prepare_outgoing()?;
-                self.call(pc, arg_base, arg_count, result, self_tail, cancel)?;
+                match site.args {
+                    CallArgs::Snapshot {
+                        base,
+                        count,
+                        self_tail,
+                    } => self.call(
+                        site.pc,
+                        base,
+                        count as usize,
+                        site.scalar_result(),
+                        self_tail,
+                        cancel,
+                    )?,
+                    CallArgs::Banks { .. } => {
+                        self.call_with_banks(site.pc, site.scalar_result())?
+                    }
+                }
             }
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
@@ -476,10 +486,6 @@ impl<'a> BodyLowering<'a> {
                 receiver,
                 scalar_base,
             } => self.primitive(pc, kind, [receiver, scalar_base], inputs)?,
-            JitInstruction::CallWithBanks { pc, scalar_result } => {
-                self.prepare_outgoing()?;
-                self.call_with_banks(pc, scalar_result)?;
-            }
             JitInstruction::Construct { pc, .. } => {
                 self.prepare_outgoing()?;
                 self.effect(pc, [None, None], None)?;

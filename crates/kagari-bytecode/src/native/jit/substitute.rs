@@ -1,18 +1,19 @@
 //! Map product-local summaries to the checked caller windows. The
 //! original call remains the only fallback, including for a getter miss.
-use super::{CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
+use super::{DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
 use crate::{
     program::{CompactTarget, CompactVTable, SlotBank},
     verify::{ConstructorUse, inline::terminal_store},
-    word::{Opcode, Operands, ResultSlot},
+    word::{Opcode, Operands},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        BankArgs, ClosureInputs, DirectCall, FieldLayout, FieldShape, InlineArgs, InlineBody,
-        InlineCall, JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
+        BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, DirectCall, FieldLayout,
+        FieldShape, InlineArgs, InlineBody, InlineCall, JitCapacity, JitInstruction, Prefix,
+        Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -23,15 +24,70 @@ struct Target {
     prefix: Prefix,
 }
 
+/// Expansion copies work. A surviving machine edge shares the callee
+/// and spends neither expansion work nor dynamic dispatch alternatives.
+pub(super) struct Budget {
+    expansion: usize,
+    dispatch: usize,
+}
+
+impl Budget {
+    pub(super) fn new() -> Self {
+        Self {
+            expansion: 128,
+            dispatch: DISPATCH_LIMIT,
+        }
+    }
+}
+
 impl Projection<'_> {
-    pub(super) fn dispatch(
+    pub(super) fn plan_call(
         &self,
         index: usize,
-        op: &JitInstruction,
+        call: CallSite,
+        block: &mut Vec<JitInstruction>,
+        budget: &mut Budget,
+    ) {
+        let (op, deferred) =
+            if let Some(site) = self.inline_call(index, call, block, &mut budget.expansion) {
+                let deferred = match &site.args {
+                    InlineArgs::Snapshot { count, .. } => usize::from(*count),
+                    InlineArgs::Banks(args) => args.sources.len(),
+                };
+                let constructor = if matches!(site.body, InlineBody::Fresh { .. }) {
+                    2
+                } else {
+                    0
+                };
+                (
+                    JitInstruction::Inline(Box::new(site)),
+                    deferred + constructor,
+                )
+            } else if let Some(direct) = self.direct_call(index, call, block, None) {
+                let count = direct.sources.len();
+                (JitInstruction::Direct(Box::new(direct)), count)
+            } else if budget.dispatch > 0
+                && !self.targets.closures.is_empty()
+                && let Some(group) = self.dispatch(index, call, block, budget.dispatch)
+            {
+                budget.dispatch -= group.len();
+                let count = group[0].sources.len();
+                (JitInstruction::Dispatch(group), count)
+            } else {
+                (JitInstruction::Call(call), 0)
+            };
+        block.truncate(block.len() - deferred);
+        block.push(op);
+    }
+
+    fn dispatch(
+        &self,
+        index: usize,
+        call: CallSite,
         block: &[JitInstruction],
         remaining: usize,
     ) -> Option<Box<[DirectCall]>> {
-        let Operands::CallClosure { receiver, .. } = self.code[index].operands else {
+        let CallTarget::Closure(receiver) = call.target else {
             return None;
         };
         let ty = self.program.function(self.id)?.refs[receiver as usize].semantic_type();
@@ -50,50 +106,41 @@ impl Projection<'_> {
         }
         let group: Vec<_> = ids
             .iter()
-            .filter_map(|&id| self.direct_call(index, op, block, Some(id)))
+            .filter_map(|&id| self.direct_call(index, call, block, Some(id)))
             .collect();
         (!group.is_empty()).then(|| group.into_boxed_slice())
     }
 
-    pub(super) fn direct_call(
+    fn direct_call(
         &self,
         index: usize,
-        op: &JitInstruction,
+        call: CallSite,
         block: &[JitInstruction],
         candidate: Option<u32>,
     ) -> Option<DirectCall> {
-        if self.calls == CallPolicy::Canonical
-            || EXECUTION_CANCELLATION
+        if EXECUTION_CANCELLATION
             || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
         {
             return None;
         }
-        let (pc, snapshot) = match *op {
-            JitInstruction::CallWithBanks { pc, .. } => (pc, None),
-            JitInstruction::Call {
-                pc,
-                arg_base,
-                arg_count,
+        let (ref_base, scalar_base, snapshot) = match call.args {
+            CallArgs::Banks { refs, scalars } => (refs, scalars, None),
+            CallArgs::Snapshot {
+                base,
+                count,
                 self_tail: false,
-                ..
-            } => (pc, Some((arg_base, arg_count))),
-            _ => return None,
+            } => (
+                0,
+                self.slots.len() as u32 + base,
+                Some((base, count as usize)),
+            ),
+            CallArgs::Snapshot {
+                self_tail: true, ..
+            } => return None,
         };
-        let (target, ref_base, scalar_base, result, captures) = match self.code[index].operands {
-            Operands::CallDirect {
-                target,
-                ref_base,
-                scalar_base,
-                result,
-            } if self.code[index].opcode == Opcode::CallDirect => {
-                (target, ref_base, scalar_base, result, None)
-            }
-            Operands::CallClosure {
-                receiver,
-                ref_base,
-                scalar_base,
-                result,
-            } if snapshot.is_none() => {
+        let (target, captures) = match call.target {
+            CallTarget::Current(target) => (target, None),
+            CallTarget::Closure(receiver) if snapshot.is_none() => {
                 let target = if let Some(id) = candidate {
                     id
                 } else {
@@ -112,7 +159,7 @@ impl Projection<'_> {
                     scalars: scalars.try_into().ok()?,
                     dispatch_tag: 0,
                 };
-                (target, ref_base, scalar_base, result, Some(captures))
+                (target, Some(captures))
             }
             _ => return None,
         };
@@ -126,13 +173,6 @@ impl Projection<'_> {
         if callee.is_async || scalar_count > DirectCall::SCALAR_STAGE {
             return None;
         }
-        // The seal matches destinations and every return to the signature.
-        // The private callee owns source selection, including multiple exits.
-        let result = match result {
-            ResultSlot::Unit => JitSlot::Empty,
-            ResultSlot::Scalar(slot) => JitSlot::Scalar(slot),
-            ResultSlot::Ref(slot) => JitSlot::Root(slot),
-        };
         let first_out = caller.refs.len() as u32;
         let (refs, scalars) = callee.param_counts();
         if snapshot.is_some_and(|(_, count)| refs != 0 || scalars != count) {
@@ -160,9 +200,9 @@ impl Projection<'_> {
         Some(DirectCall {
             captures,
             sources,
-            pc,
+            pc: call.pc,
             target: target as usize,
-            result,
+            result: call.result,
             snapshot: snapshot.map(|(offset, _)| offset),
             bases,
             params: [refs.try_into().ok()?, scalars.try_into().ok()?],
@@ -175,27 +215,28 @@ impl Projection<'_> {
         })
     }
 
-    pub(super) fn inline_call(
+    fn inline_call(
         &self,
         index: usize,
-        instruction: &JitInstruction,
+        call: CallSite,
         block: &[JitInstruction],
         budget: &mut usize,
     ) -> Option<InlineCall> {
-        if self.calls == CallPolicy::Canonical || *budget == 0 {
+        if *budget == 0 {
             return None;
         }
-        let (pc, result) = match *instruction {
-            JitInstruction::Call {
-                pc,
-                result: Some(result),
-                self_tail: false,
+        let result = call.scalar_result();
+        if matches!(
+            call.args,
+            CallArgs::Snapshot {
+                self_tail: true,
                 ..
-            } => (pc, Some(result)),
-            JitInstruction::CallWithBanks { pc, scalar_result } => (pc, scalar_result),
-            _ => return None,
-        };
-        let site = self.select_call(index, |target| {
+            }
+        ) || (matches!(call.args, CallArgs::Snapshot { .. }) && result.is_none())
+        {
+            return None;
+        }
+        let site = self.select_call(index, call.target, |target| {
             let (body, depth, ends) = self.body_at(target, result)?;
             // A direct scalar leaf has exactly one call poll and no visible
             // effects before its result. Flattened calls lose their inner PCs.
@@ -206,25 +247,24 @@ impl Projection<'_> {
             {
                 return None;
             }
-            let (args, slots) = match *instruction {
-                JitInstruction::Call {
-                    arg_base,
-                    arg_count,
-                    ..
-                } => {
+            let (args, slots) = match call.args {
+                CallArgs::Snapshot { base, count, .. } => {
                     if ends[0] != 0 {
                         return None;
                     }
-                    let args = snapshot(block, arg_base, arg_count)?;
-                    (args, arg_base.checked_add(ends[1])?)
+                    let args = snapshot(block, base, count as usize)?;
+                    (args, base.checked_add(ends[1])?)
                 }
-                _ => self.bank_args(index, target, ends, block)?,
+                CallArgs::Banks { refs, scalars } => {
+                    self.bank_args([refs, scalars], target, ends, block)?
+                }
             };
             let body = self
                 .forward_getter(index, &body, &args, block)
                 .unwrap_or(body);
             Some(InlineCall {
-                pc: pc.try_into().ok()?,
+                pc: call.pc.try_into().ok()?,
+                target: call.target,
                 args,
                 depth: depth.try_into().ok()?,
                 slots: slots.try_into().ok()?,
@@ -272,7 +312,6 @@ impl Projection<'_> {
             || args.sources.len() != 1
             || layout.shape != FieldShape::Struct
             || layout.refs != 0
-            || self.code[index].opcode != Opcode::CallDirect
         {
             return None;
         }
@@ -389,15 +428,15 @@ impl Projection<'_> {
     fn select_call(
         &self,
         index: usize,
+        binding: CallTarget,
         plan: impl Fn(Target) -> Option<InlineCall>,
     ) -> Option<InlineCall> {
-        let op = self.code[index];
-        match (op.opcode, op.operands) {
-            (Opcode::CallDirect, Operands::CallDirect { target, .. }) => plan(Target {
+        match binding {
+            CallTarget::Current(target) => plan(Target {
                 function: FunctionRef::new(target as usize),
                 prefix: Prefix::None,
             }),
-            (Opcode::CallClosure, Operands::CallClosure { receiver, .. }) => {
+            CallTarget::Closure(receiver) => {
                 let Operands::MakeClosure { target, .. } = self.receiver_origin(index)? else {
                     return None;
                 };
@@ -414,12 +453,7 @@ impl Projection<'_> {
                     },
                 })
             }
-            (
-                Opcode::CallInterface,
-                Operands::CallInterface {
-                    receiver, contract, ..
-                },
-            ) => {
+            CallTarget::Interface { receiver, contract } => {
                 // Supertrait dispatch requires a view adjustment. Only the
                 // exact source view indexes this producer's target array.
                 let contract = self.program.interface_call(self.id, contract)?;
@@ -465,7 +499,7 @@ impl Projection<'_> {
 
     fn bank_args(
         &self,
-        index: usize,
+        [ref_base, scalar_base]: [u32; 2],
         target: Target,
         ends: [u32; 2],
         block: &[JitInstruction],
@@ -475,24 +509,6 @@ impl Projection<'_> {
         }
         let caller = self.program.function(self.id)?;
         let callee = self.program.function(target.function)?;
-        let (ref_base, scalar_base) = match self.code[index].operands {
-            Operands::CallDirect {
-                ref_base,
-                scalar_base,
-                ..
-            }
-            | Operands::CallClosure {
-                ref_base,
-                scalar_base,
-                ..
-            }
-            | Operands::CallInterface {
-                ref_base,
-                scalar_base,
-                ..
-            } => (ref_base, scalar_base),
-            _ => return None,
-        };
         let (mut refs, mut scalars) = callee.param_counts();
         let prefix = target.prefix;
         let captured = match prefix {

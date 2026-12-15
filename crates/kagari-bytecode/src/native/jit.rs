@@ -6,7 +6,7 @@ mod substitute;
 #[cfg(test)]
 mod tests;
 
-use self::managed::Layouts;
+use self::{managed::Layouts, substitute::Budget};
 use super::scalar::ProjectionError;
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
@@ -25,7 +25,7 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        InlineArgs, InlineBody, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
+        CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
         ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
@@ -308,11 +308,6 @@ impl Projection<'_> {
     }
 
     fn binding(&self, op: DecodedInstruction) -> Option<JitInstruction> {
-        if self.calls != CallPolicy::Inline
-            || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
-        {
-            return None;
-        }
         let (root, length) = match (op.opcode, op.operands) {
             (_, Operands::MakeArray { dst, count, .. }) => {
                 (dst, ScalarOperand::Immediate(count as i32))
@@ -331,9 +326,7 @@ impl Projection<'_> {
         // IDs are assigned when a reachable edge first names a block. Building
         // in that order gives dense indices without emitting any dead blocks.
         let mut blocks = Vec::new();
-        // Charge each expansion, including repeated sites of the same callee.
-        let mut budget = 128usize;
-        let mut choices = DISPATCH_LIMIT;
+        let mut budget = Budget::new();
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
             let mut index = match item {
@@ -354,35 +347,10 @@ impl Projection<'_> {
                 let Some(projected) = self.instruction(instruction)? else {
                     return Ok(None);
                 };
-                if let Some(site) = self.inline_call(index, &projected, &instructions, &mut budget)
+                if let JitInstruction::Call(call) = projected
+                    && self.calls == CallPolicy::Inline
                 {
-                    let deferred = match &site.args {
-                        InlineArgs::Snapshot { count, .. } => usize::from(*count),
-                        InlineArgs::Banks(args) => args.sources.len(),
-                    };
-                    let constructor = if matches!(site.body, InlineBody::Fresh { .. }) {
-                        2
-                    } else {
-                        0
-                    };
-                    instructions.truncate(instructions.len() - deferred - constructor);
-                    instructions.push(JitInstruction::Inline(Box::new(site)));
-                } else if budget != 0
-                    && let Some(direct) = self.direct_call(index, &projected, &instructions, None)
-                {
-                    budget -= 1;
-                    instructions.truncate(instructions.len() - direct.sources.len());
-                    instructions.push(JitInstruction::Direct(Box::new(direct)));
-                } else if choices > 0
-                    && budget > 0
-                    && !self.targets.closures.is_empty()
-                    && let Some(group) =
-                        self.dispatch(index, &projected, &instructions, choices.min(budget))
-                {
-                    choices -= group.len();
-                    budget -= group.len();
-                    instructions.truncate(instructions.len() - group[0].sources.len());
-                    instructions.push(JitInstruction::Dispatch(group));
+                    self.plan_call(index, call, &mut instructions, &mut budget);
                 } else {
                     instructions.push(projected);
                     if let Some(binding) = self.binding(instruction) {
@@ -703,48 +671,81 @@ impl Projection<'_> {
             (Opcode::MoveRef | Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
                 JitInstruction::CopyRoot { dst: a, src: b }
             }
-            (Opcode::CallDirect | Opcode::CallHelper, Operands::CallDirect { result, .. })
-            | (Opcode::CallNative, Operands::CallNative { result, .. })
-                if self.managed_staging =>
-            {
-                banked_call(pc, result)
-            }
-            (Opcode::CallClosure, Operands::CallClosure { result, .. })
-            | (Opcode::CallInterface, Operands::CallInterface { result, .. }) => {
-                banked_call(pc, result)
-            }
             (
-                Opcode::CallDirect | Opcode::CallHelper,
+                opcode @ (Opcode::CallDirect | Opcode::CallHelper),
                 Operands::CallDirect {
+                    ref_base,
                     scalar_base,
                     result,
                     target,
-                    ..
                 },
             ) => {
-                let signature = &self
-                    .program
-                    .function(FunctionRef::new(target as usize))
-                    .ok_or(ProjectionError::Function(self.id))?
-                    .signature;
-                return self.scalar_call(instruction, scalar_base, result, signature);
+                let binding = if opcode == Opcode::CallDirect {
+                    CallTarget::Current(target)
+                } else {
+                    CallTarget::Helper(target)
+                };
+                if !self.managed_staging {
+                    let signature = &self
+                        .program
+                        .function(FunctionRef::new(target as usize))
+                        .ok_or(ProjectionError::Function(self.id))?
+                        .signature;
+                    return self.scalar_call(pc, binding, scalar_base, result, signature);
+                }
+                banked_call(pc, binding, ref_base, scalar_base, result)
             }
             (
                 Opcode::CallNative,
                 Operands::CallNative {
+                    ref_base,
                     scalar_base,
                     result,
                     import,
-                    ..
                 },
             ) => {
-                let signature = &self
-                    .program
-                    .native_import(self.id, import)
-                    .ok_or(ProjectionError::Function(self.id))?
-                    .signature;
-                return self.scalar_call(instruction, scalar_base, result, signature);
+                let binding = CallTarget::Native(import);
+                if !self.managed_staging {
+                    let signature = &self
+                        .program
+                        .native_import(self.id, import)
+                        .ok_or(ProjectionError::Function(self.id))?
+                        .signature;
+                    return self.scalar_call(pc, binding, scalar_base, result, signature);
+                }
+                banked_call(pc, binding, ref_base, scalar_base, result)
             }
+            (
+                Opcode::CallClosure,
+                Operands::CallClosure {
+                    receiver,
+                    ref_base,
+                    scalar_base,
+                    result,
+                },
+            ) => banked_call(
+                pc,
+                CallTarget::Closure(receiver),
+                ref_base,
+                scalar_base,
+                result,
+            ),
+            (
+                Opcode::CallInterface,
+                Operands::CallInterface {
+                    receiver,
+                    contract,
+                    ref_base,
+                    scalar_base,
+                    result,
+                },
+            ) => banked_call(
+                pc,
+                CallTarget::Interface { receiver, contract },
+                ref_base,
+                scalar_base,
+                result,
+            ),
             _ => {
                 if let Some(access) = self.managed.project(instruction, self.cancel)? {
                     access
@@ -761,13 +762,13 @@ impl Projection<'_> {
 
     fn scalar_call(
         &self,
-        instruction: DecodedInstruction,
+        pc: usize,
+        target: CallTarget,
         scalar_base: u32,
         result: ResultSlot,
         signature: &Signature,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
         // The seal checked the bases and result against this concrete signature.
-        let pc = instruction.start_pc;
         if !signature.result.is_never() && scalar_type(&signature.result).is_none() {
             return Ok(None);
         }
@@ -777,40 +778,53 @@ impl Projection<'_> {
                 return Ok(None);
             }
         }
-        let result = match result {
-            ResultSlot::Unit => None,
-            ResultSlot::Scalar(slot) => Some(slot),
-            ResultSlot::Ref(_) => return Ok(None),
-        };
-        let arg_count = signature.params.len();
-        let arg_base = if arg_count == 0 {
+        if matches!(result, ResultSlot::Ref(_)) {
+            return Ok(None);
+        }
+        let count = signature.params.len();
+        let base = if count == 0 {
             0
         } else {
             scalar_base - self.slots.len() as u32
         };
-        let self_tail = instruction.opcode == Opcode::CallDirect
+        let self_tail = matches!(target, CallTarget::Current(_))
             && self
                 .self_tail_calls
                 .binary_search_by_key(&pc, |site| site.call_pc)
                 .is_ok();
-        Ok(Some(JitInstruction::Call {
+        Ok(Some(JitInstruction::Call(CallSite {
             pc,
-            arg_base,
-            arg_count,
-            result,
-            self_tail,
-        }))
+            target,
+            args: CallArgs::Snapshot {
+                base,
+                count: count as u32,
+                self_tail,
+            },
+            result: destination(result),
+        })))
     }
 }
 
-fn banked_call(pc: usize, result: ResultSlot) -> JitInstruction {
-    // Runtime consumes both windows at this PC and keeps ref results rooted.
-    JitInstruction::CallWithBanks {
+fn banked_call(
+    pc: usize,
+    target: CallTarget,
+    refs: u32,
+    scalars: u32,
+    result: ResultSlot,
+) -> JitInstruction {
+    JitInstruction::Call(CallSite {
         pc,
-        scalar_result: match result {
-            ResultSlot::Scalar(slot) => Some(slot),
-            ResultSlot::Ref(_) | ResultSlot::Unit => None,
-        },
+        target,
+        args: CallArgs::Banks { refs, scalars },
+        result: destination(result),
+    })
+}
+
+fn destination(result: ResultSlot) -> JitSlot {
+    match result {
+        ResultSlot::Unit => JitSlot::Empty,
+        ResultSlot::Scalar(slot) => JitSlot::Scalar(slot),
+        ResultSlot::Ref(slot) => JitSlot::Root(slot),
     }
 }
 

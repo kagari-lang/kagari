@@ -137,15 +137,8 @@ pub enum JitInstruction {
         outgoing: u32,
         src: u32,
     },
-    /// The original word PC selects the linked target and result slot. The only
-    /// alternative to an ordinary return is a verifier-certified self-tail restart.
-    Call {
-        pc: usize,
-        arg_base: u32,
-        arg_count: usize,
-        result: Option<u32>,
-        self_tail: bool,
-    },
+    /// An ordinary verified call, independent of private entry or expansion.
+    Call(CallSite),
     /// A same-image direct candidate with the original call on a miss.
     Direct(Box<DirectCall>),
     /// A bounded group of exact-signature generated bodies. Dispatch
@@ -153,11 +146,6 @@ pub enum JitInstruction {
     Dispatch(Box<[DirectCall]>),
     /// A bounded substitution in the exact image, with its original call on a miss.
     Inline(Box<InlineCall>),
-    /// Both outgoing banks are already staged in Runtime-owned slots.
-    CallWithBanks {
-        pc: usize,
-        scalar_result: Option<u32>,
-    },
     /// An installed, non-reentrant operation on a rooted outgoing window.
     Primitive {
         pc: usize,
@@ -284,6 +272,53 @@ pub enum JitSlot {
     Empty,
     Scalar(u32),
     Root(u32),
+}
+
+/// Binding in the verified caller's image. Only the linker selects an installed body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallTarget {
+    /// Function index naming a declaration that follows the current implementation.
+    Current(u32),
+    /// Function index in the caller's retained lease.
+    Helper(u32),
+    /// Import index in the caller's module.
+    Native(u32),
+    /// Root slot containing the closure and its selected body.
+    Closure(u32),
+    /// Root slot and caller-local interface contract.
+    Interface { receiver: u32, contract: u32 },
+}
+
+/// Evaluated argument windows in the verified caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallArgs {
+    /// Relative to the outgoing scalar window. Only the verifier certifies restarts.
+    Snapshot {
+        base: u32,
+        count: u32,
+        self_tail: bool,
+    },
+    /// Absolute reference and scalar bases. The receiver is separate.
+    Banks { refs: u32, scalars: u32 },
+}
+
+/// The original Compact word PC also identifies the failure and recovery operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallSite {
+    pub pc: usize,
+    pub target: CallTarget,
+    pub args: CallArgs,
+    pub result: JitSlot,
+}
+
+impl CallSite {
+    /// Root results remain in Runtime-owned storage.
+    pub fn scalar_result(self) -> Option<u32> {
+        match self.result {
+            JitSlot::Scalar(slot) => Some(slot),
+            JitSlot::Empty | JitSlot::Root(_) => None,
+        }
+    }
 }
 
 /// Verified placement of a synchronous call. Read live captures before
@@ -449,6 +484,8 @@ pub enum InlineBody {
 /// Depth and window extents include every nested logical call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineCall {
+    /// Original binding, including the receiver for a guarded substitution.
+    pub target: CallTarget,
     pub pc: u32,
     pub args: InlineArgs,
     pub depth: u8,

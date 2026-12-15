@@ -17,7 +17,14 @@ configuration. [Windows AOT](aot.md) shares the same projection, lowering and
 Runtime ingress; it supplies a precompiled image instead of compiling at link.
 See the [backend contract](codegen-backend.md).
 
-Runtime projects verified bodies before consuming the seal. Once imports
+Runtime projects verified bodies before consuming the seal. The
+[ordinary call](../../crates/kagari-exec/src/jit.rs) carries its word PC,
+binding, scalar snapshot or bank bases, and exact result destination.
+Exhausting the substitution budget leaves an independent private call
+candidate where the ABI permits one. Both canonical AOT and JIT receive
+verified single-writer array lengths at successful constructors.
+
+Once imports
 are linked, exact installed adapters may authorize length, capacity,
 packed reads, Buffer reads and writes, and width-specific square roots.
 Only the exact active unobserved installation without exclusions, sticky

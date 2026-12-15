@@ -804,7 +804,7 @@ Ordered by removability:
   duplicates admission's stack check and resolves entry/body twice
   (`RT/vm/jit.rs:123-218`). Three fault channels coexist (`Stopped`, negative
   status, `InvalidEntry`); `JIT_STATUS_CANCELLED` is dead outside unit tests.
-  Two call protocols (`Call` vs `CallWithBanks`, branched on `args.is_null()`
+  Two physical call protocols (snapshot and banked, branched on `args.is_null()`
   at four sites in `RT/vm/jit/call.rs`). JV02 projects `HashValue`,
   `MakeRange` and `RangeBound` as effects. `FormatBuiltin` still requires
   interpretation. The whole image is recompiled on every

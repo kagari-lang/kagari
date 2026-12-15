@@ -900,6 +900,113 @@ the NA07 gates. The largest individual gaps are Storage and Havlak.
 | cd | 89.322 | 25.564 | 3.494 | 3.501 | 3.487 |
 | havlak | 166.886 | 30.888 | 5.403 | 5.098 | 5.749 |
 
+**Hand CLIF.** The frozen [reference suite](../benchmarks/tools/jit_reference.py)
+ran four rounds with checked arithmetic. Rotate nine worker groups by four
+positions and reverse within-worker order on alternate rounds. The six raw
+variants combine None, Speed and SpeedAndSize with header and latch tests.
+Choose the lowest median legal control per kernel once across all rounds.
+Use medians of within-round elapsed ratios and their ranges. Inputs, checksums,
+worker digests and KBC digests passed. The driver paused between processes for
+builds. Short CLI checks overlapped part of the session. Repeat in isolation
+for acceptance.
+
+| Workload | Selected level and kernel | JIT / CLIF | Range |
+| --- | --- | ---: | ---: |
+| `arithmetic` | `none/arithmetic` | 1.004 | 0.995–1.038 |
+| `float_f64_loop` | `none-latch/float_f64_loop` | 1.004 | 0.998–1.035 |
+| `branches` | `speed_and_size/branches_divisible_bounded` | 1.060 | 1.038–1.113 |
+| `nested_loop` | `none-latch/nested_loop_bounded` | 1.042 | 1.041–1.071 |
+| `calls` | `none-latch/calls_specialized` | 1.036 | 1.028–1.067 |
+| `forms_concrete_generic` | `speed_and_size-latch/forms_specialized_bounded` | 1.109 | 1.085–1.125 |
+| `forms_interface` | `speed_and_size-latch/forms_specialized_bounded` | 1.114 | 1.088–1.162 |
+| `array_i32_rw` | `none-latch/array_i32_rw_proven` | 1.084 | 1.077–1.091 |
+| `array_ref_rw` | `speed_and_size/array_ref_rw` | 0.879 | 0.869–0.882 |
+| `struct_field_flat_rw` | `none-latch/struct_field_scalarized` | 1.011 | 1.006–1.013 |
+| `struct_field_rw` | `none-latch/struct_field_scalarized` | 1.016 | 1.006–1.078 |
+| `fibonacci` | `speed_and_size-latch/fib_depth_4_bounded` | 1.025 | 1.015–1.041 |
+| `switch_call` | `speed_and_size/switch_dispatch_bounded` | 0.943 | 0.942–0.944 |
+| `switch_dispatch` | `speed_and_size/switch_dispatch_bounded` | 0.944 | 0.939–0.944 |
+| `delta_call` | `speed_and_size-latch/delta_scalarized_bounded` | 1.644 | 1.640–1.676 |
+| `delta_pair` | `speed_and_size/delta_pair_scalarized_bounded` | 1.716 | 1.696–1.756 |
+| `delta_window` | `speed_and_size-latch/delta_window_scalarized_bounded` | 1.943 | 1.936–1.945 |
+| `palette_call` | `none-latch/palette_flat_bounded` | 0.918 | 0.912–0.926 |
+| `forms_direct` | `speed_and_size-latch/forms_specialized_bounded` | 1.113 | 1.085–1.125 |
+| `forms_helper` | `speed_and_size-latch/forms_specialized_bounded` | 1.109 | 1.083–1.126 |
+| `forms_field` | `speed_and_size-latch/forms_specialized_bounded` | 1.106 | 1.083–1.125 |
+| `forms_capture_cell` | `speed_and_size-latch/forms_specialized_bounded` | 1.748 | 1.710–1.820 |
+| `array_ref_rw_host` | `speed_and_size/array_ref_rw` | 0.881 | 0.875–0.901 |
+| `interface_poly` | `none-latch/interface_poly_scalarized` | 1.685 | 1.670–1.750 |
+
+The 17 primary rows give 1.119× as a diagnostic geometric mean.
+`delta_pair`, `delta_window` and `palette_call` all screened as folded.
+Each chose its expanded control, shown once. The driver correctly withheld
+a surviving-call score. The other seven rows are attribution controls.
+Keep the delta history storage, capture cell and polymorphic receiver costs
+open for SSA, effect and escape analysis. The [193-site pair](#na01-ordinary-calls)
+separately demonstrates a surviving call.
+
+**Go controls.** [Go 1.27.3](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes)
+on darwin/arm64 with default GC and compiler flags. Four alternating pairs
+per case with the saved checked worker, two warmups and three samples.
+Separate full oracle runs and observed JIT routes passed. The local mean
+is 1.316×. Keep [arithmetic, escape and layout differences](../benchmarks/suites/awfy/go/README.md#differences-that-affect-attribution)
+visible. Go has no checked integer traps. Ordinary Storage carries three-word
+slice descriptors. One pointer per slot changes allocation and traversal costs.
+
+| Case | Go ms | JIT ms | Paired ratio | Range |
+| --- | ---: | ---: | ---: | ---: |
+| sieve | 27.330 | 33.803 | 1.241 | 1.223–1.243 |
+| mandelbrot | 36.656 | 38.748 | 1.056 | 1.055–1.068 |
+| nbody | 41.614 | 27.218 | 0.655 | 0.651–0.655 |
+| queens | 10.419 | 22.468 | 2.158 | 2.123–2.190 |
+| permute | 18.949 | 27.459 | 1.447 | 1.424–1.456 |
+| list | 17.515 | 31.816 | 1.815 | 1.813–1.834 |
+| towers | 13.694 | 46.439 | 3.394 | 3.316–3.582 |
+| bounce | 24.615 | 24.857 | 1.007 | 1.004–1.016 |
+| storage | 219.822 | 156.565 | 0.713 | 0.696–0.728 |
+| storage, pointer control | 172.680 | 156.047 | 0.905 | 0.881–0.910 |
+
+The pointer control is separate from the nine-case mean. For the 200-tree
+Go cold-arm probe with five samples, 16 and 17 slots took 34.244 and
+34.172 ms. Paired 17/16 was 1.002 (0.996–1.005).
+
+**Stateful Host tick.** Use the [service driver](../benchmarks/tools/game_tick.py)
+with seed 271, 128 players per actor, four alternating fresh processes,
+16,384 warmups and 8,192 samples after the first tick. Single-threaded
+actor batches, no reload during the run. Reuse the saved pre-D14 Kagari
+worker with the fixed-actor harness and freshly built Java and Go peers.
+Verify 64 ticks and final player states independently, including the
+interpreter, then check every timed output against Rust. Times below
+are medians across processes for an entire batch, in µs. The issued case
+uses a revoked scoped handle before reset. Host enters with a live loan.
+
+| Entry | Actors | First | p50 | p95 | p99 | Median max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fixed | 1 | 20.604 | 1.750 | 1.959 | 3.812 | 22.542 |
+| jit | 1 | 21.250 | 1.812 | 2.042 | 3.875 | 20.834 |
+| issued | 1 | 18.312 | 1.792 | 2.042 | 3.896 | 39.854 |
+| host | 1 | 24.542 | 2.167 | 2.417 | 4.167 | 23.438 |
+| go | 1 | 0.375 | 0.208 | 0.209 | 0.250 | 0.438 |
+| java | 1 | 288.729 | 0.875 | 1.042 | 1.105 | 10.146 |
+| rust | 1 | 0.979 | 0.167 | 0.209 | 0.209 | 2.687 |
+| fixed | 8 | 121.291 | 14.500 | 15.938 | 31.812 | 78.375 |
+| jit | 8 | 35.083 | 14.938 | 16.416 | 32.312 | 53.125 |
+| issued | 8 | 34.791 | 15.146 | 16.583 | 32.605 | 43.688 |
+| host | 8 | 44.938 | 18.250 | 20.042 | 35.688 | 66.750 |
+| go | 8 | 3.229 | 1.583 | 1.667 | 1.770 | 14.750 |
+| java | 8 | 455.312 | 6.375 | 6.979 | 7.312 | 24.291 |
+| rust | 8 | 2.438 | 1.375 | 1.458 | 1.542 | 16.230 |
+
+Paired p50 ratios at one and eight actors were 1.024 (1.023–1.047) and
+1.030 (1.023–1.035) for shared / fixed, 0.989 (0.977–1.000) and
+1.015 (0.997–1.025) for issued / shared, 1.196 (1.182–1.209) and
+1.222 (1.215–1.223) for active Host / shared. Active loans include additional
+work. The [script](../benchmarks/examples/game_tick/world.kgr) traverses
+shared players and crosses the scoped Feed interface. Keep call selection,
+Host boundary and field access costs separate in follow-up. The full driver
+also passed with the NA01 call changes. This short workload leaves the
+[sustained server run](#sustained-server-run) open.
+
 **Cold placements.** Use the [width and placement probes](../benchmarks/README.md#cold-sites-and-reload).
 The saved Release worker uses the same engine as AWFY. Four fresh alternating
 pairs, two warmups, five samples, 10 ms target batches for call placement,
@@ -1011,11 +1118,102 @@ and ordinary release checks, including identical closure work, queued,
 cold and parked owners, helper selection, 64-argument staging and all
 eight placement/width probes. The 15 AWFY and matched driver tests,
 structure, fmt, workspace all-target Clippy and diff checks passed.
-NA00 remains open for the full hand-CLIF, Go and Host comparisons.
+The arm64 controls above establish the starting point for NA01.
 Windows replication, Linux, full workspace tests and exhaustive platform
 and backend coverage remain CI gates. The measured actor pair retains
 one set of computations each. Many owners, real native resumes, sustained
 updates and final deployment remain unverified.
+
+### NA01 ordinary calls
+
+[CallSite](../crates/kagari-exec/src/jit.rs) retains the binding, word PC,
+evaluated window and exact destination in both canonical and eager input.
+A current function, retained helper, module import, live closure and
+interface contract name different owners. [Selection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+now consumes that information directly. The linker still resolves the
+installed slot. Only actual expression copies spend expression budget.
+Dynamic alternatives have their own bound. A shared machine edge spends
+neither. The verifier's single-writer array count now reaches both consumers
+regardless of build host. Existing physical eligibility, observation,
+cancellation, GC and failure paths remain in force.
+
+Go 1.27.3 [declines an expansion](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/inline/inl.go#L901-L919)
+without losing the original operation. Its [late call forms](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/_gen/genericOps.go#L452-L460)
+carry the target, evaluated values and memory before ABI expansion.
+Kagari additionally needs lease-relative selection, fault origins and
+rooted inputs. A projected index identifies a binding inside the verified
+caller, never an address reusable after publication.
+
+**Placement rerun.** Compare the saved NA00 worker with this checkpoint on
+top of `14f436002` using the same KBC per pair and the [NA00 protocol](#na00-baseline-and-attribution).
+This fixture has no shifts or static updates. All observed invocations
+matched the expected JIT frame counts. Times are µs per 15,000 additions
+with zero or one extra cold call. Routes come from separate diagnostics.
+
+| Hot placement | Baseline 129/128 | New 128 | New 129 | New ratio | Range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Last | 165.082 | 9.742 | 9.714 | 0.995 | 0.988–1.001 |
+| Last, rare | 166.666 | 9.753 | 9.760 | 1.002 | 0.989–1.006 |
+| First | 1.051 | 62.450 | 65.684 | 1.053 | 1.046–1.057 |
+| First, rare | 1.050 | 62.276 | 65.720 | 1.051 | 1.045–1.061 |
+
+At PC 1031 the second planner received a callable candidate and expanded
+it. CLIF now branches to checked addition or a cold PC-preserving call.
+Arm64 has the guard at +0x184c and `adds` at +0x1850. Text grew from
+13,000 to 13,048 bytes. The observed invocation still took 15,000
+transfers there. Both warm invocations took zero. The first-hot case kept
+15,001 private entries and its existing placement sensitivity.
+
+**Surviving edge.** The second planner can copy another 64 one-operation
+blocks. The [extended control](../benchmarks/README.md#cold-sites-and-reload)
+took 9.546, 22.327 and 23.462 µs at 192, 193 and 256 last-hot sites.
+193/192 measured 2.337 (2.321–2.345). Both larger cases retained 15,001
+private entries and one outer entry after warming. No Runtime publication
+was needed. At 193 the extra work is now a real call.
+
+Use the same 192 untaken branches, runtime marker and delta, checked
+addition and 15,000 trips in [hand CLIF](../benchmarks/examples/raw_cranelift/kernels.rs).
+Four fresh rounds per setting, alternating order, checked
+batches of at least 20 ms, six warmups and eleven samples. Across three
+optimization levels and two loop shapes, None with a latch measured
+6.705 µs expanded and SpeedAndSize with a latch measured 14.122 µs
+direct. Fix the latter before four further AB/BA pairs against the
+normal JIT at 193. Median times 21.946 and 14.146 µs, paired ratio
+**1.550 (1.532–1.569)**, above 1.25. Keep this open. The raw helper
+aborts on overflow. Kagari must report the checked failure.
+
+Both CLIF loops call one two-operand addition. Raw arm64 has a `bl` at
++0x152c, a 24-byte helper and a 6,220-byte caller. Kagari's private caller
+is 19,604 bytes. It writes PC 1543 and advances pending depth before
+`bl` at +0x2490, then counts the call, reads depth, tests status and
+restores depth. The 48-byte helper returns extended data and control.
+The [private ABI](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+emits publication work before it can distinguish a checked arithmetic
+leaf from a collecting or reentrant child. Even the successful loop
+executes it. Accurate failure remains necessary. Eager publication
+bookkeeping and exact success counts are separate costs. The backend
+also emits extra loop moves. These timings do not isolate individual
+instructions.
+
+**From scratch** we would keep verified binding identity and independent
+expansion choices. We would not choose two serial expansion passes or
+a pending frame for every noncollecting leaf. Do not move the cutoff
+again. NA01 must carry actual SSA values and effect proofs through
+the surviving call. NA02 owns physical staging, frame admission and
+diagnostic counts. NA03 must bind proofs to selected code. The
+32-word scalar restriction still applies to physical entry and remains
+an open failure. The current projected windows and single-writer array
+bindings are inputs to replace as each SSA consumer lands.
+
+Fifteen projection tests cover the two budgets, large stage fallback,
+owner-relative targets, exact root returns, joins and late overwrites.
+Four Cranelift and two Runtime tests plus nine SDK JIT tests passed,
+including parallel snapshots, current vs retained selection, reference
+aliases, fault recovery and Host reentry. Three SDK call tests also passed
+with execution cancellation enabled. Original, reload and new raw
+oracles passed, as did structure, workspace fmt and all-target Clippy.
+The Windows object test is target-gated. Windows and Linux execution
+and full feature matrices remain CI responsibilities.
 
 ### Evidence at each checkpoint
 

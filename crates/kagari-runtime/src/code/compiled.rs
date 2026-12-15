@@ -2,7 +2,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
     verify::VerifiedCompactProgram,
-    word::{Opcode, ResultSlot, read::PreparedInstruction},
+    word::Opcode,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -10,8 +10,8 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, InstalledOp, JitBody, JitEntry, JitImage, JitInstruction, ScalarPrimitive,
-        ScalarTerminator,
+        Allocation, CallArgs, CallSite, CallTarget, InstalledOp, JitBody, JitEntry, JitImage,
+        JitInstruction, JitSlot, ScalarPrimitive, ScalarTerminator,
     },
 };
 
@@ -248,14 +248,20 @@ impl NativeDispatch {
                             }
                         }
                         // Native calls keep their own cancellation polls.
-                        JitInstruction::CallWithBanks { pc, .. } if !EXECUTION_CANCELLATION => {
-                            let wire = prepared.instruction(pc);
-                            if let Some(kind) = self.primitive(wire, &mut leaves) {
+                        JitInstruction::Call(CallSite {
+                            pc,
+                            target: CallTarget::Native(_),
+                            args: CallArgs::Banks { refs, scalars },
+                            result,
+                        }) if !EXECUTION_CANCELLATION => {
+                            // Linking remaps the module import to its installed slot.
+                            let slot = prepared.instruction(pc).extension().function_target();
+                            if let Some(kind) = self.primitive(slot, result, &mut leaves) {
                                 *op = JitInstruction::Primitive {
                                     pc,
                                     kind,
-                                    receiver: wire.a(),
-                                    scalar_base: wire.b(),
+                                    receiver: refs,
+                                    scalar_base: scalars,
                                 };
                             }
                         }
@@ -270,12 +276,7 @@ impl NativeDispatch {
         Ok(())
     }
 
-    fn primitive(&self, wire: PreparedInstruction, leaves: &mut usize) -> Option<InstalledOp> {
-        if wire.opcode() != Opcode::CallNative {
-            return None;
-        }
-        let result = wire.direct_result()?;
-        let slot = wire.extension().function_target();
+    fn primitive(&self, slot: u32, result: JitSlot, leaves: &mut usize) -> Option<InstalledOp> {
         let linked = self.get(slot);
         Some(match (&linked.invoker, result) {
             (
@@ -284,7 +285,7 @@ impl NativeDispatch {
                     operation: BufferMethod::New,
                     ..
                 }),
-                ResultSlot::Ref(dst),
+                JitSlot::Root(dst),
             ) if matches!(
                 linked.result,
                 PreparedNativeResult::Ref {
@@ -298,7 +299,7 @@ impl NativeDispatch {
                     dst: Some(dst),
                 }
             }
-            (NativeInvoker::StringCompare, ResultSlot::Ref(dst))
+            (NativeInvoker::StringCompare, JitSlot::Root(dst))
                 if linked.result.ordering_leaf().is_some() =>
             {
                 InstalledOp::NativeLeaf {
@@ -306,11 +307,9 @@ impl NativeDispatch {
                     dst: Some(dst),
                 }
             }
-            (NativeInvoker::Sqrt(width), ResultSlot::Scalar(dst)) => InstalledOp::Sqrt(*width, dst),
-            (NativeInvoker::Scalar(kind), ResultSlot::Scalar(dst)) => {
-                InstalledOp::Scalar(*kind, dst)
-            }
-            (NativeInvoker::Guard(operation), ResultSlot::Unit)
+            (NativeInvoker::Sqrt(width), JitSlot::Scalar(dst)) => InstalledOp::Sqrt(*width, dst),
+            (NativeInvoker::Scalar(kind), JitSlot::Scalar(dst)) => InstalledOp::Scalar(*kind, dst),
+            (NativeInvoker::Guard(operation), JitSlot::Empty)
                 if matches!(linked.result, PreparedNativeResult::Unit) =>
             {
                 match operation {
@@ -329,23 +328,23 @@ impl NativeDispatch {
                         | BufferMethod::Swap
                         | BufferMethod::ShiftLeft,
                         _,
-                        ResultSlot::Unit,
+                        JitSlot::Empty,
                     ) if matches!(linked.result, PreparedNativeResult::Unit) => {
                         InstalledOp::NativeLeaf { slot, dst: None }
                     }
-                    (BufferMethod::Capacity, _, ResultSlot::Scalar(dst)) => {
+                    (BufferMethod::Capacity, _, JitSlot::Scalar(dst)) => {
                         InstalledOp::Scalar(ScalarPrimitive::ArrayLength, dst)
                     }
-                    (BufferMethod::Read, ArrayKind::Ref, ResultSlot::Ref(dst)) => {
+                    (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(dst)) => {
                         InstalledOp::ReadRoot(dst)
                     }
                     (_, ArrayKind::Unit | ArrayKind::Never, _) => return None,
-                    (BufferMethod::Read, element, ResultSlot::Scalar(dst))
+                    (BufferMethod::Read, element, JitSlot::Scalar(dst))
                         if element != ArrayKind::Ref =>
                     {
                         InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
                     }
-                    (BufferMethod::Write, element, ResultSlot::Unit) => InstalledOp::Write(element),
+                    (BufferMethod::Write, element, JitSlot::Empty) => InstalledOp::Write(element),
                     _ => return None,
                 }
             }

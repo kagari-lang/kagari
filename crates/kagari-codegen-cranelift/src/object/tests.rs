@@ -5,7 +5,7 @@ use kagari_codegen::compact::CompactJitCompiler;
 use kagari_exec::{
     abi::representation::ValueType::F64,
     jit::{
-        JitBlock, JitBody,
+        CallArgs, CallSite, CallTarget, JitBlock, JitBody,
         JitInstruction::{Call, Numeric, Stage},
         JitSlot,
         ScalarOperand::Slot,
@@ -49,13 +49,16 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                         outgoing: 1023,
                         src: 0,
                     },
-                    Call {
+                    Call(CallSite {
                         pc: 9,
-                        arg_base: 1023,
-                        arg_count: 1,
-                        result: None,
-                        self_tail: false,
-                    },
+                        target: CallTarget::Native(0),
+                        args: CallArgs::Snapshot {
+                            base: 1023,
+                            count: 1,
+                            self_tail: false,
+                        },
+                        result: JitSlot::Empty,
+                    }),
                 ],
                 terminator: Return {
                     pc: 10,
