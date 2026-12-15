@@ -1808,6 +1808,77 @@ tests passed both with and without cancellation, plus eleven SDK tests.
 Structure, fmt, workspace Clippy and diff checks passed. Full matrices
 and other platforms remain in CI.
 
+### NA01 shared scalar call operands
+
+In `x = f(y, x)` repeated 257 times, the first input can use the
+same definition throughout. Each result replaces the second input.
+The earlier projector kept separate local lists for expansion and
+private calls. The last ordinary call used evaluated IDs. This made
+physical placement determine which values the optimizer could see.
+
+[Assign](../crates/kagari-bytecode/src/native/ssa/arguments.rs) one
+ordered range before choosing a plan. A complete group of scalar
+moves in the same block can still use its typed locals. Number a local
+definition on demand, invalidate it on its verified write **after**
+reads and begin a fresh namespace at the next block. Use the final
+operand slice to restore declaration order without a fixed arity
+buffer. The 257 calls now use 514 operands and 258 definitions.
+Keep independent captures and actual predecessor transfers when
+staging crosses a write or branch, and for parallel self-tail restarts.
+This is the block-local part of the [Cranelift 0.137.1 SSA model](#na01-array-use-facts).
+Kagari has verified local writes before emission and can name these
+inputs while walking the block. The [shared Rust projection](../crates/kagari-exec/src/jit.rs)
+changes for custom producers. No product or Runtime ABI change.
+
+The register entry, recursive calculation, expanded region and
+[recovery](../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
+read the same IDs. Each nested expansion switches to the callee's
+table along with its typed locals. Only a pointer entry or recovery
+needs physical words. They share one checked spill with the original
+base. Managed bank copies, roots and captures retain their independent
+publication rules. An available local does not guarantee that a target
+can be expanded or even entered privately.
+
+**From scratch.** Keep one input range independent of the call plan.
+Reject a sorted write index plus a per-definition hash table just to
+recover current values during a forward walk. That experiment raised
+projection for 193 sites from 44.69 to 85.10 µs with 138,161 peak
+bytes. Use the current typed definitions as above. Adjacent groups
+are still a sufficient condition. NA01 needs actual loop parameters,
+nonlocal scalar and reference values, effects and resume inputs.
+The separate limits on managed copies and physical calls remain.
+
+**Evidence.** NA00 Mac, warm locked Release with the same features
+and [stripped inputs](#na01-direct-operand-ids) plus the 193-site
+control against 70f37d157. Across 25 artifacts and both policies,
+490 scalar calls matched by body, PC, route and ordered source slots
+including predecessor alternatives. The overwrite test independently
+checks the actual IDs. VM and JIT agreed for both staging pairs, the
+four jump controls, the 128-argument source, both placements at
+128/129, cold Storage 26/27 and 193 sites. Diagnostic runs retained
+six warm machine calls in each staging control. All fourteen body
+sizes matched. Cold replay now forms the snapshot address before the
+output address. At 193 sites the caller text matched byte for byte
+with 15,001 private calls including the harness edge. The
+[hand CLIF gap](#na01-frame-exposure) remains. Storage 26/27 still
+had 1,092,401 versus 201 warm private calls.
+
+For preparation, project and drop from the same verified body, two
+warmup batches then eleven timed, 150 iterations per batch or 20 for
+KBC above 20,000 bytes. After noisy short runs, prime each fresh
+process with one such 193-site measurement. Four alternating pairs,
+medians in µs. Storage 9.40 to 9.57, JSON 112.59 to 114.46, staged
+loop 3.52 to 3.63, unrolled 3.98 to 4.08, 193 sites 44.56 to 47.23
+(peak 123,249 to 125,369 bytes). Wide96 fell from 28.48 to 13.81
+and retained bytes from 22,075 to 15,991. Both 98-argument calls
+remain ordinary. Across the 14 AWFY projections retained bytes fell
+from 961,541 to 955,477. No general warm execution gain claimed.
+
+Seventeen projection and eight Cranelift tests passed in each
+cancellation mode, plus ten SDK, three cancellation SDK and one tier
+budget test. Structure, fmt, workspace Clippy and diff checks passed.
+Full feature and platform matrices including Windows objects stay in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

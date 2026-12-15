@@ -14,9 +14,9 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap::ArrayKind,
     jit::{
-        Allocation, DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall,
+        Allocation, DirectArgs, DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall,
         InstalledOp, JitBody, JitCapacity, JitInstruction, JitSlot, ScalarPrimitive,
-        ScalarTerminator, Transfer,
+        ScalarSnapshot, ScalarTerminator, Transfer,
     },
 };
 use std::{iter, slice};
@@ -314,7 +314,7 @@ pub(super) fn prepare(
                 // caller's remaining budget, including on capacity overflow.
                 let mut budget = remaining;
                 let route = if let Some(demand) =
-                    qualify(bodies, site, MAX_LEVELS, true, &mut budget, None)
+                    qualify(bodies, body, site, MAX_LEVELS, true, &mut budget, None)
                     && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
                 {
                     remaining = budget;
@@ -347,7 +347,7 @@ pub(super) fn prepare(
                 // Preserve an argument across the call guard, including
                 // partial expansions selected after this pass.
                 if index >= plans[i].first_reentry {
-                    for &src in site.sources.iter().take(usize::from(site.params[0])) {
+                    for &src in site.bank_sources().iter().take(usize::from(site.params[0])) {
                         if (src as usize) < body.local_refs {
                             plans[i].mirror(src);
                         }
@@ -363,8 +363,15 @@ pub(super) fn prepare(
             let mut budget = remaining;
             let plan = &mut plans[i];
             if let Some(path) = Path::choose(bodies, site, budget)
-                && let Some(demand) =
-                    qualify(bodies, site, MAX_LEVELS, true, &mut budget, Some(&path))
+                && let Some(demand) = qualify(
+                    bodies,
+                    body,
+                    site,
+                    MAX_LEVELS,
+                    true,
+                    &mut budget,
+                    Some(&path),
+                )
                 && !demand.has_loop
                 && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
             {
@@ -589,18 +596,35 @@ struct Demand {
     banks: [u32; 2],
 }
 
+/// Expanded bodies own their locals, but have no physical argument stage.
+fn local_inputs(body: &JitBody, inputs: ScalarSnapshot, count: u16) -> bool {
+    (0..count).all(|i| {
+        body.arguments
+            .as_deref()
+            .and_then(|args| args.local(inputs.first as usize + usize::from(i)))
+            .is_some()
+    })
+}
+
 fn qualify(
     bodies: &[Option<JitBody>],
+    caller: &JitBody,
     site: &DirectCall,
     levels: usize,
     can_commit: bool,
     budget: &mut usize,
     path: Option<&Path>,
 ) -> Option<Demand> {
-    if levels == 0
-        || usize::from(site.extents[0]) > ROOT_VARIABLES
-        || site.params.iter().copied().map(usize::from).sum::<usize>() != site.sources.len()
-    {
+    if levels == 0 || usize::from(site.extents[0]) > ROOT_VARIABLES {
+        return None;
+    }
+    let available = match &site.args {
+        DirectArgs::Snapshot(inputs) => local_inputs(caller, *inputs, site.params[1]),
+        DirectArgs::Banks(sources) => {
+            usize::from(site.params[0]) + usize::from(site.params[1]) == sources.len()
+        }
+    };
+    if !available {
         return None;
     }
     let body = bodies.get(site.target)?.as_ref()?;
@@ -733,11 +757,16 @@ fn qualify(
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {
-                    qualify(bodies, child, levels - 1, terminal, budget, path)?
+                    qualify(bodies, body, child, levels - 1, terminal, budget, path)?
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
                 {
+                    if let InlineArgs::Snapshot { inputs, count } = child.args
+                        && !local_inputs(body, inputs, count)
+                    {
+                        return None;
+                    }
                     match &child.body {
                         InlineBody::Scalar { value, .. } => {
                             // The instruction itself already paid for one step.

@@ -29,7 +29,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
-        ScalarSnapshot, ScalarTerminator,
+        ScalarSnapshot, ScalarTerminator, ScalarValue,
     },
     numeric_exec::{
         NumericConversion,
@@ -380,6 +380,9 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
+    let args = body.arguments.unwrap();
+    assert_eq!(args.operands, [0]);
+    assert_eq!(args.values, [ScalarValue::Local(0)]);
     let [block] = body.blocks.as_slice() else {
         panic!("expected one straight-line block");
     };
@@ -396,11 +399,6 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
                 },
                 result: JitSlot::Scalar(0)
             }),
-            JitInstruction::Stage {
-                pc: 2,
-                value: 0,
-                src: 0
-            },
             JitInstruction::Call(CallSite {
                 pc: 4,
                 target: CallTarget::Helper(2),

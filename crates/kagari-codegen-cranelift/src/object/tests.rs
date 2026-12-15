@@ -11,6 +11,7 @@ use kagari_exec::{
         ScalarOperand::Slot,
         ScalarSnapshot,
         ScalarTerminator::Return,
+        ScalarValue,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
 };
@@ -30,7 +31,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     let bodies = [
         Some(JitBody {
             arguments: Some(Box::new(ScalarArguments {
-                types: vec![F64],
+                values: vec![ScalarValue::Captured(F64)],
                 operands: vec![0],
                 transfers: vec![],
             })),

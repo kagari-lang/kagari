@@ -3,20 +3,23 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
     jit::{
-        DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
+        DirectArgs, DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
         JitInstruction::{Direct, Enum, Equal, Inline, Literal, Primitive},
-        ScalarPrimitive, TagStorage,
+        ScalarPrimitive,
+        ScalarValue::{Captured, Local},
+        TagStorage,
     },
 };
 
 #[test]
 fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
-    let mut sources = [0; InlineCall::MAX_ARGS];
-    sources[..3].copy_from_slice(&[0, 1, 2]);
     let site = InlineCall {
         target: CallTarget::Current(0),
         pc: 42,
-        args: InlineArgs::Snapshot { sources, count: 3 },
+        args: InlineArgs::Snapshot {
+            inputs: ScalarSnapshot { first: 3, base: 0 },
+            count: 3,
+        },
         depth: 1,
         slots: 3,
         body: InlineBody::Scalar {
@@ -31,10 +34,14 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             }),
         },
     };
-    // The test caller grants exactly three scalar slots. A callee
-    // with a fourth local must not disable its smaller sibling.
+    // The caller grants three slots. A different snapshot starting one
+    // word later must still replay its own arguments on a capacity miss.
     let larger = InlineCall {
         pc: 40,
+        args: InlineArgs::Snapshot {
+            inputs: ScalarSnapshot { first: 0, base: 1 },
+            count: 3,
+        },
         slots: 4,
         ..site.clone()
     };
@@ -42,13 +49,18 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: None,
+            // The second branch overwrites slot one before its call.
+            arguments: Some(Box::new(ScalarArguments {
+                values: vec![Local(0), Local(1), Local(2), Local(1)],
+                operands: vec![0, 1, 2, 0, 3, 2],
+                transfers: vec![],
+            })),
             overflow: Default::default(),
             slots: vec![I32; 3],
             param_count: 3,
             local_refs: 0,
             outgoing_refs: 0,
-            outgoing_scalars: 3,
+            outgoing_scalars: 4,
             blocks: vec![
                 JitBlock {
                     staged_entry: 0,
@@ -185,8 +197,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         pc: 3,
         target: 0,
         result: JitSlot::Empty,
-        snapshot: Some(ScalarSnapshot { base: 0, first: 0 }),
-        sources: Box::new([0]),
+        args: DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 }),
         bases: [0, 1],
         params: [0, 1],
         ends: [1, 1],
@@ -196,7 +207,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     let parent = |banked| {
         let mut site = site.clone();
         if banked {
-            site.snapshot = None;
+            site.args = DirectArgs::Banks(Box::new([0]));
             site.bases[0] = 2;
         }
         let mut instructions = vec![Constant { dst: 0, bits: 1 }, Direct(Box::new(site))];
@@ -206,7 +217,13 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 1 });
         }
         JitBody {
-            arguments: None,
+            arguments: (!banked).then(|| {
+                Box::new(ScalarArguments {
+                    values: vec![Local(0)],
+                    operands: vec![0],
+                    transfers: vec![],
+                })
+            }),
             overflow: Default::default(),
             slots: vec![Bool],
             param_count: 0,
@@ -338,7 +355,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
         Some(JitBody {
             arguments: (outgoing_scalars != 0).then(|| {
                 Box::new(ScalarArguments {
-                    types: vec![I32],
+                    values: vec![Captured(I32)],
                     operands: vec![0],
                     transfers: vec![],
                 })
@@ -375,8 +392,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
                     pc,
                     target,
                     result: JitSlot::Scalar(0),
-                    snapshot: Some(ScalarSnapshot { base: 0, first: 0 }),
-                    sources: Box::new([]),
+                    args: DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 }),
                     bases: [0, 1],
                     params: [0, 1],
                     ends: [0, words],
@@ -474,8 +490,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             pc,
             target,
             result: JitSlot::Empty,
-            snapshot: None,
-            sources: Box::new([]),
+            args: DirectArgs::Banks(Box::new([])),
             bases,
             params: [0, 0],
             ends: [u32::from(words), scalars.into()],

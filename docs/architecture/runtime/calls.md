@@ -363,7 +363,12 @@ variable at that exit. A reference first merges in a private pointer
 variable. Restore the parent root window before assigning the result.
 A miss cannot reach the success join. Unit carries no result word.
 
-For a complete adjacent sequence of outgoing copies, the
+For [scalar snapshots](../../spec/codegen-backend.md), one ordered
+range identifies the evaluated operands. Each expanded body owns its
+value IDs. Restore the caller's table before publishing its result.
+A pointer entry and an uncommitted miss use the same checked spill.
+
+For a complete adjacent sequence of outgoing bank copies, the
 [argument proof](../../../crates/kagari-exec/src/jit.rs)
 can identify each original local. The bytecode projector keeps this
 mapping on a call. After linking, physical planning and lowering use

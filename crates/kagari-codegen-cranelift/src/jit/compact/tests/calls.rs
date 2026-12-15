@@ -1,6 +1,6 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
-use kagari_exec::jit::{CallArgs, CallSite, JitInstruction::Call};
+use kagari_exec::jit::{CallArgs, CallSite, JitInstruction::Call, ScalarValue};
 
 #[repr(C)]
 struct EffectTrace {
@@ -61,7 +61,9 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
         &mut owner,
         [JitBody {
             arguments: Some(Box::new(ScalarArguments {
-                types: vec![I32, I32, I32, F64, Bool, Bool],
+                values: [I32, I32, I32, F64, Bool, Bool]
+                    .map(ScalarValue::Captured)
+                    .into(),
                 transfers: vec![(1, 0, 2), (2, 1, 2)],
                 operands: vec![2, 3, 4],
             })),
@@ -420,7 +422,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
         &mut owner,
         [JitBody {
             arguments: Some(Box::new(ScalarArguments {
-                types: vec![F64, F64, I32],
+                values: [F64, F64, I32].map(ScalarValue::Captured).into(),
                 transfers: vec![],
                 operands: vec![0, 1, 2],
             })),
