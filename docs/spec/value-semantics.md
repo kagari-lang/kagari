@@ -460,12 +460,12 @@ Reading a static is effectful: it may invoke its fixed initializer, allocate,
 reenter or fail. An unused read still executes, and a read in an untaken branch
 must not be hoisted into execution. See [lazy activation](module-activation.md#lazy-static-activation).
 
-For both `S = rhs()` and `S += rhs()`, ensure and read S before evaluating the RHS.
-Plain assignment does not skip initialization merely because it replaces the
-result. Direct static compound assignment computes from the value captured by
-that read, unlike a local scalar/tuple slot read after the RHS. For example, if S
-is initially 1 and `rhs()` sets S to 10 and returns 2, `S += rhs()` commits 3.
-Failure before commit retains any completed RHS effects, including its write of 10.
+Both `S = rhs()` and `S += rhs()` first access S to ensure initialization.
+If initialization fails, skip the RHS. Plain assignment stores the RHS result.
+A direct compound assignment reads the current cell after the RHS completes,
+just like a local slot. If S starts at 1 and `rhs()` writes 10 to S and returns
+2, `S += rhs()` commits 12. If the RHS traps after writing 10, or the final
+arithmetic fails, the cell keeps 10.
 
 For `S.values[index()] += rhs()`, capture S's object root first, evaluate the index
 once, then evaluate the RHS once. Only afterward resolve intermediate projections,
@@ -502,9 +502,9 @@ not its move/partial-invalidation ownership model.
 - Core enum values compare by variant and selected member implementations; user enums require explicit comparison.
 - A shallow copy has new container identity but shares referenced elements.
 - Structural mutation through an alias commits; the old cursor traps on its next read.
-- A projected compound assignment evaluates root/index/RHS once and reads the
-  destination after RHS; direct static compound assignment captures its value
-  before RHS. Neither writes after a failed RHS, invalidated location or checked overflow.
+- A compound assignment evaluates its root, indexes and RHS once, then reads
+  the current destination. A failed RHS, invalidated location or checked
+  overflow prevents the final write. Completed effects remain visible.
 
 Iterator terminals retain source values without blocking structural writes.
 Std cursors check structural revisions before reading again, including a read

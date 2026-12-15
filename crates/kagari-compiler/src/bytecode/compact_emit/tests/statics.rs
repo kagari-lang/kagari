@@ -13,7 +13,7 @@ use kagari_mir::passes::OptLevel;
 const STATICS: &str = include_str!("../../../../tests/fixtures/compact-statics.kgr");
 
 #[test]
-fn static_assignment_preserves_the_pre_rhs_load_and_the_compound_snapshot() {
+fn static_assignment_preserves_initialization_and_the_post_rhs_operand() {
     let cancel = CancellationToken::default();
     for level in [OptLevel::None, OptLevel::Release] {
         let mir = mir_with_level(STATICS, level);
@@ -27,7 +27,7 @@ fn static_assignment_preserves_the_pre_rhs_load_and_the_compound_snapshot() {
             let code = verified.instructions(id).unwrap();
             let (load, call, store) = assignment(code);
             assert!(load.start_pc < call.start_pc && call.start_pc < store.start_pc);
-            let (captured, read_index) = index_operand(load);
+            let (_, read_index) = index_operand(load);
             let (written, write_index) = index_operand(store);
             assert_eq!(read_index, write_index);
             let descriptor = verified.static_descriptor(id, read_index).unwrap();
@@ -70,20 +70,29 @@ fn static_assignment_preserves_the_pre_rhs_load_and_the_compound_snapshot() {
                     .name(),
                 Some("rhs")
             );
+            let mut rereads = code.iter().filter(|op| {
+                op.opcode == Opcode::LoadStaticScalar
+                    && call.start_pc < op.start_pc
+                    && op.start_pc < store.start_pc
+            });
             if name == "plain" {
                 assert_eq!(written, rhs);
             } else {
+                let current = rereads.next().expect("compound operand");
+                let (value, index) = index_operand(current);
+                assert_eq!(index, read_index);
                 let add = instruction(code, Opcode::AddI32);
-                assert!(call.start_pc < add.start_pc && add.start_pc < store.start_pc);
+                assert!(current.start_pc < add.start_pc && add.start_pc < store.start_pc);
                 assert_eq!(
                     add.operands,
                     Operands::Abc {
                         a: written,
-                        b: captured,
+                        b: value,
                         c: rhs
                     }
                 );
             }
+            assert!(rereads.next().is_none());
         }
 
         assert_recipe_ownership(program);

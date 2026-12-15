@@ -296,6 +296,11 @@ impl FunctionLowerer<'_, '_> {
                 }
                 self.read_cell(cell)?
             }
+            // The first access initialized the cell. The RHS can have written it.
+            // A projected place still belongs to the object captured at preparation.
+            Root::Static { slot, .. } if place.projections.is_empty() && op.is_some() => {
+                self.load_static(slot)
+            }
             Root::Static { value, .. } | Root::Value(value) => value,
         };
         // RHS effects may have replaced intermediate elements or Host children.
