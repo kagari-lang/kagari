@@ -147,7 +147,15 @@ pub(super) fn verify_function<'a>(
     )?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
     let receivers = if inspect_receivers {
-        receiver::collect(index, ref_count, params[0], &decoded, &steps, &flow, budget)?
+        receiver::collect(
+            index,
+            &function.refs,
+            params[0],
+            &decoded,
+            &steps,
+            &flow,
+            budget,
+        )?
     } else {
         Receivers::default()
     };

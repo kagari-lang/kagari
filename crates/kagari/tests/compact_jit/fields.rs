@@ -274,6 +274,7 @@ fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let read = record_pc(&product, "overlap", Opcode::ArrayGetScalar);
     let write = record_pc(&product, "overlap", Opcode::ArraySetScalar);
+    let late = record_pc(&product, "accumulate", Opcode::ArrayGetScalar);
     let mut rebound = product.program().clone();
     let program = link_jit(product, &cancel);
     let indexed = program.bind::<(bool, u64, u64), i32>("indexed").unwrap();
@@ -312,6 +313,19 @@ fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
     assert_eq!(at.function().declaration.name(), Some("overlap"));
     assert_eq!(at.word_pc(), read);
     assert_eq!(actor.call(inspect, ()).unwrap(), previous + 1);
+
+    // The same read sees a shorter array on the backedge. Preserve
+    // the first iteration's write exactly once across the bounds trap.
+    let shorten = program.bind::<(), ()>("shorten").unwrap();
+    actor.start_backend_observation();
+    let error = actor.call(shorten, ()).unwrap_err();
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted, counts.aot), (2, 0, 0));
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("accumulate"));
+    assert_eq!(at.word_pc(), late);
+    assert_eq!(actor.call(inspect, ()).unwrap(), previous + 1 + 11);
 
     // Source parameters are immutable, but verified Compact can reuse their
     // typed slots. Replace the initial a[0] store with a = b. The child can

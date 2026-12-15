@@ -1,12 +1,16 @@
-//! Single-definition reference origins over the admitted local register banks.
+//! Verified constructor and use facts over admitted reference locals.
+mod length;
 
 use kagari_exec::ids::FunctionRef;
 
 use super::{
-    Budget, ConstructorUse, KnownReceiver, VerifyError,
+    Budget, KnownReceiver, ReferenceFact, VerifyError,
     flow::{Cfg, Step, Window},
 };
-use crate::word::{DecodedInstruction, Opcode, Operands};
+use crate::{
+    program::SlotType,
+    word::{DecodedInstruction, Opcode, Operands},
+};
 
 // A long chain or a cycle only loses an optimization. No path expansion.
 const MAX_COPIES: usize = 8;
@@ -29,7 +33,7 @@ struct Local {
 #[derive(Debug, Default)]
 pub(super) struct Receivers {
     pub(super) calls: Vec<KnownReceiver>,
-    pub(super) constructors: Vec<(u32, ConstructorUse)>,
+    pub(super) reference_facts: Vec<(u32, ReferenceFact)>,
 }
 
 pub(super) fn constructor(op: Opcode) -> bool {
@@ -66,7 +70,7 @@ impl Local {
         code: &[DecodedInstruction],
         ordinal: usize,
         local_ranges: bool,
-    ) -> Option<ConstructorUse> {
+    ) -> Option<ReferenceFact> {
         if let (Opcode::MakeStruct, Operands::Construct { dst, .. }) =
             (code[ordinal].opcode, code[ordinal].operands)
             && !local_ranges
@@ -75,12 +79,12 @@ impl Local {
             && next.opcode == Opcode::MoveToOutRef
             && matches!(next.operands, Operands::Ab {b, ..} if b == dst)
         {
-            return Some(ConstructorUse::Outgoing);
+            return Some(ReferenceFact::Outgoing);
         }
         // A copy made on a previous iteration can still name an older
         // object. Bind only the destination itself, never such a copy.
         (self.accessed && matches!(self.writer, Definition::Single(i) if i as usize == ordinal))
-            .then_some(ConstructorUse::Array)
+            .then_some(ReferenceFact::Array)
     }
 }
 
@@ -90,20 +94,21 @@ impl Local {
 /// its dynamic payload. Captures and user parameters are incoming definitions.
 pub(super) fn collect(
     index: usize,
-    refs: usize,
+    refs: &[SlotType],
     incoming: usize,
     code: &[DecodedInstruction],
     steps: &[Step],
     flow: &Cfg,
     budget: &Budget<'_>,
 ) -> Result<Receivers, VerifyError> {
-    // One scratch entry per verified reference local. Two linear sweeps
-    // bounded by the product word limit, plus a fixed walk per dynamic call.
-    let mut locals = vec![Local::default(); refs];
+    // Single-writer origins need two linear sweeps and a fixed walk per
+    // dynamic call. Only unresolved array reads need the flow graph.
+    let mut locals = vec![Local::default(); refs.len()];
     for local in &mut locals[..incoming] {
         local.writer = Definition::Unknown;
     }
     let mut local_ranges = false;
+    let mut literals = false;
     for (_, range, reachable) in flow.blocks() {
         for ordinal in range {
             budget.check()?;
@@ -119,6 +124,7 @@ pub(super) fn collect(
             if !reachable {
                 continue;
             }
+            literals |= matches!(code[ordinal].operands, Operands::MakeArray { .. });
             if let Some(root) = array_receiver(code[ordinal]) {
                 locals[root as usize].accessed = true;
             }
@@ -138,17 +144,36 @@ pub(super) fn collect(
         }
     }
 
+    // A single constructor already supplies the count at every direct use.
+    // Copies and redefinitions need the value reaching the indexed operation.
+    let needs_extent = |slot: u32| {
+        let local = locals[slot as usize];
+        local.accessed
+            && !matches!(local.writer, Definition::Single(i) if constructor(code[i as usize].opcode))
+    };
+    let extents = if literals && (0..refs.len() as u32).any(needs_extent) {
+        length::derive(refs, code, steps, flow, budget, needs_extent)?
+    } else {
+        Vec::new()
+    };
+    let mut extents = extents.into_iter().peekable();
     let mut known = Receivers::default();
     for (_, range) in flow.reachable() {
         for ordinal in range {
             budget.check()?;
             let op = code[ordinal];
+            if let Some((_, n)) = extents.next_if(|&(index, _)| index == ordinal) {
+                known
+                    .reference_facts
+                    .push((op.start_pc as u32, ReferenceFact::Extent(n)));
+                continue;
+            }
             if constructor(op.opcode)
                 && let Some(dst) = steps[ordinal].effect.write
                 && let Some(usage) =
                     locals[dst as usize].constructor_use(code, ordinal, local_ranges)
             {
-                known.constructors.push((op.start_pc as u32, usage));
+                known.reference_facts.push((op.start_pc as u32, usage));
                 continue;
             }
             let (receiver, expected) = match op.operands {

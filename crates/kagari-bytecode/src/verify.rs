@@ -191,15 +191,17 @@ pub struct KnownReceiver {
     pub constructor: u32,
 }
 
-/// Private projection facts. Neither permits skipping a managed operation
-/// in an observed activation or assuming that a stored field is immutable.
+/// Private facts keyed by the verified body and exact operation PC.
+/// No fact permits skipping an observed operation or assuming immutable contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConstructorUse {
+pub(crate) enum ReferenceFact {
     /// The only read is an adjacent outgoing move. Elision also needs
     /// a single unsplit block and an admitted getter.
     Outgoing,
     /// A single fixed-array constructor with direct indexed uses.
     Array,
+    /// All reaching definitions at this indexed operation have this length.
+    Extent(u16),
 }
 
 /// An immutable compact product with independently verified tables and code.
@@ -209,7 +211,7 @@ pub struct VerifiedCompactProgram {
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
-    constructors: Vec<(u32, u32, ConstructorUse)>,
+    reference_facts: Vec<(u32, u32, ReferenceFact)>,
     // Sparse exceptional block entries. Projection consumes these before linking.
     staged_entries: Vec<(u32, u32, u32)>,
     owners: Vec<ModuleRef>,
@@ -298,7 +300,7 @@ impl VerifiedCompactProgram {
         let mut product = Product::new(graph, &closures, &vtable_abis, &budget)?;
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
-        let mut constructors = Vec::new();
+        let mut reference_facts = Vec::new();
         let mut staged_entries = Vec::new();
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
@@ -307,10 +309,10 @@ impl VerifiedCompactProgram {
             budget.check()?;
             let verified = verify_function(&mut product, index, &mut budget)?;
             known_receivers.extend(verified.receivers.calls);
-            constructors.extend(
+            reference_facts.extend(
                 verified
                     .receivers
-                    .constructors
+                    .reference_facts
                     .into_iter()
                     .map(|(pc, usage)| (index as u32, pc, usage)),
             );
@@ -351,7 +353,7 @@ impl VerifiedCompactProgram {
             program,
             decoded,
             known_receivers,
-            constructors,
+            reference_facts,
             staged_entries,
             owners,
             vtable_abis,
@@ -368,14 +370,14 @@ impl VerifiedCompactProgram {
             .map_or(0, |i| self.staged_entries[i].2)
     }
 
-    pub(crate) fn constructor_use(&self, id: FunctionRef, pc: u32) -> Option<ConstructorUse> {
+    pub(crate) fn reference_fact(&self, id: FunctionRef, pc: u32) -> Option<ReferenceFact> {
         let i = self
-            .constructors
+            .reference_facts
             .binary_search_by_key(&(id.index() as u32, pc), |&(function, word, _)| {
                 (function, word)
             })
             .ok()?;
-        Some(self.constructors[i].2)
+        Some(self.reference_facts[i].2)
     }
 
     pub(crate) fn layout(&self, module: ModuleRef) -> &ModuleLayout {

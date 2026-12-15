@@ -22,7 +22,8 @@ Runtime projects verified bodies before consuming the seal. The
 binding, scalar snapshot or bank bases, and exact result destination.
 Exhausting the substitution budget leaves an independent private call
 candidate where the ABI permits one. Both canonical AOT and JIT receive
-verified single-writer array lengths at successful constructors.
+verified single-writer lengths at successful array constructors and
+proven constant extents at individual indexed operations.
 
 Once imports
 are linked, exact installed adapters may authorize length, capacity,
@@ -291,6 +292,14 @@ including on just one arm of a branch. Returning restores the caller's
 bindings before assigning any result. An index still needs a full-width
 unsigned bounds proof. No binding implies unique ownership or stable
 element contents.
+
+An indexed operation can also carry an exact literal extent when every
+reachable input to that use has the same length. A reference copy
+preserves the value at the copy site. A later reassignment affects
+only subsequent reads of its destination. Loop backedges and hidden
+writes participate in this proof. Unknown or different incoming lengths
+require a dynamic extent. A proven length never identifies the object
+or authorizes reusing an interior pointer across a collection.
 
 Enum values retain their exact application-specific encoding. Each
 variant test or ordinal read observes the current live value. An

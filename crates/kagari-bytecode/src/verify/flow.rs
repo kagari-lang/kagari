@@ -195,6 +195,7 @@ pub(super) fn verify(
     parameters: impl Iterator<Item = u32>,
     budget: &mut Budget<'_>,
 ) -> Result<Cfg, VerifyError> {
+    let before = budget.work;
     // Keep snapshots only at block entrances, not for every sequential instruction.
     let mut leader = vec![false; steps.len()];
     leader[0] = true;
@@ -234,7 +235,7 @@ pub(super) fn verify(
             cfg.propagate(cfg.indices[successor], &state, budget)?;
         }
     }
-    cfg.into_cfg(budget)
+    cfg.into_cfg(budget, before - budget.work)
 }
 
 #[derive(Default)]
@@ -276,7 +277,7 @@ impl Flow {
         }
     }
 
-    fn into_cfg(self, budget: &Budget<'_>) -> Result<Cfg, VerifyError> {
+    fn into_cfg(self, budget: &Budget<'_>, work: usize) -> Result<Cfg, VerifyError> {
         let mut blocks = Vec::with_capacity(self.entries.len());
         let mut staged = Vec::new();
         for entry in self.entries {
@@ -288,6 +289,7 @@ impl Flow {
             blocks.push((entry.range, entry.state.is_some()));
         }
         Ok(Cfg {
+            work,
             indices: self.indices,
             staged,
             blocks,
@@ -322,6 +324,8 @@ impl Flow {
 }
 
 pub(super) struct Cfg {
+    /// Work charged to this body alone by definite assignment.
+    pub(super) work: usize,
     /// Reachable entry instruction ordinals and possible outgoing reference extents.
     pub(super) staged: Vec<(u32, u32)>,
     indices: Vec<usize>,
