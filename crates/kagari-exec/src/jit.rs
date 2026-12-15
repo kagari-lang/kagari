@@ -1117,10 +1117,19 @@ extern "C" fn rem_f64(lhs: f64, rhs: f64) -> f64 {
 /// helper. The entry may not unwind.
 pub type JitEntryFn = unsafe extern "C" fn(*mut JitVmCtx, *const u64, *mut u64) -> i32;
 
-#[derive(Debug)]
-pub struct JitEntry {
+/// Public code and its pre-prologue stack bound must be selected together.
+#[derive(Debug, Clone, Copy)]
+pub struct JitCode {
     function: JitEntryFn,
     stack_bytes: usize,
+}
+
+/// One exact body. Only the current binding may assume that ordinary
+/// calls still select the implementations from this compilation.
+#[derive(Debug)]
+pub struct JitEntry {
+    general: JitCode,
+    current: JitCode,
     code_bytes: usize,
 }
 
@@ -1138,13 +1147,44 @@ impl JitEntry {
     /// before success. No pending frame or raw address may escape the invocation.
     /// `code_bytes` includes private implementations and entry adapters.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
-        Self {
+        let general = JitCode {
             function,
             stack_bytes,
+        };
+        Self {
+            general,
+            current: general,
             code_bytes,
         }
     }
 
+    /// Install a distinct current implementation for the same body.
+    ///
+    /// # Safety
+    /// All [Self::new] obligations apply with the additional guarantee
+    /// that this invocation has active capacity, even if every lane is zero.
+    /// The bound and text size cover this implementation independently.
+    pub unsafe fn with_current(
+        mut self,
+        function: JitEntryFn,
+        stack_bytes: usize,
+        code_bytes: usize,
+    ) -> Self {
+        self.current = JitCode {
+            function,
+            stack_bytes,
+        };
+        self.code_bytes += code_bytes;
+        self
+    }
+
+    /// Select once for the invocation, before checking machine headroom.
+    pub fn select(&self, active: bool) -> &JitCode {
+        if active { &self.current } else { &self.general }
+    }
+}
+
+impl JitCode {
     pub fn stack_bytes(&self) -> usize {
         self.stack_bytes
     }
@@ -1163,7 +1203,8 @@ impl JitEntry {
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
-    /// Active capacity requires a matching current image. Machine calls need
+    /// The selection must match the context's active capacity. Active
+    /// capacity requires a matching current image. Machine calls need
     /// initialized JitBanks with no pending calls, a valid finish callback
     /// and enough space for the stated number of largest machine frames.
     /// Starting at the current outgoing bases, each bank must be exclusively
@@ -1200,7 +1241,7 @@ impl JitImage {
             largest_frame: entries
                 .iter()
                 .flatten()
-                .map(JitEntry::stack_bytes)
+                .map(|entry| entry.current.stack_bytes)
                 .max()
                 .unwrap_or_default(),
             entries: entries.into_boxed_slice(),
@@ -1208,7 +1249,7 @@ impl JitImage {
         }
     }
 
-    /// Worst-case machine frame across all bodies linked into this image.
+    /// Worst machine bound among entries eligible for private dispatch.
     pub fn largest_frame(&self) -> usize {
         self.largest_frame
     }

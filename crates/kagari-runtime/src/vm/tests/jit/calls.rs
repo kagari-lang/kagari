@@ -138,9 +138,17 @@ unsafe impl JitPreparation for RetainedCallShim {
             return Err(invalid());
         }
         let mut entries: Vec<_> = (0..bodies.len()).map(|_| None).collect();
-        // SAFETY: The verified code and projection match this entry. The inflated
-        // test bound, when requested, only makes admission more conservative.
-        entries[index] = Some(unsafe { JitEntry::new(entry, stack_bytes, 0) });
+        // Only v1 general and v2 current should be admitted. Reject even
+        // a preliminary stack check against the other implementation.
+        let (general, current) = if retained {
+            (stack_bytes, isize::MAX as usize)
+        } else {
+            (isize::MAX as usize, stack_bytes)
+        };
+        // SAFETY: both implementations use the verified shim. The inflated
+        // bounds only make admission more conservative.
+        entries[index] =
+            Some(unsafe { JitEntry::new(entry, general, 0).with_current(entry, current, 0) });
         // SAFETY: Entries follow verified body order and the shims live in the test binary.
         Ok(unsafe { JitImage::new(entries, Arc::new(StaticCode)) })
     }

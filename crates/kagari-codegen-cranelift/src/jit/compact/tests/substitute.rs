@@ -297,7 +297,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             &CancellationToken::default(),
         )
         .unwrap();
-    assert!(image.largest_frame() >= image.entry(0).unwrap().stack_bytes());
+    assert!(image.largest_frame() >= image.entry(0).unwrap().select(true).stack_bytes());
     let mut roots = [ptr::null_mut(); 3];
     let mut scalars = [0u64; 3];
     let mut sites = [u32::MAX; 2];
@@ -326,7 +326,11 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         let mut out = UNWRITTEN;
         let child = image.entry(0).unwrap();
         // SAFETY: the table, input word and one writable root cover both arms.
-        let actual = unsafe { child.invoke(&mut ctx, [flag].as_ptr(), &mut out) };
+        let actual = unsafe {
+            child
+                .select(false)
+                .invoke(&mut ctx, [flag].as_ptr(), &mut out)
+        };
         assert_eq!((actual, ctx.return_pc, out), (expected, pc, UNWRITTEN));
     }
     let held = ptr::without_provenance_mut(5);
@@ -358,7 +362,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         // SAFETY: the live image and table outlast the call. The child's
         // root, scalar and pending PC fit the supplied windows. No outer arguments or
         // collecting operations are involved and all helpers reject.
-        let actual = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
+        let actual = unsafe { entry.select(true).invoke(&mut ctx, [].as_ptr(), &mut out) };
         assert_eq!(actual, status);
         assert_eq!(ctx.return_pc, usize::MAX);
         assert_eq!(out, UNWRITTEN);
@@ -521,7 +525,11 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         let entry = image.entry(0).unwrap();
         // SAFETY: one PC and the middle caller's window fit. The leaf
         // receives no publication space. Neither child reads roots.
-        let status = unsafe { entry.invoke(&mut ctx, scalars.as_ptr(), &mut out) };
+        let status = unsafe {
+            entry
+                .select(true)
+                .invoke(&mut ctx, scalars.as_ptr(), &mut out)
+        };
         let banks = recovery.banks;
         if machine == 1 {
             // Exhaustion at the inner edge recovers the original argument,
@@ -781,7 +789,11 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         let entry = image.entry(0).unwrap();
         // SAFETY: both admitted call levels fit. The outer scalar pair, all
         // root words and static cell live through this non-collecting invocation.
-        let status = unsafe { entry.invoke(&mut ctx, [0, 2].as_ptr(), &mut out) };
+        let status = unsafe {
+            entry
+                .select(true)
+                .invoke(&mut ctx, [0, 2].as_ptr(), &mut out)
+        };
         assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
         assert_eq!(ctx.direct_entries, counted_private(3));
         assert_eq!(sites, [3, 8]);
@@ -849,6 +861,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         image
             .entry(4)
             .unwrap()
+            .select(true)
             .invoke(&mut ctx, [].as_ptr(), &mut out)
     };
     assert_eq!((status, site), (JIT_STATUS_OK, 4));

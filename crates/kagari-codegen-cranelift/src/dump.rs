@@ -53,6 +53,7 @@ impl<'a> Recording<'a> {
         wire: usize,
         core: Option<FuncId>,
         entry: FuncId,
+        general: Option<FuncId>,
         body: &JitBody,
         routes: &[(usize, usize, Option<FuncId>)],
     ) -> io::Result<()> {
@@ -60,7 +61,9 @@ impl<'a> Recording<'a> {
             let id = core.unwrap_or(entry);
             fs::write(
                 dir.join(format!("{id:?}.projected")),
-                format!("wire {wire} entry {entry:?}\n{body:#?}\nplanned {routes:?}\n"),
+                format!(
+                    "wire {wire} entry {entry:?} general {general:?}\n{body:#?}\nplanned {routes:?}\n"
+                ),
             )?;
         }
         Ok(())

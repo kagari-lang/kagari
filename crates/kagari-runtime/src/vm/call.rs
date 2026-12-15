@@ -130,19 +130,6 @@ impl Execution<'_> {
         Ok(reserved.enter(self.scratch))
     }
 
-    pub(super) fn script_stack_requirement(
-        &self,
-        lease: &CodeLease,
-        index: BodyIndex,
-        from_native: bool,
-    ) -> Option<usize> {
-        let stack_bytes = self
-            .select_native_entry(lease, index)
-            .map(|(_, entry)| entry.stack_bytes());
-        // A native caller needs room for a nested Rust drive even for an interpreted target.
-        stack_bytes.or(from_native.then_some(0))
-    }
-
     /// Check without collecting or committing any part of the reserved call.
     pub(super) fn check_reserved_call_stack(
         &self,
@@ -150,8 +137,12 @@ impl Execution<'_> {
         from_native: bool,
     ) -> Result<(), Fault> {
         let lease = reserved.retained.as_deref().unwrap_or(&self.image.code);
-        if let Some(bytes) = self.script_stack_requirement(lease, reserved.frame.body, from_native)
-        {
+        let frame = reserved.frame;
+        let bound = self
+            .select_native_entry(lease, frame.body, frame.image == 0)
+            .map(|(_, code, _)| code.stack_bytes());
+        // A native caller needs room for a nested Rust drive even for an interpreted target.
+        if let Some(bytes) = bound.or(from_native.then_some(0)) {
             check_native_call_stack(bytes)?;
         }
         Ok(())

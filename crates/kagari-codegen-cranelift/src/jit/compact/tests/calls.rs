@@ -141,12 +141,16 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         let mut out = UNWRITTEN;
         // SAFETY: both entries share this readable prefix. The leaf has
         // machine space only. Neither body accesses any root or spare slot.
-        let status = unsafe { entry.invoke(&mut ctx, storage.as_ptr(), &mut out) };
+        let status = unsafe {
+            entry
+                .select(true)
+                .invoke(&mut ctx, storage.as_ptr(), &mut out)
+        };
         assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, expected));
         assert_eq!(ctx.direct_entries, counted_private(children));
         assert_eq!(&storage[..slots.len()], &input);
         assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
-        assert!(entry.stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
+        assert!(entry.select(true).stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
     }
 }
 
@@ -567,7 +571,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
     let entry = image.entry(1).unwrap();
     // SAFETY: the caller lends one PC, one root and two scalar words to
     // its only child. Both scalar windows stay live across relocation.
-    let status = unsafe { entry.invoke(&mut ctx, args.as_ptr(), &mut out) };
+    let status = unsafe { entry.select(true).invoke(&mut ctx, args.as_ptr(), &mut out) };
     assert_eq!((status, out), (JIT_STATUS_CANCELLED, UNWRITTEN));
     assert_eq!(sites, [4]);
     assert_eq!(ctx.direct_entries, UNWRITTEN + counted_private(1));
@@ -798,7 +802,11 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let mut out = UNWRITTEN;
         // SAFETY: the linked image, both complete bank sets and trace
         // outlive the invocation. Inline roots are only copied.
-        let status = unsafe { entry.invoke(&mut context, [0, 2].as_ptr(), &mut out) };
+        let status = unsafe {
+            entry
+                .select(false)
+                .invoke(&mut context, [0, 2].as_ptr(), &mut out)
+        };
         assert_eq!(context.return_pc, if success { 15 } else { usize::MAX });
         assert_eq!(roots, [a, b, b, none, a, b]);
         assert_eq!(scalars, [0, 0, 0, 31]);

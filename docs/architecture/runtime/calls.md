@@ -58,6 +58,22 @@ change script call admission. Host operations still publish pending
 callers and use the original field or Native adapter. A target requiring its own literal table
 or outside this compilation uses Runtime selection.
 
+Runtime selects a [public entry and its own stack bound](../../../crates/kagari-exec/src/jit.rs)
+before committing a reserved call. At execution the same rule uses the
+admitted frame's image index and the frozen publication. The local
+lease pins that selection across callbacks. Only a current JIT frame
+with no exclusions, observation or sticky reentry failure receives
+active capacity. Active capacity can have zero spare storage.
+
+A body with a full or partial image expansion has a distinct general
+entry. That entry keeps the original calls for retained and observed
+execution. The current entry and its private callees can use the
+expansion without testing activation at each site. They still check
+dynamic receiver identity, physical admission for surviving machine
+calls and all operation-specific guards. Bodies without these expansions
+share code. Charge all emitted text to the image, and only current
+implementations to the largest private stack bound.
+
 For example, a call from module A to a literal-free B wrapper and
 then to B's `label()` still carries A's table. The leaf checks the
 invocation's module index and takes the ordinary bridge to install B's

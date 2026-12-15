@@ -94,7 +94,8 @@ impl BodyLowering<'_> {
         let done = self.builder.create_block();
         self.builder.set_cold_block(miss);
         // A verified callable is a live object. Its weak entry pins
-        // the lease. Even a hit requires a current activation in route().
+        // the lease. Expanded arms already have a current binding.
+        // Machine arms check active capacity before transferring.
         let receiver = self.load_root(inputs.receiver)?;
         let actual = self.builder.ins().load(
             types::I16,
@@ -172,7 +173,6 @@ impl BodyLowering<'_> {
         };
         if let Call::Machine(_, _, Some(partial)) = route {
             let slow = self.miss_block();
-            self.require_current(miss)?;
             self.expand(site, slow, Some(partial), false, cancel)?;
             self.recover(slow, call)?;
         } else {
@@ -193,7 +193,6 @@ impl BodyLowering<'_> {
     ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
         let (target, demand) = match *route {
             Call::Expand { defer_entry } => {
-                self.require_current(miss)?;
                 self.expand(site, miss, None, defer_entry, cancel)?;
                 return Ok(None);
             }
