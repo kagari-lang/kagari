@@ -64,7 +64,7 @@ impl<'a> Layouts<'a> {
                 let variant = &plan.variants[tag as usize];
                 let tag = tag as u16;
                 let payload = match plan.storage.variant(tag, variant.counts) {
-                    EnumStorage::Direct(_) => Some(EnumPayload::Root(args.ref_base.into())),
+                    EnumStorage::Direct(_) => Some(EnumPayload::Root(args)),
                     EnumStorage::Scalar if args.scalars.count == 0 => Some(EnumPayload::Empty),
                     EnumStorage::Scalar => Some(EnumPayload::Scalar(args.scalars)),
                     EnumStorage::Boxed => None,

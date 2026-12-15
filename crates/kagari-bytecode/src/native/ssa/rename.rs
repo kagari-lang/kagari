@@ -68,9 +68,6 @@ fn direct(site: &mut DirectCall, names: &mut impl Rename) {
     if let Some(captures) = &mut site.captures {
         names.root(&mut captures.receiver);
     }
-    for src in &mut site.sources {
-        names.forwarded(src);
-    }
 }
 
 fn inline(body: &mut InlineBody, args: &mut InlineArgs, names: &mut impl Rename) {
@@ -80,9 +77,6 @@ fn inline(body: &mut InlineBody, args: &mut InlineArgs, names: &mut impl Rename)
             Prefix::Closure { receiver, .. } | Prefix::Interface { receiver, .. } => {
                 names.root(receiver)
             }
-        }
-        for src in &mut args.sources {
-            names.forwarded(src);
         }
     }
     match body {
@@ -216,7 +210,7 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             names.root(src);
             names.write_root(dst);
         }
-        JitInstruction::StageRoot { src, .. } => names.root(src),
+        JitInstruction::StageRoot { src, .. } => names.forwarded(src),
         JitInstruction::Construct(site) => names.write_root(&mut site.dst),
         JitInstruction::Allocate(site) => names.write_root(&mut site.dst),
     }

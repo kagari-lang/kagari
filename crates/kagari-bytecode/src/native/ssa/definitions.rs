@@ -10,13 +10,14 @@ use crate::{
     native::scalar::ProjectionError,
     verify::{
         flow::VerifiedFlow,
-        operands::{Operation, Outgoing, Slot},
+        operands::{Slot, WindowRange},
     },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
     CallArgs, Home, JitBlock, JitInstruction, NativeSsa, ScalarSnapshot, ScalarTerminator,
 };
+use std::ops::Range;
 
 pub(in crate::native) struct Definitions {
     homes: Vec<Home>,
@@ -26,7 +27,12 @@ pub(in crate::native) struct Definitions {
 }
 
 impl Definitions {
-    pub(in crate::native) fn new(flow: &VerifiedFlow, scalars: usize, roots: usize) -> Self {
+    pub(in crate::native) fn new(
+        flow: &VerifiedFlow,
+        scalars: usize,
+        roots: usize,
+        outgoing_scalars: usize,
+    ) -> Self {
         let [root_inputs, scalar_inputs] = flow.inputs;
         let homes = (0..scalar_inputs)
             .map(|id| Home::Scalar(id as u16))
@@ -36,7 +42,7 @@ impl Definitions {
             homes,
             operands: Vec::new(),
             block: 0,
-            bindings: Bindings::new(flow, scalars, roots),
+            bindings: Bindings::new(flow, scalars, roots, outgoing_scalars),
         }
     }
 
@@ -44,8 +50,8 @@ impl Definitions {
         self.block = block as u32;
     }
 
-    pub(in crate::native) fn operand(&self, index: usize) -> Option<u32> {
-        self.operands.get(index).copied()
+    pub(in crate::native) fn operands(&self) -> &[u32] {
+        &self.operands
     }
 
     fn allocate(&mut self, home: Home) -> u32 {
@@ -54,50 +60,69 @@ impl Definitions {
         id
     }
 
-    pub(in crate::native) fn stage(&mut self, op: &Operation) {
-        let (Outgoing::Move(Slot::Scalar(offset)), Some(Slot::Scalar(src))) =
-            (&op.outgoing, op.reads[0])
-        else {
-            unreachable!("verified scalar move")
+    /// Both banks capture a definition. Only roots require publication
+    /// before an intervening instruction can enter the collector.
+    pub(in crate::native) fn stage(&mut self, dst: Slot, src: Slot) -> Option<JitInstruction> {
+        let src = self.bindings.read(self.block, self.bindings.local(src));
+        self.bindings
+            .define(self.block, self.bindings.window(dst), src);
+        match dst {
+            Slot::Scalar(_) => None,
+            Slot::Root(offset) => {
+                let locals = self.bindings.locals - self.bindings.scalars;
+                Some(JitInstruction::StageRoot {
+                    dst: locals as u32 + u32::from(offset),
+                    src,
+                })
+            }
+        }
+    }
+
+    pub(in crate::native) fn local_refs(
+        &mut self,
+        range: Range<u16>,
+        cancel: &CancellationToken,
+    ) -> Result<CallArgs, ProjectionError> {
+        let first = self.operands.len() as u32;
+        let args = CallArgs {
+            ref_base: range.start,
+            roots: range.end - range.start,
+            scalars: ScalarSnapshot {
+                first,
+                ..ScalarSnapshot::default()
+            },
         };
-        let value = self.bindings.read(self.block, usize::from(src));
-        self.bindings.define(
-            self.block,
-            self.bindings.locals + usize::from(*offset),
-            value,
-        );
+        for slot in range {
+            check(cancel)?;
+            let pos = self.bindings.local(Slot::Root(slot));
+            self.operands.push(self.bindings.read(self.block, pos));
+        }
+        Ok(args)
     }
 
     pub(in crate::native) fn consume(
         &mut self,
-        flow: &VerifiedFlow,
-        at: usize,
+        window: &WindowRange,
+        inputs: &[Slot],
         cancel: &CancellationToken,
     ) -> Result<CallArgs, ProjectionError> {
-        let window = match &flow.operands.operations[at].outgoing {
-            Outgoing::Consume(id) => flow.operands.window(*id),
-            Outgoing::LocalRefs(range) => {
-                return Ok(CallArgs {
-                    ref_base: range.start,
-                    roots: range.end - range.start,
-                    scalars: ScalarSnapshot::default(),
-                });
-            }
-            _ => return Ok(CallArgs::default()),
-        };
+        let first = self.operands.len() as u32;
         let [ref_base, base] = window.bases;
         let [roots, count] = window.counts;
-        let first = self.operands.len() as u32;
-        if count > 0 {
-            for &slot in flow.operands.arguments(at).expect("verified arguments") {
-                check(cancel)?;
-                if let Slot::Scalar(offset) = slot {
-                    let id = self
-                        .bindings
-                        .read(self.block, self.bindings.locals + usize::from(offset));
-                    self.operands.push(id);
-                }
-            }
+        // Declarations may interleave banks. Advance each independently,
+        // preserving the already evaluated values even after local writes.
+        let mut scalar = first as usize;
+        let mut root = scalar + usize::from(count);
+        self.operands.resize(scalar + inputs.len(), 0);
+        for &slot in inputs {
+            check(cancel)?;
+            let next = match slot {
+                Slot::Scalar(_) => &mut scalar,
+                Slot::Root(_) => &mut root,
+            };
+            let pos = self.bindings.window(slot);
+            self.operands[*next] = self.bindings.read(self.block, pos);
+            *next += 1;
         }
         Ok(CallArgs {
             ref_base,

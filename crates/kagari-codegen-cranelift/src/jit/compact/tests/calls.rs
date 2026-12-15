@@ -377,7 +377,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
                         count: 2,
                     },
                 },
-                sources: Box::new([]),
+                deferred: false,
                 ends: [1, 2],
                 consumed: [1, 2],
                 extents: [1, 2],
@@ -483,7 +483,9 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                     Root(2),
                     Root(3),
                 ]),
-                operands: Box::new([7, 8]),
+                // The second root is staged before its home is overwritten
+                // by definition 10. Both sites must keep definition 5.
+                operands: Box::new([7, 2, 5, 8, 2, 5]),
                 joins,
             },
             overflow: Default::default(),
@@ -539,7 +541,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                                     ref_base: 4,
                                     roots: 2,
                                     scalars: ScalarSnapshot {
-                                        first: 1,
+                                        first: 3,
                                         base: 3,
                                         count: 1,
                                     },
@@ -587,7 +589,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             target: 2,
             captures: None,
             args,
-            sources: Box::new([2, 5]),
+            deferred: true,
             ends: [2, 1],
             consumed: [2, 1],
             extents: [2, 1],

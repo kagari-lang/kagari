@@ -17,7 +17,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Inputs, import_callback, scalar_type};
+use super::{BodyLowering, import_callback, scalar_type};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -625,7 +625,7 @@ impl BodyLowering<'_> {
         pc: usize,
         kind: InstalledOp,
         args: CallArgs,
-        inputs: &Inputs,
+        sources: &[u32],
     ) -> Result<(), BackendCompileError> {
         let receiver = u32::from(args.ref_base);
         let miss = self.miss_block();
@@ -677,13 +677,13 @@ impl BodyLowering<'_> {
                 ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength,
                 dst,
             ) => {
-                let ptr = self.root_input(inputs.sources(), receiver, 0)?;
+                let ptr = self.root_input(sources, receiver, 0)?;
                 let value = self.physical_length(ptr);
                 self.write_bits(dst, value)?;
                 Some(dst)
             }
             kind => {
-                let ptr = self.root_input(inputs.sources(), receiver, 0)?;
+                let ptr = self.root_input(sources, receiver, 0)?;
                 let length = self.physical_length(ptr);
                 let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
                 match kind {
@@ -712,7 +712,7 @@ impl BodyLowering<'_> {
                             // This one operation imports a new edge into a
                             // Buffer. Preserve both storage and parking checks.
                             self.require_no_host_handles(miss);
-                            let child = self.root_input(inputs.sources(), receiver, 1)?;
+                            let child = self.root_input(sources, receiver, 1)?;
                             self.store_edge(child, base, 0, miss)?;
                         } else {
                             let bits = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
@@ -726,7 +726,7 @@ impl BodyLowering<'_> {
         };
         self.retire_staged()?;
         self.recover(miss, |this| {
-            this.stage_sources(inputs.sources(), receiver)?;
+            this.stage_sources(sources, receiver)?;
             this.consumer_inputs(args.scalars)?;
             this.call_with_banks(pc, scalar)
         })

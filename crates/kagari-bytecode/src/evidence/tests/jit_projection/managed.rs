@@ -148,10 +148,11 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     };
     // Both consumers after the read see its result, while the constructor
     // captures the ingress value before that same local was overwritten.
-    let [0, loaded, 1, recursive_input, 1] = body.ssa.operands[..] else {
-        panic!("expected constructor, tuple and recursive operands in declaration order");
+    let [0, loaded, 1, field, recursive_input, 1, head, tail] = body.ssa.operands[..] else {
+        panic!("expected scalar then root operands for each constructor and call");
     };
     assert_eq!(loaded, recursive_input);
+    assert_eq!((field, head, tail), (text, item, other));
     definitions(&body, [0, 1, index, loaded, comparison], [0, 1, 3, 0, 2]);
     assert_eq!(
         entry.instructions,
@@ -251,14 +252,16 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             ref_base: 6,
             roots: 2,
             scalars: ScalarSnapshot {
-                first: 3,
+                first: 4,
                 base: 4,
                 count: 2
             }
         }
     );
     // Interleaved and reversed moves retain declaration order in each bank.
-    assert_eq!(site.sources.as_ref(), [item, other]);
+    assert!(site.deferred);
+    assert_eq!(site.args.root_values(&body.ssa.operands), [item, other]);
+    assert_eq!(site.deferred_roots(&body.ssa.operands), [item, other]);
     assert_eq!(
         recursive.terminator,
         ScalarTerminator::Return {

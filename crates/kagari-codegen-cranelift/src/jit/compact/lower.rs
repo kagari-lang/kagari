@@ -22,7 +22,7 @@ use self::{
 use super::{
     abi, banks, check_cancel,
     column::Tables,
-    plan::{self, Expansion, InlineLoop, Inputs, Plan},
+    plan::{self, Expansion, InlineLoop, Plan},
 };
 use crate::internal_error;
 use cranelift_codegen::{
@@ -322,7 +322,7 @@ impl<'a> BodyLowering<'a> {
                 self.inline_loop(body, index, path, cancel)?;
                 continue;
             }
-            self.instructions(&block.instructions, body.refs.len(), cancel)?;
+            self.instructions(&block.instructions, cancel)?;
             self.initialize_to(outgoing)?;
             self.terminator(index, &block.terminator, cancel)?;
         }
@@ -370,12 +370,11 @@ impl<'a> BodyLowering<'a> {
     fn instructions(
         &mut self,
         ops: &[JitInstruction],
-        locals: usize,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        for (instruction, inputs) in plan::instructions(ops, locals, self.direct_heap) {
+        for (instruction, inputs) in plan::instructions(ops, self.flow.body, self.direct_heap) {
             check_cancel(cancel)?;
-            self.instruction(instruction, &inputs, cancel)?;
+            self.instruction(instruction, inputs, cancel)?;
             self.consumed(instruction);
         }
         Ok(())
@@ -384,7 +383,7 @@ impl<'a> BodyLowering<'a> {
     fn instruction(
         &mut self,
         instruction: &JitInstruction,
-        inputs: &Inputs,
+        inputs: &[u32],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *instruction {

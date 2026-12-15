@@ -242,7 +242,10 @@ impl BodyLowering<'_> {
                 },
                 &[][..],
             ),
-            InlineArgs::Banks(args) => (args.inputs, args.sources.as_ref()),
+            InlineArgs::Banks(args) => (
+                args.inputs,
+                args.deferred_roots(&self.flow.body.ssa.operands),
+            ),
         };
         self.replay(
             site.pc as usize,
@@ -269,11 +272,10 @@ impl BodyLowering<'_> {
             after,
             latch,
         } = path;
-        let locals = body.refs.len();
         let block = &body.blocks[head];
-        self.instructions(before, locals, cancel)?;
+        self.instructions(before, cancel)?;
         let miss = self.try_inline(site)?;
-        self.instructions(after, locals, cancel)?;
+        self.instructions(after, cancel)?;
         self.terminator(head, &block.terminator, cancel)?;
 
         // Enter at the call, not at the start of its iteration. Prepare
@@ -281,17 +283,17 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(miss);
         self.prepare_outgoing()?;
         self.original_call(site, cancel)?;
-        self.instructions(after, locals, cancel)?;
+        self.instructions(after, cancel)?;
         let end = if let Some(index) = latch {
             let end = &body.blocks[index];
             self.redirect(head, &block.terminator, index, cancel)?;
-            self.instructions(&end.instructions, locals, cancel)?;
+            self.instructions(&end.instructions, cancel)?;
             end
         } else {
             block
         };
         self.redirect(latch.unwrap_or(head), &end.terminator, head, cancel)?;
-        self.instructions(before, locals, cancel)?;
+        self.instructions(before, cancel)?;
         self.builder.ins().jump(miss, &[]);
         Ok(())
     }

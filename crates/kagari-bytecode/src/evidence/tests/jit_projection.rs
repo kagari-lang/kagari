@@ -271,7 +271,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
         call.instructions.as_slice(),
         [JitInstruction::Direct(site)]
         if site.pc == 0 && site.target == 2 && site.captures.is_none()
-            && site.sources.is_empty() && site.result == JitSlot::Empty
+            && !site.deferred && site.result == JitSlot::Empty
             && site.args == (CallArgs{ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:0,count:0}})
     ));
     assert!(matches!(
@@ -442,7 +442,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
             }),
         ]
         if *hash_result == result && site.pc == 0 && site.target == 1 && site.captures.is_none()
-            && site.sources.is_empty() && site.result == JitSlot::Scalar(argument)
+            && !site.deferred && site.result == JitSlot::Scalar(argument)
             && site.args == (CallArgs{ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:257,count:0}})
     ));
     let mixed = project(&program, FunctionRef::new(1), Canonical, &cancel)
@@ -623,7 +623,8 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         panic!("expected a scalar result")
     };
     assert_eq!((site.pc, site.target, site.captures), (3, 0, None));
-    assert!(site.sources.is_empty());
+    assert!(!site.deferred);
+    assert!(site.deferred_roots(&body.ssa.operands).is_empty());
     assert_eq!(
         site.args,
         CallArgs {
@@ -1140,7 +1141,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
         exit.instructions.as_slice(),
         [JitInstruction::Direct(site)]
         if site.pc == 6 && site.target == 1 && site.captures.is_none()
-            && site.sources.is_empty() && site.result == JitSlot::Empty
+            && !site.deferred && site.result == JitSlot::Empty
             && site.args == (CallArgs{ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:257,count:0}})
     ));
     assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 8 }));

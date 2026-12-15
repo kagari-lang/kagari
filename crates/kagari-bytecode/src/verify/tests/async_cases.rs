@@ -719,10 +719,11 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     let sealed = check_body(&program, 0).unwrap();
     // The resume body takes the scalar first, even though its creator
     // moves the reference first and the verifier numbers roots first.
-    assert_eq!(
-        sealed.flow.operands.arguments(2),
-        Some([Slot::Scalar(0), Slot::Root(0)].as_slice())
-    );
+    let operands = &sealed.flow.operands;
+    let Outgoing::Consume(id) = operands.operations[2].outgoing else {
+        panic!("expected capture inputs");
+    };
+    assert_eq!(operands.window(id).1, [Slot::Scalar(0), Slot::Root(0)]);
 
     let mut other_creator = program.clone();
     other_creator.functions[0]

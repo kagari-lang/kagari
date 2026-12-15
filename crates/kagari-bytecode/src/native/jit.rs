@@ -17,7 +17,7 @@ use crate::{
     verify::{
         ReferenceFact, SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
-        operands::{Operation, Slot},
+        operands::{Operation, Outgoing, Slot},
     },
     word::{
         DecodedInstruction, Opcode, Operands,
@@ -160,7 +160,12 @@ fn project_with(
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
     let projection = Projection {
-        definitions: Definitions::new(flow, slots.len(), function.refs.len()),
+        definitions: Definitions::new(
+            flow,
+            slots.len(),
+            function.refs.len(),
+            usize::from(function.max_out_scalars),
+        ),
         flow,
         targets,
         calls,
@@ -289,13 +294,25 @@ impl Projection<'_> {
                         .self_tail_calls
                         .binary_search_by_key(&instruction.start_pc, |site| site.call_pc)
                         .is_ok();
-                if instruction.opcode == Opcode::MoveToOutScalar {
-                    self.definitions
-                        .stage(&self.flow.operands.operations[index]);
-                    continue;
-                }
-                let args = self.definitions.consume(self.flow, index, self.cancel)?;
-                let Some(mut projected) = self.instruction(index, args, self_tail)? else {
+                let operation = &self.flow.operands.operations[index];
+                let args = match &operation.outgoing {
+                    Outgoing::Unchanged | Outgoing::Clean => CallArgs::default(),
+                    Outgoing::Move(slot) => {
+                        let src = operation.reads[0].expect("verified outgoing move");
+                        instructions.extend(self.definitions.stage(*slot, src));
+                        continue;
+                    }
+                    Outgoing::Consume(id) => {
+                        let (window, inputs) = self.flow.operands.window(*id);
+                        self.definitions.consume(window, inputs, self.cancel)?
+                    }
+                    Outgoing::LocalRefs(range) => {
+                        self.definitions.local_refs(range.clone(), self.cancel)?
+                    }
+                };
+                let Some(mut projected) =
+                    self.instruction(instruction, operation, args, self_tail)?
+                else {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {
@@ -587,12 +604,11 @@ impl Projection<'_> {
 
     fn instruction(
         &mut self,
-        index: usize,
+        instruction: DecodedInstruction,
+        operation: &Operation,
         args: CallArgs,
         self_tail: bool,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
-        let instruction = self.code[index];
-        let operation = &self.flow.operands.operations[index];
         let pc = instruction.start_pc;
         let call = |target| {
             JitInstruction::Call(CallSite {
@@ -652,9 +668,6 @@ impl Projection<'_> {
                     temporary: temporary.into(),
                     args,
                 }
-            }
-            (Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
-                JitInstruction::StageRoot { dst: a, src: b }
             }
             (Opcode::MoveRef, Operands::Ab { a, b }) => JitInstruction::CopyRoot { dst: a, src: b },
             (
