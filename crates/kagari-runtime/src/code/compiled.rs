@@ -11,7 +11,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Allocation, CallArgs, CallSite, CallTarget, InstalledOp, JitBody, JitEntry, JitImage,
-        JitInstruction, JitSlot, ScalarPrimitive, ScalarTerminator,
+        JitInstruction, JitSlot, ScalarPrimitive, ScalarSnapshot, ScalarTerminator,
     },
 };
 
@@ -189,6 +189,8 @@ impl NativeDispatch {
         }
         for (body, prepared) in projected.iter_mut().zip(bodies) {
             let Some(body) = body else { continue };
+            // Installed primitives replay the original call through the bank ABI.
+            let banked = body.banked();
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
             // Only a non-repeating entry may consume the surplus guaranteed
@@ -233,10 +235,10 @@ impl NativeDispatch {
                         JitInstruction::Construct {
                             pc,
                             requires_host_check,
-                            ..
+                            scalars,
                         } => {
                             if let Some(plan) =
-                                allocation(bodies, prepared, pc, requires_host_check)
+                                allocation(bodies, prepared, pc, scalars, requires_host_check)
                             {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
@@ -252,18 +254,15 @@ impl NativeDispatch {
                         JitInstruction::Call(CallSite {
                             pc,
                             target: CallTarget::Native(_),
-                            args: CallArgs::Banks { bases, counts },
+                            args,
                             result,
-                        }) if !EXECUTION_CANCELLATION => {
+                            ..
+                        }) if banked && !EXECUTION_CANCELLATION => {
                             // Linking remaps the module import to its installed slot.
+                            let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
                             if let Some(kind) = self.primitive(slot, result, &mut leaves) {
-                                *op = JitInstruction::Primitive {
-                                    pc,
-                                    kind,
-                                    bases,
-                                    counts,
-                                };
+                                *op = JitInstruction::Primitive { pc, kind, args };
                             }
                         }
                         _ => {}
@@ -358,14 +357,17 @@ fn allocation(
     bodies: &[PreparedFunc],
     body: &PreparedFunc,
     pc: usize,
+    scalars: ScalarSnapshot,
     requires_host_check: bool,
 ) -> Option<Allocation> {
     let op = body.instruction(pc);
-    let (counts, bases, dst, tail) = match op.opcode() {
+    // The verified snapshot supplies the scalar tail for the reservation,
+    // the stores and any reconstruction on a miss.
+    let (roots, ref_base, dst, tail) = match op.opcode() {
         Opcode::MakeStruct | Opcode::MakeEnum => {
-            let (tag, counts) = match body.aggregate_site(op.extension().bits()) {
-                AggregateSite::Construct { tag, counts } => (tag, counts),
-                AggregateSite::BoxEdge { tag } => (tag, [1, 0]),
+            let (tag, roots) = match body.aggregate_site(op.extension().bits()) {
+                AggregateSite::Construct { tag, counts } => (tag, counts[0]),
+                AggregateSite::BoxEdge { tag } => (tag, 1),
                 _ => return None,
             };
             let tail = if op.opcode() == Opcode::MakeStruct {
@@ -373,7 +375,7 @@ fn allocation(
             } else {
                 NativeTail::Variant(tag)
             };
-            (counts, [op.a(), op.b()], op.c(), tail)
+            (roots, op.a(), op.c(), tail)
         }
         // Generated closures pin this exact body. The Host graph walk
         // can poll on captured edges when cancellation is enabled.
@@ -385,31 +387,35 @@ fn allocation(
             };
             let target_body = bodies.get(target.index() as usize)?;
             (
-                target_body.closure_captures?,
-                [op.a(), op.b()],
+                target_body.closure_captures?[0],
+                op.a(),
                 op.c(),
                 NativeTail::Closure(target, target_body.closure_tag),
             )
         }
         Opcode::MakeArrayRef => (
-            [op.extension().bits() as usize, 0],
-            [op.b(), 0],
+            op.extension().bits() as usize,
+            op.b(),
             op.a(),
             NativeTail::RefArray,
         ),
         _ => return None,
     };
-    if counts[0] + counts[1] > Allocation::MAX_INPUTS {
+    let count = usize::from(scalars.count);
+    if roots + count > Allocation::MAX_INPUTS {
         return None;
     }
-    let (request, header) = GcHeap::native_layout(tail, counts)?;
+    let (request, header) = GcHeap::native_layout(tail, [roots, count])?;
     Some(Allocation {
         pc,
-        requires_host_check: requires_host_check && counts[0] != 0,
+        requires_host_check: requires_host_check && roots != 0,
         header,
         request,
-        counts: counts.map(|n| n as u8),
-        bases,
+        args: CallArgs {
+            ref_base: ref_base as u16,
+            roots: roots as u16,
+            scalars,
+        },
         dst,
     })
 }

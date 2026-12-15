@@ -30,9 +30,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, DirectArgs, DirectCall,
-        InlineArgs, JitInstruction, JitSlot, ScalarOperand, ScalarSnapshot, ScalarTerminator,
-        ScalarValue, ScalarWindow,
+        ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, DirectCall, InlineArgs,
+        JitInstruction, JitSlot, ScalarOperand, ScalarSnapshot, ScalarTerminator, ScalarValue,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -95,22 +94,30 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
         let mut replaced = Vec::new();
         for (i, op) in ops.iter().enumerate() {
             let inputs = ScalarSnapshot {
-                base: 0,
+                base: 2,
+                count: 2,
                 first: 2 * i as u32,
             };
             match op {
                 JitInstruction::Inline(site) => {
                     assert_eq!(site.target, CallTarget::Current(1));
-                    assert_eq!(site.args, InlineArgs::Snapshot { inputs, count: 2 });
+                    assert_eq!(site.args, InlineArgs::Snapshot(inputs));
                     expanded += 1;
                 }
                 JitInstruction::Direct(site) => {
                     assert_eq!(site.target, if i == 256 { 2 } else { 1 });
                     assert_eq!(site.pc, i * 4 + 2);
-                    assert_eq!(site.params, [0, 2]);
+                    assert!(site.sources.is_empty());
                     assert_eq!(site.ends, [0, if i == 256 { 32770 } else { 2 }]);
                     assert_eq!(site.result, JitSlot::Scalar(0));
-                    assert_eq!(site.args, DirectArgs::Snapshot(inputs));
+                    assert_eq!(
+                        site.args,
+                        CallArgs {
+                            ref_base: 0,
+                            roots: 0,
+                            scalars: inputs
+                        }
+                    );
                     private += 1;
                 }
                 _ => panic!("unexpected call sequence {op:?}"),
@@ -184,11 +191,16 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
             JitInstruction::Call(CallSite {
                 pc: 1,
                 target: CallTarget::Native(0),
-                args: CallArgs::Snapshot {
-                    inputs: ScalarSnapshot { base: 1, first: 0 },
-                    count: 1,
-                    self_tail: false
+                args: CallArgs {
+                    ref_base: 0,
+                    roots: 0,
+                    scalars: ScalarSnapshot {
+                        base: 2,
+                        first: 0,
+                        count: 1
+                    }
                 },
+                self_tail: false,
                 result: JitSlot::Scalar(0)
             }),
             JitInstruction::Stage {
@@ -199,11 +211,16 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
             JitInstruction::Call(CallSite {
                 pc: 4,
                 target: CallTarget::Current(0),
-                args: CallArgs::Snapshot {
-                    inputs: ScalarSnapshot { base: 0, first: 1 },
-                    count: 1,
-                    self_tail: true
+                args: CallArgs {
+                    ref_base: 0,
+                    roots: 0,
+                    scalars: ScalarSnapshot {
+                        base: 1,
+                        first: 1,
+                        count: 1
+                    }
                 },
+                self_tail: true,
                 result: JitSlot::Scalar(0)
             }),
         ]
@@ -335,24 +352,32 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     assert_eq!(
         creator.blocks[0].instructions,
         [
-            JitInstruction::StageBank { dst: 2, src: 0 },
             JitInstruction::Call(CallSite {
                 pc: 1,
                 target: CallTarget::Native(0),
-                args: CallArgs::Banks {
-                    bases: [0, 2],
-                    counts: [0, 1],
+                args: CallArgs {
+                    ref_base: 0,
+                    roots: 0,
+                    scalars: ScalarSnapshot {
+                        first: 0,
+                        base: 2,
+                        count: 1
+                    }
                 },
+                self_tail: false,
                 result: JitSlot::Scalar(0)
             }),
-            JitInstruction::StageBank { dst: 2, src: 0 },
             JitInstruction::CopyRoot { dst: 2, src: 0 },
             // String storage is opaque, but a closure needs a transitive
             // retention check for any capture graph.
             JitInstruction::Construct {
                 pc: 5,
                 requires_host_check: true,
-                scalars: ScalarWindow { base: 2, count: 1 },
+                scalars: ScalarSnapshot {
+                    first: 1,
+                    base: 2,
+                    count: 1
+                },
             },
             JitInstruction::Direct(Box::new(DirectCall {
                 pc: 8,
@@ -363,14 +388,31 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                     scalars: 1,
                     dispatch_tag: 0,
                 }),
-                bases: [2, 2],
-                params: [0, 1],
-                args: DirectArgs::Banks(Box::new([1])),
+                args: CallArgs {
+                    ref_base: 2,
+                    roots: 0,
+                    scalars: ScalarSnapshot {
+                        first: 2,
+                        base: 2,
+                        count: 1
+                    }
+                },
+                sources: Box::new([]),
                 ends: [1, 2],
                 consumed: [1, 2],
                 extents: [1, 2],
                 result: JitSlot::Scalar(1),
             })),
+        ]
+    );
+    let args = creator.arguments.unwrap();
+    assert_eq!(args.operands, [0, 1, 2]);
+    assert_eq!(
+        args.values,
+        [
+            ScalarValue::Local(0),
+            ScalarValue::Local(0),
+            ScalarValue::Local(1)
         ]
     );
     let closure = project(&sealed, FunctionRef::new(1), CallPolicy::Canonical, &cancel)
@@ -499,15 +541,15 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         [
             JitInstruction::Constant { bits: 99, .. },
             JitInstruction::Call(CallSite {
-                args: CallArgs::Snapshot {
-                    inputs: ScalarSnapshot { first: 0, .. },
+                args: CallArgs {
+                    scalars: ScalarSnapshot { first: 0, .. },
                     ..
                 },
                 ..
             }),
             JitInstruction::Call(CallSite {
-                args: CallArgs::Snapshot {
-                    inputs: ScalarSnapshot { first: 1, .. },
+                args: CallArgs {
+                    scalars: ScalarSnapshot { first: 1, .. },
                     ..
                 },
                 ..
@@ -542,10 +584,14 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     let mut fixture = Fixture::new();
     let [flag, text] = [Bool, String].map(Ty::builtin);
     fixture.native(1, "ready", vec![], flag.clone());
-    let mut body = fixture.script(1, "probe", vec![text.clone(), flag.clone()], flag.clone());
+    let mut inputs = vec![text.clone(), flag.clone()];
+    fixture.native(1, "sink", inputs.clone(), flag.clone());
+    inputs.push(flag.clone());
+    let mut body = fixture.script(1, "probe", inputs, flag.clone());
     body.refs = vec![SlotType::Value(text)];
-    body.scalars = vec![SlotType::Value(flag)];
+    body.scalars = vec![SlotType::Value(flag); 2];
     body.max_out_refs = 40;
+    body.max_out_scalars = 2;
     body.emit(
         Opcode::JumpIfTrue,
         Operands::Branch {
@@ -565,6 +611,27 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
         },
     );
     body.emit(Opcode::Jump, Operands::Jump { offset: 1 });
+    // The root precedes the scalar in the native signature. It must
+    // neither consume an operand ID nor shift the joined value's ID.
+    body.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
+    body.emit(
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 2,
+        },
+    );
+    body.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 1 });
+    body.emit(Opcode::MoveToOutRef, Operands::Ab { a: 1, b: 0 });
+    body.emit(
+        Opcode::CallNative,
+        Operands::CallNative {
+            ref_base: 1,
+            scalar_base: 3,
+            result: ResultSlot::Scalar(0),
+            import: 1,
+        },
+    );
     body.emit(Opcode::ReturnScalar, Operands::A { a: 0 });
     fixture.body(body, vec![]);
     let cancel = CancellationToken::default();
@@ -572,13 +639,31 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
+    let args = projected.arguments.unwrap();
+    let [input] = args.operands[..] else {
+        panic!("expected one joined scalar");
+    };
+    assert_eq!(
+        args.values[input as usize],
+        ScalarValue::Captured(ValueType::Bool)
+    );
     let mut joined = false;
-    for block in projected.blocks {
+    let mut seen = Vec::new();
+    for (index, block) in projected.blocks.into_iter().enumerate() {
+        for op in &block.instructions {
+            if let JitInstruction::Stage { pc, value, src } = *op {
+                seen.push((pc, src, index, value));
+            }
+        }
         if matches!(
             block.instructions.first(),
             Some(JitInstruction::Call(CallSite {
                 pc: 2,
-                args: CallArgs::Banks { counts: [0, 0], .. },
+                args: CallArgs {
+                    roots: 0,
+                    scalars: ScalarSnapshot { count: 0, .. },
+                    ..
+                },
                 ..
             }))
         ) {
@@ -589,6 +674,14 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
         }
     }
     assert!(joined);
+    let [(5, 0, left, a), (7, 1, right, b)] = seen[..] else {
+        panic!("expected both scalar moves");
+    };
+    assert_ne!(a, b);
+    assert_eq!(
+        args.transfers,
+        [(left, a, input as usize), (right, b, input as usize)]
+    );
 }
 
 #[test]
@@ -679,7 +772,11 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         Some(JitInstruction::Construct {
             pc: 0,
             requires_host_check: false,
-            scalars: ScalarWindow { base: 0, count: 0 },
+            scalars: ScalarSnapshot {
+                first: 0,
+                base: 0,
+                count: 0
+            },
         })
     ));
     let concat = code[ordinal].start_pc;

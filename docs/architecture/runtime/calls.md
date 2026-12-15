@@ -358,8 +358,8 @@ scalar storage from the published caller's outgoing start through the
 admitted capacity. Only the youngest needs to spill operands there.
 Every child begins at or above that start, so admission of its full
 extent covers all its offsets. A published frame spills in place.
-[Argument moves](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
-define raw words on demand, separate from typed locals. An expanded
+The [consumer](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
+packs typed values into raw words on demand. An expanded
 region owns its own values. Scalar slots still count against the
 original limits. No scalar spill can replace a GC root.
 A successful scalar return defines the caller's typed SSA
@@ -372,7 +372,7 @@ range identifies the evaluated operands. Each expanded body owns its
 value IDs. Restore the caller's table before publishing its result.
 A pointer entry and an uncommitted miss use the same checked spill.
 
-For a complete adjacent sequence of outgoing bank copies, the
+For a complete adjacent sequence of outgoing root copies, the
 [argument proof](../../../crates/kagari-exec/src/jit.rs)
 can identify each original local. The bytecode projector keeps this
 mapping on a call. After linking, physical planning and lowering use
@@ -381,7 +381,7 @@ immediate variants. The hit consumes locals directly. Construction
 reads the final input before replacing even an aliased destination.
 Before an uncommitted miss, rebuild the original arguments in both
 banks. An intervening effect, an incomplete input or a local array
-range keeps physical staging. After success clear the initialized
+range keeps the roots in their physical slots. After success clear the initialized
 prefix, including arguments outside the selected range. Short clears
 use individual stores. Larger ones use a bounded loop with no transfer
 point. The expansion limit controls just the local machine sequence.

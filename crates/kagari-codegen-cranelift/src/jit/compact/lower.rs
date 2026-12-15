@@ -36,8 +36,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        CallArgs, JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarArguments,
-        ScalarCondition, ScalarOperand, ScalarTerminator, ScalarTrap,
+        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarArguments, ScalarCondition,
+        ScalarOperand, ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
 };
@@ -116,14 +116,13 @@ pub(super) fn define_linked(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, pointer, credit, body, cancel)?;
+    let calls = CallLowering::new(&mut builder, pointer, credit, body)?;
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
         direct_heap: plan.direct_heap,
         cancel,
-        scalar_end: body.slots.len() + body.outgoing_scalars,
-        outgoing_words: BTreeMap::new(),
+        captured: BTreeMap::new(),
         root_base,
         root_vars: BTreeMap::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
@@ -242,8 +241,7 @@ enum Ingress {
 struct BodyLowering<'a> {
     direct_heap: bool,
     cancel: &'a CancellationToken,
-    scalar_end: usize,
-    outgoing_words: BTreeMap<u32, Variable>,
+    captured: BTreeMap<usize, (ValueType, Variable)>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     slots: Vec<(ValueType, Variable)>,
@@ -333,8 +331,7 @@ impl<'a> BodyLowering<'a> {
             }
             self.instructions(&block.instructions, body.local_refs, cancel)?;
             self.initialize_to(outgoing)?;
-            self.calls
-                .transfer(&mut self.builder, self.arguments, index, cancel)?;
+            self.transfer(index, cancel)?;
             self.terminator(&block.terminator, cancel)?;
         }
         self.builder.switch_to_block(self.error);
@@ -459,30 +456,17 @@ impl<'a> BodyLowering<'a> {
                 transfer,
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
-            JitInstruction::StageBank { dst, src } => self.stage_bank(dst, src)?,
             JitInstruction::Stage { value, src, .. } => self.capture_argument(value, src)?,
             JitInstruction::Call(site) => {
                 self.prepare_outgoing()?;
-                match site.args {
-                    CallArgs::Snapshot {
-                        inputs,
-                        count,
-                        self_tail,
-                    } => {
-                        self.call(
-                            site.pc,
-                            inputs,
-                            count as usize,
-                            site.scalar_result(),
-                            self_tail,
-                            cancel,
-                        )?;
-                    }
-                    CallArgs::Banks { bases, counts } => {
-                        self.consumer_inputs(bases[1].into(), counts[1])?;
-                        self.call_with_banks(site.pc, site.scalar_result())?
-                    }
-                }
+                self.replay(
+                    site.pc as usize,
+                    site.args,
+                    &[],
+                    site.scalar_result(),
+                    site.self_tail,
+                    cancel,
+                )?;
             }
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
@@ -491,15 +475,12 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::BindArrayLength { root, length } => {
                 self.bind_array_length(root, length)?
             }
-            JitInstruction::Primitive {
-                pc,
-                kind,
-                bases,
-                counts,
-            } => self.primitive(pc, kind, bases.map(u32::from), counts[1], inputs)?,
+            JitInstruction::Primitive { pc, kind, args } => {
+                self.primitive(pc, kind, args, inputs)?
+            }
             JitInstruction::Construct { pc, scalars, .. } => {
                 self.prepare_outgoing()?;
-                self.consumer_inputs(scalars.base.into(), scalars.count)?;
+                self.consumer_inputs(scalars)?;
                 self.effect(pc, [None, None], None)?;
             }
             JitInstruction::Effect { pc, inputs, output } => {

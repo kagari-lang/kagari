@@ -11,9 +11,8 @@ use kagari_exec::{
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, DirectArgs, DirectCall,
-        FieldLayout, FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction, Prefix,
-        Transfer,
+        BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, DirectCall, FieldLayout,
+        FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction, Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -69,27 +68,23 @@ impl Projection<'_> {
             && let Some(site) = self.inline_call(site, &mut budget.expansion)
         {
             let deferred = match &site.args {
-                InlineArgs::Snapshot { .. } => 0,
+                InlineArgs::Snapshot(_) => 0,
                 InlineArgs::Banks(args) => args.sources.len(),
             };
-            let constructor = if matches!(site.body, InlineBody::Fresh { .. }) {
-                2
-            } else {
-                0
-            };
+            let constructor = usize::from(matches!(site.body, InlineBody::Fresh { .. }));
             (
                 JitInstruction::Inline(Box::new(site)),
                 deferred + constructor,
             )
         } else if let Some(direct) = self.direct_call(site, None) {
-            let count = direct.bank_sources().len();
+            let count = direct.sources.len();
             (JitInstruction::Direct(Box::new(direct)), count)
         } else if budget.dispatch > 0
             && !self.targets.closures.is_empty()
             && let Some(group) = self.dispatch(site, budget.dispatch)
         {
             budget.dispatch -= group.len();
-            let count = group[0].bank_sources().len();
+            let count = group[0].sources.len();
             (JitInstruction::Dispatch(group), count)
         } else {
             (JitInstruction::Call(call), 0)
@@ -125,20 +120,12 @@ impl Projection<'_> {
         let Site {
             index, call, block, ..
         } = site;
-        let (ref_base, scalar_base, snapshot) = match call.args {
-            CallArgs::Banks { bases, .. } => (bases[0].into(), bases[1].into(), None),
-            CallArgs::Snapshot {
-                inputs,
-                self_tail: false,
-                ..
-            } => (0, self.slots.len() as u32 + inputs.base, Some(inputs)),
-            CallArgs::Snapshot {
-                self_tail: true, ..
-            } => return None,
-        };
+        if call.self_tail {
+            return None;
+        }
         let (target, captures) = match call.target {
             CallTarget::Current(target) => (target, None),
-            CallTarget::Closure(receiver) if snapshot.is_none() => {
+            CallTarget::Closure(receiver) => {
                 let target = if let Some(id) = candidate {
                     id
                 } else {
@@ -171,34 +158,32 @@ impl Projection<'_> {
         if callee.is_async {
             return None;
         }
-        let first_out = caller.refs.len() as u32;
-        let [refs, scalars] = self.flow.operands.counts(index)?;
-        let (r, rend) = placement(refs, ref_base, first_out, ref_count as u32)?;
+        let mut args = call.args;
+        let (r, rend) = placement(
+            args.roots,
+            args.ref_base,
+            caller.refs.len(),
+            ref_count as u32,
+        )?;
         let (s, send) = placement(
-            scalars,
-            scalar_base,
-            self.slots.len() as u32,
+            args.scalars.count,
+            args.scalars.base,
+            self.slots.len(),
             scalar_count as u32,
         )?;
-        let bases = [r, s];
-        let args = match snapshot {
-            Some(inputs) => DirectArgs::Snapshot(inputs),
-            None => {
-                let sources = defer(block, bases, [refs, scalars]).unwrap_or_default();
-                if captures.is_some() && sources.len() != refs + scalars {
-                    return None;
-                }
-                DirectArgs::Banks(sources)
-            }
-        };
+        args.ref_base = r;
+        args.scalars.base = s;
+        let sources = defer(block, args);
+        if captures.is_some() && sources.len() != usize::from(args.roots) {
+            return None;
+        }
         Some(DirectCall {
             captures,
             args,
-            pc: call.pc,
+            sources,
+            pc: call.pc as usize,
             target: target as usize,
             result: call.result,
-            bases,
-            params: [refs.try_into().ok()?, scalars.try_into().ok()?],
             ends: [rend, send],
             consumed: [
                 rend - u32::from(callee.max_out_refs),
@@ -219,7 +204,7 @@ impl Projection<'_> {
             return None;
         }
         let result = call.scalar_result();
-        if matches!(call.args, CallArgs::Snapshot { .. }) && (!adjacent || result.is_none()) {
+        if !self.has_roots && (!adjacent || result.is_none()) {
             return None;
         }
         let site = self.select_call(index, call.target, |target| {
@@ -233,23 +218,21 @@ impl Projection<'_> {
             {
                 return None;
             }
-            let (args, slots) = match call.args {
-                CallArgs::Snapshot { inputs, count, .. } => {
-                    if ends[0] != 0 {
-                        return None;
-                    }
-                    let args = InlineArgs::Snapshot { inputs, count };
-                    (args, inputs.base.checked_add(ends[1])?)
+            let (args, slots) = if self.has_roots {
+                self.bank_args(call.args, target, ends, block)?
+            } else {
+                if ends[0] != 0 {
+                    return None;
                 }
-                CallArgs::Banks { bases, .. } => {
-                    self.bank_args(index, bases.map(u32::from), target, ends, block)?
-                }
+                let inputs = call.args.scalars;
+                let (_, slots) = placement(inputs.count, inputs.base, self.slots.len(), ends[1])?;
+                (InlineArgs::Snapshot(inputs), slots)
             };
             let body = self
                 .forward_getter(index, &body, &args, block)
                 .unwrap_or(body);
             Some(InlineCall {
-                pc: call.pc.try_into().ok()?,
+                pc: call.pc,
                 target: call.target,
                 args,
                 depth: depth.try_into().ok()?,
@@ -288,7 +271,8 @@ impl Projection<'_> {
         let args = direct_sources(args)?;
         let root = *args.sources.get(receiver as usize)?;
         let before = &block[..block.len().checked_sub(args.sources.len())?];
-        if let Some(src) = stored_scalar(before.last()?, root, layout) {
+        if let Some(src) = stored_scalar(before.last()?, root, layout, |i| self.arguments.local(i))
+        {
             return Some(InlineBody::Forward { src, result });
         }
 
@@ -296,6 +280,7 @@ impl Projection<'_> {
         // CopyRoot. Only a scalar-only constructor can skip storage checks.
         if receiver != 0
             || args.sources.len() != 1
+            || args.inputs.scalars.count != 0
             || layout.shape != FieldShape::Struct
             || layout.refs != 0
         {
@@ -303,7 +288,6 @@ impl Projection<'_> {
         }
         let [
             ..,
-            JitInstruction::StageBank { dst: stage, src },
             JitInstruction::Construct {
                 pc,
                 requires_host_check: false,
@@ -320,16 +304,14 @@ impl Projection<'_> {
         if op.opcode != Opcode::MakeStruct
             || op.start_pc != *pc
             || dst != root
-            || *stage != u32::from(scalars.base) + u32::from(layout.ordinal)
             || self.program.reference_fact(self.id, *pc as u32) != Some(ReferenceFact::Outgoing)
         {
             return None;
         }
         Some(InlineBody::Fresh {
             pc: *pc as u32,
-            stage: *stage,
             scalars: *scalars,
-            src: *src,
+            ordinal: layout.ordinal,
             root,
             result,
         })
@@ -480,24 +462,27 @@ impl Projection<'_> {
 
     fn bank_args(
         &self,
-        index: usize,
-        [ref_base, scalar_base]: [u32; 2],
+        inputs: CallArgs,
         target: Target,
         ends: [u32; 2],
         block: &[JitInstruction],
     ) -> Option<(InlineArgs, u32)> {
         let caller = self.program.function(self.id)?;
         let callee = self.program.function(target.function)?;
-        let [refs, scalars] = self.flow.operands.counts(index)?;
+        let scalars = usize::from(inputs.scalars.count);
         let prefix = target.prefix;
         let captured = match prefix {
             Prefix::None => 0,
             Prefix::Closure { scalars, .. } => usize::from(scalars),
             Prefix::Interface { scalar, .. } => usize::from(scalar),
         };
-        let first_out = caller.refs.len() as u32;
-        let (_, ref_end) = placement(refs, ref_base, first_out, ends[0])?;
-        let (_, slots) = placement(scalars, scalar_base, self.slots.len() as u32, ends[1])?;
+        let (_, ref_end) = placement(inputs.roots, inputs.ref_base, caller.refs.len(), ends[0])?;
+        let (_, slots) = placement(
+            inputs.scalars.count,
+            inputs.scalars.base,
+            self.slots.len(),
+            ends[1],
+        )?;
         if scalars + captured > InlineCall::MAX_ARGS {
             return None;
         }
@@ -507,16 +492,12 @@ impl Projection<'_> {
             .iter()
             .map(|slot| scalar_type(slot.semantic_type()))
             .collect::<Option<Box<[_]>>>()?;
-        let sources = defer(block, [ref_base, scalar_base], [refs, scalars]).unwrap_or_default();
         let args = BankArgs {
-            root_sources: if sources.is_empty() { 0 } else { refs as u8 },
-            sources,
+            sources: defer(block, inputs),
+            inputs,
             prefix,
             types,
             refs: ref_end.try_into().ok()?,
-            scalar_base,
-            count: scalars as u16,
-            ref_base,
         };
         Some((InlineArgs::Banks(Box::new(args)), slots))
     }
@@ -525,22 +506,36 @@ impl Projection<'_> {
 /// A user window with no arguments starts at the first outgoing word,
 /// even when the callee has a hidden prefix. The end is relative to that
 /// same caller boundary. Keep the original bases for replay of banked calls.
-fn placement(users: usize, wire: u32, locals: u32, extent: u32) -> Option<(u32, u32)> {
+fn placement(users: u16, wire: u16, locals: usize, extent: u32) -> Option<(u16, u32)> {
+    let locals = u16::try_from(locals).ok()?;
     let base = if users == 0 { locals } else { wire };
-    let end = base.checked_sub(locals)?.checked_add(extent)?;
+    let end = u32::from(base.checked_sub(locals)?).checked_add(extent)?;
     Some((base, end))
 }
 
-/// Keep the local sources with the projected call for exact replay.
-fn defer(block: &[JitInstruction], bases: [u32; 2], counts: [usize; 2]) -> Option<Box<[u32]>> {
+/// Scalar operands already name their values. Only roots still need
+/// physical staging or an exact replay of the adjacent copies.
+fn defer(block: &[JitInstruction], inputs: CallArgs) -> Box<[u32]> {
     let mut scratch = [0; InlineCall::MAX_ARGS];
-    JitInstruction::copied_inputs(block, bases, counts, &mut scratch).map(Into::into)
+    JitInstruction::copied_roots(
+        block,
+        inputs.ref_base.into(),
+        inputs.roots.into(),
+        &mut scratch,
+    )
+    .unwrap_or_default()
+    .into()
 }
 
 /// Admission still covers both calls and their resource demands. On a fast getter
 /// the adopted image is current, so even a slow setter has performed the
 /// very same write. No instruction can intervene or change either local.
-fn stored_scalar(previous: &JitInstruction, root: u32, layout: FieldLayout) -> Option<u32> {
+fn stored_scalar(
+    previous: &JitInstruction,
+    root: u32,
+    layout: FieldLayout,
+    local: impl FnOnce(usize) -> Option<u32>,
+) -> Option<u32> {
     let src = match previous {
         JitInstruction::Field {
             receiver,
@@ -561,9 +556,7 @@ fn stored_scalar(previous: &JitInstruction, root: u32, layout: FieldLayout) -> O
             if layout != stored || *args.sources.get(receiver as usize)? != root {
                 return None;
             }
-            *args
-                .sources
-                .get(usize::from(args.root_sources) + src as usize)?
+            local(args.inputs.scalars.first as usize + src as usize)?
         }
         _ => return None,
     };
@@ -572,7 +565,7 @@ fn stored_scalar(previous: &JitInstruction, root: u32, layout: FieldLayout) -> O
 
 fn direct_sources(args: &InlineArgs) -> Option<&BankArgs> {
     match args {
-        InlineArgs::Banks(args) if args.prefix == Prefix::None && args.root_sources != 0 => {
+        InlineArgs::Banks(args) if args.prefix == Prefix::None && !args.sources.is_empty() => {
             Some(args)
         }
         _ => None,

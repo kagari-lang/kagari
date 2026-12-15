@@ -27,7 +27,7 @@ impl Place {
 
     fn window(op: &Operation) -> [Option<Self>; 1] {
         [match op.outgoing {
-            Outgoing::Move(slot) => Some(Self::Window(slot)),
+            Outgoing::Move(slot @ Slot::Scalar(_)) => Some(Self::Window(slot)),
             _ => None,
         }]
     }

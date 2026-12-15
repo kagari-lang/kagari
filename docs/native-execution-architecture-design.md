@@ -2085,6 +2085,69 @@ counts. No timing claim. Structure, fmt, workspace Clippy, links
 and diff checks passed. Actual narrow and big-endian execution was
 not run. Full suites and supported platform matrices remain in CI.
 
+### NA01 unified scalar consumers
+
+**Would we choose this from scratch?** Yes for a single ordered input
+range owned by the projected body. No for the separate Cranelift table of
+outgoing offsets, now removed. A mixed call that stages 7, overwrites
+the source with 9 and allocates before calling needs 7 on every exit.
+An adjacent input can use the same local definition until that write.
+Otherwise the [verified graph](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
+supplies a distinct capture or a parameter from the actual predecessors.
+A root interleaved with these moves must remain visible at collection.
+The projection join test now distinguishes both predecessor values and
+checks root staging with and without selection folding.
+
+Calls, constructor payloads, substituted bodies and installed operations
+share that representation. An expanded body owns its own IDs, including
+when both caller and callee use ID zero. Closure captures precede the
+ordered user inputs. A private pointer entry consumes the admitted loan.
+On an uncommitted miss, reconstruct exactly the verified range, including
+all fields of an eliminated constructor. Keep the [publication rules](#na01-mixed-scalar-transfers)
+and the [SSA construction model](#na01-scalar-inputs-on-the-verified-graph).
+No format or interpreter change.
+
+**Cost.** NA00 machine and toolchain, default parallelism, warm Release,
+same stripped inputs and allocator probes as above. Four alternating
+process pairs measured projection and drop on a resident verified image,
+two warmups then eleven samples per process. The 64-scalar rare call
+went from 300 instructions to 234 and 55,336 to 53,424 retained bytes,
+23.02 to 24.04 us. Wide 96 went from 151 to 135 and 16,167 to 15,087
+bytes, 13.96 to 15.01 us. The 193-site input stayed at 589 and 120,012
+bytes, 49.46 to 46.51 us. Do not infer a uniform preparation win.
+
+Across 14 AWFY artifacts, seal storage stayed at 15,959,613 bytes.
+Projections went from 6,740 to 6,302 instructions but grew from
+955,477 to 970,769 bytes. Instruction vector capacity saved 16,960 bytes.
+308 more bodies acquired three vector headers (+22,176 bytes) and
+operand and value capacity grew by 11,660 bytes. No join tuples were
+needed there. Account for these tables when moving the remaining local
+and reference definitions into the same body. Do not add a parallel
+table per class of consumer.
+
+Against the saved 16da2f0a6 worker (the intervening layout change had
+matching diagnostic code), the [mixed transfer probe](#na01-mixed-scalar-transfers)
+retained full JIT coverage and private counts at all seven widths.
+Four alternating warm pairs gave new/old medians 0.981/0.969 at 26/27,
+0.991/0.986 at 23/24, 1.000/0.999 at 16/17 and 0.983 at 64. The 26
+recursive body shrank from 4,584 to 4,352 bytes with the same private
+branch. The 193-site hot loop still matched byte for byte, with 15,001
+private entries. Its outer pointer adapter now loads the loan instead
+of forming a stack address. Both adapters were 364 bytes. The two-pair
+AWFY screen (Queens, Permute, Towers, Bounce, Storage and Havlak) gave
+a 0.989 geometric mean, with Storage ranging from 0.911 to 0.980.
+These are local controls only. The surviving-call gap against the hand
+loop and the full suite targets remain open.
+
+**Checks.** Passed 17 projection, 11 Cranelift including object emission,
+27 default SDK, ten cancellation SDK and five Runtime tests. The stripped
+nonadjacent argument controls retained seven observed frames and six
+warm private edges. Structure, fmt, workspace Clippy, links and diff
+checks passed. Full suites and platform matrices remain in CI. Next
+carry the constructor identity and root operands through linking, where
+Runtime still decodes the original instruction. Local and reference SSA,
+effects and precise exits remain open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

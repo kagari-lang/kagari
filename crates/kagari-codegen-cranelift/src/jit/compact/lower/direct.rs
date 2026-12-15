@@ -16,7 +16,7 @@ use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
-    jit::{DirectArgs, DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
+    jit::{DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
 };
 use std::{collections::BTreeMap, mem::offset_of};
 
@@ -67,17 +67,7 @@ impl BodyLowering<'_> {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
         };
-        match &site.args {
-            DirectArgs::Snapshot(inputs) => {
-                let count = usize::from(site.params[1]);
-                self.call(site.pc, *inputs, count, result, false, cancel)
-            }
-            DirectArgs::Banks(sources) => {
-                self.stage_sources(sources, site.params[0].into(), site.bases)?;
-                self.consumer_inputs(site.bases[1], site.params[1])?;
-                self.call_with_banks(site.pc, result)
-            }
-        }
+        self.replay(site.pc, site.args, &site.sources, result, false, cancel)
     }
 
     pub(super) fn dispatch(
@@ -342,26 +332,13 @@ impl BodyLowering<'_> {
         let top = self
             .builder
             .ins()
-            .iadd_imm_s(roots, i64::from(site.bases[0]) * 8);
-        // A register entry reads evaluated arguments directly. A pointer
-        // entry needs a contiguous snapshot only on this physical edge.
-        let args = match &site.args {
-            DirectArgs::Snapshot(inputs) if target.words.is_none() => self
-                .spill_arguments(*inputs, site.params[1].into(), cancel)?
-                .unwrap_or_else(|| self.scalar_stage()),
-            _ => self.scalar_stage(),
-        };
+            .iadd_imm_s(roots, i64::from(site.args.ref_base) * 8);
         let (captured_refs, captured_scalars) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
         };
-        let inputs = self.populate(
-            site,
-            credit,
-            target,
-            [top, args],
-            [&captured_refs, &captured_scalars],
-        )?;
+        self.populate_roots(site, top, &captured_refs, cancel)?;
+        let inputs = self.scalar_inputs(site, credit, target, &captured_scalars, cancel)?;
         Ok(Child { roots, top, inputs })
     }
 
@@ -379,23 +356,13 @@ impl BodyLowering<'_> {
         self.set_banks(site, pending, top);
     }
 
-    fn populate(
+    fn populate_roots(
         &mut self,
         site: &DirectCall,
-        credit: ir::Value,
-        target: abi::Target,
-        banks: [ir::Value; 2],
-        captures: [&[ir::Value]; 2],
-    ) -> Result<Vec<ir::Value>, BackendCompileError> {
-        let mut inputs = target.inputs(self.vmctx, credit);
-        let arity = usize::from(site.params[1]) + captures[1].len();
-        if let Some(n) = target.words {
-            if usize::from(n) != arity {
-                return Err(internal_error("inconsistent direct scalar arity"));
-            }
-        } else {
-            inputs.push(banks[1]);
-        }
+        top: ir::Value,
+        captures: &[ir::Value],
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
         let body = self
             .bodies
             .get(site.target)
@@ -406,63 +373,65 @@ impl BodyLowering<'_> {
         } else {
             body.local_refs
         };
-        let deferred = site.bank_sources();
-        let mut sources = deferred.iter();
-        for bank in 0..2 {
-            let prefix = captures[bank];
-            let args = usize::from(site.params[bank]) + prefix.len();
-            let limit = if bank == 0 { roots } else { arity };
-            if args > limit || limit > usize::from(site.extents[bank]) {
-                return Err(internal_error("invalid direct argument window"));
-            }
-            let registers = bank == 1 && target.words.is_some();
-            if bank == 1
-                && let DirectArgs::Snapshot(snapshot) = site.args
-            {
-                // The pointer ABI already received its contiguous spill.
-                if registers {
-                    for operand in self.arguments(snapshot, arity)? {
-                        check_cancel(self.cancel)?;
-                        inputs.push(self.argument_bits(operand)?);
-                    }
-                }
-                continue;
-            }
-            // Roots already in place need no moves. Closure arguments
-            // follow captures and must come from exact sources.
-            if !prefix.is_empty() && deferred.is_empty() && args != prefix.len() {
-                return Err(internal_error("unstaged closure argument"));
-            }
-            if bank == 1 || !prefix.is_empty() || !deferred.is_empty() {
-                for i in 0..args {
-                    check_cancel(self.cancel)?;
-                    let value = if let Some(&capture) = prefix.get(i) {
-                        capture
-                    } else if deferred.is_empty() {
-                        self.load_staged(site.bases[1] + i as u32)?
-                    } else {
-                        let src = *sources
-                            .next()
-                            .ok_or_else(|| internal_error("missing deferred argument"))?;
-                        if bank == 0 {
-                            self.load_root(src)?
-                        } else {
-                            self.read_bits(src)?
-                        }
-                    };
-                    if registers {
-                        inputs.push(value);
-                    } else {
-                        self.store_word(banks[bank], i as u32, value)?;
-                    }
-                }
-            }
-            if bank == 0 {
-                clear_words(&mut self.builder, banks[0], args as u32..limit as u32)?;
-            }
+        let users = usize::from(site.args.roots);
+        let args = users + captures.len();
+        if args > roots || roots > usize::from(site.extents[0]) {
+            return Err(internal_error("invalid direct root window"));
         }
-        if sources.next().is_some() {
-            return Err(internal_error("excess deferred argument"));
+        // Roots already in place need no moves. A capture prefix shifts
+        // every user argument and requires its original local source.
+        if (!captures.is_empty() || !site.sources.is_empty()) && site.sources.len() != users {
+            return Err(internal_error("incomplete direct root sources"));
+        }
+        for (i, &word) in captures.iter().enumerate() {
+            check_cancel(cancel)?;
+            self.store_word(top, i as u32, word)?;
+        }
+        for (i, &src) in site.sources.iter().enumerate() {
+            check_cancel(cancel)?;
+            let word = self.load_root(src)?;
+            self.store_word(top, (captures.len() + i) as u32, word)?;
+        }
+        clear_words(&mut self.builder, top, args as u32..roots as u32)
+    }
+
+    // A pointer entry reads its complete prefix before reusing the
+    // admitted raw stage. A register entry needs no physical snapshot.
+    fn scalar_inputs(
+        &mut self,
+        site: &DirectCall,
+        credit: ir::Value,
+        target: abi::Target,
+        captures: &[ir::Value],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<ir::Value>, BackendCompileError> {
+        let mut inputs = target.inputs(self.vmctx, credit);
+        let operands = self.arguments(site.args.scalars)?;
+        let arity = captures.len() + operands.len();
+        if arity > usize::from(site.extents[1]) {
+            return Err(internal_error("invalid direct scalar window"));
+        }
+        if let Some(n) = target.words {
+            if usize::from(n) != arity {
+                return Err(internal_error("inconsistent direct scalar arity"));
+            }
+            inputs.extend_from_slice(captures);
+            for operand in operands {
+                check_cancel(cancel)?;
+                inputs.push(self.argument_bits(operand)?);
+            }
+        } else {
+            let stage = self.scalar_stage();
+            inputs.push(stage);
+            for (i, &word) in captures.iter().enumerate() {
+                check_cancel(cancel)?;
+                self.store_word(stage, i as u32, word)?;
+            }
+            for (i, operand) in operands.enumerate() {
+                check_cancel(cancel)?;
+                let bits = self.argument_bits(operand)?;
+                self.store_word(stage, (captures.len() + i) as u32, bits)?;
+            }
         }
         Ok(inputs)
     }
@@ -475,7 +444,7 @@ impl BodyLowering<'_> {
             self.runtime,
             offset_of!(JitBanks, pending) as i32,
         );
-        if site.bases[0] != 0 {
+        if site.args.ref_base != 0 {
             self.builder.ins().store(
                 flags,
                 roots,

@@ -1,39 +1,112 @@
 //! Outgoing scalar moves capture SSA values. Only an actual transfer
 //! to a bank consumer materializes its verified inputs.
-use super::BodyLowering;
+use super::{BodyLowering, scalar_type};
 use crate::{
     internal_error,
     jit::compact::{banks::offset, check_cancel},
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
 use cranelift_frontend::Variable;
+use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{JitBanks, ScalarWindow};
-use std::mem::offset_of;
+use kagari_exec::{
+    abi::representation::ValueType,
+    jit::{JitBanks, ScalarSnapshot, ScalarValue, ScalarWindow},
+};
+use std::{mem::offset_of, ops::Range};
 
 impl BodyLowering<'_> {
-    // A projected successor can be emitted before the predecessor that
-    // supplies an argument. Both must name the same frontend variable.
-    fn outgoing_word(&mut self, slot: u32) -> Result<Variable, BackendCompileError> {
-        if !(self.slots.len()..self.scalar_end).contains(&(slot as usize)) {
-            return Err(internal_error("invalid outgoing scalar position"));
+    // A partial expansion may use only a small part of the callee.
+    // Allocate variables only for captures and joins it actually emits.
+    fn capture(&mut self, id: usize) -> Result<(ValueType, Variable), BackendCompileError> {
+        if let Some(&var) = self.captured.get(&id) {
+            return Ok(var);
         }
-        Ok(*self
-            .outgoing_words
-            .entry(slot)
-            .or_insert_with(|| self.builder.declare_var(types::I64)))
+        let Some(&ScalarValue::Captured(ty)) = self.arguments.and_then(|ssa| ssa.values.get(id))
+        else {
+            return Err(internal_error("unknown captured scalar"));
+        };
+        let var = (ty, self.builder.declare_var(scalar_type(ty)?));
+        self.captured.insert(id, var);
+        Ok(var)
     }
 
-    pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
-        let bits = self.read_bits(src)?;
-        let var = self.outgoing_word(dst)?;
-        self.builder.def_var(var, bits);
+    /// Each successor parameter has a distinct home. A branch can
+    /// supply both arms before selecting one without clobbering inputs.
+    pub(super) fn transfer(
+        &mut self,
+        block: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let Some(ssa) = self.arguments else {
+            return Ok(());
+        };
+        let start = ssa.transfers.partition_point(|&(pred, ..)| pred < block);
+        for &(pred, src, dst) in &ssa.transfers[start..] {
+            if pred != block {
+                break;
+            }
+            check_cancel(cancel)?;
+            let (_, from) = self.capture(src)?;
+            let (_, to) = self.capture(dst)?;
+            let value = self.builder.use_var(from);
+            self.builder.def_var(to, value);
+        }
         Ok(())
     }
 
-    pub(super) fn load_staged(&mut self, slot: u32) -> Result<ir::Value, BackendCompileError> {
-        let var = self.outgoing_word(slot)?;
-        Ok(self.builder.use_var(var))
+    pub(super) fn capture_argument(
+        &mut self,
+        id: usize,
+        src: u32,
+    ) -> Result<(), BackendCompileError> {
+        let (ty, var) = self.capture(id)?;
+        let value = self.read_as(src, ty)?;
+        self.builder.def_var(var, value);
+        Ok(())
+    }
+
+    pub(super) fn arguments(
+        &self,
+        snapshot: ScalarSnapshot,
+    ) -> Result<Range<usize>, BackendCompileError> {
+        let count = usize::from(snapshot.count);
+        if count == 0 {
+            return Ok(0..0);
+        }
+        let ssa = self
+            .arguments
+            .ok_or_else(|| internal_error("missing scalar arguments"))?;
+        let first = snapshot.first as usize;
+        let end = first
+            .checked_add(count)
+            .filter(|&end| end <= ssa.operands.len())
+            .ok_or_else(|| internal_error("incorrect scalar argument range"))?;
+        Ok(first..end)
+    }
+
+    pub(super) fn argument(
+        &mut self,
+        operand: usize,
+    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
+        let ssa = self.arguments.expect("resolved scalar arguments");
+        let id = ssa.operands[operand] as usize;
+        match ssa.values[id] {
+            ScalarValue::Local(slot) => self.read(u32::from(slot)),
+            ScalarValue::Captured(_) => {
+                let (ty, var) = self.capture(id)?;
+                let value = self.builder.use_var(var);
+                Ok((ty, value))
+            }
+        }
+    }
+
+    pub(super) fn argument_bits(
+        &mut self,
+        operand: usize,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let (ty, value) = self.argument(operand)?;
+        Ok(self.pack_scalar(ty, value))
     }
 
     pub(super) fn scalar_stage(&mut self) -> ir::Value {
@@ -113,17 +186,16 @@ impl BodyLowering<'_> {
     /// transfers the frame, even when it declines the operation.
     pub(super) fn spill_window(
         &mut self,
-        base: u32,
-        count: u16,
+        snapshot: ScalarSnapshot,
     ) -> Result<(), BackendCompileError> {
-        if count == 0 {
+        if snapshot.count == 0 {
             return Ok(());
         }
         let bank = self.scalar_bank();
-        for i in 0..u32::from(count) {
+        for (i, operand) in self.arguments(snapshot)?.enumerate() {
             check_cancel(self.cancel)?;
-            let slot = base + i;
-            let bits = self.load_staged(slot)?;
+            let slot = u32::from(snapshot.base) + i as u32;
+            let bits = self.argument_bits(operand)?;
             self.builder
                 .ins()
                 .store(MemFlagsData::trusted(), bits, bank, offset(slot, 8)?);
@@ -133,16 +205,13 @@ impl BodyLowering<'_> {
 
     pub(super) fn consumer_inputs(
         &mut self,
-        base: u32,
-        count: u16,
+        snapshot: ScalarSnapshot,
     ) -> Result<(), BackendCompileError> {
-        if count == 0 {
+        if snapshot.count == 0 {
             return Ok(());
         }
-        self.spill_window(base, count)?;
-        let base = base
-            .try_into()
-            .map_err(|_| internal_error("invalid scalar window base"))?;
+        self.spill_window(snapshot)?;
+        let ScalarSnapshot { base, count, .. } = snapshot;
         self.describe_inputs([ScalarWindow { base, count }, ScalarWindow::default()]);
         Ok(())
     }

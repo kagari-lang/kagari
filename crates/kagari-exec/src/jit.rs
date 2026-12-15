@@ -33,15 +33,23 @@ pub struct JitBody {
     /// consuming operation retires this suffix, including unused arguments.
     pub outgoing_refs: usize,
     pub outgoing_scalars: usize,
-    /// Evaluated scalar call inputs, including inputs to private expansions.
+    /// Evaluated scalar inputs to calls and constructors, including private expansions.
     pub arguments: Option<Box<ScalarArguments>>,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<JitBlock>,
 }
 
-/// Values for the scalar calls in one body. Value IDs index
-/// `values`. Moves carry their definition and calls index `operands` directly.
-/// Physical window offsets belong to the call's recovery adapter.
+impl JitBody {
+    /// Runtime borrows the caller's banks when the body has any roots.
+    /// Root-free calls can instead supply a private scalar snapshot.
+    pub fn banked(&self) -> bool {
+        self.local_refs != 0 || self.outgoing_refs != 0
+    }
+}
+
+/// Evaluated inputs in one body. Value IDs index `values`. Moves carry
+/// their definition and each consumer indexes `operands` directly.
+/// Physical window offsets belong to the recovery adapter.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ScalarArguments {
     pub values: Vec<ScalarValue>,
@@ -174,11 +182,6 @@ pub enum JitInstruction {
         dst: u32,
         src: u32,
     },
-    /// Capture an evaluated scalar in a mixed outgoing window.
-    StageBank {
-        dst: u32,
-        src: u32,
-    },
     /// Capture the local in a body-local SSA value at the original PC.
     Stage {
         pc: usize,
@@ -198,16 +201,14 @@ pub enum JitInstruction {
     Primitive {
         pc: usize,
         kind: InstalledOp,
-        bases: [u16; 2],
-        /// Reference and scalar user argument counts.
-        counts: [u16; 2],
+        args: CallArgs,
     },
     /// Run the original constructor at this PC unless the linker supplies
     /// a reservation. Only the verifier can rule out a Host storage check.
     Construct {
         pc: usize,
         requires_host_check: bool,
-        scalars: ScalarWindow,
+        scalars: ScalarSnapshot,
     },
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
@@ -221,34 +222,25 @@ pub enum JitInstruction {
 }
 
 impl JitInstruction {
-    /// Reorder only copies of live locals to distinct outgoing slots. Any
-    /// intervening operation, repeated destination or partial run keeps staging.
-    ///
-    /// The caller proves the bank bounds and outgoing destination bases.
-    /// The borrowed result names the local sources, roots before scalars.
-    pub fn copied_inputs<'a>(
+    /// Resolve complete adjacent copies to distinct outgoing roots in
+    /// argument order. The caller establishes the bank bounds and checks
+    /// that each source remains live until consumption.
+    pub fn copied_roots<'a>(
         block: &[JitInstruction],
-        bases: [u32; 2],
-        counts: [usize; 2],
+        base: u32,
+        count: usize,
         scratch: &'a mut [u32],
     ) -> Option<&'a [u32]> {
-        let count = counts[0].checked_add(counts[1])?;
         if count == 0 {
             return None;
         }
         let slots = scratch.get_mut(..count)?;
         slots.fill(u32::MAX);
         for op in &block[block.len().checked_sub(count)?..] {
-            let (bank, dst, src) = match *op {
-                JitInstruction::CopyRoot { dst, src } => (0, dst, src),
-                JitInstruction::StageBank { dst, src } => (1, dst, src),
-                _ => return None,
-            };
-            let i = dst.checked_sub(bases[bank])? as usize;
-            if i >= counts[bank] {
+            let JitInstruction::CopyRoot { dst, src } = *op else {
                 return None;
-            }
-            let slot = &mut slots[if bank == 0 { i } else { counts[0] + i }];
+            };
+            let slot = slots.get_mut(dst.checked_sub(base)? as usize)?;
             if *slot != u32::MAX {
                 return None;
             }
@@ -268,8 +260,7 @@ pub struct Allocation {
     pub requires_host_check: bool,
     pub header: u64,
     pub request: u32,
-    pub counts: [u8; 2],
-    pub bases: [u32; 2],
+    pub args: CallArgs,
     pub dst: u32,
 }
 
@@ -345,32 +336,30 @@ pub struct ScalarWindow {
     pub count: u16,
 }
 
-/// Evaluated inputs and the independent storage required for recovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A range of evaluated values, in scalar argument order. Only adapters
+/// that require physical words use the absolute destination base.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ScalarSnapshot {
-    /// Start in the body's ordered operands, independent of expansion.
     pub first: u32,
-    /// Relative offset in the outgoing scalar window for physical adapters.
-    pub base: u32,
+    pub base: u16,
+    pub count: u16,
 }
 
-/// Evaluated argument windows in the verified caller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CallArgs {
-    /// Relative to the outgoing scalar window. Only the verifier certifies restarts.
-    Snapshot {
-        inputs: ScalarSnapshot,
-        count: u16,
-        self_tail: bool,
-    },
-    /// Absolute bases and user argument counts. The receiver is separate.
-    Banks { bases: [u16; 2], counts: [u16; 2] },
+/// Evaluated user inputs. Hidden captures and receivers are separate.
+/// A private placement normalizes an unused base to the caller's outgoing start.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CallArgs {
+    pub ref_base: u16,
+    pub roots: u16,
+    pub scalars: ScalarSnapshot,
 }
 
 /// The original Compact word PC also identifies the failure and recovery operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallSite {
-    pub pc: usize,
+    pub pc: u32,
+    /// Only the verifier certifies scalar self-tail restarts.
+    pub self_tail: bool,
     pub target: CallTarget,
     pub args: CallArgs,
     pub result: JitSlot,
@@ -394,32 +383,13 @@ pub struct DirectCall {
     pub pc: usize,
     pub target: usize,
     pub result: JitSlot,
-    pub args: DirectArgs,
-    pub bases: [u32; 2],
-    pub params: [u16; 2],
+    pub args: CallArgs,
+    /// Complete deferred root copies, or empty for already staged roots.
+    pub sources: Box<[u32]>,
     pub ends: [u32; 2],
     pub consumed: [u32; 2],
     /// Complete admitted windows, independent of the number of user arguments.
     pub extents: [u16; 2],
-}
-
-impl DirectCall {
-    /// Deferred bank copies only. Scalar snapshots use the body's value IDs.
-    pub fn bank_sources(&self) -> &[u32] {
-        match &self.args {
-            DirectArgs::Banks(sources) => sources,
-            DirectArgs::Snapshot(_) => &[],
-        }
-    }
-}
-
-/// Inputs to a synchronous private call, shared with its recovery path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DirectArgs {
-    Snapshot(ScalarSnapshot),
-    /// Complete deferred copies, roots first, or empty for staged roots
-    /// and scalar arguments already captured by the body.
-    Banks(Box<[u32]>),
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.
@@ -443,6 +413,14 @@ pub enum FieldShape {
     Variant(u16),
 }
 
+/// Evaluated payload of a constructor with an immediate or direct representation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumPayload {
+    Empty,
+    Root(u32),
+    Scalar(ScalarSnapshot),
+}
+
 /// Construction reads the staged payload and retires the complete
 /// outgoing root bank. Projections leave the receiver live until commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,7 +428,7 @@ pub enum EnumOp {
     Construct {
         tag: u16,
         /// A root payload denotes a directly represented reference.
-        payload: JitSlot,
+        payload: EnumPayload,
     },
     Tag {
         receiver: u32,
@@ -494,7 +472,7 @@ pub enum Transfer {
 /// representation can be reconstructed on a miss.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineArgs {
-    Snapshot { inputs: ScalarSnapshot, count: u16 },
+    Snapshot(ScalarSnapshot),
     Banks(Box<BankArgs>),
 }
 
@@ -513,16 +491,10 @@ pub enum Prefix {
 /// Deferred slots name caller locals that remain live until admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankArgs {
-    /// Adjacent argument stages that can be reconstructed only on a miss.
-    /// Roots precede scalars. An empty list uses staged roots and
-    /// scalar arguments already captured by the body.
+    /// Deferred root copies in argument order. Empty for staged roots.
     pub sources: Box<[u32]>,
-    pub root_sources: u8,
+    pub inputs: CallArgs,
     pub prefix: Prefix,
-    pub scalar_base: u32,
-    /// User scalar arguments, excluding the hidden prefix.
-    pub count: u16,
-    pub ref_base: u32,
     pub types: Box<[ValueType]>,
     pub refs: u16,
 }
@@ -531,13 +503,12 @@ pub struct BankArgs {
 /// Reads name the caller destination. Writes name a callee parameter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineBody {
-    /// A fresh scalar-only receiver has no other use. Recreate its
-    /// final stage and constructor before the original call on a miss.
+    /// A fresh scalar-only receiver has no other use. On a miss,
+    /// replay its complete constructor before the original call.
     Fresh {
         pc: u32,
-        scalars: ScalarWindow,
-        stage: u32,
-        src: u32,
+        scalars: ScalarSnapshot,
+        ordinal: u16,
         root: u32,
         result: u32,
     },

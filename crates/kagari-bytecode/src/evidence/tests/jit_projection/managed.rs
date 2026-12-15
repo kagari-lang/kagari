@@ -2,7 +2,7 @@
 use super::*;
 use kagari_exec::{
     heap::ArrayKind,
-    jit::{ArrayBounds, ScalarWindow, Transfer},
+    jit::{ArrayBounds, Transfer},
 };
 
 #[test]
@@ -117,11 +117,14 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         [
             JitInstruction::Constant { dst: 3, bits: 0 },
             JitInstruction::CopyRoot { dst: 4, src: 0 },
-            JitInstruction::StageBank { dst: 5, src: 0 },
             JitInstruction::Construct {
                 pc: 3,
                 requires_host_check: true,
-                scalars: ScalarWindow { base: 5, count: 1 },
+                scalars: ScalarSnapshot {
+                    first: 0,
+                    base: 5,
+                    count: 1
+                },
             },
             JitInstruction::Array {
                 bounds: ArrayBounds::InRange,
@@ -177,10 +180,26 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     };
     assert_eq!((site.pc, site.target, site.captures), (17, 0, None));
     assert_eq!(site.result, JitSlot::Root(4));
-    assert_eq!(site.bases, [6, 4]);
-    assert_eq!(site.params, [2, 2]);
-    // Interleaved moves supply both roots first, then both scalar words.
-    assert_eq!(site.bank_sources(), [4, 1, 0, 1]);
+    assert_eq!(
+        site.args,
+        CallArgs {
+            ref_base: 6,
+            roots: 2,
+            scalars: ScalarSnapshot {
+                first: 3,
+                base: 4,
+                count: 2
+            }
+        }
+    );
+    // Interleaved and reversed moves retain declaration order in each bank.
+    assert_eq!(site.sources.as_ref(), [4, 1]);
+    let operands = body.arguments.as_ref().unwrap();
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|i| operands.local(i).unwrap()),
+        [0, 0, 1, 0, 1]
+    );
+    assert_ne!(operands.operands[0], operands.operands[1]);
     assert_eq!(
         recursive.terminator,
         ScalarTerminator::Return {
@@ -191,13 +210,15 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     assert_eq!(
         base.instructions,
         [
-            JitInstruction::StageBank { dst: 5, src: 1 },
             JitInstruction::CopyRoot { dst: 6, src: 0 },
-            JitInstruction::StageBank { dst: 4, src: 0 },
             JitInstruction::Construct {
                 pc: 23,
                 requires_host_check: true,
-                scalars: ScalarWindow { base: 4, count: 2 },
+                scalars: ScalarSnapshot {
+                    first: 1,
+                    base: 4,
+                    count: 2
+                },
             },
         ]
     );
@@ -212,6 +233,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     let inline = project(&program, FunctionRef::new(0), Inline, &cancel)
         .unwrap()
         .unwrap();
+    assert_eq!(inline.arguments, body.arguments);
     assert_eq!(inline.blocks[0].instructions, entry.instructions);
     assert_eq!(inline.blocks[1].instructions, base.instructions);
 }

@@ -11,8 +11,8 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ArrayBounds, ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx,
-        ScalarOperand, ScalarPrimitive, Transfer,
+        ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks,
+        JitVmCtx, ScalarOperand, ScalarPrimitive, ScalarSnapshot, Transfer,
     },
     numeric_exec::payload::operation::FloatType,
 };
@@ -112,19 +112,14 @@ impl BodyLowering<'_> {
         bank_word(&mut self.builder, roots, src)
     }
 
-    pub(super) fn input_scalar(
-        &mut self,
-        inputs: &Inputs,
-        base: u32,
-        i: u8,
-    ) -> Result<ir::Value, BackendCompileError> {
-        if let Some(&src) = inputs
-            .sources()
-            .get(usize::from(inputs.refs) + usize::from(i))
-        {
-            return self.read_bits(src);
-        }
-        self.load_staged(base + u32::from(i))
+    fn scalar_input(
+        &self,
+        snapshot: ScalarSnapshot,
+        index: u16,
+    ) -> Result<usize, BackendCompileError> {
+        self.arguments(snapshot)?
+            .nth(usize::from(index))
+            .ok_or_else(|| internal_error("unknown managed scalar operand"))
     }
 
     pub(super) fn store_root(
@@ -558,10 +553,10 @@ impl BodyLowering<'_> {
         &mut self,
         pc: usize,
         kind: InstalledOp,
-        [receiver, index]: [u32; 2],
-        count: u16,
+        args: CallArgs,
         inputs: &Inputs,
     ) -> Result<(), BackendCompileError> {
+        let receiver = u32::from(args.ref_base);
         let miss = self.miss_block();
         let active = self.builder.ins().load(
             types::I8,
@@ -577,13 +572,13 @@ impl BodyLowering<'_> {
                 let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
                 let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
                 self.require(enabled, miss);
-                self.spill_window(index, count)?;
+                self.spill_window(args.scalars)?;
                 let sig = import_callback(
                     &mut self.builder,
                     [self.pointer, types::I32, types::I32, types::I32],
                     self.pointer,
                 );
-                let [target, refs, scalars] = [slot, receiver, index]
+                let [target, refs, scalars] = [slot, receiver, u32::from(args.scalars.base)]
                     .map(|n| self.builder.ins().iconst(types::I32, i64::from(n)));
                 let slot = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars]);
                 let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
@@ -598,8 +593,11 @@ impl BodyLowering<'_> {
                     FloatType::F32 => ValueType::F32,
                     FloatType::F64 => ValueType::F64,
                 };
-                let bits = self.input_scalar(inputs, index, 0)?;
-                let value = self.unpack_scalar(ty, bits)?;
+                let operand = self.scalar_input(args.scalars, 0)?;
+                let (actual, value) = self.argument(operand)?;
+                if actual != ty {
+                    return Err(internal_error("mismatched sqrt operand"));
+                }
                 let result = self.builder.ins().sqrt(value);
                 self.write(dst, ty, result)?;
                 Some(dst)
@@ -616,7 +614,7 @@ impl BodyLowering<'_> {
             kind => {
                 let ptr = self.load_root(inputs.root(receiver, 0))?;
                 let length = self.physical_length(ptr);
-                let position = self.input_scalar(inputs, index, 0)?;
+                let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
                 match kind {
                     InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
                         if !matches!(
@@ -645,7 +643,7 @@ impl BodyLowering<'_> {
                             self.require_no_host_handles(miss);
                             self.store_edge(inputs.root(receiver, 1), base, 0, miss)?;
                         } else {
-                            let bits = self.input_scalar(inputs, index, 1)?;
+                            let bits = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
                             self.store_element(element, base, bits, &mut Some(miss))?;
                         }
                         None
@@ -656,8 +654,8 @@ impl BodyLowering<'_> {
         };
         self.retire_staged()?;
         self.recover(miss, |this| {
-            this.stage_sources(inputs.sources(), inputs.refs.into(), [receiver, index])?;
-            this.consumer_inputs(index, count)?;
+            this.stage_sources(inputs.sources(), receiver)?;
+            this.consumer_inputs(args.scalars)?;
             this.call_with_banks(pc, scalar)
         })
     }

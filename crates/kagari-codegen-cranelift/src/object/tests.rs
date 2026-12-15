@@ -60,14 +60,16 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                     Call(CallSite {
                         pc: 9,
                         target: CallTarget::Native(0),
-                        args: CallArgs::Snapshot {
-                            inputs: ScalarSnapshot {
-                                base: 1023,
+                        args: CallArgs {
+                            ref_base: 0,
+                            roots: 0,
+                            scalars: ScalarSnapshot {
+                                base: 1025,
                                 first: 0,
+                                count: 1,
                             },
-                            count: 1,
-                            self_tail: false,
                         },
+                        self_tail: false,
                         result: JitSlot::Empty,
                     }),
                 ],

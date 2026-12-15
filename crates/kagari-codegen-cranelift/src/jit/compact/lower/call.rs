@@ -3,7 +3,6 @@
 use super::{
     BodyLowering, Ingress, import_callback,
     numeric::{Exit, Operand},
-    scalar_type,
 };
 use crate::{
     internal_error,
@@ -24,20 +23,17 @@ use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
-        InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity, JitVmCtx,
-        PollSite, ScalarArguments, ScalarSnapshot, ScalarTerminator, ScalarValue,
+        CallArgs, InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity,
+        JitVmCtx, PollSite, ScalarSnapshot, ScalarTerminator,
     },
 };
-use std::{
-    mem::{offset_of, size_of},
-    ops::Range,
-};
+use std::mem::{offset_of, size_of};
 
 const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
     pub(super) credit: ir::Value,
-    values: Vec<Option<Variable>>,
+    banked: bool,
     restarted: Variable,
     signature: ir::SigRef,
     param_count: usize,
@@ -52,31 +48,18 @@ impl CallLowering {
         pointer: ir::Type,
         credit: ir::Value,
         body: &JitBody,
-        cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         if body.outgoing_scalars > i32::MAX as usize / SCALAR_BYTES {
             return Err(internal_error(
                 "Compact JIT call area exceeds CLIF stack slot range",
             ));
         }
-        // Local definitions already have a typed variable. Only captures
-        // and their parameters need storage across intervening writes.
-        let mut values = Vec::new();
-        if let Some(args) = &body.arguments {
-            for (id, &value) in args.values.iter().enumerate() {
-                check_cancel(cancel)?;
-                if let ScalarValue::Captured(ty) = value {
-                    values.resize(id, None);
-                    values.push(Some(builder.declare_var(scalar_type(ty)?)));
-                }
-            }
-        }
         // Initialize once at ABI entry. Ordinary back edges carry this fact unchanged.
         let restarted = builder.declare_var(types::I8);
         let initial = builder.ins().iconst(types::I8, 0);
         builder.def_var(restarted, initial);
         Ok(Self {
-            values,
+            banked: body.banked(),
             restarted,
             credit,
             // Runtime, Compact word PC, staged scalars and output.
@@ -86,36 +69,6 @@ impl CallLowering {
             stack: None,
             result: None,
         })
-    }
-
-    fn capture(&self, id: usize) -> Result<Variable, BackendCompileError> {
-        self.values
-            .get(id)
-            .copied()
-            .flatten()
-            .ok_or_else(|| internal_error("unknown captured scalar"))
-    }
-
-    /// Each successor parameter has a distinct home. A branch can
-    /// supply both arms before selecting one without clobbering inputs.
-    pub(super) fn transfer(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        arguments: Option<&ScalarArguments>,
-        block: usize,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let Some(ssa) = arguments else { return Ok(()) };
-        let start = ssa.transfers.partition_point(|&(pred, ..)| pred < block);
-        for &(pred, src, dst) in &ssa.transfers[start..] {
-            if pred != block {
-                break;
-            }
-            check_cancel(cancel)?;
-            let value = builder.use_var(self.capture(src)?);
-            builder.def_var(self.capture(dst)?, value);
-        }
-        Ok(())
     }
 }
 
@@ -149,81 +102,22 @@ pub(super) fn fits(builder: &mut FunctionBuilder<'_>, balance: ir::Value) -> ir:
 }
 
 impl BodyLowering<'_> {
-    pub(super) fn capture_argument(
-        &mut self,
-        id: usize,
-        src: u32,
-    ) -> Result<(), BackendCompileError> {
-        let ssa = self
-            .arguments
-            .ok_or_else(|| internal_error("missing scalar arguments"))?;
-        let Some(&ScalarValue::Captured(ty)) = ssa.values.get(id) else {
-            return Err(internal_error("unknown argument definition"));
-        };
-        let value = self.read_as(src, ty)?;
-        self.builder.def_var(self.calls.capture(id)?, value);
-        Ok(())
-    }
-
-    pub(super) fn arguments(
-        &self,
-        snapshot: ScalarSnapshot,
-        count: usize,
-    ) -> Result<Range<usize>, BackendCompileError> {
-        if count == 0 {
-            return Ok(0..0);
-        }
-        let ssa = self
-            .arguments
-            .ok_or_else(|| internal_error("missing scalar arguments"))?;
-        let first = snapshot.first as usize;
-        let end = first
-            .checked_add(count)
-            .filter(|&end| end <= ssa.operands.len())
-            .ok_or_else(|| internal_error("incorrect scalar argument range"))?;
-        Ok(first..end)
-    }
-
-    pub(super) fn argument(
-        &mut self,
-        operand: usize,
-    ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        let ssa = self.arguments.expect("resolved scalar arguments");
-        let id = ssa.operands[operand] as usize;
-        match ssa.values[id] {
-            ScalarValue::Local(slot) => self.read(u32::from(slot)),
-            ScalarValue::Captured(ty) => {
-                let value = self.builder.use_var(self.calls.capture(id)?);
-                Ok((ty, value))
-            }
-        }
-    }
-
-    pub(super) fn argument_bits(
-        &mut self,
-        operand: usize,
-    ) -> Result<ir::Value, BackendCompileError> {
-        let (ty, value) = self.argument(operand)?;
-        Ok(self.pack_scalar(ty, value))
-    }
-
-    /// Physical adapters share one checked placement. The register ABI
+    /// Root-free Runtime calls borrow an explicit snapshot. The private ABI
     /// consumes values directly and never enters this path.
-    pub(super) fn spill_arguments(
+    fn spill_arguments(
         &mut self,
         snapshot: ScalarSnapshot,
-        count: usize,
         cancel: &CancellationToken,
     ) -> Result<Option<ir::Value>, BackendCompileError> {
-        let base = snapshot.base as usize;
-        let capacity = self.calls.outgoing_scalars;
-        if base > capacity || count > capacity - base {
-            return Err(internal_error("invalid Compact JIT scalar call window"));
-        }
-        if count == 0 {
+        if snapshot.count == 0 {
             return Ok(None);
         }
-        let operands = self.arguments(snapshot, count)?;
+        let capacity = self.calls.outgoing_scalars;
+        let base = usize::from(snapshot.base)
+            .checked_sub(self.slots.len())
+            .filter(|&base| base + usize::from(snapshot.count) <= capacity)
+            .ok_or_else(|| internal_error("invalid Compact JIT scalar call window"))?;
+        let operands = self.arguments(snapshot)?;
         let stack = *self
             .calls
             .stack
@@ -244,19 +138,28 @@ impl BodyLowering<'_> {
         )))
     }
 
-    pub(super) fn call(
+    /// A miss and an ordinary call replay the same evaluated arguments.
+    /// Only the external adapter chooses physical bank or stack placement.
+    pub(super) fn replay(
         &mut self,
         pc: usize,
-        inputs: ScalarSnapshot,
-        arg_count: usize,
+        args: CallArgs,
+        sources: &[u32],
         result: Option<u32>,
         self_tail: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        if self_tail && (arg_count != self.calls.param_count || self.outgoing_refs.end != 0) {
+        if self_tail
+            && (usize::from(args.scalars.count) != self.calls.param_count || self.calls.banked)
+        {
             return Err(internal_error("invalid Compact JIT self-tail frame"));
         }
-        let args = self.spill_arguments(inputs, arg_count, cancel)?;
+        if self.calls.banked {
+            self.stage_sources(sources, args.ref_base.into())?;
+            self.consumer_inputs(args.scalars)?;
+            return self.call_with_banks(pc, result);
+        }
+        let args = self.spill_arguments(args.scalars, cancel)?;
         let out = self.result_address();
         // A non-null, aligned empty snapshot distinguishes this call
         // from one using the Runtime banks.
@@ -301,8 +204,8 @@ impl BodyLowering<'_> {
             self.require(admitted, miss);
         }
         match &site.args {
-            InlineArgs::Snapshot { inputs, count } => {
-                let args = self.arguments(*inputs, (*count).into())?;
+            InlineArgs::Snapshot(inputs) => {
+                let args = self.arguments(*inputs)?;
                 let (ty, value) = self.inline_value(site, miss, |this, index| {
                     let operand = args
                         .clone()
@@ -327,37 +230,28 @@ impl BodyLowering<'_> {
         site: &InlineCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        match &site.args {
-            InlineArgs::Snapshot { inputs, count } => self.call(
-                site.pc as usize,
-                *inputs,
-                usize::from(*count),
-                site.result(),
-                false,
-                cancel,
-            ),
-            InlineArgs::Banks(args) => {
-                if let InlineBody::Fresh {
-                    pc,
-                    scalars,
-                    stage,
-                    src,
-                    ..
-                } = site.body
-                {
-                    self.stage_bank(stage, src)?;
-                    self.consumer_inputs(scalars.base.into(), scalars.count)?;
-                    self.effect(pc as usize, [None, None], None)?;
-                }
-                self.stage_sources(
-                    &args.sources,
-                    args.root_sources.into(),
-                    [args.ref_base, args.scalar_base],
-                )?;
-                self.consumer_inputs(args.scalar_base, args.count)?;
-                self.call_with_banks(site.pc as usize, site.result())
-            }
+        if let InlineBody::Fresh { pc, scalars, .. } = site.body {
+            self.consumer_inputs(scalars)?;
+            self.effect(pc as usize, [None, None], None)?;
         }
+        let (inputs, roots) = match &site.args {
+            InlineArgs::Snapshot(scalars) => (
+                CallArgs {
+                    scalars: *scalars,
+                    ..CallArgs::default()
+                },
+                &[][..],
+            ),
+            InlineArgs::Banks(args) => (args.inputs, args.sources.as_ref()),
+        };
+        self.replay(
+            site.pc as usize,
+            inputs,
+            roots,
+            site.result(),
+            false,
+            cancel,
+        )
     }
 
     // Successful inline results stay on their own back edge. The first
@@ -431,27 +325,17 @@ impl BodyLowering<'_> {
     pub(super) fn stage_sources(
         &mut self,
         sources: &[u32],
-        refs: usize,
-        bases: [u32; 2],
+        ref_base: u32,
     ) -> Result<(), BackendCompileError> {
         if sources.is_empty() {
             return Ok(());
         }
-        let (roots, scalars) = sources
-            .split_at_checked(refs)
-            .ok_or_else(|| internal_error("invalid root count"))?;
-        if !roots.is_empty() {
-            // Reconstruct the call from the published local words. The
-            // fallback is outside private expansion. Its arguments need
-            // no live SSA copies across the fast edge.
-            let base = self.roots();
-            for (i, &src) in roots.iter().enumerate() {
-                let word = bank_word(&mut self.builder, base, src)?;
-                self.store_word(base, bases[0] + i as u32, word)?;
-            }
-        }
-        for (i, &src) in scalars.iter().enumerate() {
-            self.stage_bank(bases[1] + i as u32, src)?;
+        // Local roots were published before this transfer. A constructor
+        // miss may have moved them, so reacquire the current bank.
+        let base = self.roots();
+        for (i, &src) in sources.iter().enumerate() {
+            let word = bank_word(&mut self.builder, base, src)?;
+            self.store_word(base, ref_base + i as u32, word)?;
         }
         Ok(())
     }
