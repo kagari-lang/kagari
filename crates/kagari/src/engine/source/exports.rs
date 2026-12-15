@@ -32,7 +32,7 @@ use kagari_mir::{passes::PassOptions, program::VerifiedMirProgram};
 #[cfg(feature = "stdlib")]
 use kagari_runtime::compact::Engine;
 use kagari_runtime::compact::{LinkError, SharedProgram, Update};
-use kagari_source::source_database::SourceSnapshot;
+use kagari_source::{presentation::DiagnosticReport, source_database::SourceSnapshot};
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::{io::OutputBindings, portable};
 use kagari_types::arithmetic::OverflowPolicy;
@@ -136,6 +136,16 @@ pub enum SourceUpdateError {
 
     #[error(transparent)]
     Link(#[from] LinkError),
+}
+
+impl SourceUpdateError {
+    /// Borrow the failed source candidate's diagnostics, if preparation produced any.
+    pub fn diagnostics(&self) -> Option<&DiagnosticReport> {
+        match self {
+            Self::Source(error) => error.diagnostics(),
+            Self::Link(_) => None,
+        }
+    }
 }
 
 impl SourceSession {

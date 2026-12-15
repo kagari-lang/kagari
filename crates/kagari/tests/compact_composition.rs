@@ -20,7 +20,6 @@ use kagari::{
         core_engine,
         source::{ArtifactOptions, SourceSession, SourceUpdateError, export, prepare},
     },
-    error::EmbeddingError,
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -583,9 +582,10 @@ fn output_requires_explicit_io_installation() {
         let error = bare
             .compile_source(SourceFile::new("missing-output.kgr", source))
             .expect_err("the bare engine should not provide output");
-        let EmbeddingError::Diagnostics { diagnostics } = error else {
+        let Some(report) = error.diagnostics() else {
             panic!("expected structured name resolution diagnostics, got {error:?}");
         };
+        let diagnostics = report.records();
         assert!(
             diagnostics.iter().any(|diagnostic| {
                 diagnostic.code == "E0101"
@@ -649,9 +649,7 @@ fn compile_failures_return_structured_diagnostics() {
         .compile_source(SourceFile::new("bad.kgr", "fn main( -> i32 { 1 }"))
         .expect_err("parse failure should be structured");
 
-    let EmbeddingError::Diagnostics { diagnostics } = error else {
-        panic!("expected diagnostic error");
-    };
+    let diagnostics = error.diagnostics().expect("parse diagnostics").records();
     assert!(!diagnostics.is_empty());
     assert!(
         diagnostics
@@ -681,9 +679,8 @@ fn analysis_failures_return_structured_diagnostics() {
         ))
         .expect_err("analysis failure should be structured");
 
-    let EmbeddingError::Diagnostics { diagnostics } = error else {
-        panic!("expected diagnostic error");
-    };
+    let update = SourceUpdateError::from(error);
+    let diagnostics = update.diagnostics().expect("type diagnostics").records();
     assert!(
         diagnostics
             .iter()

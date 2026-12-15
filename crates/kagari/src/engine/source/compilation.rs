@@ -23,14 +23,12 @@ pub(super) fn lower_mir(
 ) -> CompileResult<VerifiedMirProgram> {
     lower_program_with_demands(compilation, options, retained).map_err(|error| match error {
         SourceProgramError::Lowering { module, error } => {
-            let source = &checked
+            let source = checked
                 .program()
                 .modules()
                 .iter()
                 .find(|item| item.lowered.source.module_identity() == module.as_ref())
-                .expect("lowered program source")
-                .lowered
-                .source;
+                .map(|item| item.lowered.source.as_ref());
             EmbeddingError::ir_lowering(error, source)
         }
         SourceProgramError::Update { stage, error } => match error {

@@ -45,7 +45,7 @@ impl InstancePlanner<'_> {
                 ),
                 callable: None,
 
-                origin: self.owner_identity().clone(),
+                origin: Some(self.owner_identity().clone()),
                 id,
                 body: InstanceBody::Static(item.id),
                 key,
@@ -107,6 +107,9 @@ impl InstancePlanner<'_> {
         let span = supplier
             .declaration_span(Item::Static(id))
             .expect("admitted static span");
+        let previous = self
+            .span_origin
+            .replace(supplier.source().module_identity().clone());
         self.record_layout_root(
             &supplier.environment().signatures().statics()[&id],
             &Default::default(),
@@ -120,6 +123,7 @@ impl InstancePlanner<'_> {
             )));
         }
         let slot = ModuleSlotId::new(self.static_slots.len());
+        self.span_origin = previous;
         self.static_slots.push(StaticDescriptor {
             contract,
             initializer: InstanceId::new(initializer),

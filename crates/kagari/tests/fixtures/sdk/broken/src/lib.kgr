@@ -1,0 +1,5 @@
+pub fn value() -> i32 {
+    val first = ;
+    val second = 2
+    first + second
+}

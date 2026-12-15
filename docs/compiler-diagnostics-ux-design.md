@@ -234,7 +234,7 @@ with an explanatory note. Preserve other valid locations.
 
 Expose a read-only diagnostic report on source compilation, checking and
 reload failures, accessible through the [SDK error surface](../crates/kagari/src/failure.rs).
-The proposed `error.diagnostics()` returns `Option<&DiagnosticReport>`.
+`error.diagnostics()` returns `Option<&DiagnosticReport>`.
 `report.records()` exposes an ordered slice of `DiagnosticRecord` values.
 `report.excerpt(span)` checks the revision and range before returning text
 borrowed from the report. Use it for primary spans, labels and edits. The
@@ -611,8 +611,32 @@ The checker still visits the initializer. The E0211 example
 `const SIZE: Count = 8;` now returns only E0211 with exit status 1. Replacing
 `8` with `SIZE` preserves the independent cycle diagnostic. Typed and UI tests
 cover both cycles and actual heap-backed types, alongside composite recovery.
-Structure, formatting, workspace Clippy and whitespace checks passed. Next
-bind evidence and retain the candidate sources for SDK reports.
+Structure, formatting, workspace Clippy and whitespace checks passed.
+
+[SDK reports](spec/embedding-api.md#error-and-diagnostic-model) now retain
+candidate revisions independently of the session. This implements the
+snapshot boundary in step 2 before extending the record in step 1. Previously
+a consumer could look up a rejected edit in the active session, or lose the
+source entirely. Each report shares the indexed text of referenced physical
+files after projection, without retaining copy edges or the analysis graph.
+Package replay preserves parser findings on syntax-only failures and gives
+typed acquisition failures priority. CLI and Web use the retained sources.
+The lowering scheduler now distinguishes a default body's source from the
+module assembling the implementation. Requests with no source site produce
+spanless limit diagnostics. This does not change executable debug metadata.
+
+Focused SDK tests kept a running result of `32` after an invalid two-file
+update, then observed `34` after a valid edit. They read the rejected text
+and two independent package syntax errors after shutdown. Source, compiler,
+CLI and Web tests covered last-reader release, invalid ranges, default body
+and retained request limits, workspace paths and UTF-16 positions. Minimal
+SDK and AOT CLI checks passed. Splitting the program limit tests by ownership
+resolved the structure check's size finding. Both moved tests and all four
+local gates passed. The workspace test suite and platform matrix remain CI-only.
+
+Next add typed labels, actions and cross-file evidence, including report
+retention for secondary locations and edits. The renderer, editor and
+source-free acceptance cases below remain open.
 
 1. Extend the detached record and bind primary, related and edit locations at
    the producer handoff. Implement the first-wave cases in §3.2.

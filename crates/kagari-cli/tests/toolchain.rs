@@ -1,9 +1,6 @@
 //! Actual command/output contracts; semantic rule cases live in kagari-lint.
 
-use kagari::{
-    engine::source::{SourceSession, prepare, standard},
-    error::EmbeddingError,
-};
+use kagari::engine::source::{SourceSession, prepare, standard};
 use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_BYTES};
 use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
 use kagari_package::{
@@ -736,10 +733,22 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
             .filter(|record| record["context"] == *member && record["severity"] == "error")
             .collect();
         assert_eq!(result.is_ok(), errors.is_empty());
-        if let Err(EmbeddingError::Diagnostics { diagnostics }) = result {
-            for diagnostic in diagnostics {
-                assert!(errors.iter().any(|record| record["code"] == diagnostic.code
-                    && record["slug"].as_str() == diagnostic.slug));
+        if let Err(error) = result {
+            let report = error.diagnostics().expect("workspace source diagnostics");
+            assert!(!report.records().is_empty());
+            for diagnostic in report.records() {
+                let span = diagnostic.span.expect("authored error location");
+                let source = report.source(span).expect("retained workspace source");
+                let path = source.name().replace('\\', "/");
+                assert!(path.ends_with("/broken/src/lib.kgr"), "{path}");
+                assert!(
+                    errors.iter().any(|record| record["code"] == diagnostic.code
+                        && record["slug"].as_str() == diagnostic.slug
+                        && record["location"]["path"] == path
+                        && record["location"]["byte_start"] == span.range.start
+                        && record["location"]["byte_end"] == span.range.end),
+                    "{errors:?}"
+                );
             }
         }
     }

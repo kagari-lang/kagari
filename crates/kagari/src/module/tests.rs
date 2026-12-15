@@ -251,8 +251,8 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
         panic!("a writable method does not authorize writes to readonly fields");
     };
     assert!(
-        matches!(*error, EmbeddingError::Diagnostics { ref diagnostics }
-            if diagnostics.iter().any(|d|
+        matches!(*error, EmbeddingError::Diagnostics { ref report }
+            if report.records().iter().any(|d|
                 d.code == "E0217" && d.slug == Some("invalid-assignment-target") && d.message.contains("`level` cannot be assigned")
             )
         ),

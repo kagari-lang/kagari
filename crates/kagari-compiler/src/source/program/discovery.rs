@@ -440,13 +440,12 @@ impl Discovery {
 fn construction_error(error: TypeTransformError, options: &MirLoweringOptions) -> MirLoweringError {
     match error {
         TypeTransformError::Cancelled => MirLoweringError::Cancelled,
-        TypeTransformError::LimitExceeded => MirLoweringError::diagnostic(
-            Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
+        TypeTransformError::LimitExceeded => {
+            MirLoweringError::diagnostic(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                 resource: "generic instances",
                 limit: options.max_generic_instances,
-            })
-            .with_span(Default::default()),
-        ),
+            }))
+        }
         TypeTransformError::InvalidContract => {
             MirLoweringError::MissingBinding("concrete construction contract")
         }

@@ -677,19 +677,10 @@ mod tests {
             let direct = engine
                 .compile_source(SourceFile::new(&name, text))
                 .unwrap_err();
-            let (
-                EmbeddingError::Diagnostics {
-                    diagnostics: rebuilt,
-                },
-                EmbeddingError::Diagnostics {
-                    diagnostics: direct,
-                },
-            ) = (error, direct)
-            else {
-                panic!("both paths must report source diagnostics");
-            };
-            assert_eq!(rebuilt.len(), direct.len());
-            for (rebuilt, direct) in rebuilt.iter().zip(&direct) {
+            let rebuilt = error.diagnostics().expect("replacement diagnostics");
+            let direct = direct.diagnostics().expect("direct diagnostics");
+            assert_eq!(rebuilt.records().len(), direct.records().len());
+            for (rebuilt, direct) in rebuilt.records().iter().zip(direct.records()) {
                 assert_eq!(
                     (
                         &rebuilt.code,

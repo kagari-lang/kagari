@@ -16,7 +16,7 @@ pub(super) fn build(source: &Path, output: &Path, script: ScriptBuild) -> Result
     let cancel = CancellationToken::default();
     let session = source_session(&cancel)?;
     let checked = check_file(&session, source, &cancel)?;
-    let artifact = export_artifact(&session, &checked, script, &cancel)?;
+    let artifact = export_artifact(&checked, script, &cancel)?;
     let missing_entry = || CliError::message(1, "no AOT body for the normal artifact entry");
     let build = AotBuild::prepare(artifact, &cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?

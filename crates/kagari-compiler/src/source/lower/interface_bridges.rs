@@ -31,6 +31,8 @@ use kagari_types::{
 #[derive(Default)]
 pub(super) struct InterfaceBridges {
     pub functions: Vec<MirFunction>,
+    /// A retained request still has a debug placement, but no authored use site.
+    pub authored: Vec<bool>,
     pub processed: usize,
 }
 
@@ -82,7 +84,7 @@ impl InterfaceBridges {
                 )?,
             });
         }
-        planner.span_origin = planner.owner_identity().clone();
+        planner.span_origin = None;
         Ok(Some(PreparedBridge { request, methods }))
     }
 
@@ -106,6 +108,12 @@ impl InterfaceBridges {
             ref interface,
             span,
         } = request;
+        planner.span_origin = origin;
+        let origin = planner
+            .span_origin
+            .as_ref()
+            .unwrap_or_else(|| planner.owner_identity())
+            .clone();
         let contract = planner
             .module_catalog
             .trait_(&interface.declaration)
@@ -273,6 +281,7 @@ impl InterfaceBridges {
             ));
             #[cfg(test)]
             crate::source::work_metrics::body();
+            self.authored.push(planner.span_origin.is_some());
             self.functions.push(function);
         }
         abi.public_items
@@ -293,6 +302,7 @@ impl InterfaceBridges {
                 methods,
             })));
         self.processed += 1;
+        planner.span_origin = None;
         Ok(())
     }
 }

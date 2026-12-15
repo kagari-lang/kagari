@@ -408,6 +408,22 @@ functions retain a declaration and a binding domain rather than freezing its bod
 ## Error and diagnostic model
 
 SDK source preparation reports [compiler codes, slugs and source revisions](error-reporting.md#source-tool-diagnostics).
+With the `source` feature, call `diagnostics()` on an `Error`, `EmbeddingError`
+or `SourceUpdateError` to borrow a failed candidate's report. Read the ordered
+records with `report.records()`. For a record's `FileSpan`, `report.source(span)`
+returns the captured source and `report.excerpt(span)` borrows the selected
+text. Both return `None` for unavailable files, other revisions, reversed or
+out-of-bounds ranges and offsets inside a UTF-8 character.
+
+For example, if a reload changes a function returning `i32` to return `false`,
+the running program keeps its last published body. The report still shows
+the rejected source after a corrected reload and after the session is dropped.
+Cloning the report shares its records and referenced source text. The last
+reader releases the report's references. Package discovery reports parser
+findings when syntax alone prevents capture. Acquisition and configuration
+errors, cancellation, link failures and runtime errors keep their own error
+kinds and return `None` from `diagnostics()`.
+
 Enable the optional `diagnostic-help` feature to call
 `kagari::error::explain("E0204")` or
 `kagari::error::explain("argument-type-mismatch")`. The result borrows

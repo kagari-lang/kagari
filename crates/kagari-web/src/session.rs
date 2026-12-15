@@ -77,13 +77,14 @@ impl Session {
             return self.reject("WEB_SOURCE_LIMIT", "source exceeds 262144 UTF-8 bytes");
         }
         // Keep source history request-local; the provider installation stays sealed.
-        let session = self.source.new_session();
-        let product = session
+        let product = self
+            .source
+            .new_session()
             .compile_source(SourceFile::new("memory://main.kgr", source))
             .and_then(|checked| prepare(&checked, &Default::default()));
         match product {
             Ok(product) => self.load(product, |error| WebError::new("WEB_PROGRAM_LINK", error)),
-            Err(error) => self.respond(diagnostics::source_error(&error, &session)),
+            Err(error) => self.respond(diagnostics::source_error(&error)),
         }
     }
 

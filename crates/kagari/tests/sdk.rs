@@ -9,6 +9,7 @@ use kagari::{
 use kagari_runtime::host::{HostField, HostType};
 #[cfg(feature = "stdlib")]
 use kagari_source::declaration_tree;
+use kagari_source::identity::{FileId, FileSpan, Revision};
 #[cfg(feature = "stdlib")]
 use std::sync::{Arc, Mutex};
 use std::{
@@ -168,7 +169,7 @@ fn only_successful_publication_replaces_the_replay_capture() -> kagari::Result<(
     assert!(
         shared
             .publish_with_cancel(shared.prepare_update(&bytes)?, &cancelled)
-            .is_err_and(|e| e.is_cancelled())
+            .is_err_and(|e| e.is_cancelled() && e.diagnostics().is_none())
     );
     shared.clone().reload_source(V2)?;
     assert!(matches!(shared.publish(stale), Err(Error::UpdateConflict)));
@@ -201,17 +202,17 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
     let a = "pub fn value() -> i32 { 3 }";
     let b = "pub fn value() -> i32 { 4 }";
     shared.reload_files([("src/a.kgr", a)])?;
-    assert!(matches!(
-        shared.reload_files([("src/a.kgr", b), ("./src/a.kgr", a)]),
-        Err(Error::Preparation(_))
-    ));
-    assert!(matches!(
-        shared.reload_files([
-            ("src/a.kgr", b),
-            ("src/b.kgr", "pub fn value() -> i32 { false }")
-        ]),
-        Err(Error::Preparation(_))
-    ));
+    let duplicate = shared
+        .reload_files([("src/a.kgr", b), ("./src/a.kgr", a)])
+        .unwrap_err();
+    assert!(matches!(duplicate, Error::Preparation(_)));
+    assert!(duplicate.diagnostics().is_none());
+    let invalid = "pub fn value() -> i32 { false }";
+    let rejected = shared
+        .reload_files([("src/a.kgr", b), ("src/b.kgr", invalid)])
+        .unwrap_err();
+    assert!(matches!(rejected, Error::Preparation(_)));
+    assert_eq!(actor.call(value, ())?, 32);
     shared.reload_files([("src/b.kgr", b)])?;
     assert_eq!(actor.call(value, ())?, 34);
     // Publication during acquisition must neither deadlock nor rebase this edit.
@@ -232,10 +233,61 @@ fn package_edits_follow_the_winning_directory_and_revision() -> kagari::Result<(
     assert_eq!(actor.call(value, ())?, 12);
     shared.reload_package_from(root.join("v2/Kagari.toml"))?;
     assert_eq!(actor.call(value, ())?, 90);
+    let broken = shared
+        .reload_package_from(root.join("broken/Kagari.toml"))
+        .unwrap_err();
+    assert!(matches!(broken, Error::Preparation(_)));
+    assert_eq!(actor.call(value, ())?, 90);
     shared.reload_files([("src/a.kgr", a)])?;
     assert_eq!(actor.call(value, ())?, 30);
     shared.reload_package()?;
     assert_eq!(actor.call(value, ())?, 90);
+    drop(actor);
+    drop(shared);
+
+    // Both failed candidates remain inspectable after publication and teardown.
+    let report = rejected.diagnostics().expect("candidate type error");
+    let [diagnostic] = report.records() else {
+        panic!("expected one type error, got {report:?}");
+    };
+    assert_eq!(diagnostic.code, "E0229");
+    let span = diagnostic.span.unwrap();
+    let source = report.source(span).unwrap();
+    assert!(Path::new(source.name()).ends_with("src/b.kgr"));
+    assert_eq!(source.origin_id(), span.file);
+    assert_eq!(source.revision(), span.revision);
+    assert_eq!(report.excerpt(span), Some(invalid));
+    for unavailable in [
+        FileSpan {
+            file: FileId::fresh(),
+            ..span
+        },
+        FileSpan {
+            revision: Revision(span.revision.0 + 1),
+            ..span
+        },
+    ] {
+        assert!(report.source(unavailable).is_none());
+        assert!(report.excerpt(unavailable).is_none());
+    }
+
+    let report = broken.diagnostics().expect("package parse errors");
+    assert_eq!(report.records().len(), 2);
+    for (record, (code, text)) in report
+        .records()
+        .iter()
+        .zip([("E0012", ";"), ("E0058", "first")])
+    {
+        assert_eq!(record.code, code);
+        let span = record.span.unwrap();
+        let source = report.source(span).unwrap();
+        assert!(Path::new(source.name()).ends_with("broken/src/lib.kgr"));
+        assert_eq!(
+            source.text(),
+            include_str!("fixtures/sdk/broken/src/lib.kgr")
+        );
+        assert_eq!(report.excerpt(span), Some(text));
+    }
     Ok(())
 }
 

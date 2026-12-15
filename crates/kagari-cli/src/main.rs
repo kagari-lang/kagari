@@ -13,11 +13,9 @@ use crate::{
     args::{Cli, Command},
     formatting::project as format_project,
 };
-use kagari::{engine::source::SourceSession, error::EmbeddingError};
+use kagari::error::EmbeddingError;
 use kagari_runtime::compact::HostError;
-use kagari_source::{
-    presentation::DiagnosticRecord, source::SourceFile, source_database::SourceSnapshot,
-};
+use kagari_source::{presentation::DiagnosticReport, source::SourceFile};
 
 use kagari_stdlib::io as script_io;
 
@@ -138,46 +136,33 @@ fn output_bindings() -> script_io::OutputBindings {
     })
 }
 
-fn print_embedding_diagnostics(
-    diagnostics: &[DiagnosticRecord],
-    sources: Option<&SourceSnapshot>,
-) -> CliError {
-    for diagnostic in diagnostics {
-        let origin = diagnostic
+fn print_embedding_diagnostics(report: &DiagnosticReport) -> CliError {
+    for diagnostic in report.records() {
+        match diagnostic
             .span
-            .and_then(|span| {
-                sources
-                    .filter(|sources| sources.contains(span))?
-                    .file(span.file)
-            })
-            .map(|file| format!("{}: ", file.name()))
-            .unwrap_or_default();
-        match diagnostic.span {
-            Some(span) => eprintln!(
-                "{origin}{}: {} at {}..{}",
-                diagnostic.code, diagnostic.message, span.range.start, span.range.end
+            .and_then(|span| report.source(span).map(|file| (file, span)))
+        {
+            Some((file, span)) => eprintln!(
+                "{}: {}: {} at {}..{}",
+                file.name(),
+                diagnostic.code,
+                diagnostic.message,
+                span.range.start,
+                span.range.end
             ),
             None => eprintln!("{}: {}", diagnostic.code, diagnostic.message),
         }
     }
-    let hint = explain::hint(diagnostics.iter().map(|d| d.code.as_str()));
+    let hint = explain::hint(report.records().iter().map(|d| d.code.as_str()));
     CliError::message(1, format!("diagnostics emitted{hint}"))
 }
 
-fn print_source_error(source: &SourceSession, error: EmbeddingError) -> CliError {
-    if let EmbeddingError::Diagnostics { diagnostics } = error {
-        print_embedding_diagnostics(&diagnostics, Some(&source.source_snapshot()))
-    } else {
-        print_embedding_error(error)
-    }
-}
-
 fn print_embedding_error(error: impl Into<EmbeddingError>) -> CliError {
-    match error.into() {
-        EmbeddingError::Diagnostics { diagnostics } => {
-            print_embedding_diagnostics(&diagnostics, None)
-        }
-        other => CliError::message(1, format!("{}: {other:?}", other.code())),
+    let error = error.into();
+    if let Some(report) = error.diagnostics() {
+        print_embedding_diagnostics(report)
+    } else {
+        CliError::message(1, format!("{}: {error:?}", error.code()))
     }
 }
 

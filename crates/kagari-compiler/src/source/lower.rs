@@ -10,6 +10,7 @@ use crate::source::{
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::{
+        ModuleIdentity,
         definition::{DefinitionId, DefinitionIdError},
         references::DefinitionReferenceError,
     },
@@ -227,7 +228,7 @@ pub(crate) struct ModuleLowering<'a> {
     abi: ModuleContract,
     classifications: Vec<(ConcreteFunctionIdentity, BodyClassification)>,
     source_bodies: Vec<(DefinitionId, ConcreteFunctionIdentity)>,
-    failed: bool,
+    failed_in: Option<ModuleIdentity>,
     ready: bool,
 }
 
@@ -320,10 +321,12 @@ pub(crate) fn optimize_module(
 fn verification_error(error: MirVerificationError) -> MirLoweringError {
     match error.kind {
         MirVerificationErrorKind::Cancelled => MirLoweringError::Cancelled,
-        MirVerificationErrorKind::Limit { resource, limit } => MirLoweringError::diagnostic(
-            Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit })
-                .with_span(error.span.unwrap_or_default()),
-        ),
+        MirVerificationErrorKind::Limit { resource, limit } => {
+            let mut diagnostic =
+                Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit });
+            diagnostic.span = error.span;
+            MirLoweringError::diagnostic(diagnostic)
+        }
         _ => MirLoweringError::Verification(error),
     }
 }

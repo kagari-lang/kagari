@@ -9,10 +9,15 @@ use kagari_package::{
     input::InputTree,
     manifest::MANIFEST_NAME,
     modules::{SourceInput, SourceText},
-    project::ProjectInputs,
+    project::ProjectDiscovery,
+    snapshot::{ProgramCapture, ProgramInputs},
 };
-use std::path::{self, Path, PathBuf};
+use kagari_source::presentation::{DiagnosticRecord, DiagnosticReport};
 use std::result::Result as RustResult;
+use std::{
+    collections::BTreeMap,
+    path::{self, Path, PathBuf},
+};
 
 pub(super) fn utf8(path: &Path) -> Result<&str> {
     path.to_str()
@@ -67,15 +72,51 @@ impl Location {
             files: FilesystemSources::new(&self.directory).map_err(EmbeddingError::from)?,
             original: &self.original,
         };
-        let project = ProjectInputs::load(&tree, "", &Default::default(), cancel)
+        let project = ProjectDiscovery::load(&tree, "", &Default::default(), cancel)
             .map_err(EmbeddingError::from)?;
-        let mut roots = project.programs().values();
-        let root=roots.next().filter(|_|roots.next().is_none()).ok_or_else(||Error::Configuration("expected one package root, select workspace members explicitly with ProjectInputs".into()))?;
+        let mut roots = project.roots.into_values();
+        let (Some(root), None) = (roots.next(), roots.next()) else {
+            return Err(Error::Configuration(
+                "expected one package root, select workspace members explicitly with ProjectInputs"
+                    .into(),
+            ));
+        };
+        let inputs = complete(root, cancel)?;
         Ok(Candidate(
-            session.compile_package(root, cancel)?,
+            session.compile_package(&inputs, cancel)?,
             Origin::Package(self),
         ))
     }
+}
+
+// Preserve typed acquisition errors. When discovery failed on syntax alone,
+// keep all independent parser findings before consuming the strict capture.
+fn complete(capture: ProgramCapture, cancel: &CancellationToken) -> Result<ProgramInputs> {
+    if capture.program.is_none() && capture.errors.is_empty() {
+        let mut sources = BTreeMap::new();
+        let mut records = Vec::new();
+        for discovery in capture.discoveries.values() {
+            cancel.check()?;
+            if let Some(error) = discovery.errors().first() {
+                return Err(EmbeddingError::from(error.clone()).into());
+            }
+            for (source, diagnostics) in discovery.diagnostics() {
+                sources.insert(source.id(), source);
+                for diagnostic in diagnostics {
+                    cancel.check()?;
+                    records.push(DiagnosticRecord::from_diagnostic(
+                        diagnostic.clone(),
+                        source,
+                    ));
+                }
+            }
+        }
+        if !records.is_empty() {
+            let report = DiagnosticReport::capture(records, |id| sources.get(&id).copied());
+            return Err(EmbeddingError::Diagnostics { report }.into());
+        }
+    }
+    Ok(capture.into_complete().map_err(EmbeddingError::from)?)
 }
 
 struct Tree<'a> {

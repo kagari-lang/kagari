@@ -9,10 +9,7 @@ use crate::{
     report::{MessageFormat, Report},
     tool_config::ToolConfig,
 };
-use kagari::{
-    engine::source::{SourceSession, analysis::SourceAnalysis},
-    error::EmbeddingError,
-};
+use kagari::{engine::source::analysis::SourceAnalysis, error::EmbeddingError};
 use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{LintError, lint, policy::Policy};
 use kagari_package::{
@@ -72,7 +69,6 @@ fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
         analyze(
             &mut report,
             &path.display().to_string(),
-            &session,
             session.analyze_source(source, &cancel),
             policy,
             &cancel,
@@ -98,7 +94,6 @@ pub(crate) fn lint_project(
 fn analyze(
     report: &mut Report,
     context: &str,
-    session: &SourceSession,
     analysis: Result<SourceAnalysis, EmbeddingError>,
     policy: Option<&Policy>,
     cancel: &CancellationToken,
@@ -110,17 +105,18 @@ fn analyze(
             if let Err(error) = analysis.check(cancel) {
                 failed = true;
                 cancelled = matches!(error, EmbeddingError::Cancelled);
-                semantic_error(report, context, session, error);
+                semantic_error(report, context, &error);
             }
             if let Some(policy) = policy
                 && !cancelled
             {
                 match lint(analysis.snapshot(), analysis.root(), policy, cancel) {
                     Ok(diagnostics) => {
-                        let sources = session.source_snapshot();
                         for diagnostic in diagnostics {
                             failed |= diagnostic.severity == Severity::Error;
-                            report.diagnostic(context, diagnostic, &sources);
+                            report.diagnostic(context, diagnostic, |span| {
+                                analysis.snapshot().source(span.file)
+                            });
                         }
                     }
                     Err(error) => {
@@ -137,7 +133,7 @@ fn analyze(
                                 message: error.to_string(),
                             },
                         };
-                        semantic_error(report, context, session, error);
+                        semantic_error(report, context, &error);
                     }
                 }
             }
@@ -145,7 +141,7 @@ fn analyze(
         Err(error) => {
             failed = true;
             cancelled = matches!(error, EmbeddingError::Cancelled);
-            semantic_error(report, context, session, error);
+            semantic_error(report, context, &error);
         }
     }
     if failed {
@@ -218,7 +214,6 @@ fn project_into(
             if analyze(
                 report,
                 member,
-                &session,
                 session.analyze_package(inputs, &cancel),
                 policy.as_ref(),
                 &cancel,
@@ -258,16 +253,10 @@ fn acquisition_error(report: &mut Report, context: &str, error: &PackageError) {
     report.operational(context, "KG_INPUT", error.to_string());
 }
 
-fn semantic_error(
-    report: &mut Report,
-    context: &str,
-    session: &SourceSession,
-    error: EmbeddingError,
-) {
-    if let EmbeddingError::Diagnostics { diagnostics } = error {
-        let sources = session.source_snapshot();
-        for diagnostic in diagnostics {
-            report.diagnostic(context, diagnostic, &sources);
+fn semantic_error(report: &mut Report, context: &str, error: &EmbeddingError) {
+    if let Some(diagnostics) = error.diagnostics() {
+        for record in diagnostics.records() {
+            report.diagnostic(context, record.clone(), |span| diagnostics.source(span));
         }
     } else {
         report.operational(context, &error.code(), format!("{error:?}"));

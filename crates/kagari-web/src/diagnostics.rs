@@ -2,11 +2,14 @@
 #[cfg(feature = "source")]
 use crate::protocol::{Response, TEXT_BYTES, WebError, prefix};
 #[cfg(feature = "source")]
-use kagari::{engine::source::SourceSession, error::EmbeddingError};
+use kagari::error::EmbeddingError;
 #[cfg(feature = "source")]
 use kagari_source::{
-    diagnostic::Severity, identity::FileSpan, line_index::PositionEncoding,
-    presentation::DiagnosticRecord, source::SourceFile, source_database::SourceSnapshot,
+    diagnostic::Severity,
+    identity::FileSpan,
+    line_index::PositionEncoding,
+    presentation::{DiagnosticRecord, DiagnosticReport},
+    source::SourceFile,
 };
 use serde::Serialize;
 
@@ -65,11 +68,8 @@ fn position(source: &SourceFile, offset: usize) -> Option<Position> {
 }
 
 #[cfg(feature = "source")]
-fn location(span: FileSpan, snapshot: &SourceSnapshot) -> Option<Location> {
-    let source = snapshot.file(span.file)?;
-    if source.revision() != span.revision || span.range.start > span.range.end {
-        return None;
-    }
+fn location(span: FileSpan, report: &DiagnosticReport) -> Option<Location> {
+    let source = report.source(span)?;
     Some(Location {
         origin: prefix(source.name(), TEXT_BYTES).to_owned(),
         revision: span.revision.0.to_string(),
@@ -81,22 +81,22 @@ fn location(span: FileSpan, snapshot: &SourceSnapshot) -> Option<Location> {
 }
 
 #[cfg(feature = "source")]
-pub(crate) fn source_error(error: &EmbeddingError, source: &SourceSession) -> Response {
+pub(crate) fn source_error(error: &EmbeddingError) -> Response {
     let mut response = Response::error(WebError::sdk(error));
-    if let EmbeddingError::Diagnostics { diagnostics } = error {
-        let snapshot = source.source_snapshot();
-        response.diagnostics = diagnostics
+    if let Some(report) = error.diagnostics() {
+        response.diagnostics = report
+            .records()
             .iter()
             .take(32)
-            .map(|record| convert(record, &snapshot))
+            .map(|record| convert(record, report))
             .collect();
-        response.diagnostics_truncated = diagnostics.len() > 32;
+        response.diagnostics_truncated = report.records().len() > 32;
     }
     response
 }
 
 #[cfg(feature = "source")]
-fn convert(record: &DiagnosticRecord, snapshot: &SourceSnapshot) -> Diagnostic {
+fn convert(record: &DiagnosticRecord, report: &DiagnosticReport) -> Diagnostic {
     let mut truncated = record.code.len() > 128
         || record.message.len() > TEXT_BYTES
         || record.labels.len() > 8
@@ -108,7 +108,7 @@ fn convert(record: &DiagnosticRecord, snapshot: &SourceSnapshot) -> Diagnostic {
         .map(|label| {
             truncated |= label.message.len() > TEXT_BYTES;
             Label {
-                location: location(label.span, snapshot),
+                location: location(label.span, report),
                 message: prefix(&label.message, TEXT_BYTES).to_owned(),
             }
         })
@@ -130,7 +130,7 @@ fn convert(record: &DiagnosticRecord, snapshot: &SourceSnapshot) -> Diagnostic {
             Severity::Warning => "warning",
         },
         message: prefix(&record.message, TEXT_BYTES).to_owned(),
-        location: record.span.and_then(|span| location(span, snapshot)),
+        location: record.span.and_then(|span| location(span, report)),
         labels,
         notes,
         truncated,

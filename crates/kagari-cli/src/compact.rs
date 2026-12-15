@@ -6,8 +6,8 @@ mod tests;
 
 use self::input::Artifacts;
 use crate::{
-    CliError, args::ScriptBuild, output_bindings, print_embedding_error, print_source_error,
-    read_source, write_source_artifact,
+    CliError, args::ScriptBuild, output_bindings, print_embedding_error, read_source,
+    write_source_artifact,
 };
 #[cfg(feature = "jit")]
 use kagari::engine::with_jit;
@@ -51,7 +51,7 @@ pub(crate) fn build_source(
     let cancel = CancellationToken::default();
     let source = source_session(&cancel)?;
     let checked = check_file(&source, path, &cancel)?;
-    let artifact = export_artifact(&source, &checked, script, &cancel)?;
+    let artifact = export_artifact(&checked, script, &cancel)?;
     let bytes = match kind {
         ArtifactKind::Package => artifact.to_bytes(&cancel),
         ArtifactKind::Application => artifact.to_application_bytes(&cancel),
@@ -65,7 +65,7 @@ pub(crate) fn run_source(path: &Path, script: ScriptBuild, jit: bool) -> Result<
     let cancel = CancellationToken::default();
     let source = source_session(&cancel)?;
     let checked = check_file(&source, path, &cancel)?;
-    run_checked(&source, &checked, script, jit, &cancel)
+    run_checked(&checked, script, jit, &cancel)
 }
 
 pub(crate) fn check_file(
@@ -76,7 +76,7 @@ pub(crate) fn check_file(
     engine
         .analyze_source(read_source(path)?, cancel)
         .and_then(|analysis| analysis.check(cancel))
-        .map_err(|error| print_source_error(engine, error))
+        .map_err(print_embedding_error)
 }
 
 fn export_options(script: ScriptBuild, cancel: &CancellationToken) -> ArtifactOptions {
@@ -93,17 +93,14 @@ fn export_options(script: ScriptBuild, cancel: &CancellationToken) -> ArtifactOp
 }
 
 pub(crate) fn export_artifact(
-    engine: &SourceSession,
     checked: &CheckedModule,
     script: ScriptBuild,
     cancel: &CancellationToken,
 ) -> Result<CompactArtifact, CliError> {
-    source::export(checked, export_options(script, cancel))
-        .map_err(|error| print_source_error(engine, error))
+    source::export(checked, export_options(script, cancel)).map_err(print_embedding_error)
 }
 
 pub(crate) fn run_checked(
-    source: &SourceSession,
     checked: &CheckedModule,
     script: ScriptBuild,
     jit: bool,
@@ -111,7 +108,7 @@ pub(crate) fn run_checked(
 ) -> Result<(), CliError> {
     require_jit_feature(jit)?;
     let program = source::prepare(checked, &export_options(script, cancel).lowering)
-        .map_err(|error| print_source_error(source, error))?;
+        .map_err(print_embedding_error)?;
     let engine = runtime_engine(cancel)?;
     entry::run(&link(engine, program, jit, cancel)?, false, cancel)
 }

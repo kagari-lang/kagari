@@ -258,10 +258,12 @@ fn compact_source_runs_bounded_stdout_and_string_and_reports_diagnostics() {
     );
     let failed = response(browser.compile("// 😀\r\nfn main() -> i32 { missing }"));
     assert_eq!(failed["status"], "error");
+    assert_eq!(failed["error"]["message"], "source diagnostics emitted");
     let diagnostic = &failed["diagnostics"][0];
     assert_eq!(diagnostic["severity"], "error");
     assert_eq!(diagnostic["code"], failed["error"]["code"]);
     let location = &diagnostic["location"];
+    assert_eq!(diagnostic["labels"][0]["location"], *location);
     assert_eq!(location["origin"], "memory://main.kgr");
     assert_eq!(location["byte_start"], 28);
     assert_eq!(

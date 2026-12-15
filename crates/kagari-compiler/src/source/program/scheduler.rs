@@ -179,7 +179,9 @@ impl<'a> Scheduler<'a> {
                     let usage = retained
                         .state
                         .process(&delta, &self.inputs, &available)
-                        .map_err(|error| lowering_error(identity, error, self.options))?;
+                        .map_err(|error| {
+                            lowering_error(retained.state.failure_module(), error, self.options)
+                        })?;
                     retained.usage = Some(usage);
                     processed = true;
                     usage
@@ -250,10 +252,9 @@ fn debit(
 fn limit_error(owner: &ModuleIdentity, resource: &'static str, limit: usize) -> SourceProgramError {
     SourceProgramError::Lowering {
         module: Box::new(owner.clone()),
-        error: MirLoweringError::diagnostic(
-            Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit })
-                .with_span(Default::default()),
-        ),
+        error: MirLoweringError::diagnostic(Diagnostic::error(
+            DiagnosticKind::CompileLimitExceeded { resource, limit },
+        )),
     }
 }
 

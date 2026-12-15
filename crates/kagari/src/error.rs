@@ -14,13 +14,10 @@ use kagari_runtime::error::RuntimeError;
 use kagari_source::error_codes;
 #[cfg(feature = "source")]
 use kagari_source::{
-    diagnostic::Diagnostic,
-    presentation::DiagnosticRecord,
+    presentation::{DiagnosticRecord, DiagnosticReport},
     source::SourceFile,
     source_database::{SourceDatabaseError, SourceNameError},
 };
-#[cfg(feature = "source")]
-use smallvec::SmallVec;
 
 /// Look up the compiler handbook by code or exact slug without starting an engine.
 /// Returns `None` for unknown codes, operational errors and lint names.
@@ -97,7 +94,7 @@ pub enum EmbeddingError {
     Cancelled,
     #[cfg(feature = "source")]
     #[error("source diagnostics emitted")]
-    Diagnostics { diagnostics: Vec<DiagnosticRecord> },
+    Diagnostics { report: DiagnosticReport },
     #[error("{message}")]
     Compilation {
         phase: CompilationPhase,
@@ -123,7 +120,8 @@ impl EmbeddingError {
             Self::MissingCompilationContext => "KG_MISSING_COMPILATION_CONTEXT".to_owned(),
             Self::Cancelled => "KG_ANALYSIS_CANCELLED".to_owned(),
             #[cfg(feature = "source")]
-            Self::Diagnostics { diagnostics } => diagnostics
+            Self::Diagnostics { report } => report
+                .records()
                 .first()
                 .map(|diagnostic| diagnostic.code.clone())
                 .unwrap_or_else(|| "KG_DIAGNOSTIC_EMPTY".to_owned()),
@@ -131,27 +129,34 @@ impl EmbeddingError {
         }
     }
 
+    /// Return the failed candidate's report for source diagnostics.
     #[cfg(feature = "source")]
-    pub(crate) fn diagnostics(
-        diagnostics: Box<SmallVec<[Diagnostic; 4]>>,
-        source: &SourceFile,
-    ) -> Self {
-        Self::Diagnostics {
-            diagnostics: diagnostics
-                .into_vec()
-                .into_iter()
-                .map(|diagnostic| DiagnosticRecord::from_diagnostic(diagnostic, source))
-                .collect(),
+    pub fn diagnostics(&self) -> Option<&DiagnosticReport> {
+        match self {
+            Self::Diagnostics { report } => Some(report),
+            _ => None,
         }
     }
 
     #[cfg(feature = "source")]
-    pub(crate) fn ir_lowering(error: MirLoweringError, source: &SourceFile) -> Self {
+    pub(crate) fn ir_lowering(error: MirLoweringError, source: Option<&SourceFile>) -> Self {
         if let MirLoweringError::Cancelled = error {
             return Self::Cancelled;
         }
         if let MirLoweringError::Diagnostic(diagnostic) = error {
-            return Self::diagnostics(Box::new(smallvec::smallvec![*diagnostic]), source);
+            let record = match source {
+                Some(source) => DiagnosticRecord::from_diagnostic(*diagnostic, source),
+                None => DiagnosticRecord::without_source(*diagnostic),
+            };
+            let report = DiagnosticReport::capture(vec![record], |id| {
+                let source = source?;
+                if id == source.origin_id() {
+                    Some(source)
+                } else {
+                    source.copied_sources().find(|copy| copy.id() == id)
+                }
+            });
+            return Self::Diagnostics { report };
         }
         Self::Compilation {
             phase: CompilationPhase::MirLowering,

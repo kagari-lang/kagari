@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = ["source", "native"]
 cancellation = ["kagari-exec/cancellation", "kagari-runtime/cancellation", "kagari-compiler?/cancellation", "kagari-codegen?/cancellation", "kagari-codegen-cranelift?/cancellation", "kagari-stdlib?/cancellation"]
-source = ["kagari-stdlib?/source", "dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3", "dep:bincode"]
+source = ["kagari-stdlib?/source", "dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:blake3", "dep:bincode"]
 aot-load = ["dep:libloading", "dep:blake3"]
 aot-build = ["dep:kagari-codegen-cranelift", "aot-load"]
 serde = ["kagari-runtime/serde"]
@@ -49,7 +49,6 @@ kagari-sema = { workspace = true, optional = true }
 kagari-bytecode.workspace = true
 kagari-runtime.workspace = true
 kagari-syntax = { workspace = true, optional = true }
-smallvec = { workspace = true, optional = true }
 
 [dev-dependencies]
 kagari-analyzer.workspace = true

@@ -9,6 +9,7 @@ use crate::source::{
         statics,
     },
 };
+use kagari_base::identity::ModuleIdentity;
 use kagari_exec::exec_types::named::FunctionOrigin;
 use kagari_hir::hir::item::{Item, function::FunctionKind};
 use kagari_sema::{resolver::resolved::ResolvedName, semantic::signatures::FunctionImplementation};
@@ -44,7 +45,7 @@ impl<'a> ModuleLowering<'a> {
             abi: abi::collect_module_abi(module, catalog)?,
             classifications: Vec::new(),
             source_bodies: Vec::new(),
-            failed: false,
+            failed_in: None,
             ready: false,
         })
     }
@@ -73,14 +74,29 @@ impl<'a> ModuleLowering<'a> {
             scoped.view(),
             mem::take(&mut self.instances),
         );
-        let result = self.process_pending(module, requests, &mut planner);
-        self.instances = planner.into_state();
-        if let Err(error) = result {
-            self.failed = true;
+        if let Err(mut error) = self.process_pending(module, requests, &mut planner) {
+            // Only a diagnostic's offsets are relative to the active source.
+            // Other failures still describe the module being assembled.
+            let placement = module.source().module_identity();
+            let mut failed_in = placement;
+            if let MirLoweringError::Diagnostic(diagnostic) = &mut error {
+                match &planner.span_origin {
+                    Some(origin) => failed_in = origin,
+                    None => diagnostic.span = None,
+                }
+            }
+            self.failed_in = Some(failed_in.clone());
             return Err(error);
         }
+        self.instances = planner.into_state();
         self.ready = true;
         Ok(self.usage())
+    }
+
+    pub(crate) fn failure_module(&self) -> &ModuleIdentity {
+        self.failed_in
+            .as_ref()
+            .unwrap_or_else(|| self.owner.source().module_identity())
     }
 
     pub(super) fn check_owner(
@@ -107,6 +123,7 @@ impl<'a> ModuleLowering<'a> {
         if !self.ready {
             seed(module, planner)?;
         }
+        planner.span_origin = None;
         planner.request_products(&requests.products)?;
         for request in &requests.boxes {
             planner.prepare_boxing_proofs(request)?;
@@ -114,7 +131,7 @@ impl<'a> ModuleLowering<'a> {
         loop {
             self.drain_bodies(planner)?;
             self.layouts
-                .collect(module, planner, &self.functions, &self.bridges.functions)?;
+                .collect(module, planner, &self.functions, &self.bridges)?;
             let Some(bridge) = self.bridges.prepare(planner)? else {
                 break;
             };
@@ -190,7 +207,7 @@ impl<'a> ModuleLowering<'a> {
                 }
             };
             planner.check()?;
-            planner.span_origin = planner.owner_identity().clone();
+            planner.span_origin = None;
             debug_assert_eq!(function.id.index(), self.functions.len());
             self.classifications
                 .push((identity.clone(), classification));
@@ -222,7 +239,7 @@ impl<'a> ModuleLowering<'a> {
         if let Some(error) = &self.instances.failure {
             return Err(MirLoweringError::diagnostic(error.clone()));
         }
-        if self.failed {
+        if self.failed_in.is_some() {
             return Err(MirLoweringError::MissingBinding("failed module lowering"));
         }
         for (used, limit, resource) in [
@@ -238,10 +255,9 @@ impl<'a> ModuleLowering<'a> {
             ),
         ] {
             if used > limit {
-                return Err(MirLoweringError::diagnostic(
-                    Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit })
-                        .with_span(Default::default()),
-                ));
+                return Err(MirLoweringError::diagnostic(Diagnostic::error(
+                    DiagnosticKind::CompileLimitExceeded { resource, limit },
+                )));
             }
         }
         Ok(())
@@ -338,7 +354,7 @@ fn seed(
                 Vec::new(),
                 module
                     .declaration_span(Item::Function(function.id))
-                    .unwrap_or_default(),
+                    .ok_or(MirLoweringError::MissingBinding("admitted function span"))?,
             )?;
         }
     }
@@ -350,6 +366,7 @@ fn seed(
         })
         .collect();
     implementations.sort_by(|left, right| left.id.cmp(&right.id));
+    planner.span_origin = None;
     for implementation in implementations {
         planner.record_interface(&implementation.id, &[], Default::default())?;
     }

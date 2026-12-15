@@ -15,7 +15,11 @@ use kagari_sema::{
     db::{ModuleView, ProjectView},
     program::ProgramCheckError,
 };
-use kagari_source::{diagnostic::Diagnostic, identity::FileId, presentation::DiagnosticRecord};
+use kagari_source::{
+    diagnostic::Diagnostic,
+    identity::FileId,
+    presentation::{DiagnosticRecord, DiagnosticReport},
+};
 use std::sync::Arc;
 
 fn diagnostic_record(diagnostic: Diagnostic, file: ModuleView<'_>) -> DiagnosticRecord {
@@ -87,8 +91,8 @@ impl SourceAnalysis {
                 ProgramCheckError::UnresolvedTypes(file) => EmbeddingError::Source {
                     message: format!("unresolved signature types for file {file:?}"),
                 },
-                ProgramCheckError::Diagnostics(records) => EmbeddingError::Diagnostics {
-                    diagnostics: records
+                ProgramCheckError::Diagnostics(records) => {
+                    let records = records
                         .into_iter()
                         .map(|record| {
                             diagnostic_record(
@@ -96,34 +100,36 @@ impl SourceAnalysis {
                                 snapshot.module(record.file).expect("checked module"),
                             )
                         })
-                        .collect(),
-                },
+                        .collect();
+                    EmbeddingError::Diagnostics {
+                        report: DiagnosticReport::capture(records, |id| snapshot.source(id)),
+                    }
+                }
                 ProgramCheckError::Graph(error) => {
-                    let failed = match error {
+                    let module = match error {
                         ModuleOrderError::Cancelled => return EmbeddingError::Cancelled,
-                        ModuleOrderError::InvalidImports(module) => vec![module],
+                        ModuleOrderError::InvalidImports(module) => module,
                         ModuleOrderError::Missing(module) => {
                             return EmbeddingError::Source {
                                 message: format!("missing source module {module}"),
                             };
                         }
                     };
-                    let mut diagnostics = Vec::new();
-                    for module in failed {
-                        let node = snapshot
-                            .module_graph()
-                            .node(&module)
-                            .expect("failed graph node");
-                        let file = snapshot.module(node.file).expect("graph source");
-                        diagnostics.extend(
-                            node.imports
-                                .diagnostics
-                                .iter()
-                                .cloned()
-                                .map(|diagnostic| diagnostic_record(diagnostic, file)),
-                        );
+                    let node = snapshot
+                        .module_graph()
+                        .node(&module)
+                        .expect("failed graph node");
+                    let file = snapshot.module(node.file).expect("graph source");
+                    let diagnostics = node
+                        .imports
+                        .diagnostics
+                        .iter()
+                        .cloned()
+                        .map(|diagnostic| diagnostic_record(diagnostic, file))
+                        .collect();
+                    EmbeddingError::Diagnostics {
+                        report: DiagnosticReport::capture(diagnostics, |id| snapshot.source(id)),
                     }
-                    EmbeddingError::Diagnostics { diagnostics }
                 }
             })?;
         Ok(CheckedModule {

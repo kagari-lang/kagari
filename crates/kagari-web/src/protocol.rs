@@ -71,7 +71,12 @@ impl WebError {
 
     #[cfg(feature = "source")]
     pub(crate) fn sdk(error: &EmbeddingError) -> Self {
-        Self::new(&error.code(), format_args!("{error:?}"))
+        if error.diagnostics().is_some() {
+            // Structured diagnostics already carry the messages and locations.
+            Self::new(&error.code(), error)
+        } else {
+            Self::new(&error.code(), format_args!("{error:?}"))
+        }
     }
 }
 

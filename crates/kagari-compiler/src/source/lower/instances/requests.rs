@@ -23,7 +23,7 @@ impl InstancePlanner<'_> {
         let span = Span::default();
         for ty in &requests.layouts {
             self.check()?;
-            self.layout_roots.push(((ty).clone(), span));
+            self.layout_roots.push((ty.clone(), None));
         }
         for request in &requests.functions {
             self.check()?;
@@ -68,13 +68,7 @@ impl InstancePlanner<'_> {
             receiver,
             interface,
         } = helper;
-        let id = self.enqueue_protocol_body(
-            module.clone(),
-            *protocol,
-            receiver,
-            span,
-            interface.as_ref(),
-        )?;
+        let id = self.enqueue_protocol_body(None, *protocol, receiver, span, interface.as_ref())?;
         if self.instances[id.index()].lower(self.catalog, self.options, span)? != *request {
             return Err(invalid());
         }

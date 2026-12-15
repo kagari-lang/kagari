@@ -429,12 +429,13 @@ fn diagnostics_preserve_source_revisions() {
         )
         .unwrap();
     let snapshot = engine.source_snapshot();
-    let Err(EmbeddingError::Diagnostics { diagnostics }) =
+    let Err(EmbeddingError::Diagnostics { report }) =
         engine.compile_snapshot(snapshot.clone(), id, &CancellationToken::default())
     else {
         panic!("expected source diagnostics")
     };
-    let diagnostic = diagnostics
+    let diagnostic = report
+        .records()
         .iter()
         .find(|diagnostic| diagnostic.code == "E0101")
         .expect("source name error is preserved");
@@ -451,6 +452,7 @@ fn diagnostics_preserve_source_revisions() {
         )
         .unwrap();
     assert!(!engine.source_snapshot().contains(span));
+    assert_eq!(report.excerpt(span), Some("missing"));
 }
 
 #[test]
@@ -468,12 +470,13 @@ fn parser_budget_reports_revision_owned_limits_before_codegen() {
         )
         .unwrap();
     let source = engine.source_snapshot();
-    let Err(EmbeddingError::Diagnostics { diagnostics }) =
+    let Err(EmbeddingError::Diagnostics { report }) =
         engine.compile_snapshot(source.clone(), id, &Default::default())
     else {
         panic!("limited source must not reach code generation");
     };
-    let limit = diagnostics
+    let limit = report
+        .records()
         .iter()
         .find(|d| d.code == "E0503")
         .expect("structured parser limit");
@@ -521,10 +524,10 @@ fn nesting_budget_changes_invalidate_same_revision_analysis() {
         ..Default::default()
     });
     let result = engine.compile_snapshot(source.clone(), id, &Default::default());
-    let Err(EmbeddingError::Diagnostics { diagnostics }) = result else {
+    let Err(EmbeddingError::Diagnostics { report }) = result else {
         panic!("excessive nesting must be rejected before code generation: {result:?}");
     };
-    let limit = diagnostics.iter().find(|d| d.code == "E0503").unwrap();
+    let limit = report.records().iter().find(|d| d.code == "E0503").unwrap();
     assert!(source.contains(limit.span.unwrap()));
     assert!(before.check_program(id, &Default::default()).is_ok());
     engine.set_parse_limits(Default::default());
@@ -564,12 +567,12 @@ fn deep_iterative_source_is_rejected_with_queryable_prefix() {
                 .iter()
                 .any(|d| d.name == "good")
         );
-        let Err(EmbeddingError::Diagnostics { diagnostics }) =
+        let Err(EmbeddingError::Diagnostics { report }) =
             engine.compile_snapshot(source.clone(), id, &Default::default())
         else {
             panic!("deep source reached codegen")
         };
-        let limit = diagnostics.iter().find(|d| d.code == "E0503").unwrap();
+        let limit = report.records().iter().find(|d| d.code == "E0503").unwrap();
         assert!(source.contains(limit.span.unwrap()));
     }
 }
@@ -758,13 +761,14 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
     );
     assert!(limited.check_program(id, &Default::default()).is_err());
     assert!(complete.check_program(id, &Default::default()).is_ok());
-    let Err(EmbeddingError::Diagnostics { diagnostics }) =
+    let Err(EmbeddingError::Diagnostics { report }) =
         engine.compile_snapshot(source.clone(), id, &Default::default())
     else {
         panic!("limited const reached codegen")
     };
     assert!(
-        diagnostics
+        report
+            .records()
             .iter()
             .any(|d| d.code == "E0503" && source.contains(d.span.unwrap()))
     );

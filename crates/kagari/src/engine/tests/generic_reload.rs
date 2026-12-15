@@ -123,6 +123,7 @@ fn persistent_static_char_preserves_state_and_rejects_integer_retyping(
             if declaration.name() == Some("STATE")),
         "{error:?}"
     );
+    assert!(error.diagnostics().is_none());
     assert_eq!(actor.call_with_cancel(read, (), &cancel).unwrap(), 128579);
     let mut new_actor = program.runtime(Default::default());
     assert_eq!(new_actor.call_with_cancel(read, (), &cancel).unwrap(), 98);

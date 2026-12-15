@@ -19,8 +19,8 @@ fn standard_operations_reject_unavailable_exports_and_receivers(
         ))
         .unwrap_err();
     assert!(
-        matches!(&error, EmbeddingError::Diagnostics { diagnostics }
-        if diagnostics.iter().any(|diagnostic| diagnostic.message.contains(name))),
+        matches!(&error, EmbeddingError::Diagnostics { report }
+        if report.records().iter().any(|diagnostic| diagnostic.message.contains(name))),
         "{error:?}"
     );
 }

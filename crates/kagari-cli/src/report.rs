@@ -4,7 +4,7 @@ use crate::{CliError, explain};
 use clap::ValueEnum;
 use kagari_source::{
     diagnostic::Severity, identity::FileSpan, line_index::PositionEncoding,
-    presentation::DiagnosticRecord, source::SourceFile, source_database::SourceSnapshot,
+    presentation::DiagnosticRecord, source::SourceFile,
 };
 use serde::Serialize;
 use serde_json::to_writer;
@@ -89,27 +89,16 @@ impl Report {
         }
     }
 
-    pub fn diagnostic(
-        &mut self,
-        context: &str,
-        diagnostic: DiagnosticRecord,
-        sources: &SourceSnapshot,
-    ) {
-        self.with_sources(context, diagnostic, |span| {
-            sources.file(span.file).map(|source| source.as_ref())
-        });
-    }
-
     pub fn source_diagnostic(
         &mut self,
         context: &str,
         diagnostic: DiagnosticRecord,
         source: &SourceFile,
     ) {
-        self.with_sources(context, diagnostic, |_| Some(source));
+        self.diagnostic(context, diagnostic, |_| Some(source));
     }
 
-    fn with_sources<'a>(
+    pub fn diagnostic<'a>(
         &mut self,
         context: &str,
         diagnostic: DiagnosticRecord,
