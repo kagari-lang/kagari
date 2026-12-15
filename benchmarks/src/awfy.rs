@@ -152,7 +152,7 @@ impl Sampling {
             "AWFY artifact and requested integer policy differ"
         );
         let backend = match mode {
-            "jit" => Backend::Jit,
+            "jit" | "profile-jit" => Backend::Jit,
             "aot" => Backend::Aot,
             "vm" | "profile" | "count" => Backend::Interpreter,
             _ => panic!("unknown AWFY engine"),
@@ -164,10 +164,8 @@ impl Sampling {
             ..RuntimeLimits::default()
         };
         let mut actor = program.runtime(limits);
-        match mode {
-            "profile" => return profile::run(report.name, 1, || run_entry(&mut actor, cancel)),
-            "count" => return profile::count_entry(&mut actor, 1),
-            _ => (),
+        if mode == "count" {
+            return profile::count_entry(&mut actor, 1);
         }
         if self.probe || !matches!(backend, Backend::Interpreter) {
             actor.start_backend_observation();
@@ -178,12 +176,15 @@ impl Sampling {
                 batch: 1,
                 expected: 1,
             };
-            if !case.observe(backend, counts) || self.samples == 0 {
+            if !case.observe(backend, counts) || (self.samples == 0 && mode != "profile-jit") {
                 println!("OK");
                 return;
             }
             drop(actor);
             actor = program.runtime(limits);
+        }
+        if matches!(mode, "profile" | "profile-jit") {
+            return profile::run(report.name, 1, || run_entry(&mut actor, cancel));
         }
         assert!(self.samples > 0);
         self.measure(|| run_entry(&mut actor, cancel));
@@ -215,15 +216,20 @@ impl Sampling {
 pub(super) fn run(overflow_checks: bool, mut args: impl Iterator<Item = String>) {
     let mode = args.next().expect("AWFY mode");
     #[cfg(feature = "jit-dump")]
-    assert_eq!(
-        mode, "jit",
+    assert!(
+        matches!(mode.as_str(), "jit" | "profile-jit"),
         "diagnostic builds require a checked JIT invocation"
     );
     let cancel = CancellationToken::default();
-    if mode == "profile" {
+    if matches!(mode.as_str(), "profile" | "profile-jit") {
         let name = args.next().unwrap();
         let input = Input::new(&name, "full", 0);
         let (sdk, engine) = benchmark_sdk();
+        let engine = if mode == "profile-jit" {
+            with_jit(engine).expect("JIT backend")
+        } else {
+            engine
+        };
         let bytes = compile_artifact(&sdk, input.source(), overflow_checks, &cancel);
         let sampling = Sampling {
             overflow_checks,

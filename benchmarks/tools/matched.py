@@ -261,7 +261,8 @@ def profile_args(parser, argv, root: Path, *, defaults=()):
 def profile_worker(args, name: str) -> list[str]:
     policy = ["--overflow-checks=off"] if args.overflow_checks == "off" else []
     if args.awfy:
-        return ["awfy", "profile", name, *policy]
+        mode = "profile-jit" if getattr(args, "jit", False) else "profile"
+        return ["awfy", mode, name, *policy]
     worker = ["--interpreter-only", f"--profile={name}", *policy]
     if args.source_forms:
         worker.append("--source-forms")

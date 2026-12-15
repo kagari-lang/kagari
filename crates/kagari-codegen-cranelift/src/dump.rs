@@ -8,7 +8,8 @@ use cranelift_module::{
 };
 use kagari_exec::jit::JitBody;
 use std::{
-    env, fs,
+    env,
+    fs::{self, OpenOptions},
     io::{self, Error, Write},
     path::PathBuf,
     process, slice,
@@ -69,6 +70,12 @@ impl<'a> Recording<'a> {
     pub fn finalize_definitions(&mut self) -> Result<(), Box<ModuleError>> {
         self.module.finalize_definitions()?;
         if let Some(dir) = &self.dir {
+            // Per-image perf map. Appending also covers incremental finalization.
+            let mut map = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("perf.map"))
+                .map_err(backend)?;
             for (id, size) in self.sizes.drain(..) {
                 let ptr = self.module.get_finalized_function(id);
                 // SAFETY: this exclusive borrow recorded the exact initialized
@@ -76,6 +83,7 @@ impl<'a> Recording<'a> {
                 // Never use the combined size of a core and its entry adapter.
                 let bytes = unsafe { slice::from_raw_parts(ptr, size) };
                 fs::write(dir.join(format!("{id:?}.bin")), bytes).map_err(backend)?;
+                writeln!(map, "{:x} {size:x} {id:?}", ptr.addr()).map_err(backend)?;
             }
         }
         Ok(())

@@ -1,5 +1,6 @@
 """Guard profiling worker selection and Windows physical range and inline attribution."""
 from contextlib import redirect_stderr, redirect_stdout
+import csv
 import io
 import json
 from pathlib import Path
@@ -74,6 +75,32 @@ class ProfileRoutingTests(unittest.TestCase):
                 macos.main(["awfy", "--only", "nbody"])
             build.assert_not_called()
             self.assertFalse((Path(tmp) / "target").exists())
+
+
+class JitSampleTests(unittest.TestCase):
+    def test_leaf_counts_exclude_children_other_threads_and_padding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            image = directory / "jit/image-42-0"
+            image.mkdir(parents=True)
+            for i in (0, 1):
+                (image / f"funcid{i}.bin").write_bytes(bytes(8))
+            (image / "perf.map").write_text("110 8 funcid1\n100 8 funcid0\n")
+            (directory / "sample.txt").write_text(
+                "Analysis of sampling bench (pid 42) every 1 millisecond\nCall graph:\n"
+                "    10 Thread_1\n    + 10 wait [0x700]\n"
+                "    10 Thread_2\n      10 ??? [0x100]\n"
+                "      ! 4 ??? [0x114]\n      ! : 2 ??? [0x100]\n"
+                "      ! 3 ??? [0x108]\nTotal number in stack\n"
+            )
+            macos.jit_leaves(directory, 42)
+            with (directory / "jit-leaves.csv").open() as result:
+                rows = list(csv.reader(result))
+            self.assertEqual(rows[1:], [["funcid0", "0", "5"], ["outside", "", "3"],
+                                        ["funcid1", "4", "2"]])
+            (image / "perf.map").write_text("100 8 funcid0\n104 8 funcid1\n")
+            with self.assertRaisesRegex(ValueError, "overlapping"):
+                macos.jit_leaves(directory, 42)
 
 
 @unittest.skipUnless(WINDOWS_X64, "Requires x64 Windows DbgHelp")

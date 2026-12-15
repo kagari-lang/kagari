@@ -132,7 +132,10 @@ KAGARI_JIT_DUMP=target/inspect/raw target/release/examples/raw_cranelift speed -
 KAGARI_JIT_DUMP=target/inspect/jit target/release/kagari-bench --check --micro-ops --only=array_i32_rw
 ```
 
-An image gets its own directory. Each `funcidN` has CLIF before Cranelift
+An image gets its own directory. Its `perf.map` lists the hexadecimal
+start address, hexadecimal length and compiler ID of each finalized
+definition. Use only with a sample of that process, before code unload.
+Each `funcidN` has CLIF before Cranelift
 module definition (after Kagari-specific optimization), CLIF after codegen,
 VCode, and finally the relocated function bytes in `.bin`. Read raw kernel
 names from the first line of `.before`. For Kagari look up the wire index
@@ -608,6 +611,21 @@ and observations under `target/bench/profiles/`.
   and `--pdb PATH` together to sample a saved pair. DbgHelp resolves sampled
   instruction pointers; optional `llvm-symbolizer` on `PATH` can recover
   missing inline contexts for verified addresses.
+
+To inspect an AWFY JIT case on macOS, use
+`uv run python scripts/bench.py profile awfy --only richards --jit`.
+This builds with `jit-dump`, checks the full input under observation,
+then starts a fresh actor in the same image. The normal three warmups
+precede the ten-second sampling window. Check the frame counts and
+`stderr.log` for interpreted work. Discard diagnostic timings.
+
+`jit-leaves.csv` gives exclusive sample counts by compiler ID and byte
+offset on the execution thread. Each child contributes to its own
+frame. The `outside` row includes Runtime, native libraries, alignment
+gaps and unresolved addresses. Divide by the sum of all rows for a share
+of that thread's samples. Use the [machine dumps](#inspect-jit-code) to
+identify the corresponding operation. Samples on a branch can reflect
+nearby stalls. Confirm cost changes separately with uninstrumented pairs.
 
 In Windows `samples.json`, `symbols`, `source_lines` and `inline_leaves` are
 **overlapping views** of the same samples. Do not sum them. Unverified nearest

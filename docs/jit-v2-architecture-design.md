@@ -3627,3 +3627,40 @@ high keys, address reuse, failed marking, reentry and cancellation.
 Standalone source-free JIT checks with and without cancellation and
 local gates passed. Production +116 effective lines. Platform matrix
 remains CI scope. Next attribute native samples by code range.
+
+### JV74 Attribute samples to finalized definitions
+
+Use [the opt-in profile](../benchmarks/README.md#inspect-jit-code).
+Follow [Linux 6.12](https://github.com/torvalds/linux/blob/v6.12/tools/perf/util/symbol.c#L1430-L1470)
+and [OpenJDK 23](https://github.com/openjdk/jdk/blob/jdk-23%2B37/src/hotspot/share/code/codeCache.cpp#L1649-L1675)
+for hexadecimal ranges. Write compiler IDs beside the existing dumps
+under an image-local directory. One AWFY image stays pinned throughout
+the window. Require the same PID, exact binary lengths and disjoint
+ranges. Subtract immediate children, keep gaps outside and use only
+the thread with JIT frames. The map is invalid after image retirement.
+
+JV73 on Apple silicon, full checked inputs, workspace release diagnostic
+worker. After the oracle and three warmups on a fresh actor, sample
+five seconds at 1 ms. Hot locations are clues, not instruction costs.
+
+| Case | Execution thread samples | Outside ranges | Leading function and share |
+|---|---:|---:|---|
+| Richards | 3655 | <0.1% | schedule 36.2%, wire 27 closure 18.0% |
+| Storage | 3668 | 45.3% | build_tree_depth 54.7% |
+| Havlak | 3540 | 60.7% | dfs 4.8% |
+| CD | 3685 | 40.0% | recurse 16.4% |
+| DeltaBlue | 3663 | 56.7% | for_each 17.7% |
+| JSON | 3672 | 77.5% | read 4.5% |
+
+Richards repeated at 1381 / 3686 in schedule. At byte 292 the actual
+instruction tests the Option discriminant. At 548 it reads a closure
+tag. At 1004 it reloads pending state. JV72 counted 6579000 selected
+machine edges from this dispatch. Test call ownership before changing
+the branch. Elsewhere CD and DeltaBlue retain 965965 identity-only
+machine calls. Check legality and benefit at their existing plan owner.
+
+19 portable Python checks passed including recursive attribution and
+padding. Two Windows-only checks skipped. Raw and micro maps cover all
+65 / 29 binary extents. Both driver routes for Richards and Storage,
+feature Clippy and local gates passed. Diagnostic support adds seven
+effective production lines across the measured crates.
