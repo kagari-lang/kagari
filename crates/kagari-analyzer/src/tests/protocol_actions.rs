@@ -6,13 +6,15 @@ use kagari_source::{line_index::PositionEncoding, source::SourceFile};
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
     CodeActionParams, CompletionItem, CompletionParams, CompletionResponse, CompletionTextEdit,
-    Diagnostic, Location, NumberOrString, Position, Range, TextDocumentIdentifier,
-    TextDocumentPositionParams, TextEdit, Uri,
+    Diagnostic, DocumentChanges, Location, NumberOrString, OneOf, Position, Range,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
     request::{CodeActionRequest, CodeActionResolveRequest, Completion, ResolveCompletionItem},
 };
 use serde_json::{from_value, json};
 use std::fs;
 
+const ARGUMENTS: &str = include_str!("../../tests/fixtures/lsp/actions-arguments.kgr");
+const SPEND: &str = include_str!("../../tests/fixtures/lsp/actions-spend.kgr");
 const API: &str = include_str!("../../tests/fixtures/lsp/actions-api.kgr");
 const COMPLETION: &str = include_str!("../../tests/fixtures/lsp/actions-completion.kgr");
 const CONFLICT: &str = include_str!("../../tests/fixtures/lsp/actions-namespace-conflict.kgr");
@@ -224,6 +226,184 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
         )
     );
     client.shutdown();
+}
+
+#[test]
+fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", ARGUMENTS);
+    fs::write(root.join("api.kgr"), SPEND).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    let api = file_uri(&root.join("api.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": { "workspaceEdit": { "documentChanges": true } },
+        "textDocument": {
+            "publishDiagnostics": { "relatedInformation": true },
+            "codeAction": { "resolveSupport": { "properties": ["edit"] }, "dataSupport": true }
+        }
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 37, ARGUMENTS);
+    let publication = client.wait_diagnostics(&file, 37);
+    let item = |code| {
+        publication
+            .diagnostics
+            .iter()
+            .find(|d| code_of(d, code))
+            .unwrap_or_else(|| panic!("missing {code}: {publication:?}"))
+            .clone()
+    };
+    let mismatch = item("E0204");
+    let at = find_range(ARGUMENTS, "\"42\"");
+    assert_eq!(mismatch.range, at);
+    let related = mismatch.related_information.as_ref().unwrap();
+    assert_eq!(related.len(), 1);
+    assert_eq!(
+        related[0].location,
+        Location::new(api.clone(), find_range(SPEND, "amount: i32"))
+    );
+    assert!(mismatch.message.contains("expected `i32`"), "{mismatch:?}");
+    let missing = item("E0301");
+    assert!(
+        missing.message.contains("unguarded arm") && missing.message.contains("_ => <value>"),
+        "{missing:?}"
+    );
+    assert!(
+        actions(
+            &mut client,
+            &file,
+            missing.range,
+            vec![missing],
+            CodeActionKind::QUICKFIX
+        )
+        .is_empty()
+    );
+
+    let choose = |client: &mut TestLspClient, diagnostic| {
+        quickfix(
+            client,
+            &file,
+            diagnostic,
+            "pass an integer literal of type `i32`",
+        )
+    };
+    let first = choose(&mut client, mismatch.clone());
+    assert!(first.data.is_some() && first.edit.is_none());
+    assert_eq!(first.is_preferred, Some(false));
+
+    // Text can be identical while the client has advanced its edit version.
+    client.change(&file, 38, ARGUMENTS);
+    let stale = client
+        .roundtrip::<CodeActionResolveRequest>(first)
+        .unwrap_err();
+    assert!(
+        stale.message.contains("stale") || stale.message.contains("current document"),
+        "{stale:?}"
+    );
+    let second = choose(&mut client, mismatch);
+    // The edit is still byte-for-byte plausible after the callee moves.
+    let moved = format!("// moved\n{SPEND}");
+    client.open(&api, 19, &moved);
+    let stale = client
+        .roundtrip::<CodeActionResolveRequest>(second)
+        .unwrap_err();
+    assert!(stale.message.contains("stale"), "{stale:?}");
+    let expected = find_range(&moved, "amount: i32");
+    let refreshed = client.wait_publication(|p| {
+        p.uri == file
+            && p.version == Some(38)
+            && p.diagnostics.iter().any(|d| {
+                code_of(d, "E0204")
+                    && d.related_information
+                        .as_ref()
+                        .is_some_and(|infos| infos.iter().any(|i| i.location.range == expected))
+            })
+    });
+    let fresh = refreshed
+        .diagnostics
+        .into_iter()
+        .find(|d| code_of(d, "E0204"))
+        .unwrap();
+    let action = choose(&mut client, fresh);
+    let resolved = client
+        .roundtrip::<CodeActionResolveRequest>(action)
+        .unwrap();
+    let edit = versioned_edit(&file, 38, resolved);
+    assert_eq!(edit, TextEdit::new(at, "42".into()));
+    let updated = apply(ARGUMENTS, vec![edit]);
+    assert_eq!(updated, ARGUMENTS.replace("\"42\"", "42"));
+    client.change(&file, 39, &updated);
+    let after = client.wait_diagnostics(&file, 39);
+    assert!(after.diagnostics.iter().any(|d| code_of(d, "E0301")));
+    assert!(!after.diagnostics.iter().any(|d| code_of(d, "E0204")));
+    client.shutdown();
+}
+
+#[test]
+fn clients_without_resolve_data_only_get_edits_when_versions_are_protected() {
+    let scratch = Scratch::new();
+    let root = scratch.package("actions", ARGUMENTS);
+    fs::write(root.join("api.kgr"), SPEND).unwrap();
+    let file = file_uri(&root.join("root.kgr"));
+    for versioned in [false, true] {
+        let capabilities = from_value(json!({
+            "workspace": { "workspaceEdit": { "documentChanges": versioned } },
+            "textDocument": { "codeAction": { "resolveSupport": { "properties": ["edit"] } } }
+        }))
+        .unwrap();
+        let mut client = TestLspClient::start_with_capabilities(
+            &scratch.0,
+            &[&root],
+            Hooks::default(),
+            capabilities,
+        );
+        client.open(&file, 11, ARGUMENTS);
+        let mismatch = diagnostic(&mut client, &file, 11, "E0204");
+        assert!(
+            mismatch.message.contains("pass an integer literal"),
+            "{mismatch:?}"
+        );
+        let offered = actions(
+            &mut client,
+            &file,
+            mismatch.range,
+            vec![mismatch],
+            CodeActionKind::QUICKFIX,
+        );
+        if versioned {
+            let [action] = offered.as_slice() else {
+                panic!("{offered:?}")
+            };
+            assert!(action.data.is_none());
+            assert_eq!(versioned_edit(&file, 11, action.clone()).new_text, "42");
+        } else {
+            assert!(offered.is_empty(), "{offered:?}");
+        }
+        client.shutdown();
+    }
+}
+
+fn versioned_edit(file: &Uri, version: i32, action: CodeAction) -> TextEdit {
+    let edit = action.edit.unwrap();
+    assert!(edit.changes.is_none());
+    let Some(DocumentChanges::Edits(changes)) = edit.document_changes else {
+        panic!("expected versioned edits")
+    };
+    let [change] = changes.as_slice() else {
+        panic!("{changes:?}")
+    };
+    assert_eq!(&change.text_document.uri, file);
+    assert_eq!(change.text_document.version, Some(version));
+    let [OneOf::Left(edit)] = change.edits.as_slice() else {
+        panic!("{change:?}")
+    };
+    edit.clone()
 }
 
 fn diagnostic(client: &mut TestLspClient, file: &Uri, version: i32, code: &str) -> Diagnostic {

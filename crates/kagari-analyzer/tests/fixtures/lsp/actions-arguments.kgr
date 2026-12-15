@@ -1,0 +1,16 @@
+mod api;
+
+enum Choice {
+    Left,
+    Right,
+}
+
+fn choose(choice: Choice) -> i32 {
+    match choice {
+        Choice::Left => 1,
+    }
+}
+
+fn pay() -> i32 {
+    api::spend("中😀", "42")
+}

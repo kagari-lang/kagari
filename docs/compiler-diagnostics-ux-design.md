@@ -1,6 +1,6 @@
 # Compiler diagnostics, error codes and build progress
 
-> **Status** — DX01 passed focused local acceptance. DX02 is active. DX03–DX04 follow IB01.
+> **Status** — DX01 and DX02 passed focused local acceptance. DX03–DX04 follow IB01.
 > The [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > coordinates the interop and incremental build phases.
 > Examples show the target behavior. The current contracts live in
@@ -269,10 +269,10 @@ arms. Bound typo search to visible candidates and cap work. Poll cancellation
 during expensive searches. Use `MaybeIncorrect` for spelling alternatives and
 `HasPlaceholders` for incomplete match arms. Omit unreliable candidates.
 
-The [analyzer's language path](../crates/kagari-analyzer/src/language.rs#L76)
-currently converts typed diagnostics separately from lint records. Route both
-through the detached presentation boundary. Publish secondary locations as
-related information. Reuse compiler suggestions alongside existing
+The [analyzer projection](../crates/kagari-analyzer/src/language/diagnostics.rs)
+uses the same detached record for typed diagnostics and lints. It publishes
+secondary locations as related information and combines compiler suggestions
+with existing
 [IDE plans](../crates/kagari-analyzer/src/ide/code_actions.rs) for imports,
 trait members, lint suppression and import organization. Keep live index
 queries local to the IDE. Preserve [request admission and stale action checks](../crates/kagari-analyzer/src/handlers/code_actions.rs),
@@ -604,7 +604,7 @@ Full workspace tests and feature and platform matrices remain CI work.
 
 ### DX02 — Evidence, SDK reports and consumers
 
-**In progress.** [Constant checking](../crates/kagari-sema/src/typeck/check/constants.rs)
+**Passed focused local acceptance.** [Constant checking](../crates/kagari-sema/src/typeck/check/constants.rs)
 now skips the storage claim for an unknown, erroneous or inferred type head.
 The checker still visits the initializer. The E0211 example
 `const SIZE: Count = 8;` now returns only E0211 with exit status 1. Replacing
@@ -715,7 +715,22 @@ environment variables. Structure, formatting, workspace Clippy and
 whitespace checks passed after simplifying terminal probe imports. Live
 terminals, other platforms and the full workspace suite remain CI scope.
 
-Editor publication and version-checked actions remain in DX02. Audit
+[Editor publication and fixes](lsp-architecture-design.md#compiler-evidence-and-document-versions)
+now share the checked record. For example, moving a callee declaration can
+invalidate an offered fix even when the argument text stays identical. Resolve
+rebuilds the candidates from the current views, compares related locations
+and client versions, and returns one versioned edit group. Contexts must
+agree before deduplication. Placeholder templates remain readable help.
+The main loop captures graph references and open versions. Workers check
+editability for the actual targets, avoiding a full file scan per request.
+
+Focused Windows tests covered 21 analyzer cases including open and closed
+diagnostics, lint, context disagreement, UTF-16 multi-file edits, stale
+versions, templates, import actions and rename. The protocol fixture uses
+independent function bodies because an erroneous match arm suppresses the
+coverage check on that match. All four local gates passed after importing
+`mem` at module scope. The Unix verified-external test and the full
+workspace and platform suites remain with CI. Audit
 errors containing unresolved types such as `Vec<<error>>` in the existing
 `vec_push_arity` fixture during DX04 recovery.
 

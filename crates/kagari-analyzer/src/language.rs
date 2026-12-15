@@ -1,17 +1,17 @@
 //! LSP projections over the exact source revisions retained by analysis.
 
+pub(crate) mod diagnostics;
+
 use crate::protocol::source_uri;
 use kagari_analyzer::AnalyzerQueries;
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_sema::db::ProjectView;
 use kagari_source::{
-    diagnostic::{Diagnostic as SourceDiagnostic, Severity},
     identity::FileSpan,
     line_index::{Position as SourcePosition, PositionEncoding},
-    presentation::DiagnosticRecord,
     source::SourceFile,
 };
-use lsp_types::{Diagnostic, DiagnosticSeverity, Location, NumberOrString, Position, Range};
+use lsp_types::{Location, Position, Range};
 use std::sync::Arc;
 
 /// Project a physical cursor through its owning contexts at the retained revision.
@@ -71,39 +71,6 @@ fn common_definition(
         agreed = Some(target);
     }
     Ok(agreed)
-}
-
-pub(crate) fn diagnostic(source: &SourceFile, record: SourceDiagnostic) -> Option<Diagnostic> {
-    let severity = match record.severity {
-        Severity::Error => DiagnosticSeverity::ERROR,
-        Severity::Warning => DiagnosticSeverity::WARNING,
-    };
-    Some(Diagnostic {
-        range: range(source, record.span.unwrap_or_default())?,
-        severity: Some(severity),
-        code: Some(NumberOrString::String(record.kind.code().into())),
-        source: Some("kagari".into()),
-        message: record.kind.to_string(),
-        ..Default::default()
-    })
-}
-
-pub(crate) fn lint_diagnostic(source: &SourceFile, record: DiagnosticRecord) -> Option<Diagnostic> {
-    let span = record.span?;
-    if span.file != source.id() || span.revision != source.revision() {
-        return None;
-    }
-    Some(Diagnostic {
-        range: range(source, span.range)?,
-        severity: Some(match record.severity {
-            Severity::Error => DiagnosticSeverity::ERROR,
-            Severity::Warning => DiagnosticSeverity::WARNING,
-        }),
-        code: Some(NumberOrString::String(record.code)),
-        source: Some("kagari-lint".into()),
-        message: record.message,
-        ..Default::default()
-    })
 }
 
 pub(crate) fn offset(source: &SourceFile, position: Position) -> Option<usize> {

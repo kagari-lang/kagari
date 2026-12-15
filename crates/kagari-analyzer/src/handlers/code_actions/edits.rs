@@ -1,0 +1,275 @@
+//! Compare evidence across project owners before merging equivalent edits.
+
+use super::poll;
+use crate::{
+    handlers::{RequestInput, refactoring::WorkspaceInputs},
+    language::range,
+    protocol::source_uri,
+};
+use kagari_analyzer::ide::code_actions::EditPlan;
+use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
+use kagari_source::{
+    identity::{FileId, FileSpan, Revision},
+    presentation::{Applicability, DiagnosticRecord, TextEdit as SourceEdit},
+    source::SourceFile,
+};
+use lsp_types::{
+    CodeAction, CodeActionKind, DocumentChanges, OneOf, OptionalVersionedTextDocumentIdentifier,
+    TextDocumentEdit, TextEdit, WorkspaceEdit,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    hash::{BuildHasher, RandomState},
+    mem,
+    sync::{Arc, LazyLock},
+};
+
+static STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+#[derive(PartialEq, Eq)]
+enum Evidence {
+    Indexed(Option<(DefinitionId, FileSpan)>),
+    Compiler(Arc<DiagnosticRecord>, Applicability),
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Candidate {
+    kind: CodeActionKind,
+    title: String,
+    edits: Vec<SourceEdit>,
+    evidence: Evidence,
+}
+
+impl Candidate {
+    pub(super) fn indexed(input: &SourceFile, kind: CodeActionKind, plan: EditPlan) -> Self {
+        let edits = plan
+            .edits
+            .into_iter()
+            .map(|edit| SourceEdit {
+                span: FileSpan {
+                    file: input.id(),
+                    revision: input.revision(),
+                    range: edit.span,
+                },
+                replacement: edit.text,
+            })
+            .collect();
+        Self::new(kind, plan.title, edits, Evidence::Indexed(plan.target))
+    }
+
+    pub(super) fn suggestions(mut record: DiagnosticRecord) -> impl Iterator<Item = Self> {
+        // A different set of alternatives must not invalidate an agreed alternative.
+        let suggestions = mem::take(&mut record.suggestions);
+        let cause = Arc::new(record);
+        suggestions
+            .into_iter()
+            .filter_map(move |suggestion| match suggestion.applicability {
+                Applicability::HasPlaceholders | Applicability::Unspecified => None,
+                applicability => {
+                    let edits = suggestion.edits().to_vec();
+                    Some(Self::new(
+                        CodeActionKind::QUICKFIX,
+                        suggestion.message,
+                        edits,
+                        Evidence::Compiler(cause.clone(), applicability),
+                    ))
+                }
+            })
+    }
+
+    fn new(
+        kind: CodeActionKind,
+        title: String,
+        mut edits: Vec<SourceEdit>,
+        evidence: Evidence,
+    ) -> Self {
+        edits.sort_unstable_by_key(|edit| site(edit.span));
+        Self {
+            kind,
+            title,
+            edits,
+            evidence,
+        }
+    }
+
+    fn workspace_edit(
+        &self,
+        workspace: &WorkspaceInputs,
+        document_changes: bool,
+    ) -> Option<WorkspaceEdit> {
+        if self.edits.is_empty() {
+            return None;
+        }
+        if let Evidence::Compiler(record, _) = &self.evidence {
+            if !document_changes {
+                return None;
+            }
+            let primary = record.span?;
+            workspace.location(primary)?;
+            for label in &record.labels {
+                if label.span != primary {
+                    workspace.location(label.span)?;
+                }
+            }
+        }
+        let mut documents = Vec::new();
+        for group in self.edits.chunk_by(|a, b| a.span.file == b.span.file) {
+            let id = group[0].span.file;
+            if !workspace.editable(id) {
+                return None;
+            }
+            let file = workspace.physical.file(id)?;
+            let uri = source_uri(file.name())?;
+            let mut edits = Vec::with_capacity(group.len());
+            let mut previous = None;
+            for edit in group {
+                let span = file.local_range(edit.span)?;
+                if previous.is_some_and(|(start, end)| start == span.start || end > span.start) {
+                    return None;
+                }
+                edits.push(TextEdit::new(range(file, span)?, edit.replacement.clone()));
+                previous = Some((span.start, span.end));
+            }
+            if !document_changes {
+                // Only legacy, single-input IDE plans can reach this branch.
+                if group.len() != self.edits.len() {
+                    return None;
+                }
+                return Some(WorkspaceEdit {
+                    changes: Some(HashMap::from([(uri, edits)])),
+                    ..Default::default()
+                });
+            }
+            documents.push(TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier {
+                    uri,
+                    version: Some(*workspace.versions.get(&id)?),
+                },
+                edits: edits.into_iter().map(OneOf::Left).collect(),
+            });
+        }
+        Some(WorkspaceEdit {
+            document_changes: Some(DocumentChanges::Edits(documents)),
+            ..Default::default()
+        })
+    }
+}
+
+pub(super) fn intersect(agreed: &mut Option<Vec<Candidate>>, next: Vec<Candidate>) {
+    if let Some(candidates) = agreed {
+        candidates.retain(|candidate| next.contains(candidate));
+    } else {
+        *agreed = Some(next);
+    }
+}
+
+pub(super) struct Offer {
+    pub(super) action: CodeAction,
+    pub(super) stamp: String,
+}
+
+impl Offer {
+    pub(super) fn matches(&self, action: &CodeAction, stamp: &str) -> bool {
+        self.action.title == action.title && self.action.kind == action.kind && self.stamp == stamp
+    }
+}
+
+pub(super) fn offers(
+    input: &SourceFile,
+    request: &RequestInput<'_>,
+    workspace: &WorkspaceInputs,
+    agreed: Vec<Candidate>,
+    cancel: &CancellationToken,
+) -> Result<Vec<Offer>, String> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    let mut views: Vec<_> = request
+        .views
+        .iter()
+        .map(|view| STAMPS.hash_one((view.revision(), view.physical_sources().packages())))
+        .collect();
+    views.sort_unstable();
+    let context = STAMPS.hash_one((
+        input.name(),
+        input.id(),
+        input.revision(),
+        workspace.versions.get(&input.id()),
+        request.generation,
+        request.client.document_changes,
+        views,
+    ));
+    for candidate in &agreed {
+        poll(cancel)?;
+        let Some(edit) = candidate.workspace_edit(workspace, request.client.document_changes)
+        else {
+            continue;
+        };
+        let changes: Vec<_> = candidate
+            .edits
+            .iter()
+            .map(|edit| {
+                (
+                    site(edit.span),
+                    workspace.versions.get(&edit.span.file),
+                    &edit.replacement,
+                )
+            })
+            .collect();
+        let stamp = STAMPS.hash_one((
+            context,
+            candidate.kind.as_str(),
+            &candidate.title,
+            &changes,
+            evidence_stamp(workspace, &candidate.evidence),
+        ));
+        if !seen.insert(changes) {
+            continue;
+        }
+        let is_preferred = match &candidate.evidence {
+            Evidence::Compiler(_, Applicability::MaybeIncorrect) => Some(false),
+            _ => None,
+        };
+        result.push(Offer {
+            action: CodeAction {
+                title: candidate.title.clone(),
+                kind: Some(candidate.kind.clone()),
+                is_preferred,
+                edit: Some(edit),
+                ..CodeAction::default()
+            },
+            stamp: format!("{stamp:016x}"),
+        });
+    }
+    Ok(result)
+}
+
+fn site(span: FileSpan) -> (FileId, Revision, usize, usize) {
+    (span.file, span.revision, span.range.start, span.range.end)
+}
+
+fn evidence_stamp(workspace: &WorkspaceInputs, evidence: &Evidence) -> u64 {
+    let document = |span: FileSpan| (site(span), workspace.versions.get(&span.file));
+    match evidence {
+        Evidence::Indexed(target) => {
+            STAMPS.hash_one(target.as_ref().map(|(id, origin)| (id, document(*origin))))
+        }
+        Evidence::Compiler(record, applicability) => {
+            let labels: Vec<_> = record
+                .labels
+                .iter()
+                .map(|label| (document(label.span), label.style as u8, &label.message))
+                .collect();
+            STAMPS.hash_one((
+                *applicability as u8,
+                record.severity as u8,
+                &record.code,
+                record.slug,
+                record.span.map(document),
+                &record.message,
+                &record.notes,
+                &record.helps,
+                labels,
+            ))
+        }
+    }
+}

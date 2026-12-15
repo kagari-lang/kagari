@@ -1,1 +1,1 @@
-pub fn other() {}
+pub fn accept(_name: String, _amount: i32) {}

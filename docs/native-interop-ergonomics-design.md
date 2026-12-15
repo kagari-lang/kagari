@@ -1,6 +1,6 @@
 # Native Interop Ergonomics Design
 
-> **Status** — NI01 passed focused local acceptance. NI02–NI04 follow DX02. Examples sketch the target API.
+> **Status** — NI01 passed focused local acceptance. NI02 is active. Examples sketch the target API.
 > The [embedding API](spec/embedding-api.md) and [Host interop specification](spec/host-interop.md)
 > describe the current workspace interfaces.
 > See [async execution](async-execution-design.md), [module activation](spec/module-activation.md)

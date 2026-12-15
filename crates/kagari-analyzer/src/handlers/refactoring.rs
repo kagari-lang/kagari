@@ -5,7 +5,10 @@ use crate::{
     language::{offset, range},
     protocol::{local_file_path, source_uri},
 };
-use kagari_analyzer::{ide::references::WorkspaceQueries, lexical_index::LexicalIndex};
+use kagari_analyzer::{
+    ide::references::WorkspaceQueries, lexical_index::LexicalIndex,
+    workspace::discovery::CommittedProjectGraph,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::{
@@ -23,12 +26,19 @@ use std::{
 pub(crate) struct WorkspaceInputs {
     pub(crate) views: Vec<Arc<ProjectView>>,
     pub(crate) physical: SourceSnapshot,
-    pub(crate) read_only: BTreeSet<FileId>,
+    /// Pin the same ownership and declaration roots used at admission.
+    pub(crate) graphs: Vec<Arc<CommittedProjectGraph>>,
+    /// Client versions for open physical documents. A source revision can span several versions.
+    pub(crate) versions: BTreeMap<FileId, i32>,
 }
 
 impl WorkspaceInputs {
-    fn editable(&self, file: FileId) -> bool {
-        self.physical.file(file).is_some() && !self.read_only.contains(&file)
+    pub(super) fn editable(&self, file: FileId) -> bool {
+        self.physical.file(file).is_some_and(|source| {
+            !self.graphs.iter().any(|graph| {
+                graph.owners(file).is_empty() && graph.contains_declaration_path(source.name())
+            })
+        })
     }
 
     pub(crate) fn location(&self, site: FileSpan) -> Option<Location> {

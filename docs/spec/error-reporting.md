@@ -173,6 +173,12 @@ enum match can offer a final wildcard arm with `HasPlaceholders` when the
 insertion point is known. The user must supply the arm expression. Generated
 or read-only documents receive no executable edits.
 
+The [editor projection](../lsp-architecture-design.md#compiler-evidence-and-document-versions)
+retains secondary locations and uses each document's UTF-16 coordinates.
+Compiler quick fixes require versioned edits for every affected document.
+A missing version, an incomplete template or disagreement between owning
+projects leaves the advice visible without an executable fix.
+
 Each language diagnostic selects a registered rule from its typed cause.
 The [registry](../../crates/kagari-source/src/error_codes.rs) supplies the
 short code, slug, category and title. For example, a function argument of

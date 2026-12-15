@@ -10,13 +10,14 @@ use kagari_source::declaration_tree::{DEFAULT_DIRECTORY, load, publish};
 use kagari_std_source::STD_PACKAGE_ID;
 use lsp_server::{ErrorCode, RequestId};
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams,
+    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, Diagnostic,
+    DiagnosticSeverity, DidChangeWatchedFilesParams, DidChangeWorkspaceFoldersParams,
     FileChangeType, FileEvent, GotoDefinitionResponse, Location, NumberOrString, Position, Range,
-    Uri, WorkspaceFoldersChangeEvent,
+    TextDocumentIdentifier, Uri, WorkspaceFoldersChangeEvent,
     notification::{DidChangeWatchedFiles, DidChangeWorkspaceFolders},
-    request::{GotoDefinition, Request},
+    request::{CodeActionRequest, GotoDefinition, Request},
 };
-use serde_json::from_value;
+use serde_json::{from_value, json};
 use std::{
     fs,
     iter::from_fn,
@@ -456,7 +457,7 @@ fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
     };
     let (discovery, hold_discovery) = Gate::new("second rules context discovery after didOpen");
     let (observed, updates) = unbounded();
-    let mut client = TestLspClient::start(
+    let mut client = TestLspClient::start_with_capabilities(
         &workspace.0,
         &[&a, &b],
         Hooks {
@@ -483,6 +484,7 @@ fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
             })),
             ..Hooks::default()
         },
+        from_value(json!({"workspace":{"workspaceEdit":{"documentChanges":true}}})).unwrap(),
     );
     // Commit both graphs before opening files outside the two root directories.
     client.roundtrip::<RefreshDeclarations>(()).unwrap();
@@ -541,14 +543,85 @@ fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
             Range::new(Position::new(0, 7), Position::new(0, 13))
         ))
     );
+    if error_first {
+        check_disagreement(&mut client, &rules_file, &a, &b);
+    }
     let publication = client
         .shutdown()
         .into_iter()
-        .rfind(|publication| publication.uri == rules_file)
+        .rfind(|publication| {
+            publication.uri == rules_file && publication.version == Some(RULES_VERSION)
+        })
         .expect("shared rules publication");
     assert_eq!(publication.version, Some(RULES_VERSION));
     assert_eq!(publication.diagnostics, errors);
     publication.diagnostics
+}
+
+fn check_disagreement(client: &mut TestLspClient, file: &Uri, numeric: &Path, strings: &Path) {
+    // Only the numeric backend needs the quotation marks removed. The shared
+    // document must still explain the error when no edit can be agreed upon.
+    let text = RULES.replace("verify()", "accept(\"😀\", \"42\")");
+    let actions = |client: &mut TestLspClient, version| {
+        client.change(file, version, &text);
+        let publication = client.wait_diagnostics(file, version);
+        let [item] = publication.diagnostics.as_slice() else {
+            panic!("one numeric argument mismatch: {publication:?}");
+        };
+        assert_eq!(item.code, Some(NumberOrString::String("E0204".into())));
+        assert_eq!(
+            item.range,
+            Range::new(Position::new(3, 26), Position::new(3, 30))
+        );
+        assert!(item.message.contains("expected `i32`, found"), "{item:?}");
+        assert!(
+            item.message.contains("help: pass an integer literal"),
+            "{item:?}"
+        );
+        let Some([related]) = item.related_information.as_deref() else {
+            panic!("one parameter declaration: {item:?}");
+        };
+        assert_eq!(
+            related.location,
+            Location::new(
+                file_uri(&numeric.join("backend/lib.kgr")),
+                Range::new(Position::new(0, 29), Position::new(0, 41)),
+            )
+        );
+        assert_eq!(related.message, "parameter `_amount` expects `i32`");
+        client
+            .roundtrip::<CodeActionRequest>(CodeActionParams {
+                text_document: TextDocumentIdentifier::new(file.clone()),
+                range: item.range,
+                context: CodeActionContext {
+                    diagnostics: publication.diagnostics,
+                    only: Some(vec![CodeActionKind::QUICKFIX]),
+                    trigger_kind: None,
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .unwrap()
+            .unwrap_or_default()
+    };
+    let disputed = actions(client, 3);
+    assert!(disputed.is_empty(), "{disputed:?}");
+    client.notify::<DidChangeWorkspaceFolders>(DidChangeWorkspaceFoldersParams {
+        event: WorkspaceFoldersChangeEvent {
+            added: Vec::new(),
+            removed: vec![folder(strings)],
+        },
+    });
+    let agreed = actions(client, 4);
+    let [CodeActionOrCommand::CodeAction(action)] = agreed.as_slice() else {
+        panic!("the numeric context alone offers one fix: {agreed:?}");
+    };
+    assert!(
+        action
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.document_changes.is_some())
+    );
 }
 
 struct RefreshDeclarations;

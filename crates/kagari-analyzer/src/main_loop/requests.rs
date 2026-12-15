@@ -388,13 +388,14 @@ impl MainLoop<'_> {
             return modified();
         }
         let owners = self.context_keys(&document.file);
-        let cross_file = document.request.is_cross_file();
-        let keys: Vec<_> = if cross_file {
+        let all_contexts = document.request.needs_all_contexts();
+        let needs_workspace = document.request.needs_workspace_inputs();
+        let keys: Vec<_> = if all_contexts {
             self.contexts.keys().cloned().collect()
         } else {
             owners.clone()
         };
-        let relevant = if cross_file {
+        let relevant = if all_contexts {
             self.roots.entries.keys().copied().collect()
         } else {
             self.roots.relevant(document.file.name())
@@ -454,7 +455,7 @@ impl MainLoop<'_> {
                     if owners.contains(key) {
                         views.push(view.clone());
                     }
-                    if cross_file {
+                    if needs_workspace {
                         consumers.push(view.clone());
                     }
                 }
@@ -471,7 +472,10 @@ impl MainLoop<'_> {
             document.waited = true;
             Admission::Wait
         } else {
-            Admission::Document(views, cross_file.then(|| self.workspace_inputs(consumers)))
+            Admission::Document(
+                views,
+                needs_workspace.then(|| self.workspace_inputs(consumers)),
+            )
         }
     }
 
@@ -484,23 +488,25 @@ impl MainLoop<'_> {
     }
 
     fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
-        let physical = self.world.sources.clone();
-        let read_only = physical
-            .files()
-            .filter(|file| {
-                self.roots.entries.values().any(|root| {
-                    root.graph.as_ref().is_some_and(|graph| {
-                        graph.owners(file.id()).is_empty()
-                            && graph.contains_declaration_path(file.name())
-                    })
-                })
-            })
-            .map(|file| file.id())
+        // A quick fix commonly touches only the open file. Check editability on
+        // the worker for actual targets instead of walking all files on main.
+        let graphs = self
+            .roots
+            .entries
+            .values()
+            .filter_map(|root| root.graph.clone())
+            .collect();
+        let versions = self
+            .text
+            .open
+            .iter()
+            .map(|(&id, document)| (id, document.version))
             .collect();
         WorkspaceInputs {
             views,
-            physical,
-            read_only,
+            physical: self.world.sources.clone(),
+            graphs,
+            versions,
         }
     }
 
@@ -539,9 +545,7 @@ impl MainLoop<'_> {
         }
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
-        if request.is_cross_file() {
-            active.edit_generation = Some(self.world.generation);
-        }
+        active.edit_generation = workspace.is_some().then_some(self.world.generation);
         let serial = active.serial;
         let tracing = active.trace.started.is_some();
         let cancel = active.cancel.clone();

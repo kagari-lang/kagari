@@ -5,13 +5,16 @@ mod process;
 
 use crate::{
     diagnostics::{DiagnosticInputStamp, DiagnosticSource, DiagnosticUpdate},
-    language,
+    language::diagnostics::project,
     state::{ContextKey, ContextVersion, ExternalCheckCommand, RunId},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::{
-    diagnostic::Diagnostic as SourceDiagnostic, identity::FileId, source::SourceFile,
+    diagnostic::Diagnostic as SourceDiagnostic,
+    identity::FileId,
+    presentation::{DiagnosticRecord, DiagnosticSource as SourceAccess},
+    source::SourceFile,
 };
 use lsp_types::Diagnostic;
 use std::{
@@ -30,6 +33,54 @@ pub(crate) struct CheckContext {
 pub(crate) enum CheckAnalysis {
     View(Arc<ProjectView>),
     Recovery(Arc<BTreeMap<FileId, Vec<SourceDiagnostic>>>),
+}
+
+impl CheckAnalysis {
+    /// Lane 2 and the workspace worker share one projection. Physical batches
+    /// include inline modules, whose byte ranges use their origin's coordinates.
+    pub(crate) fn diagnostics_for<'a>(
+        &self,
+        files: impl Iterator<Item = &'a SourceFile> + Clone,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<FileId, Vec<Diagnostic>>, String> {
+        let batch;
+        let (view, records) = match self {
+            Self::View(view) => {
+                batch = view
+                    .diagnostics_for(files.clone().map(SourceFile::id), cancel)
+                    .map_err(|error| error.to_string())?
+                    .into_diagnostics();
+                (Some(view), &batch)
+            }
+            Self::Recovery(records) => (None, records.as_ref()),
+        };
+        let mut result = BTreeMap::new();
+        for file in files {
+            check_cancel(cancel)?;
+            let Some(items) = records.get(&file.id()) else {
+                continue;
+            };
+            let mut published = Vec::new();
+            for diagnostic in items {
+                check_cancel(cancel)?;
+                let record = match view {
+                    Some(view) => view.diagnostic_record(file.id(), diagnostic, |document| {
+                        if document.id() == file.id() {
+                            SourceAccess::Editable
+                        } else {
+                            SourceAccess::ReadOnly
+                        }
+                    }),
+                    None => DiagnosticRecord::from_diagnostic(diagnostic, file),
+                };
+                if let Some(item) = project(file, "kagari", record, |id| view?.source(id)) {
+                    published.push(item);
+                }
+            }
+            result.insert(file.id(), published);
+        }
+        Ok(result)
+    }
 }
 
 pub(crate) struct CheckFile {
@@ -68,24 +119,12 @@ impl CheckContext {
         cancel: &CancellationToken,
         emit: impl Fn(DiagnosticUpdate),
     ) -> Result<(), String> {
-        let ids = || self.files.iter().map(|file| file.source.id());
-        let mut records = match &self.analysis {
-            CheckAnalysis::View(view) => view
-                .diagnostics_for(ids(), cancel)
-                .map_err(|error| error.to_string())?
-                .into_diagnostics(),
-            CheckAnalysis::Recovery(records) => ids()
-                .filter_map(|id| Some((id, records.get(&id)?.clone())))
-                .collect(),
-        };
+        let mut records = self
+            .analysis
+            .diagnostics_for(self.files.iter().map(|file| file.source.as_ref()), cancel)?;
         for file in &self.files {
             check_cancel(cancel)?;
-            let items = records
-                .remove(&file.source.id())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|diagnostic| language::diagnostic(&file.source, diagnostic))
-                .collect();
+            let items = records.remove(&file.source.id()).unwrap_or_default();
             emit(self.update(
                 run,
                 file,
