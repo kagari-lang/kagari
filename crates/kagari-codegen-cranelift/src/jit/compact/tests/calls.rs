@@ -1,9 +1,10 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
-use crate::jit::compact::abi;
+use crate::jit::compact::{abi, lower::Definition, reserve_children};
 use cranelift_codegen::{ir::types, isa::CallConv};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::Module;
+use cranelift_module::{FuncId, Module};
+use kagari_codegen::{diagnostic::BackendDiagnosticKind, object::ObjectBody};
 use kagari_exec::{
     abi::representation::ValueType::Unit,
     jit::{
@@ -27,6 +28,41 @@ fn a_private_caller_cannot_change_the_runtime_callback_abi() {
     let platform = CallConv::triple_default(module.isa().triple());
     assert_ne!(platform, CallConv::Fast);
     assert_eq!(builder.func.dfg.signatures[sig].call_conv, platform);
+}
+
+#[test]
+fn terminal_calls_share_the_largest_private_stack_reservation() {
+    let code = |id, stack_bytes, core_stack| Definition {
+        id: FuncId::from_u32(id),
+        bounds: ObjectBody {
+            stack_bytes,
+            code_bytes: 64,
+        },
+        core_stack,
+    };
+    // Forward and backward calls. The first child's public adapter is
+    // expensive, but only the second child's core reaches a second page.
+    let mut entries = [
+        Some((code(0, 16_384, Some(32)), None)),
+        Some((code(1, 192, Some(128)), Some(code(2, 96, None)))),
+        Some((code(3, 8_320, Some(8_208)), None)),
+    ];
+    let cancel = CancellationToken::default();
+    reserve_children(&mut entries, vec![(1, vec![0, 2, 0])], &cancel).unwrap();
+    let (current, general) = entries[1].unwrap();
+    assert_eq!(current.bounds.stack_bytes, 8_400);
+    assert_eq!(general.unwrap().bounds.stack_bytes, 96);
+    entries[1] = Some((code(1, u32::MAX - 31, None), None));
+    let error = reserve_children(&mut entries, vec![(1, vec![0])], &cancel).unwrap_err();
+    assert_eq!(error.diagnostics.len(), 1);
+    assert_eq!(
+        error.diagnostics[0].kind,
+        BackendDiagnosticKind::InternalError
+    );
+    assert_eq!(
+        error.diagnostics[0].message,
+        "reserved scalar stack bound overflow"
+    );
 }
 
 #[test]
@@ -136,7 +172,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
             unexpected_call,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(0, 1, [0, 0]);
+        ctx.capacity = JitCapacity::available(0, u32::from(EXECUTION_CANCELLATION), [0, 0]);
         ctx.finish = Some(finish);
         let mut out = UNWRITTEN;
         // SAFETY: both entries share this readable prefix. The leaf has

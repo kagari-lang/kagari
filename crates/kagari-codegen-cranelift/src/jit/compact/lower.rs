@@ -57,7 +57,15 @@ pub(crate) fn define(
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     let plan = Plan::new(Plan::direct_heap(module));
-    define_linked(module, symbol, body, cancel, plan, &[], &Tables::default())
+    let code = define_linked(module, symbol, body, cancel, &plan, &[], &Tables::default())?;
+    Ok((code.id, code.bounds))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Definition {
+    pub(super) id: FuncId,
+    pub(super) bounds: ObjectBody,
+    pub(super) core_stack: Option<u32>,
 }
 
 pub(super) fn define_linked(
@@ -65,10 +73,10 @@ pub(super) fn define_linked(
     symbol: Option<&str>,
     body: &JitBody,
     cancel: &CancellationToken,
-    plan: Plan,
+    plan: &Plan,
     bodies: &[Option<JitBody>],
     tables: &Tables,
-) -> Result<(FuncId, ObjectBody), BackendCompileError> {
+) -> Result<Definition, BackendCompileError> {
     if body.param_count > body.slots.len() || body.ref_count > body.refs.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
@@ -85,8 +93,8 @@ pub(super) fn define_linked(
             .clone(),
         None => abi::signature(module),
     };
-    let kernel = Kernel::prepare(module, &mut context.func, body, &plan, cancel)?;
-    let direct_calls = DirectCalls::new(&plan, module, &mut context.func, cancel)?;
+    let kernel = Kernel::prepare(module, &mut context.func, body, plan, cancel)?;
+    let direct_calls = DirectCalls::new(plan, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
     let prologue = builder.create_block();
@@ -146,7 +154,7 @@ pub(super) fn define_linked(
         out,
         error,
     };
-    lower.emit_body(body, ingress, kernel.as_ref(), &plan, cancel)?;
+    lower.emit_body(body, ingress, kernel.as_ref(), plan, cancel)?;
     lower.builder.finalize(target);
     ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
@@ -169,12 +177,18 @@ pub(super) fn define_linked(
     if let Some(kernel) = kernel {
         kernel.include(&mut bounds)?;
     }
-    if let Some(core) = declared {
+    let core_stack = declared.map(|_| bounds.stack_bytes);
+    let (id, bounds) = if let Some(core) = declared {
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bounds, cancel)
+        abi::adapter(module, body, core, bounds, cancel)?
     } else {
-        Ok((id, bounds))
-    }
+        (id, bounds)
+    };
+    Ok(Definition {
+        id,
+        bounds,
+        core_stack,
+    })
 }
 
 // A substituted region can introduce loops and repeated guards even

@@ -28,13 +28,20 @@ pub(super) const MAX_LEVELS: usize = 3;
 // A machine call needs neither an expanded region nor complete mirrors.
 const REGION_VARIABLES: usize = 32;
 
+#[derive(Clone, Copy)]
+pub(super) enum Admission {
+    /// The caller's final bound includes this terminal machine call.
+    Reserved,
+    Check(u64),
+}
+
 pub(super) enum Call {
     /// The entire region can only return or deliver a scalar trap.
     Scalar,
     Expand {
         defer_entry: bool,
     },
-    Machine(Target, u64, Option<Box<Path>>),
+    Machine(Target, Admission, Option<Box<Path>>),
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -248,6 +255,12 @@ impl Plan {
         Some(&self.calls[index].1)
     }
 
+    pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {
+        self.calls.iter().filter_map(|&((_, child), ref route)| {
+            matches!(route, Call::Machine(_, Admission::Reserved, _)).then_some(child)
+        })
+    }
+
     fn declare(
         &mut self,
         module: &mut impl Module,
@@ -405,11 +418,19 @@ fn link_calls(
     for (site, dynamic) in surviving {
         check_cancel(cancel)?;
         let child = bodies[site.target].as_ref().expect("available target");
-        let demand = match plans[site.target].exposure {
-            FrameExposure::Never => JitCapacity::demand(0, 1, [0, 0]),
-            FrameExposure::DuringCall => JitCapacity::demand(1, 1, site.ends),
+        let need = match plans[site.target].exposure {
+            FrameExposure::Never if !EXECUTION_CANCELLATION => Admission::Reserved,
+            exposure => {
+                // With cancellation enabled, zero machine credit makes
+                // the original call own the poll even for a scalar leaf.
+                let demand = match exposure {
+                    FrameExposure::Never => JitCapacity::demand(0, 1, [0, 0]),
+                    FrameExposure::DuringCall => JitCapacity::demand(1, 1, site.ends),
+                };
+                let Some(need) = demand else { continue };
+                Admission::Check(need)
+            }
         };
-        let Some(need) = demand else { continue };
         if !dynamic && !EXECUTION_CANCELLATION {
             let candidate = (plans[i].calls.len(), site);
             if child.blocks.len() == 1 {

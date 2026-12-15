@@ -3018,6 +3018,51 @@ size-specific policy. 26/27 measured 30.13/30.00 and 30.33/29.91 ms.
 The intermittent 27 slowdown in the prior binary did not recur
 in its paired median. Do not attribute it to a fixed correction.
 
+### NA02 terminal machine calls
+
+From scratch prove a fixed stack peak once. [Go 1.24.0's linker](https://github.com/golang/go/blob/go1.24.0/src/cmd/link/internal/ld/stackcheck.go#L175-L250)
+adds callee height at call sites and takes a maximum up to the
+next stack check. Kagari cannot grow the embedding stack or ignore
+Rust helpers. Keep helper headroom. [Reserve](../crates/kagari-codegen-cranelift/src/jit/compact.rs)
+the largest final unframed core above its caller, excluding the
+child's adapter. That core has no surviving calls. Framed and
+recursive edges still check dynamically. No cancellation boundary
+moves. If a public peak cannot fit, admit a smaller eligible
+implementation before execution. No branch or call is executed
+just to establish stack demand.
+
+Hand CLIF on the same host and toolchain, six alternating fresh
+processes, 2 warm and 5 measured batches of 128. Hold context,
+packed return and all cold failure PCs fixed. With the original
+rotated loop shape, 128/129 sites cost 18.62/18.65 µs. Moving
+the capacity test before 15,000 calls gave 18.63/18.61. With
+a single header and fall-through return, 18.89/18.89 became
+14.03/14.21. Same caller instructions apart from relocation.
+Both controls check each cold overflow word. In isolation context
+and packed result each cost under 0.002 µs by paired median.
+The guard interacts with layout. Do not infer a production gain
+from just one variant.
+
+Six pairs against `e7915467b`. The hot-first caller lost the
+subtract, mask, conditional and call replay. Still 15,001 private
+entries. 18.77/18.85 µs, 1.000/1.001× paired, total text +140 bytes
+per image including general code. Hot-last 7.85/7.85 µs, 193 sites
+7.39 µs. 26/27 at 30.06/29.83 ms. No demonstrated speedup yet.
+Investigate the two loop shapes from [MIR rotation](../crates/kagari-mir/src/passes/rotation.rs)
+through interpreter fusion and final native layout. Avoid inferring
+hotness from site count or a marker value.
+
+The two-edge test initially expected recovery at word 8 with one
+machine slot. That slot now includes the terminal child. With zero,
+the actual shortfall recovers argument 41 at word 3. The polled
+configuration retains the independent word 8 boundary. Checked
+sibling maxima, overflow rejection, a 542-argument call, a retained
+caller with room for only one successor implementation, real
+exhaustion, cancellation and SDK regressions. VM, Full JIT and
+diagnostic counts passed all seven controls. Structure, format,
+workspace Clippy, links and diff passed. CI still owns Windows
+and the full matrix.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
