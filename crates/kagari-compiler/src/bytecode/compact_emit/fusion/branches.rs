@@ -5,7 +5,7 @@ use kagari_exec::operations::{BinaryOp, UnaryOp};
 use kagari_mir::{
     function::{BasicBlock, MirFunction, MirTy},
     ids::BlockId,
-    instruction::{Constant, Instruction, MirValue, Terminator},
+    instruction::{Instruction, MirValue, Terminator},
 };
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use std::collections::HashSet;
@@ -68,26 +68,35 @@ pub(super) fn select(
             }
             continue;
         }
-        if let Some(first) = literal_test(function, layout, uses, index, block) {
+        if let Some(first) = literal_test(function, layout, uses, literals, index, block) {
             let mut choices = HashSet::from([first.choice]);
             let mut cases = vec![(first.choice, first.yes)];
             let mut next = first.no;
             while predecessors[next.index()] == 1 && !skipped[next.index()] {
                 check_cancel(cancel)?;
                 let fallback = &function.blocks[next.index()];
-                // No external entry, block arguments, or work other than the test.
                 if !fallback.parameters.is_empty()
-                    || fallback.instructions.len() != 2
                     || fallback.terminator_scope != block.terminator_scope
+                    || fallback.instructions.len() > 2
+                    || !same_scope(fallback, 0)
                 {
                     break;
                 }
-                let Some(test) = literal_test(function, layout, uses, next.index(), fallback)
+                let Some(test) =
+                    literal_test(function, layout, uses, literals, next.index(), fallback)
                 else {
                     break;
                 };
                 if test.selector != first.selector || !choices.insert(test.choice) {
                     break;
+                }
+                // The head keeps its ordinary prefix. A continuation can
+                // disappear only when it defines no value needed elsewhere.
+                match fallback.instructions.as_slice() {
+                    [_] => {}
+                    [Instruction::LoadConst { dst, .. }, _]
+                        if *dst == test.literal && sole_use(uses, *dst) => {}
+                    _ => break,
                 }
                 skipped[next.index()] = true;
                 cases.push((test.choice, test.yes));
@@ -95,7 +104,7 @@ pub(super) fn select(
             }
             if cases.len() >= 2 {
                 tails[index] = Some(Tail {
-                    start: block.instructions.len() - 2,
+                    start: block.instructions.len() - 1,
                     kind: TailKind::Switch {
                         selector: first.selector,
                         cases,
@@ -113,6 +122,7 @@ pub(super) fn select(
 struct LiteralTest {
     selector: MirValue,
     choice: i32,
+    literal: MirValue,
     yes: BlockId,
     no: BlockId,
 }
@@ -121,15 +131,12 @@ fn literal_test(
     function: &MirFunction,
     layout: &BlockLayout,
     uses: &[u8],
+    literals: &Literals,
     index: usize,
     block: &BasicBlock,
 ) -> Option<LiteralTest> {
-    let [
+    let &[
         ..,
-        Instruction::LoadConst {
-            dst: literal,
-            constant: Constant::I32(choice),
-        },
         Instruction::Binary {
             dst,
             op: BinaryOp::Eq,
@@ -140,32 +147,30 @@ fn literal_test(
     else {
         return None;
     };
-    let (
-        &Terminator::Branch {
-            cond,
-            then_block: yes,
-            else_block: no,
-        },
-        len,
-    ) = (block.terminator.as_ref()?, block.instructions.len())
+    let &Terminator::Branch {
+        cond,
+        then_block: yes,
+        else_block: no,
+    } = block.terminator.as_ref()?
     else {
         return None;
     };
-    (cond == *dst
-        && lhs != literal
-        && rhs == literal
-        && sole_use(uses, *dst)
-        && sole_use(uses, *literal)
-        && exact(function, *lhs, BuiltinType::I32)
-        && exact(function, *rhs, BuiltinType::I32)
-        && exact(function, *dst, BuiltinType::Bool)
-        && same_scope(block, len - 2)
+    let (BuiltinType::I32, choice) = literals.get(rhs)? else {
+        return None;
+    };
+    (cond == dst
+        && lhs != rhs
+        && sole_use(uses, dst)
+        && exact(function, lhs, BuiltinType::I32)
+        && exact(function, dst, BuiltinType::Bool)
+        && same_scope(block, block.instructions.len() - 1)
         && block.edge_arguments.iter().all(Vec::is_empty)
         && layout.forward(index, yes)
         && layout.forward(index, no))
     .then_some(LiteralTest {
-        selector: *lhs,
-        choice: *choice,
+        selector: lhs,
+        choice: i32::try_from(choice).ok()?,
+        literal: rhs,
         yes,
         no,
     })

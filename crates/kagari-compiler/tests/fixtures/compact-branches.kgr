@@ -9,6 +9,18 @@ pub fn choose(value: i32) -> i32 {
     }
 }
 
+pub fn shared_keys(value: i32) -> i32 {
+    match value + 7 {
+        0 => 7,
+        2 => 19,
+        3 => 2,
+        5 => 23,
+        6 => 5,
+        7 => 17,
+        _ => 0,
+    }
+}
+
 pub fn guarded(value: i32, allow: bool) -> i32 {
     match value {
         7 if allow => 11,

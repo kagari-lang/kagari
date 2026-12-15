@@ -3421,3 +3421,45 @@ Six backend, one bytecode and eight SDK checks including cancellation
 passed. Fixture formatting and local gates passed. Production +13
 effective lines. Full tests and platform execution remain CI scope.
 Next compare literal selection and rematerialization at the SSA join.
+
+### JV69 Keep shared switch constants available
+
+[Rust 1.100](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_build/src/builder/matches/test.rs#L104-L134)
+can emit a multiway MIR terminator. Kagari has two MIR argument lists.
+Keep those contracts and reuse the selector's typed SSA literals, including
+copies. Consume just the head comparison. Skip only private forward tests
+in the same scope with no arguments or other live definitions.
+Rematerialize a literal sent straight to a join instead of extending a
+leader's lifetime across tests. For example, the result 5 on case 6 no
+longer keeps the key of case 5 alive. No new representation or VM opcode.
+
+JV67 now produces one 0–7 table at words 8 / 2 (42 / 32 words, from
+45 / 36) in both policies. Head sharing alone made two tables, raising
+VM direct time 48% and JIT 15%. A second per-edge materialization pass
+gave 94 µs JIT with more code and a 15% VM loss. The adopted compiler
+alone still cost 7% on direct VM. Unlike [C2's profiled switch](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse2.cpp#L397-L437),
+VM links once before running. Replace the PC search with a site index
+and try an exact offset in the same sorted keys. Index alone lost 4%.
+With the exact probe, four same-product pairs gave 0.759 direct and
+0.928 extracted. A second dense storage form gave 0.719 / 0.917 at a
+higher link and maintenance cost. No change to the ARM handlers.
+
+JV38 vs JV68, four checked pairs including production of each image.
+Direct / extracted VM 1251 → 1006 / 2563 → 2236 µs and JIT 98.31 →
+95.10 / 98.69 → 95.21. Preparation summed over twelve images 272.67 →
+272.66 ms, text 489544 → 489088 B. Eight of 49 micro products changed
+per policy (+555 B total), six of fourteen checked AWFY (−145 B).
+Two checked JV30 pairs on those six gave VM 0.966–1.015, JIT
+0.944–1.033. Test the apparent Havlak win and Storage loss with both
+products on the JV69 worker, two warmups and five full samples per
+process. Use four uncontended pairs after one overlapping diagnostic
+startup. Havlak 1.000, Storage 1.007, NBody 1.015 (1.015–1.028).
+NBody still needs review. Its two larger affected functions grew by
+100 native bytes combined. Do not attribute the earlier extrema to CSE.
+
+Four MIR, six compiler, three runtime, one verifier and four SDK checks
+passed, including checked shared-key execution through wire roundtrip,
+a missing in-range key, wide offsets at multiple sites, wrapping,
+reload and cancellation. Fixture formatting and local gates passed.
+Production +11 effective lines. Platform matrix remains CI scope.
+Next test lowering of pure table joins using converged SSA facts.

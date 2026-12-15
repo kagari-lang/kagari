@@ -18,7 +18,9 @@ fixed-width record per verified **instruction**, not per word. Frames, returns,
 parks and branches use body-local `ExecPc` ordinals. For example, instructions
 starting at words 0, 2 and 5 occupy records 0, 1 and 2. A `JumpBack -5` at word
 5 targets record 0. Switch offsets are relative to each use, so each site gets
-its own resolved destinations. The wire format is unchanged.
+its own resolved destinations. A linked switch record indexes that site's
+sorted table. Try the offset from the first key, require an exact carrier
+match and otherwise search by key. The wire format is unchanged.
 
 Within a frame, [dispatch](../../../crates/kagari-runtime/src/vm/dispatch.rs)
 borrows the remaining records of that immutable body. Fallthrough consumes

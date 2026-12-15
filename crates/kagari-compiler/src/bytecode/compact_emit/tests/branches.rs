@@ -157,6 +157,63 @@ fn source_match_and_compare_have_verified_fused_and_unfused_routes() {
 }
 
 #[test]
+fn shared_switch_keys_remain_available_as_arm_results() {
+    let cancel = CancellationToken::default();
+    let mir = authored_mir(OptLevel::Release, &cancel);
+    let compact = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    let bytes = wire::encode(&compact, &cancel).unwrap();
+    let verified =
+        VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+    let id = function(verified.program(), "shared_keys");
+    let code = verified.instructions(id).unwrap();
+    let mut tables = code.iter().filter(|op| op.opcode == Opcode::Switch);
+    let dispatch = tables.next().expect("complete literal switch");
+    assert!(tables.next().is_none());
+    assert!(
+        !code
+            .iter()
+            .any(|op| matches!(op.opcode, Opcode::EqI32 | Opcode::JumpIfEqI32))
+    );
+    let Operands::Index { index, .. } = dispatch.operands else {
+        unreachable!()
+    };
+    let table = verified.switch_table(id, index).unwrap();
+    assert!(
+        table
+            .cases
+            .iter()
+            .map(|c| &c.choice.value)
+            .eq([0, 2, 3, 5, 6, 7].map(ConstantOperand::I32).iter())
+    );
+
+    // Keys 2 and 5 each supply a result after their original test was
+    // skipped. Neither can clobber the selector, key 7 or the other key.
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(verified, &cancel)
+        .unwrap();
+    let mut runtime = program.runtime(Default::default());
+    let choose = program.bind::<(i32,), i32>("shared_keys").unwrap();
+    for (input, expected) in [
+        (-8, 0),
+        (-7, 7),
+        (-6, 0),
+        (-5, 19),
+        (-4, 2),
+        (-2, 23),
+        (-1, 5),
+        (0, 17),
+        (i32::MAX - 7, 0),
+    ] {
+        assert_eq!(
+            runtime.call_with_cancel(choose, (input,), &cancel).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn integer_branches_preserve_signed_order_without_complementing_nan() {
     let cancel = CancellationToken::default();
     // Expected results for less, equal, greater and unordered operands.

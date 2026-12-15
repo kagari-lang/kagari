@@ -166,19 +166,13 @@ impl Projection {
         let mut switches = Vec::new();
         for op in facts.decoded {
             poll(cancel)?;
-            let pc = ExecPc(records.len() as u32);
             let view = InstructionWords::at(&body.words, op.start_pc)
                 .expect("verified compact instruction framing");
             let mut record = view.resolve();
             if op.opcode == Opcode::Switch {
                 let table = &body.switches[view.index() as usize];
-                switches.push(PreparedSwitch::link(
-                    pc,
-                    op.start_pc,
-                    table,
-                    &starts,
-                    cancel,
-                )?);
+                record.relocate_switch(switches.len() as u32);
+                switches.push(PreparedSwitch::link(op.start_pc, table, &starts, cancel)?);
             } else if op.branch_offset_base().is_some() {
                 record.relocate_branch(starts.start(record.branch_target()).0);
             }
@@ -277,12 +271,9 @@ impl PreparedFunc {
         &self.projection.records[pc.0 as usize]
     }
 
-    pub(crate) fn switch_target(&self, pc: ExecPc, selector: u64) -> ExecPc {
-        let sites = &self.projection.switches;
-        let index = sites
-            .binary_search_by_key(&pc, |site| site.pc)
-            .expect("linked switch site");
-        sites[index].target(selector)
+    #[inline]
+    pub(crate) fn switch_target(&self, instruction: &PreparedInstruction, selector: u64) -> ExecPc {
+        self.projection.switches[instruction.index() as usize].target(selector)
     }
 
     pub(crate) fn park(&self, pc: ExecPc) -> Option<&ParkLiveness> {
@@ -303,14 +294,12 @@ impl PreparedFunc {
 /// has distinct destinations at each site; verification budgets each use.
 #[derive(Debug)]
 struct PreparedSwitch {
-    pc: ExecPc,
     cases: Box<[(u64, ExecPc)]>,
     default: ExecPc,
 }
 
 impl PreparedSwitch {
     fn link(
-        pc: ExecPc,
         base: usize,
         table: &SwitchTable,
         starts: &Starts,
@@ -328,13 +317,20 @@ impl PreparedSwitch {
         cases.sort_unstable_by_key(|&(bits, _)| bits);
         poll(cancel)?;
         Ok(Self {
-            pc,
             cases: cases.into_boxed_slice(),
             default: starts.target(base, i64::from(table.default)),
         })
     }
 
     fn target(&self, selector: u64) -> ExecPc {
+        // Try a consecutive run from the first key. Full equality also
+        // rejects any offset truncated on a narrower host.
+        if let Some(&(first, _)) = self.cases.first()
+            && let Some(&(key, target)) = self.cases.get(selector.wrapping_sub(first) as usize)
+            && key == selector
+        {
+            return target;
+        }
         self.cases
             .binary_search_by_key(&selector, |&(bits, _)| bits)
             .map_or(self.default, |index| self.cases[index].1)

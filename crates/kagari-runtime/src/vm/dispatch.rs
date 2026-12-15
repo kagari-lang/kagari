@@ -360,7 +360,8 @@ impl Execution<'_> {
                         }
                     }
                     Word(Opcode::Switch) => {
-                        suffix = body.suffix(body.switch_target(pc, scalars!(instruction.a())));
+                        suffix =
+                            body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
                         continue;
                     }
                     Dispatch::InlineCall | Word(CallDirect) => {

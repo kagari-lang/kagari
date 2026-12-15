@@ -4,7 +4,7 @@ use super::Work;
 use crate::{
     function::{BasicBlock, MirFunction, MirModule, dominance::BlockDominance},
     ids::{BlockId, TempId},
-    instruction::{Constant, Instruction, MirValue, Reuse},
+    instruction::{Constant, Instruction, MirValue, Reuse, Terminator},
     verify::MirVerificationError,
 };
 use kagari_base::span::Span;
@@ -88,6 +88,8 @@ impl Available {
         semantic: &SemanticSlots,
         work: &mut Work<'_>,
     ) -> Result<(), MirVerificationError> {
+        let transfer =
+            block.instructions.len() == 1 && matches!(block.terminator, Some(Terminator::Jump(_)));
         for (instruction, &span) in block.instructions.iter_mut().zip(&block.instruction_spans) {
             work.charge(1)?;
             if !self.aliases.is_empty() {
@@ -97,6 +99,14 @@ impl Available {
                 continue;
             };
             if let Some(&src) = self.leaders.get(&key) {
+                // A literal passed straight to a join can be materialized
+                // there without keeping an earlier value live across branches.
+                if transfer
+                    && matches!(key.expression, Expression::Literal(_))
+                    && block.edge_arguments[0].as_slice() == [dst]
+                {
+                    continue;
+                }
                 *instruction = Instruction::Move { dst, src };
                 if work.release || span == Span::default() {
                     self.aliases.insert(dst.temp, src);

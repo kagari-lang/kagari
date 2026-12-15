@@ -413,7 +413,13 @@ impl PreparedInstruction {
         self.c as u8
     }
 
-    /// The `ABx` or `Index24` table index.
+    /// Replace the wire table index with this use's linked switch index.
+    pub fn relocate_switch(&mut self, site: u32) {
+        assert_eq!(self.opcode(), Opcode::Switch);
+        self.payload = site;
+    }
+
+    /// The `ABx` or `Index24` table index. A linked switch indexes its own body's sites.
     #[inline]
     pub fn index(self) -> u32 {
         self.payload
