@@ -87,7 +87,7 @@ through actual native execution. Interpreter fallback is selected before entry.
 
 Installation determines available APIs. Visibility, writeability, scoped borrows,
 roots and generation checks remain mandatory. Scripts are primarily trusted;
-cooperative cancellation and call-depth protection do not promise hard preemption,
+cooperative cancellation and stack protection do not promise hard preemption,
 process isolation or generic CPU/memory quotas. Hosts own admission and deadlines.
 
 Compile-time metadata can support registrations, routing, schemas and editor data.

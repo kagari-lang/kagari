@@ -243,8 +243,8 @@ object. There are no child references to put on the gray stack. During
 ### Borrow the callee's window
 
 `CallDirect` publishes **the call site** and checks cancellation when
-enabled. The current installation selects the body of sum. After capacity
-and depth admission, main's outgoing r1 is sum's r0. No reference is copied
+enabled. The current installation selects the body of sum. After reserving frame
+and bank storage, main's outgoing r1 is sum's r0. No reference is copied
 again. The scalar arguments are empty, so sum's scalar base is the end of
 main's two locals even though the unused wire operand is zero.
 

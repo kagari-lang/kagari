@@ -16,8 +16,8 @@ and scheduled Tasks have distinct lifetimes; neither requires script threads or
 a mandatory Actor/Tokio dependency.
 
 The execution contract owns the current access/protection model: installation
-authorizes API use, root cancellation and a call-depth limit control execution, and the host
-owns deadlines/service limits. Per-task permission matrices, precise allocation
+authorizes API use. Root cancellation and execution storage limits control
+execution. The host owns deadlines and service limits. Per-task permission matrices, precise allocation
 attribution and hierarchical budget delegation are not async requirements.
 
 ## Supported scope
@@ -514,7 +514,7 @@ An RPC-specific timeout may be an ordinary `RpcError` if declared by that API.
 The host owns task deadlines and triggers cancellation when one expires; it also
 defines whether waiting counts toward that deadline. The engine does not add a
 second wall-time budget. There is no script work allowance or heap quota. Scheduling slices preserve
-cancellation and runtime call-depth limits.
+cancellation and runtime storage limits.
 A runtime invariant failure quarantines the
 runtime and retires all its executions, not just the currently driven one.
 

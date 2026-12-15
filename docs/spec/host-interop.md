@@ -140,7 +140,7 @@ Traceable payloads expose declared typed edges. Native
 callbacks use protected values and a bounded dynamic loan while accessing the
 payload. A displaced edge remains temporarily rooted through a collecting
 safepoint. Cleanup releases loans, scratch and roots when a call returns, traps,
-is cancelled or exhausts call depth.
+is cancelled or exhausts stack storage.
 
 ### Snapshot projection safety
 

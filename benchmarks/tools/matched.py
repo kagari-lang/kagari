@@ -98,7 +98,7 @@ def count_micro_workloads(executable: Path, kg: Path, output: Path, metadata: di
             raise EvidenceError(f"observed opcodes absent from {name} disassembly: {missing}")
         if name == "tail_recursion":
             # Observation deliberately disables frame reuse. The ordinary timed route
-            # completed under eight frames, and every self call is directly followed
+            # completed with 1 KiB of Scratch, and every self call is directly followed
             # by a scalar return. Reusing that frame skips exactly that return.
             n = MICRO_CASES[name]
             counts = report["kagari_opcodes"]

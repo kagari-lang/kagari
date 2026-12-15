@@ -206,6 +206,16 @@ fn invoke_call(
     reply: CallReply,
     stop_at: Option<usize>,
 ) -> ((i32, u64), CallTrace) {
+    invoke_with_capacity(entry, args, reply, stop_at, JitCapacity::INACTIVE)
+}
+
+fn invoke_with_capacity(
+    entry: JitEntryFn,
+    args: &[u64],
+    reply: CallReply,
+    stop_at: Option<usize>,
+    capacity: JitCapacity,
+) -> ((i32, u64), CallTrace) {
     let mut trace = CallTrace {
         polls: PollTrace {
             sites: Vec::new(),
@@ -220,7 +230,7 @@ fn invoke_call(
         trace_call,
         unexpected_effect,
     );
-    context.capacity = JitCapacity::available(1, 0, [0, 3]);
+    context.capacity = capacity;
     (invoke_native(entry, args, context), trace)
 }
 

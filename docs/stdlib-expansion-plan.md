@@ -811,7 +811,7 @@ source-free code and retain earlier bodies across reload.
    checks the generated identity, receiver, signature, operands and exact
    return of a scalar HashValue or EqI32. The proof lives on that immutable
    linked body. Only exact selected calls in an unobserved interpreter use it.
-   Preserve entry checks, stack capacity, depth, fault locations, cancellation
+   Preserve entry checks, stack capacity, fault locations, cancellation
    and hash semantics. User code, JIT and observed execution retain normal
    invocation. In a separate seven-pair i32 protocol experiment, maps went
    from 1,945.6 to 1,565.4 µs, paired 1.248× [0.917, 1.897], faster in six.
@@ -909,7 +909,7 @@ For the main workloads, compare Vec's 54,015 and Map's 52,016 dispatches
 with Lua's 42,012 and 24,012. The 1.29× and 2.17× instruction ratios alone
 cannot explain the time ratios. Prioritize measuring the remaining cost
 inside each of 4,001 scoped Map calls, including 7,000 selections with
-argument checks, logical stack admission, guard and value publication.
+argument checks, physical storage admission, guard and value publication.
 Keep authorization with Runtime and chain policy with Std. Separate these
 from the 10,000 outer argument moves and two match paths. For Vec measure
 the 2,000 scoped pushes separately from argument staging and casts. Keep
@@ -1449,7 +1449,7 @@ not establish Kagari callback semantics.
    layout, generation, prefix and bounds checks. No references cross
    reentry. Admit Eq only when due, preserve value access and trap order,
    and retain the general path for observable callbacks. Verify collisions,
-   aliases, GC, depth exhaustion, cancellation, reload and scoped borrows
+   aliases, GC, stack exhaustion, cancellation, reload and scoped borrows
    including Miri before repeating the matched runs and disassembly.
 3. Measure writes and Option materialization again. Preserve early edit
    admission, growth and commit order under the
@@ -1605,7 +1605,7 @@ The 40.1% under [search](https://github.com/kagari-lang/kagari/blob/aa4dc83cde59
 splits into preparation and selection (19.2%), scalar protocols (11.3%)
 and scan (9.6%). Within those regions, `scalar_search` took 2.8% of
 all samples, `hashing::single` 4.6% and typed scalar reads under scan
-6.0%. Each exact operation still pays logical call admission. Equality
+6.0%. These measured operations still paid the historical call admission cost. Equality
 including admission took 2.8%. The scalar leaf avoids nested execution.
 
 Within commit, growth and rebuilding took 6.8% of all samples and indexed
@@ -2164,7 +2164,7 @@ the same executable.
 - This removes ordinary generic preparation and changes storage,
   ownership and protocol execution together. Rust scalar values need
   no tracing. The model omits managed capacity accounting, general
-  guard and retention checks, user callbacks, depth admission and reload.
+  guard and retention checks, user callbacks, storage admission and reload.
   Like the checksum, the single-receiver assertion is a benchmark check.
   It cannot authorize a production specialization. Rust backing storage
   is dropped on return. The ordinary controls use managed storage.

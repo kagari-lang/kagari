@@ -14,9 +14,9 @@ use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, Home, InlineArgs, InlineBody,
-        InlineCall, InstalledOp, JitBody, JitCapacity, JitInstruction, ScalarPrimitive,
-        ScalarTerminator, Transfer,
+        Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, Home, InlineBody, InlineCall,
+        InstalledOp, JitBody, JitCapacity, JitInstruction, ScalarPrimitive, ScalarTerminator,
+        Transfer,
     },
 };
 use std::{iter, slice};
@@ -29,8 +29,8 @@ pub(super) const MAX_LEVELS: usize = 3;
 const REGION_VARIABLES: usize = 32;
 
 pub(super) enum Call {
-    Expand { need: u64, defer_entry: bool },
-    Machine(Target, u64, Option<Box<PartialExpansion>>),
+    Expand { defer_entry: bool },
+    Machine(Target, u64, Option<Box<Path>>),
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -302,26 +302,24 @@ pub(super) fn prepare(
                     continue;
                 };
                 // Reject the whole candidate without spending any of the
-                // caller's remaining budget, including on capacity overflow.
+                // caller's remaining budget.
                 let mut budget = remaining;
                 // Runtime grants no private machine credit with cancellation.
                 // An expansion takes no machine credit and would skip its poll.
                 let route = if !EXECUTION_CANCELLATION
-                    && let Some(demand) =
+                    && let Some(effects) =
                         qualify(bodies, &plans, site, MAX_LEVELS, true, &mut budget, None)
-                    && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
                 {
                     remaining = budget;
                     // Keep the public result pointer out of an expanded loop.
-                    if demand.has_loop {
+                    if effects.has_loop {
                         plans[i].declare(module, body)?;
                         plans[i].expansion = Expansion::Loop;
                     } else if plans[i].expansion == Expansion::None {
                         plans[i].expansion = Expansion::Acyclic;
                     }
                     Call::Expand {
-                        need,
-                        defer_entry: demand.prefix != 0,
+                        defer_entry: effects.prefix != 0,
                     }
                 } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {
                     if !dynamic && !EXECUTION_CANCELLATION {
@@ -354,7 +352,7 @@ pub(super) fn prepare(
             check_cancel(cancel)?;
             let mut budget = remaining;
             if let Some(path) = Path::choose(bodies, site, budget)
-                && let Some(demand) = qualify(
+                && let Some(effects) = qualify(
                     bodies,
                     &plans,
                     site,
@@ -363,8 +361,7 @@ pub(super) fn prepare(
                     &mut budget,
                     Some(&path),
                 )
-                && !demand.has_loop
-                && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
+                && !effects.has_loop
             {
                 remaining = budget;
                 let plan = &mut plans[i];
@@ -374,7 +371,7 @@ pub(super) fn prepare(
                 let Call::Machine(_, _, partial) = &mut plan.calls[index].1 else {
                     unreachable!()
                 };
-                *partial = Some(Box::new(PartialExpansion { need, path }));
+                *partial = Some(Box::new(path));
             }
         }
         let calls = &mut plans[i].calls;
@@ -386,16 +383,6 @@ pub(super) fn prepare(
         }
     }
     Ok((plans, tables))
-}
-
-/// Relative to this caller's two outgoing bank bases, including any
-/// deeper calls already flattened into the verified computation.
-pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
-    let refs = match &site.args {
-        InlineArgs::Snapshot(_) => 0,
-        InlineArgs::Banks(args) => args.refs,
-    };
-    [refs.into(), site.slots.into()]
 }
 
 /// A successful fallback can return a value outside the inline computation's
@@ -461,13 +448,6 @@ impl<'a> InlineLoop<'a> {
             latch,
         })
     }
-}
-
-/// Extra logical capacity needed to bypass a chain of calls. On any
-/// miss the caller still owns the unmodified machine route.
-pub(super) struct PartialExpansion {
-    pub(super) need: u64,
-    pub(super) path: Path,
 }
 
 fn forwarder(body: &JitBody) -> Option<&DirectCall> {
@@ -580,12 +560,10 @@ pub(super) fn block_order(
     })
 }
 
-struct Demand {
+struct RegionEffects {
     has_loop: bool,
     // Conservative cost. A Unit store checks its index but emits no store.
     prefix: usize,
-    depth: u32,
-    banks: [u32; 2],
 }
 
 fn qualify(
@@ -596,7 +574,7 @@ fn qualify(
     can_commit: bool,
     budget: &mut usize,
     path: Option<&Path>,
-) -> Option<Demand> {
+) -> Option<RegionEffects> {
     let body = bodies.get(site.target)?.as_ref()?;
     // Each expansion declares one variable per scalar definition.
     // Scalar arguments already name the caller's evaluated definitions.
@@ -609,11 +587,9 @@ fn qualify(
     if site.args.roots != 0 && !site.deferred {
         return None;
     }
-    let mut demand = Demand {
+    let mut effects = RegionEffects {
         has_loop: false,
         prefix: 0,
-        depth: 1,
-        banks: site.ends,
     };
     let mut returns = false;
     let order = path.and_then(|p| p.blocks(site));
@@ -638,19 +614,19 @@ fn qualify(
                 false
             }
             ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {
-                demand.has_loop |= poll.is_some();
+                effects.has_loop |= poll.is_some();
                 false
             }
             ScalarTerminator::ForLoop { .. } if !EXECUTION_CANCELLATION => {
                 // Count the fused arithmetic as well as the branch.
                 *budget = budget.checked_sub(1)?;
-                demand.has_loop = true;
+                effects.has_loop = true;
                 false
             }
             ScalarTerminator::Return { .. } => {
                 // The entry already paid for the first copy of each store.
                 if returns {
-                    *budget = budget.checked_sub(demand.prefix)?;
+                    *budget = budget.checked_sub(effects.prefix)?;
                 }
                 returns = true;
                 can_commit
@@ -665,13 +641,13 @@ fn qualify(
         // A selected path has no merge. Preserve all outstanding aliases
         // until it returns, including through a guarded branch.
         if order.is_none() {
-            writes = demand.prefix;
+            writes = effects.prefix;
         }
         for (position, op) in block.instructions.iter().enumerate() {
             // A child or reservation can commit only when every expanded
             // ancestor returns immediately with no pending writes.
             let terminal = returning && position + 1 == block.instructions.len();
-            let nested = match op {
+            match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
                 | JitInstruction::CopyRoot { .. }
@@ -713,14 +689,14 @@ fn qualify(
                         // Prefer the existing early commit. Otherwise only
                         // the full outer entry dominates all exits. No
                         // intermediate block may add a path-dependent write.
-                        let deferred = demand.prefix != 0
+                        let deferred = effects.prefix != 0
                             || writes == 0
                                 && infallible_suffix(body, &block.terminator, budget).is_none();
                         if deferred {
                             if index != 0 || levels != MAX_LEVELS || path.is_some() {
                                 return None;
                             }
-                            demand.prefix += 1;
+                            effects.prefix += 1;
                         }
                     }
                     writes += 1;
@@ -738,7 +714,7 @@ fn qualify(
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {
-                    qualify(bodies, plans, child, levels - 1, terminal, budget, path)?
+                    effects.has_loop |= qualify(bodies, plans, child, levels - 1, terminal, budget, path)?.has_loop;
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
@@ -755,26 +731,15 @@ fn qualify(
                         } => {}
                         _ => return None,
                     }
-                    Demand {
-                        has_loop: false,
-                        prefix: 0,
-                        depth: child.depth.into(),
-                        banks: inline_ends(child),
-                    }
                 }
                 _ => return None,
-            };
-            demand.has_loop |= nested.has_loop;
-            demand.depth = demand.depth.max(nested.depth + 1);
-            for (n, end) in demand.banks.iter_mut().enumerate() {
-                *end = (*end).max(site.consumed[n].checked_add(nested.banks[n])?);
             }
         }
     }
-    if demand.prefix != 0 && demand.has_loop {
+    if effects.prefix != 0 && effects.has_loop {
         return None;
     }
-    (returns && (order.is_none() || writes != 0)).then_some(demand)
+    (returns && (order.is_none() || writes != 0)).then_some(effects)
 }
 
 /// Every path beyond the commit must finish without a miss, poll or trap.

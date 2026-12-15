@@ -414,7 +414,7 @@ During key callbacks, nested reads are allowed. An attempted write to the active
 table traps, even an overwrite through an alias. The table and participating
 values stay rooted across callbacks; no storage borrow may span arbitrary script
 execution. Each probe releases its guard and temporary roots on every exit,
-including traps, cancellation and depth exhaustion, without releasing an outer
+including traps, cancellation and stack exhaustion, without releasing an outer
 probe's guard.
 
 User callbacks follow ordinary linked calls, cooperative cancellation and GC

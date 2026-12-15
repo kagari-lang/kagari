@@ -402,7 +402,7 @@ to ordinary assignments, arguments or returns. Source errors are inferred before
 conversion selection; an unconstrained error uses the enclosing error as a
 fallback. An unconstrained closure error can likewise use the source error.
 An independently constrained error is never changed to make a conversion fit.
-A Script conversion runs in an ordinary frame, sharing root cancellation and call-depth limits.
+A Script conversion runs in an ordinary frame, sharing root cancellation and execution storage.
 Its effects are not rolled back if it traps; traps are not converted into Err.
 There is no `throw`/`try`/`catch` or built-in Error value.
 See [failure semantics](failure-semantics.md) for traps and termination, which
@@ -434,7 +434,7 @@ identity and associated types, not by variant names or matching storage layouts.
 
 Direct propagation calls neither `Try::branch` nor `FromResidual::from_residual`.
 It allocates no intermediate `ControlFlow` or residual. The omitted calls add no
-frames, call depth, debugger steps or cancellation polls. Operand evaluation,
+frames, debugger steps or cancellation polls. Operand evaluation,
 any required `From` call and construction of a new target value retain their
 ordinary effects, allocation and execution checks. Calls follow the usual
 [reload rules](module-activation.md#live-installations-and-call-selection).
@@ -929,7 +929,7 @@ cursor.next();       // Traps: invalid or structurally modified iterator.
 
 Script adapters retain cursors and callbacks through ordinary traced fields and
 closures. A callback may call `next` on the same adapter: no adapter-wide busy
-flag rejects it. Normal traps, cancellation and depth limits still apply.
+flag rejects it. Normal traps, cancellation and stack checks still apply.
 Roots, checked call routes and exact retained computation bodies preserve GC and
 reload safety independently of
 iteration validity. Guarded sequence edits, mutation commits and hash

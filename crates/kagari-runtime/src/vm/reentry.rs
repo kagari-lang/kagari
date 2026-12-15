@@ -189,7 +189,7 @@ struct Reentry<'run, 'vm> {
 impl<'run, 'vm> Reentry<'run, 'vm> {
     fn new(execution: &'run mut Execution<'vm>) -> Result<Self, Fault> {
         let scratch = &mut execution.scratch;
-        // The VM frame budget does not account for recursively entered Rust
+        // The Scratch byte limit does not account for recursively entered Rust
         // stack frames. The depth ceiling also applies on Wasm and Miri.
         if scratch.reentry_depth >= MAX_REENTRY_DEPTH || !has_rust_stack() {
             return Err(Fault::NativeStackOverflow);

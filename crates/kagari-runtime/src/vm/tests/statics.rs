@@ -195,17 +195,31 @@ fn admission_failure_leaves_a_cold_cell_but_cancellation_inside_poisons_it() {
     let product = compile_as(RELOAD_URI, RELOAD);
     let read = identity(product.program(), "read_count");
     let image = StagedProgram::link(product, &cancel).unwrap();
+    let slot = image.function_ref(&read).unwrap();
     let read = image.bind_named(&read).unwrap();
     let mut vm = Vm::dedicated(
         image.image.clone(),
         RuntimeLimits {
-            frames: 1,
+            bytes: super::entry_bytes(&image.image, slot),
             ..RuntimeLimits::default()
         },
     );
-    assert!(
-        matches!(vm.run_named(&read, &[], &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
+    let Err(error) = vm.run_named(&read, &[], &cancel) else {
+        panic!("initializer storage must exceed the reader's budget");
+    };
+    assert!(matches!(error.fault, Fault::StackOverflow));
+    let location = error.location.unwrap();
+    assert_eq!(location.body, image.image.body_index(slot).unwrap());
+    assert_eq!(
+        image
+            .image
+            .function(slot)
+            .unwrap()
+            .instruction(location.pc)
+            .opcode(),
+        Opcode::LoadStaticRef
     );
+    assert_idle(vm.dedicated.as_ref().unwrap());
     vm.limits = RuntimeLimits::default();
     let result = observed(&mut vm, &read, &cancel, |_, _, _, op| {
         if op == Opcode::LoadStaticRef {

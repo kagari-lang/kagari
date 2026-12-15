@@ -68,8 +68,8 @@ can reduce moves, scalar parameters and nested direct calls to a single
 [expression](../../crates/kagari-exec/src/inline.rs). Each step names parameters and earlier
 results. Even discarded checked operations stay in source order. The
 [VM action](../../crates/kagari-runtime/src/code/inline.rs) selects common
-single operations at link time. The proof’s logical depth and relative
-bank ends include the original calls. No proof is serialized. A getter
+single operations at link time. The proof retains nesting depth for
+bounded expansion and poll eligibility. No proof is serialized. A getter
 uses the original declaring body's relocated field instruction and access.
 The [linker](../../crates/kagari-runtime/src/code/control.rs) marks eligible
 sites but retains their exact slots, result and coordinates. After
@@ -80,10 +80,10 @@ All admission and receiver checks precede a terminal write. No later
 miss can replay that write.
 
 [CallHandoff](../../crates/kagari-runtime/src/vm/call.rs) can use staged
-arguments after ordinary target selection and polling. Check existing
-capacity and limits for the complete logical chain. Require an active-image
+arguments after ordinary target selection and polling. Eliminated calls
+use the existing caller storage. Require an active-image
 interpreter activation outside Host, debugger, Native and observation.
-With cancellation enabled only one logical call can be substituted here.
+With cancellation enabled the substitution must cover a single call.
 A miss leaves the original call intact. Success clears the complete
 outgoing reference suffix before publishing the result.
 
@@ -108,7 +108,7 @@ root copies, to a cold fallback. [Substitution](../../crates/kagari-bytecode/src
 maps user arguments after any capture or interface prefix. Layouts still
 come from the declaring body. A terminal scalar setter commits once after
 checking the receiver. An adjacent getter on that same local and field can
-reuse the written scalar. Its own logical call still counts for admission.
+reuse the written scalar. The caller needs no spare frame for this substitution.
 
 [Linking](../../crates/kagari-runtime/src/code/compiled.rs) finishes the
 projection with exact adapters for eligible reads, writes and square
@@ -119,14 +119,14 @@ must be initialized and rooted before control can transfer. Retained
 code keeps the call and selects through the actor's current installation. No provider pointer is embedded in generated code.
 
 Only unobserved active JIT entries without exclusions or sticky failure
-have usable inline headroom. With execution cancellation enabled,
+can authorize substitution. With execution cancellation enabled,
 a single direct scalar leaf retains one explicit call poll. Its
 uncommitted miss takes the original polling call. Nested, dynamic and
 provider calls retain their own boundaries. An eligible fixed allocation
-may reserve a slot in either mode. Entry tests the maximum required
-additional depth and both bank ends against conservative available capacity.
-A shortfall chooses ordinary calls throughout this invocation. It cannot
-raise an error on an untaken path. Success clears the outgoing roots.
+may reserve a slot in either mode. A private machine call checks
+one publication slot, thread stack headroom and both bank ends. A
+shortfall selects the ordinary call at that site. Other sites can still
+expand even with no spare Scratch. Success clears the outgoing roots.
 Each invocation retains its exact code owner. AOT uses canonical calls.
 See [calls](runtime/calls.md#selection-and-frame-entry) and
 [adoption](../simplified-hot-reload-design.md#publication-and-adoption).
@@ -150,7 +150,7 @@ after its header. A scalar receiver can have any valid bits, including zero.
 An admitted getter of its reference receiver can use the concrete Struct
 layout verified for parameter zero. Each call reloads the actual receiver
 and reads the current field. The box does not make the field immutable.
-An old caller receives no credit for its earlier target selection.
+A retained caller must repeat selection through current dispatch.
 
 The weak [generated callable table](../../crates/kagari-runtime/src/heap/callables.rs)
 holds one exact code lease per actor and [live dispatch tag](runtime/calls.md#same-image-machine-calls).
@@ -168,7 +168,7 @@ construction nor propagation implicitly captures a stack.
 
 [Standard Core Option and Result `?`](../spec/builtins.md#propagation-protocols)
 uses ordinary enum tests, projections and returns in the caller. No `branch`
-or `from_residual` call means no corresponding frame, depth use, debugger
+or `from_residual` call means no corresponding frame, debugger
 step or cancellation poll, and no intermediate `ControlFlow` or residual
 allocation. An identical failed carrier returns as-is. A changed success type
 requires a new target `None` or `Err` even if the payload is unchanged.
@@ -581,7 +581,7 @@ excludes alias access to the protected slots. Script methods check access;
 the [VM guard operations](../../crates/kagari-runtime/src/vm/native/guard.rs)
 root the guard and save its previous state and Script frame depth before
 entering a scope. No payload loan spans a callback. Explicit leave restores
-the matching scope in that frame. On return, trap, cancellation, depth failure
+the matching scope in that frame. On return, trap, cancellation, stack exhaustion
 or unwind, cleanup restores the exiting suffix before retiring its roots or
 reusing frames. A failed inner call must not release an outer probe.
 

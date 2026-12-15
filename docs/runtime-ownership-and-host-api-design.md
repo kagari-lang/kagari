@@ -175,7 +175,7 @@ outside recoverable-error guarantees.
 
 Frame records are removed on return or unwind. Environments that escape through
 closures/interfaces remain reachable after frame removal. Non-escaping temporary
-state can be released immediately. Trap, cancellation and call-depth failure use
+state can be released immediately. Trap, cancellation and stack exhaustion use
 the same cleanup path. Existing heap-unit counters remain logical accounting,
 not measurements of all Rust allocations; metadata liveness also needs bounded
 retention tests rather than relying only on script-object counts.
@@ -325,7 +325,7 @@ generation and active lease checks remain necessary on each operation.
 
 Method calls reuse the checked route or an interface's verified method ordinal;
 ordinary invocation selects the current implementation of that declaration.
-Argument conversion, temporary retention, frame setup, cancellation/depth checks
+Argument conversion, temporary retention, frame setup, cancellation and stack checks
 and execution still have costs; trait implementation search is not among them.
 Scalar get/set needs no new owning object handle. Object-valued reads/results may
 need a host lease, and owned DTO conversion can allocate and copy. An ID
@@ -379,7 +379,7 @@ The invocation sequence is: validate/pin target and signature; convert/protect
 arguments left to right; release storage borrows; enter the existing execution
 session; invoke; protect and validate the result; transfer it to the caller;
 release temporaries on every exit. Synchronous native-to-script-to-native reentry
-shares cancellation, call depth and installation authority. Object and method
+shares cancellation, execution storage and installation authority. Object and method
 checks prevent applying an incompatible layout to an old object. Existing closures
 retain their exact bodies, while interface calls and ordinary inner calls select
 current implementations. A compatible publication does not redirect an active frame.

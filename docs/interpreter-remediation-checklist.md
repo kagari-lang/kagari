@@ -367,7 +367,7 @@ may go, following the plan's [adoption rule](interpreter-performance-plan.md#ado
   cited under IE03.
 - **Change.** Store the admission limit per bank on `Scratch` when storage is
   allocated or grown. The fast path compares the new bank end with that limit
-  and the frame count with `limits.frames`. Growth recomputes the limit and
+  and the requested frame storage with the available capacity. Growth recomputes the limit and
   re-checks the committed byte budget.
 - **Preserved.** Stack, frame and lease overflow faults; committed
   `limits.bytes` accounting, including spare capacity; `u32::MAX` bounds.

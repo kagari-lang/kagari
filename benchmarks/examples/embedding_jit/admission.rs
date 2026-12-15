@@ -1,4 +1,4 @@
-//! Identical positive loops with different inline requirements on zero.
+//! Identical positive loops with different materialized call chains on zero.
 
 use super::{Kernel, N, measure, setup};
 use kagari::{
@@ -9,15 +9,23 @@ const NESTED: &str = include_str!("admission.kgr");
 const EXPECTED: i32 = N * (N + 1) / 2;
 type Sum = TypedFunc<(i32,), i32>;
 
-fn shallow(program: &Program) -> Runtime {
+fn limited(program: &Program) -> Runtime {
     program.actor_with_limits(RuntimeLimits {
-        frames: 2,
+        // Two 24-byte frame records and eight scalar words cover
+        // mixed → offset or mixed → helper, but not all three.
+        bytes: 2 * 24 + size_of::<[u64; 8]>(),
         ..RuntimeLimits::default()
     })
 }
 
 fn denied_pc(actor: &mut Runtime, call: Sum) -> usize {
-    let error = actor.call(call, (0,)).unwrap_err();
+    // Force the full chain in both engines. An eliminated call consumes
+    // no additional Scratch and can succeed in this same actor.
+    actor.start_backend_observation();
+    let denied = actor.call(call, (0,));
+    let counts = actor.take_backend_observation().unwrap();
+    let error = denied.unwrap_err();
+    assert_eq!(counts.jit + counts.interpreted, 2);
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     let at = error.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("offset"));
@@ -54,17 +62,14 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
         positive(&mut actor, name, "untaken", call, check);
         assert_eq!(actor.call(call, (0,))?, 2);
         positive(&mut actor, name, "after_cold", call, check);
-        let mut tight = shallow(&program);
+        let mut tight = limited(&program);
         positive(&mut tight, name, "tight", call, check);
-        if nested {
+        assert_eq!(tight.call(call, (0,))?, 2);
+        if check && nested {
             let pc = denied_pc(&mut tight, call);
-            if check {
-                let reference = Engine::builder().build()?.load_bytes(&bytes)?;
-                let plain = reference.bind::<(i32,), i32>("mixed")?;
-                assert_eq!(pc, denied_pc(&mut shallow(&reference), plain));
-            }
-        } else {
-            assert_eq!(tight.call(call, (0,))?, 2);
+            let reference = Engine::builder().build()?.load_bytes(&bytes)?;
+            let plain = reference.bind::<(i32,), i32>("mixed")?;
+            assert_eq!(pc, denied_pc(&mut limited(&reference), plain));
         }
         assert_eq!(tight.call(call, (N,))?, EXPECTED);
 

@@ -1,6 +1,6 @@
 use super::{
     MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions, link_jit, opcode_pc,
-    release_lowering, warm_inline_call,
+    release_lowering, scratch_for, warm_inline_call,
 };
 use kagari::engine::{
     core_engine,
@@ -63,6 +63,7 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     opcode_pc(&product, "middle", Opcode::FormatBuiltin);
     let divide_pc = opcode_pc(&product, "leaf", Opcode::NumericBinary);
+    let limits = scratch_for(&product, &["caller", "middle", "leaf"]);
     let mut returns = instructions(&product, "leaf")
         .iter()
         .filter(|op| op.opcode == Opcode::ReturnRef);
@@ -81,10 +82,7 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     let caller = program
         .bind::<(ArrayRoot<i32>, ArrayRoot<i32>, i32, bool), ArrayRoot<i32>>("caller")
         .unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        ..RuntimeLimits::default()
-    });
+    let mut actor = program.runtime(limits);
 
     for (mixed, bump, expected, spare_after) in [(false, 7, 52, 45), (true, 3, 51, 48)] {
         let values = actor.call_with_cancel(make, (10,), &cancel).unwrap();
@@ -130,8 +128,8 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
             );
         }
 
-        // The same actor must fit the retry into three frames. The returned
-        // root must alias the original input, not just contain the same value.
+        // Retry within the mixed route's storage budget. The returned
+        // root must alias the original input.
         let before = actor.jit_entries();
         let returned = actor
             .call_with_cancel(caller, (&values, &spare, 4, mixed), &cancel)
@@ -304,10 +302,7 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
     let escape = program
         .bind_scoped::<i32, (), HostRoot<Player>>("escape", &schema)
         .unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        ..RuntimeLimits::default()
-    });
+    let mut actor = program.runtime(RuntimeLimits::default());
 
     // Both calls to interpreted middle return into native code; only escape
     // actually returns the scoped capability to the host boundary.
@@ -427,22 +422,35 @@ fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
         .unwrap()
         .require_jit_entry();
     // Both enter main and produce. Only explicit calls enter branch and from_residual.
-    for (uri, source, entries) in [
-        ("memory:///reference-result-origin.kgr", RESULT_ORIGIN, 2),
+    for (uri, source, entries, physical) in [
+        ("memory:///reference-result-origin.kgr", RESULT_ORIGIN, 2, 1),
         (
             "memory:///reference-result-protocol.kgr",
             RESULT_PROTOCOL,
             4,
+            2,
         ),
     ] {
         let product = compile(uri, source, &cancel);
         opcode_pc(&product, "produce", Opcode::MakeEnum);
         let program = engine.link(product, &cancel).unwrap();
         let mut actor = program.runtime(Default::default());
-        let result = actor.run_entry(&cancel).unwrap();
-        assert_eq!(actor.jit_entries(), entries, "{uri}");
-        let failure = actor.entry_failure(&result).unwrap().expect("outer Err");
-        assert_eq!(failure.payload.scalar::<i32>(), Some(7), "{uri}");
+        actor.start_backend_observation();
+        for observed in [true, false] {
+            let before = actor.jit_entries();
+            let result = actor.run_entry(&cancel).unwrap();
+            let expected = if observed {
+                assert_eq!(actor.take_backend_observation().unwrap().jit, entries);
+                entries
+            } else if EXECUTION_CANCELLATION {
+                entries
+            } else {
+                counted_entries(1, physical)
+            };
+            assert_eq!(actor.jit_entries() - before, expected, "{uri}");
+            let failure = actor.entry_failure(&result).unwrap().expect("outer Err");
+            assert_eq!(failure.payload.scalar::<i32>(), Some(7), "{uri}");
+        }
     }
 }
 
@@ -658,17 +666,18 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     let pc = opcode_pc(&product, "attempt", Opcode::CallDirect);
     let nested = opcode_pc(&product, "select_wrapper", Opcode::CallDirect);
     let add = opcode_pc(&product, "select_value", Opcode::AddI32);
+    let outer = scratch_for(&product, &["attempt"]);
+    let wrapper = scratch_for(&product, &["attempt", "select_wrapper"]);
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let attempt = program
         .bind::<(ArrayRoot<i32>, u64, i32, bool), i32>("attempt")
         .unwrap();
-    for (frames, caller, call_pc) in [(1, "attempt", pc), (2, "select_wrapper", nested)] {
-        let mut actor = program.runtime(RuntimeLimits {
-            frames,
-            ..Default::default()
-        });
+    // The invalid index forces a real call. Each smaller budget stops
+    // recovery at the exact caller whose child cannot be materialized.
+    for (limits, caller, call_pc) in [(outer, "attempt", pc), (wrapper, "select_wrapper", nested)] {
+        let mut actor = program.runtime(limits);
         let items = actor.call_with_cancel(make, (9,), &cancel).unwrap();
         assert_eq!(
             actor
@@ -689,10 +698,7 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
         );
     }
 
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        ..Default::default()
-    });
+    let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call_with_cancel(make, (1,), &cancel).unwrap();
     actor.start_backend_observation();
     assert_eq!(
@@ -798,12 +804,10 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
         .filter(|op| op.opcode == Opcode::CallNative);
     let new_pc = calls.next().unwrap().start_pc;
     let read_pc = calls.next_back().unwrap().start_pc;
+    let limits = scratch_for(&product, &["from_buffer"]);
     let program = link_jit(product, &cancel);
     let from_buffer = program.bind::<(u64, u64), i32>("from_buffer").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 1,
-        ..Default::default()
-    });
+    let mut actor = program.runtime(limits);
     // The installed scalar Buffer adapter needs no child frame.
     // A failed fast bounds check must use the original Native call PC.
     assert_eq!(
@@ -858,10 +862,7 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
     let exchange = program
         .bind::<(ArrayRoot<i32>, u64, u64), i32>("exchange_slot")
         .unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 4,
-        ..Default::default()
-    });
+    let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
     actor.start_backend_observation();
     assert_eq!(
@@ -925,16 +926,14 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     let limit_pc = opcode_pc(&product, "selected", Opcode::CallDirect);
     let add_pc = opcode_pc(&product, "increment", Opcode::AddI32Imm);
+    let limits = scratch_for(&product, &["guarded_buffer", "selected"]);
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let select = program
         .bind::<(ArrayRoot<i32>, u64), i32>("guarded_buffer")
         .unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        ..Default::default()
-    });
+    let mut actor = program.runtime(RuntimeLimits::default());
     let items = actor.call_with_cancel(make, (0,), &cancel).unwrap();
     actor.start_backend_observation();
     assert_eq!(
@@ -1001,14 +1000,13 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
         i32::MAX
     );
 
-    let mut shallow = program.runtime(RuntimeLimits {
-        frames: 2,
-        ..Default::default()
-    });
+    let mut shallow = program.runtime(limits);
     let items = shallow.call_with_cancel(make, (0,), &cancel).unwrap();
+    shallow.start_backend_observation();
     let denied = shallow
         .call_with_cancel(select, (&items, 1), &cancel)
         .unwrap_err();
+    assert_eq!(shallow.take_backend_observation().unwrap().jit, 2);
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     let at = denied.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("selected"));
@@ -1038,7 +1036,6 @@ fn linked_reference_buffer_distinguishes_vacancy_from_bounds_and_roots_the_retur
         .bind::<(ArrayRoot<i32>, u64, u64), ArrayRoot<i32>>("retained_element")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits {
-        frames: 2,
         max_heap_bytes: 8192,
         ..RuntimeLimits::default()
     });
@@ -1151,7 +1148,6 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
         .bind::<(ArrayRoot<i32>, i32, i32, bool), i32>("choose")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
         max_heap_bytes: 8192,
         ..RuntimeLimits::default()
     });

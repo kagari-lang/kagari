@@ -519,12 +519,12 @@ fn insufficient_machine_stack_rejects_the_admitted_body_before_abi_entry() {
     let mut no_frames = Vm::dedicated(
         staged.image.clone(),
         RuntimeLimits {
-            frames: 0,
+            bytes: super::entry_bytes(&staged.image, entry) - 1,
             ..RuntimeLimits::default()
         },
     );
     let Err(error) = no_frames.run(entry, &[Argument::Scalar(37)], &cancel) else {
-        panic!("JIT must share logical frame admission");
+        panic!("entry storage must be admitted before crossing the JIT ABI");
     };
     assert!(matches!(error.fault, Fault::StackOverflow));
     assert_eq!(no_frames.jit_entries(), 0);

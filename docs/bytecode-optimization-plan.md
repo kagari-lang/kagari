@@ -1708,7 +1708,7 @@ Focused local evidence for the composed candidate:
   canonical mismatch, invalid/missing/reordered origins, constant domains and
   predicate target/initialization validation: 5 passed.
 - Runtime `frame::execution_frames`: 23 passed, including both reused-slot owners,
-  stripped source-free trap origins, cancellation/depth admission and cleanup.
+  stripped source-free trap origins, cancellation, storage admission and cleanup.
   Allocation and layout selections: 4 + 4 passed. The old allocation test's four
   colors and nonalias assertion described closed same-PC endpoints; the new three
   colors intentionally reuse a consumed scalar input. Its loop-carried-vs-temporary

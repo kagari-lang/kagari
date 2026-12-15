@@ -179,7 +179,7 @@ separate root-capture and projection-commit rules.
 
 Initializer functions are not ordinary callable entries, even in source-free
 artifacts. Only internal initializer admission may enter them. Initialization
-shares cancellation, call depth, roots, observers and synchronous reentry with
+shares cancellation, execution storage, roots, observers and synchronous reentry with
 the caller; it does not create a nested interpreter or independent root session.
 [Failure semantics](failure-semantics.md#static-initialization-failures) defines
 cycle poisoning and cleanup. [Runtime ownership](runtime.md#persistent-static-cells)

@@ -1103,7 +1103,7 @@ Cover frames, argument/result packs, closures, cells, statics, nested enums,
 tuples, containers, native payloads, host roots and parked computations. A write
 validates the entire new value, then publishes tag and payload together
 at the existing exclusive mutation boundary. Replacing a variant clears obsolete
-edges. Traps, cancellation, depth exhaustion and synchronous reentry
+edges. Traps, cancellation, stack exhaustion and synchronous reentry
 use existing cleanup paths; projections cannot outlive their protecting owner.
 
 Source-free validation checks nominal identities, checked substitutions, variant

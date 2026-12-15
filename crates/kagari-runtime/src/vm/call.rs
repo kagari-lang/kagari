@@ -265,15 +265,8 @@ impl CallHandoff {
         scratch: &mut Scratch,
         heap: &mut GcHeap,
         body: &PreparedFunc,
-        limits: RuntimeLimits,
     ) -> Option<()> {
         let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
-        if !scratch.admits(
-            [refs + body.bank_extents[0], scalars + body.bank_extents[1]],
-            limits,
-        ) {
-            return None;
-        }
         let first = body.record(body.entry_pc);
         match *body.inline_action.as_ref()? {
             InlineAction::Store => {
@@ -305,7 +298,7 @@ impl CallHandoff {
     }
 
     /// On a miss the inputs and caller are intact. Let ordinary admission
-    /// grow the banks or report the logical call failure. A failed checked
+    /// grow the banks or report storage exhaustion. A failed checked
     /// operation commits nothing and gets its exact location in the callee.
     #[inline]
     pub(super) fn try_inline(
@@ -314,7 +307,6 @@ impl CallHandoff {
         heap: &GcHeap,
         body: &PreparedFunc,
         prefix: &CallPrefix<'_>,
-        limits: RuntimeLimits,
     ) -> Option<u64> {
         let InlineAction::Scalar(target) = body.inline_action.as_ref()? else {
             return None;
@@ -323,13 +315,6 @@ impl CallHandoff {
             return None;
         }
         let ([refs, scalars], _) = self.placement(body, prefix);
-        let ends = [
-            refs.checked_add(target.ends[0] as usize)?,
-            scalars.checked_add(target.ends[1] as usize)?,
-        ];
-        if !scratch.admits_depth(ends, limits, target.depth as usize) {
-            return None;
-        }
         let (edges, values) = prefix.banks();
         let bits = |slot: u16| {
             let slot = usize::from(slot);
@@ -471,7 +456,7 @@ impl CallHandoff {
             return None;
         }
         if let ResultSlot::Scalar(dst) = result
-            && let Some(bits) = self.try_inline(scratch, heap, target.body, &target.prefix, limits)
+            && let Some(bits) = self.try_inline(scratch, heap, target.body, &target.prefix)
         {
             let caller = scratch.frames.last_mut().expect("active dynamic caller");
             scratch.scalars[caller.scalar_base as usize + dst as usize] = bits;

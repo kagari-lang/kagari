@@ -1474,7 +1474,7 @@ including fixed direct initializer expressions/bindings, private schema checking
 and candidate denial.
 
 A cold access enters the retained recipe's `ExecutableModule` through ordinary frame
-admission and shares cancellation/depth/session state. A private frame-owned attempt
+admission and shares cancellation, storage and session state. A private frame-owned attempt
 settles success or failure; immediate shared completion prevents swallowed recursive
 reentry from publishing success. A rooted return survives frame retirement and full
 semantic admission before publication. The driver retries only the access instruction,
@@ -2045,7 +2045,7 @@ certificates, negative eligibility facts or comparison-only retention edges.
 Content helper comparison operations belong to the caller's selected generation;
 iteration through a retained view keeps its checked method selections; ordinary
 invocations use their current implementations.
-Invocation, cancellation, call depth, roots and trap cleanup use checked calls.
+Invocation, cancellation, stack checks, roots and trap cleanup use checked calls.
 
 Generated protocol adapter identities distinguish value-type arguments from their
 applied protocol contract. Encoding Iterable's contract as an interface value would
@@ -2168,8 +2168,8 @@ running chain intact for fault cleanup, not continued execution. Readiness and
 cancellation notifications remain durable across wait registration and parking.
 Each parked frame is at an Await and retains its exact code lease. Future entry
 places child locals directly after the parent's locals, allowing the
-[chain snapshot](architecture/runtime.md#owned-task-driving) to preserve call
-depth with one scalar prefix and one sparse list of live references.
+[chain snapshot](architecture/runtime.md#owned-task-driving) to preserve the frame
+sequence with one scalar prefix and one sparse list of live references.
 
 Parking checks the retained program graph together across frames and aliases;
 optional debugger-only roots are admitted separately. Native trace hooks remain
@@ -2270,7 +2270,7 @@ operations, not interpreter entry. Runtime binds `core::task`'s join/try_join
 normal-output policy and owns claims, readiness, termination precedence and
 cleanup-before-publication. Err rebinding validates
 nominal/payload identity and copies the original optional origin rather than
-recapturing it. Group ancestry carries logical depth and the parent's RNG/host-call
+recapturing it. Group ancestry carries pair nesting depth and the parent's RNG/host-call
 recording owner. The [execution contract](spec/execution.md#structured-two-input-composition)
 defines bounds, cycles and non-owning shared Task waits.
 

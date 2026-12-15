@@ -13,7 +13,6 @@ use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 #[derive(Debug)]
 pub(crate) struct ScalarAction {
     pub(crate) value: Value,
-    pub(crate) ends: [u32; 2],
     pub(crate) depth: u32,
 }
 
@@ -67,7 +66,6 @@ impl ScalarAction {
         };
         Some(Self {
             value,
-            ends: target.ends,
             depth: target.depth,
         })
     }

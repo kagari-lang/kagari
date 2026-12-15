@@ -1,6 +1,6 @@
 //! Bounded substitution over admitted Compact functions, before slot relocation.
 //! One summary is valid only inside the product that proved the original edges.
-//! Consumers must still select the current image, admit every logical call,
+//! Consumers must still select the current image, preserve call polls,
 //! and execute the untouched call on any uncommitted failure.
 
 use kagari_base::cancellation::CancellationToken;
@@ -25,18 +25,16 @@ const MAX_DEPTH: u32 = 4;
 const MAX_OPS: usize = 16;
 const LANES: usize = 16;
 
-/// Logical stack demand includes the selected callee and all nested calls.
-/// Bank end offsets are relative to each of the two callee bases.
+/// Nesting bounds compilation work and identifies hidden cancellation polls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineTarget {
     pub value: ScalarExpr,
     pub depth: u32,
-    pub ends: [u32; 2],
 }
 
 /// Exactly one checked scalar store followed by an unconditional unit
 /// return. Definite initialization forces both inputs to be parameters.
-/// Consumers must admit the complete call before committing the write.
+/// Consumers must select the current target before committing the write.
 pub fn terminal_store(code: &[DecodedInstruction]) -> bool {
     matches!(code, [store, ret] if store.opcode == Opcode::SetStructFieldScalar
         && ret.opcode == Opcode::ReturnUnit)
@@ -118,10 +116,6 @@ fn summarize(
     for (i, slot) in slots[..scalars].iter_mut().enumerate() {
         *slot = Some(Value::Scalar(Input::Param(i as u16)));
     }
-    let mut ends = [
-        (f.refs.len() + usize::from(f.max_out_refs)) as u32,
-        extent as u32,
-    ];
     let mut depth = 1;
     let mut sequence = Vec::new();
     let mut field = None;
@@ -156,13 +150,12 @@ fn summarize(
                 },
             ) => {
                 let child = known[target as usize].as_ref()?;
-                if child.depth >= limit || child.ends[0] != 0 {
+                if child.depth >= limit {
                     return None;
                 }
                 depth = depth.max(child.depth + 1);
                 // Empty windows use zero on the wire and start after locals at entry.
                 let base = scalar_base.max(locals as u32);
-                ends[1] = ends[1].max(base.checked_add(child.ends[1])?);
                 let args = slots.get(base as usize..)?;
                 let value = substitute(&mut sequence, &child.value, args)?;
                 slots[locals..].fill(None);
@@ -197,7 +190,7 @@ fn summarize(
         },
         _ => return None,
     };
-    Some(InlineTarget { value, depth, ends })
+    Some(InlineTarget { value, depth })
 }
 
 #[derive(Clone, Copy)]

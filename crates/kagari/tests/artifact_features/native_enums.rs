@@ -238,7 +238,6 @@ fn source_free_native_enums_retain_nested_payloads() {
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8 * 1024,
-        frames: 64,
         ..RuntimeLimits::default()
     });
     for _ in 0..if cfg!(miri) { 1 } else { 8 } {
@@ -257,7 +256,6 @@ fn native_enum_operations_check_variant_owner_tag_and_fields() {
     let values = program.bind::<(), i32>("native_enum_values").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 8 * 1024,
-        frames: 64,
         ..RuntimeLimits::default()
     });
     let layout = "object does not match the linked aggregate layout";

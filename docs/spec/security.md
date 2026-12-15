@@ -6,7 +6,7 @@ an offline signature never supplies an executable implementation. Binding still
 validates identity, complete signatures, layouts, effects and generation data.
 
 There are no language profiles, per-execution function allowlists, general
-capability bits or script CPU/memory quotas. The CLI has no security profiles.
+capability bits or per-instruction CPU quotas. The CLI has no security profiles.
 Debugger attachment and JIT selection are host tooling/backend decisions.
 
 ## Language and interface contracts
@@ -25,30 +25,26 @@ privilege matrix.
 
 ## Execution control
 
-`RuntimeConfig::limits` contains nonzero `RuntimeLimits::max_stack_bytes`
-(default 8 MiB) and `max_native_depth` (default 32). Each independent execution
-owns a bounded account for committed frame, scalar/managed slot, outgoing
-argument, Native/local and execution-source backing capacity. Empty frames count
-toward it; active uncommon control leases its entry footprint. Fixed Runtime/
-session directory headers and unassigned global pool spare capacity remain
-separately reported storage. Synchronous reentry shares that execution account; parked independent
-executions retain their own accounts. This bounds committed execution capacity,
-not managed heap, transient reallocation backing, arbitrary Rust callback state
-or process RSS. Exceeding the account reports `StackOverflow`; fallible allocator
-failure within it reports `AllocationFailure`.
+The SDK exposes the execution budget through `RuntimeLimits`. Its `bytes` field defaults to 8 MiB. It bounds the committed capacities
+of [Scratch](../../crates/kagari-runtime/src/vm/scratch.rs), including the
+scalar and reference banks, frame records, retained code leases and guard
+cleanup records. Synchronous reentry shares this storage. Even an empty
+materialized frame needs a record. Inlining uses no extra Scratch.
+The managed heap has its own `max_heap_bytes` limit. Neither limit bounds
+arbitrary Rust callback state or process RSS. Exceeding the execution
+storage limit reports `StackOverflow`. Allocator failure within the limit
+reports `AllocationFailure`.
 
-Native/compiled entry has a separate nested-entry guard shared across Runtime
-sessions. On supported native hosts, the guard also queries remaining OS thread
-stack and rejects entry below a 128 KiB reserve. It does not grow/switch stacks.
-On unsupported hosts, Wasm and Miri only the configured nested-entry ceiling is
-available. Arbitrarily small host thread stacks and recursion inside Rust
-callbacks remain host-owned; the guard cannot recover an already exhausted
-thread stack. Guard exhaustion reports `StackOverflow` with a distinct Native
-admission reason and releases admitted guards during unwind.
+Generated code needs a separate pre-entry bound on the embedding thread's
+machine stack. Unknown or insufficient headroom prevents entry. The
+[Runtime](../../crates/kagari-runtime/src/vm/jit.rs) reserves room for
+the target and its helpers. Synchronous Host reentry also checks a
+[separate Rust nesting guard](../../crates/kagari-runtime/src/vm/reentry.rs).
+Hosts remain responsible for adequate thread stacks and their own callback
+recursion. Machine stack exhaustion reports `StackOverflow` with a distinct
+Native admission reason.
 
-Nonexecuting Host conversion/metadata preparation uses its own default 8 MiB
-source account; it does not consume an idle execution's configured budget.
-Active conversions use that execution's source/account.
+[Host conversions](embedding-api.md) have independent limits.
 Nested calls, Native callbacks and synchronous reentry share the root token
 and sticky termination state. A handler cannot swallow an observed termination,
 stack exhaustion or allocation failure and resume that root. Cleanup releases

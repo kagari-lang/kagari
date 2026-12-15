@@ -1,5 +1,6 @@
 use super::{
     compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
+    scratch_for,
 };
 use kagari::engine::{
     core_engine,
@@ -42,10 +43,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
     let caller = program
         .bind::<(i64, i64, i64, bool), i64>("caller")
         .unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        ..RuntimeLimits::default()
-    });
+    let mut actor = program.runtime(RuntimeLimits::default());
     let (first, second) = (6_000_000_001, -9_000_000_008);
 
     // Builtin formatting keeps middle in the interpreter; only leaf runs natively.
@@ -73,7 +71,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         assert_eq!(location.function(), &leaf);
         assert_eq!(location.word_pc(), divide_pc);
 
-        // With exactly three VM frames available, a stranded frame breaks the mixed route.
+        // Retry on the same actor through the same mix of callers.
         assert_eq!(
             actor
                 .call_with_cancel(caller, (first, second, 3, through_middle), &cancel)
@@ -100,6 +98,8 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let product = prepare(&checked, &lowering).unwrap();
     let overflow_pc = opcode_pc(&product, "combine", Opcode::AddI32);
     let call_pc = opcode_pc(&product, "through", Opcode::CallDirect);
+    let wrapper_only = scratch_for(&product, &["through"]);
+    let both = scratch_for(&product, &["through", "combine"]);
     let loop_body = instructions(&product, "make_loop")
         .iter()
         .find_map(|op| match op.operands {
@@ -134,10 +134,12 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let caller = program.bind::<(i32, i32), i32>("caller").unwrap();
     let mut actor = program.runtime(Default::default());
 
+    actor.start_backend_observation();
     assert_eq!(
         actor.run_entry(&cancel).unwrap().scalar::<i32>(),
         Some(7298)
     );
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     assert_eq!(
         actor.jit_entries(),
         3,
@@ -154,10 +156,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     // The same overflowing arguments must fail at admission or at the
     // callee's operation, in that order. A real nested entry warms Scratch.
     let wrapper = program.bind::<(i32, i32), i32>("through").unwrap();
-    let mut shallow = program.runtime(RuntimeLimits {
-        frames: 1,
-        ..RuntimeLimits::default()
-    });
+    let mut shallow = program.runtime(wrapper_only);
     let args = (i32::MAX, 1);
     let denied = shallow
         .call_with_cancel(wrapper, args, &cancel)
@@ -167,11 +166,14 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(at.function(), &through);
     assert_eq!(at.word_pc(), call_pc);
     assert_eq!(shallow.jit_entries(), 1);
+    // A successful scalar substitution needs only the wrapper's storage.
+    assert_eq!(
+        shallow.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
+        9
+    );
+    assert_eq!(shallow.jit_entries(), 2);
 
-    let mut scalar = program.runtime(RuntimeLimits {
-        frames: 2,
-        ..RuntimeLimits::default()
-    });
+    let mut scalar = program.runtime(both);
     let trap = scalar.call_with_cancel(wrapper, args, &cancel).unwrap_err();
     assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
     let at = trap.location().unwrap();
@@ -285,15 +287,13 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     );
     let multiply = opcode_pc(&product, "checked", Opcode::MulI32Imm);
     let remainder = opcode_pc(&product, "checked", Opcode::NumericBinary);
+    let outer_storage = scratch_for(&product, &["outer", "checked"]);
     let engine = core_engine(&cancel).unwrap();
     let reference = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
     let interpreted = engine.link(reference, &cancel).unwrap();
     let program = with_jit(engine).unwrap().link(product, &cancel).unwrap();
     let outer = program.bind::<(i32, i32), i32>("outer").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 2,
-        ..RuntimeLimits::default()
-    });
+    let mut actor = program.runtime(outer_storage);
     actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(outer, (5, 7), &cancel).unwrap(), 5);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
@@ -327,10 +327,7 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     }
 
     let thrice = program.bind::<(i32, i32), i32>("thrice").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        ..RuntimeLimits::default()
-    });
+    let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(thrice, (5, 11), &cancel).unwrap(), 4);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 5);
@@ -350,16 +347,14 @@ fn certified_self_tail_call_reuses_one_native_frame() {
     let product = compile("memory:///jit-self-tail.kgr", TAIL, &cancel);
     let rotate = function_ref(&product, "rotate");
     let subtract = opcode_pc(&product, "rotate", Opcode::SubI32);
+    let limits = scratch_for(&product, &["rotate"]);
     assert_eq!(product.self_tail_calls(rotate).unwrap().len(), 1);
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
         .link(product, &cancel)
         .unwrap();
     let rotate = program.bind::<(i32, i32, i32), i32>("rotate").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 1,
-        ..RuntimeLimits::default()
-    });
+    let mut actor = program.runtime(limits);
 
     assert_eq!(
         actor
@@ -390,15 +385,15 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     let product = compile("memory:///jit-tree.kgr", MIXED, &cancel);
     let call_pc = opcode_pc(&product, "amplify", Opcode::CallDirect);
     let add_pc = opcode_pc(&product, "amplify", Opcode::AddI32);
+    let entry_only = scratch_for(&product, &["amplify"]);
+    let five = scratch_for(&product, &["amplify"; 5]);
     let program = link_jit(product, &cancel);
     let tree = program.bind::<(i32,), i32>("amplify").unwrap();
 
-    // Five frames admit depth four. The sixth frame would be needed
+    // Observation materializes each visit. The sixth frame is needed
     // before the outer addition can overflow.
-    let mut tight = program.runtime(RuntimeLimits {
-        frames: 5,
-        ..RuntimeLimits::default()
-    });
+    let mut tight = program.runtime(five);
+    tight.start_backend_observation();
     assert_eq!(
         tight.call_with_cancel(tree, (4,), &cancel).unwrap(),
         1_600_000_000
@@ -407,12 +402,16 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     let denied = tight.call_with_cancel(tree, (5,), &cancel).unwrap_err();
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(denied.location().unwrap().word_pc(), call_pc);
-    assert_eq!(tight.jit_entries() - before, counted_entries(1, 5));
+    assert_eq!(tight.jit_entries() - before, 5);
+    assert_eq!(tight.take_backend_observation().unwrap().jit, 31 + 5);
 
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 6,
-        ..RuntimeLimits::default()
-    });
+    // The bounded recursive worker keeps its safe subtrees on the machine stack.
+    if !EXECUTION_CANCELLATION {
+        let mut single = program.runtime(entry_only);
+        assert_eq!(single.call(tree, (4,)).unwrap(), 1_600_000_000);
+        assert_eq!(single.jit_entries(), counted_entries(1, 1 + 16));
+    }
+    let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
     for observed in [true, false] {
         let before = actor.jit_entries();
@@ -445,6 +444,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     let product = compile("memory:///jit-machine-stack.kgr", MIXED, &cancel);
     let function = function_ref(&product, "non_tail");
     let call_pc = opcode_pc(&product, "non_tail", Opcode::CallDirect);
+    let limits = scratch_for(&product, &["non_tail"; 16]);
     assert!(product.self_tail_calls(function).unwrap().is_empty());
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
@@ -452,12 +452,9 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
         .unwrap()
         .into_shared();
     let recur = program.bind::<(i32,), i32>("non_tail").unwrap();
-    // Warm the exact logical limit. One more recursive step then
+    // Fill the storage budget. One more recursive step then
     // publishes the admitted chain before rejecting the next call.
-    let mut tight = program.runtime(RuntimeLimits {
-        frames: 16,
-        ..RuntimeLimits::default()
-    });
+    let mut tight = program.runtime(limits);
     assert_eq!(tight.call_with_cancel(recur, (15,), &cancel).unwrap(), 17);
     let before = tight.jit_entries();
     let denied = tight.call_with_cancel(recur, (16,), &cancel).unwrap_err();
@@ -472,10 +469,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {
-            let mut actor = program.runtime(RuntimeLimits {
-                frames: 100_000,
-                ..RuntimeLimits::default()
-            });
+            let mut actor = program.runtime(RuntimeLimits::default());
             let error = actor
                 .call_with_cancel(recur, (100_000,), &cancel)
                 .unwrap_err();

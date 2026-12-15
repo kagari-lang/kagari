@@ -159,7 +159,6 @@ impl Sampling {
         };
         // Havlak's recursive DFS can visit thousands of nodes before unwinding.
         let limits = RuntimeLimits {
-            frames: 16384,
             bytes: 32 * 1024 * 1024,
             ..RuntimeLimits::default()
         };

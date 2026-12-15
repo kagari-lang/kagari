@@ -46,8 +46,7 @@ struct Tree<'a> {
 struct Admission {
     cut: i32,
     span: u32,
-    first: u64,
-    step: u64,
+    levels: usize,
     pc: usize,
     slot: u32,
 }
@@ -88,7 +87,7 @@ fn arm(body: &JitBody, index: usize) -> Option<(&[Op], u32, usize)> {
     Some((&block.instructions, incoming(body, 0, index, slot), pc))
 }
 
-fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usize)> {
+fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission)> {
     let owner = plan.core?.id;
     if EXECUTION_CANCELLATION
         || body.param_count != 1
@@ -128,7 +127,7 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
     if cost > REGION_BUDGET {
         return None;
     }
-    let (mut children, mut end, mut stride) = (0, 0, 0);
+    let mut children = 0;
     for op in ops {
         let Op::Direct(site) = op else {
             continue;
@@ -140,14 +139,10 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
             || site.args.roots != 0
             || site.args.scalars.count != 1
             || site.captures.is_some()
-            || site.ends[0] != 0
-            || site.consumed[0] != 0
         {
             return None;
         }
         children += 1;
-        end = end.max(site.ends[1]);
-        stride = stride.max(site.consumed[1]);
     }
     if children == 0 {
         return None;
@@ -160,8 +155,7 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
         budget -= cost;
         cost = cost.checked_mul(children)?;
     }
-    // With at least two levels the worker, including the first delegation,
-    // consumes 1 + floor(h / levels) <= h physical frames for all h >= 1.
+    // Each worker expands at least one level of child calls.
     if levels < 2 {
         return None;
     }
@@ -177,20 +171,14 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
     if span < 2 {
         return None;
     }
-    // Validate the longest path before constructing its packed coefficients.
-    let words = end.checked_add(stride.checked_mul(span - 1)?)?;
-    JitCapacity::demand(span, span, [0, words])?;
-    let first = JitCapacity::demand(1, 1, [0, end])?;
-    let step = JitCapacity::demand(1, 1, [0, stride])?;
     let admission = Admission {
         cut,
         span,
-        first,
-        step,
+        levels,
         pc,
         slot,
     };
-    Some((tree, admission, levels))
+    Some((tree, admission))
 }
 
 enum Step<T> {
@@ -361,7 +349,7 @@ impl Kernel {
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, BackendCompileError> {
         check_cancel(cancel)?;
-        let Some((tree, admission, levels)) = prove(body, plan) else {
+        let Some((tree, admission)) = prove(body, plan) else {
             return Ok(None);
         };
         check_cancel(cancel)?;
@@ -384,7 +372,7 @@ impl Kernel {
         let arg = b.block_params(entry)[0];
         let mut count = b.block_params(entry).get(1).copied();
         let value = tree
-            .emit(&mut b, target, levels, arg, &mut count)
+            .emit(&mut b, target, admission.levels, arg, &mut count)
             .ok_or_else(|| internal_error("inconsistent recursive interval proof"))?;
         worker_values(value, count, |results| b.ins().return_(results));
         b.seal_all_blocks();
@@ -429,9 +417,13 @@ impl BodyLowering<'_> {
         let covered = b
             .ins()
             .icmp_imm_u(IntCC::UnsignedLessThan, offset, i64::from(proof.span));
-        let step = b.ins().iconst(I64, proof.step as i64);
-        let tail = b.ins().imul(offset, step);
-        let demand = b.ins().iadd_imm_s(tail, proof.first as i64);
+        // At height h (offset + 1), one worker plus at most floor(h / levels)
+        // descendants coexist. Siblings reuse space. No worker can publish.
+        let height = b.ins().iadd_imm_u(offset, 1);
+        let nested = b.ins().udiv_imm_u(height, proof.levels as i64);
+        let frames = b.ins().iadd_imm_u(nested, 1);
+        let unit = JitCapacity::demand(0, 1, [0, 0]).expect("one machine frame");
+        let demand = b.ins().imul_imm_u(frames, unit as i64);
         let balance = b.ins().isub(self.calls.credit, demand);
         let fits = call::fits(b, balance);
         let ready = b.ins().band(covered, fits);

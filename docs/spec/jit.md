@@ -58,8 +58,9 @@ Offline AOT loading never starts a JIT worker.
 
 ## Runtime ABI and safepoints
 
-JIT and AOT reuse interpreter ingress and logical frame admission, not an entry
-Poll opcode. `Opcode::Poll` is permanently retired, and verified bytecode remains
+JIT and AOT share interpreter ingress and
+[physical storage admission](execution.md#optimized-synchronous-calls).
+`Opcode::Poll` is permanently retired, and verified bytecode remains
 cancellation-mode neutral. Runtime and native producers use only
 [`kagari_exec::abi::native_call::EXECUTION_CANCELLATION`](../../crates/kagari-exec/src/abi/native_call.rs)
 as their effective Cargo policy. The default-off `cancellation` feature is
@@ -91,9 +92,9 @@ See [native ingress and return validation](../../crates/kagari-runtime/src/vm/ji
 and [direct Return lowering](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs).
 
 A verified pure scalar call can use a bounded sequence of typed operations
-when the full logical chain fits and current dispatch is guaranteed.
-Admission covers the selected chain. An unrelated site requiring more
-space must not disqualify a smaller substitution. A failed check
+when current dispatch is guaranteed. A retained or observed caller
+cannot use this route. An eligible activation needs no spare frame or
+additional bank capacity for eliminated calls. A failed check
 discards only private intermediates. The original call receives
 the already evaluated arguments and reports any fault in the original body,
 including faults from discarded computations. Observation retains
@@ -104,18 +105,18 @@ On a miss the original call owns the poll. A successful poll does not
 publish a frame or touch either bank. A failed poll reports the original
 PC and origin, including the distinct counted-loop back edge.
 
-The same admission applies to verified getters and terminal scalar
+The same selection rules apply to verified getters and terminal scalar
 setters, to known generated closures with live captures and to exact
 interface implementations. An exact interface view can share one action
 only when every admissible supplier in the active image proves the same
-operation, shifts and admission requirements. A partial list cannot
+operation and parameter shifts. A partial list cannot
 establish this. Body selection must agree with current dispatch. Read
 any used capture or receiver from the live instance.
 Field access retains the declaring body's authority. A setter must finish
 all fallible checks before committing its store. A later trap cannot
 undo it. Only a complete run of argument copies from live locals into
-distinct outgoing slots can be moved to the miss path. Obtain capacity
-without reserving frames or raising errors for calls that never execute.
+distinct outgoing slots can be moved to the miss path. A call that never
+executes cannot raise a storage fault.
 
 A bounded region can compose these scalar and getter actions with
 verified reads from the installed provider. Nested operations keep private
@@ -127,8 +128,8 @@ Only a returning path can commit. It cannot precede such a transfer.
 Small branches may substitute a whole chain under this guard. A
 verified loop can participate when its repeated part cannot commit,
 collect or require a cancellation poll. Identify a back edge from the
-verified transfer, independent of block numbering. Compute maximum depth
-and both bank ends over all candidate paths.
+verified transfer, independent of block numbering. Expansion depth
+bounds compilation work and determines whether nested polls are required.
 Read-only intermediate roots can live in registers only until the end of
 the non-collecting region. A miss must resume the original outer call
 with the exact already evaluated inputs. A successful substitution
@@ -164,8 +165,9 @@ to the original caller.
 
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing
-area with the child's roots after checking logical and machine resources.
-Both complete bank extents still count against the limits. A pending
+area with the child's roots. Separately check private permission,
+a spare physical frame for publication, both complete bank extents
+and machine stack headroom before entering the child. A pending
 child may reuse the published caller's outgoing scalar storage
 for the current transfer. Preserve partially staged arguments across any
 non-consuming operation. Retain the precise parent PC and all live bank
@@ -205,12 +207,13 @@ Runtime. Check this obligation for each selected dispatch arm. A
 stateless scalar helper can satisfy it even if arithmetic can trap.
 
 A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/calls.md#same-image-machine-calls)
-when every operation and return is proved total. Check the input,
-logical depth, native stack and bank requirements before entering it.
+when every operation and return is proved total. Check private permission,
+the input and the worker's machine stack requirement before entry. This
+worker uses no additional Scratch, frame slots or pending PCs.
 It cannot observe, poll, collect, trap or change shared state. Preserve
 both child evaluations. Count recursive machine entries only in the
-diagnostic build. Insufficient
-capacity or an unproved input keeps ordinary execution from the start.
+diagnostic build. Insufficient machine stack or an unproved input keeps
+ordinary execution from the start.
 The ordinary route owns any failure, including the first failing call
 or arithmetic PC.
 
@@ -244,7 +247,7 @@ call-site word PC and a native-stack scalar snapshot, including when
 private admission fails. For calls in bodies with reference slots or
 outgoing reference windows, generated code stages the roots and
 materializes evaluated scalar words on transfer to Runtime. Runtime resolves the
-target and checks the shared logical call windows
+target and reserves actual frame and bank storage
 before committing a child frame. Each native entry also checks thread stack
 headroom independently of VM limits.
 
@@ -469,7 +472,7 @@ cooperative cancellation retains the full capture walk and its polls.
 An unobserved admitted getter may consume the scalar value of a fresh
 object without allocating it if no other use can observe the object or
 its identity. Preserve checked argument evaluation, the exact declaring
-field, logical frame limits and current call selection. A guard miss
+field, call polls and current call selection. A guard miss
 must restore construction before the call, including its original fault
 location. Heap quotas charge actual storage only.
 

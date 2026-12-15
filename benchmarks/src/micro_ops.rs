@@ -387,8 +387,9 @@ fn run_case(
     let start = Instant::now();
     let mut limits = RuntimeLimits::default();
     if name == "tail_recursion" && options.micro_counts.is_none() {
-        // This cannot complete 1000 calls unless unobserved execution reuses the frame.
-        limits.frames = 8;
+        // Even the CallFrame records alone for 1000 calls would exceed
+        // this storage. The ordinary route must reuse the tail frame.
+        limits.bytes = 1024;
     }
     let mut runtime = program.runtime(limits);
     setup("runtime_init", name, n, start);

@@ -69,8 +69,6 @@ use super::{
 /// Per-actor stack and managed heap limits.
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeLimits {
-    /// Maximum number of live execution frames.
-    pub frames: usize,
     /// Maximum bytes of execution stack storage.
     pub bytes: usize,
     /// Live managed object bytes, not Rust payload allocations or process RSS.
@@ -80,7 +78,6 @@ pub struct RuntimeLimits {
 impl Default for RuntimeLimits {
     fn default() -> Self {
         Self {
-            frames: 4096,
             bytes: 8 * 1024 * 1024,
             max_heap_bytes: usize::MAX,
         }

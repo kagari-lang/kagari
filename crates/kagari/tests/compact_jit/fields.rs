@@ -1,4 +1,4 @@
-use super::{compile, counted_entries, link_jit, opcode_pc};
+use super::{compile, counted_entries, link_jit, opcode_pc, scratch_for};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::project_evidence,
@@ -16,16 +16,17 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let write_pc = opcode_pc(&product, "write_read", Opcode::CallDirect);
     let divide_pc = opcode_pc(&product, "write_read", Opcode::NumericBinary);
+    let limits = scratch_for(&product, &["nested", "write_read"]);
     let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let write_read = program.bind::<(i32, i32), i32>("write_read").unwrap();
     let nested = program.bind::<(i32,), i32>("nested").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 2,
-        ..RuntimeLimits::default()
-    });
+    let mut actor = program.runtime(limits);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
+    // Force materialization so the denied store cannot hide in an expansion.
+    actor.start_backend_observation();
     let denied = actor.call_with_cancel(nested, (66,), &cancel).unwrap_err();
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     let at = denied.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("write_read"));
@@ -70,6 +71,7 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let pc = opcode_pc(&product, "fresh", Opcode::MakeStruct);
     let call = opcode_pc(&product, "fresh", Opcode::CallDirect);
+    let entry_only = scratch_for(&product, &["fresh"]);
     let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let fresh = program.bind::<(i32,), i32>("fresh").unwrap();
@@ -106,13 +108,16 @@ fn only_an_admitted_single_use_getter_can_skip_physical_storage() {
     assert_eq!(roomy.call_with_cancel(twice, (-12,), &cancel).unwrap(), -24);
     let earlier = program.bind::<(i32,), i32>("earlier").unwrap();
     assert_eq!(roomy.call_with_cancel(earlier, (91,), &cancel).unwrap(), 13);
-    let mut shallow = program.runtime(RuntimeLimits {
-        frames: 1,
-        ..RuntimeLimits::default()
-    });
+    let mut shallow = program.runtime(entry_only);
+    shallow.start_backend_observation();
     let failure = shallow.call_with_cancel(fresh, (37,), &cancel).unwrap_err();
+    assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(failure.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(failure.location().unwrap().word_pc(), call);
+    if !EXECUTION_CANCELLATION {
+        assert_eq!(shallow.call(fresh, (37,)).unwrap(), 37);
+        assert_eq!(shallow.jit_entries(), 2);
+    }
 }
 
 #[test]
@@ -354,17 +359,15 @@ fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
 }
 
 #[test]
-fn a_recursive_exit_still_needs_logical_capacity_before_its_write() {
+fn a_recursive_exit_materializes_only_the_visits_that_cannot_expand() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let recursive = record_pc(&product, "walk", Opcode::CallDirect);
+    let limits = scratch_for(&product, &["traverse", "walk", "walk"]);
     let program = link_jit(product, &cancel);
     let walk = program.bind::<(i32,), ()>("traverse").unwrap();
     let inspect = program.bind::<(), i32>("inspect").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
-        ..Default::default()
-    });
+    let mut actor = program.runtime(limits);
     assert_eq!(actor.call(inspect, ()).unwrap(), 17);
     actor.start_backend_observation();
     actor.call(walk, (1,)).unwrap();
@@ -378,13 +381,18 @@ fn a_recursive_exit_still_needs_logical_capacity_before_its_write() {
     );
     assert_eq!(actor.call(inspect, ()).unwrap(), 41);
 
-    // Both admitted visits increment. Neither resumes after the denied leaf.
-    let error = actor.call(walk, (2,)).unwrap_err();
+    // Both materialized visits increment. Neither resumes after the denied child.
+    let error = actor.call(walk, (3,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     let at = error.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("walk"));
     assert_eq!(at.word_pc(), recursive);
     assert_eq!(actor.call(inspect, ()).unwrap(), 43);
+    if !EXECUTION_CANCELLATION {
+        // The leaf fits in the same budget when its call is eliminated.
+        actor.call(walk, (2,)).unwrap();
+        assert_eq!(actor.call(inspect, ()).unwrap(), 66);
+    }
 }
 
 #[test]
@@ -394,13 +402,15 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     let forward = record_pc(&product, "forward", Opcode::CallDirect);
     let side = record_pc(&product, "guarded", Opcode::CallDirect);
     let store = record_pc(&product, "guarded", Opcode::ArraySetScalar);
+    let short = scratch_for(&product, &["staged", "forward"]);
+    // Spare bank capacity may survive between calls. Even with no spare
+    // capacity the final materialized child would be one byte too large.
+    let mut common = scratch_for(&product, &["staged", "forward", "guarded", "add_eight"]);
+    common.bytes -= 1;
     let program = link_jit(product, &cancel);
     let staged = program.bind::<(u64, bool), i32>("staged").unwrap();
     let inspect = program.bind::<(), i32>("inspect").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
-        frames: 4,
-        ..Default::default()
-    });
+    let mut actor = program.runtime(RuntimeLimits::default());
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
 
     // Warm all four calls with observation, including the conditional arm.
@@ -458,26 +468,24 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     );
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 43);
 
-    // With two frames the first increment cannot run. With three the
-    // ordinary path must commit both increments before the failed call.
-    for (frames, extra, caller, pc, saved) in [
-        (2, false, "forward", forward, 17),
-        (3, true, "guarded", side, 22),
+    // A miss at the store forces a real call. If only the forwarder fits,
+    // no increment runs. The observed side call must see both increments.
+    for (limits, args, caller, pc, saved) in [
+        (short, (1 << 32, false), "forward", forward, 17),
+        (common, (0, true), "guarded", side, 22),
     ] {
-        let mut shallow = program.runtime(RuntimeLimits {
-            frames,
-            ..Default::default()
-        });
+        let mut shallow = program.runtime(limits);
         assert_eq!(shallow.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
-        if frames == 3 {
-            // Only the conditional call needs a fourth frame. Warm the
-            // exact three-frame route and require it to stay expanded.
+        if args.1 {
+            // Warm the common route and require it to stay expanded.
+            shallow.start_backend_observation();
             assert_eq!(
                 shallow
                     .call_with_cancel(staged, (0, false), &cancel)
                     .unwrap(),
                 18
             );
+            assert_eq!(shallow.take_backend_observation().unwrap().jit, 3);
             let before = shallow.jit_entries();
             assert_eq!(
                 shallow
@@ -489,10 +497,12 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
                 shallow.jit_entries() - before,
                 if EXECUTION_CANCELLATION { 3 } else { 1 }
             );
+            shallow.start_backend_observation();
         }
-        let error = shallow
-            .call_with_cancel(staged, (0, extra), &cancel)
-            .unwrap_err();
+        let error = shallow.call_with_cancel(staged, args, &cancel).unwrap_err();
+        if args.1 {
+            assert_eq!(shallow.take_backend_observation().unwrap().jit, 3);
+        }
         assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
         let at = error.location().unwrap();
         assert_eq!(at.function().declaration.name(), Some(caller));

@@ -411,7 +411,6 @@ impl Execution<'_> {
                                             self.heap,
                                             callee,
                                             &CallPrefix::None,
-                                            self.limits,
                                         ) {
                                             registers = self.scratch.registers(frame);
                                             registers.scalars[dst as usize] = bits;
@@ -421,7 +420,7 @@ impl Execution<'_> {
                                     }
                                     ResultSlot::Unit
                                         if handoff
-                                            .try_unit(self.scratch, self.heap, callee, self.limits)
+                                            .try_unit(self.scratch, self.heap, callee)
                                             .is_some() =>
                                     {
                                         registers = self.scratch.registers(frame);
