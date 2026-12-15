@@ -1,7 +1,7 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
 use kagari_exec::jit::{
-    CallSite, DirectCall,
+    CallSite, Constructor, ConstructorKind, DirectCall,
     JitInstruction::{Call, Construct, Direct},
     ScalarValue,
 };
@@ -220,6 +220,12 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
                         inputs: [None, Some(1)],
                         output: None,
                     },
+                    // Without relocation there is no static bank to dereference.
+                    StaticRoot {
+                        pc: 21,
+                        slot: None,
+                        dst: 0,
+                    },
                 ],
                 terminator: Return {
                     pc: 30,
@@ -230,7 +236,11 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     );
     let args = [(-17i64) as u64, u64::from((-1.5f32).to_bits())];
     let result = u64::from((-0.0f32).to_bits());
-    let expected = [(10, args), (20, [UNWRITTEN, result])];
+    let expected = [
+        (10, args),
+        (20, [UNWRITTEN, result]),
+        (21, [UNWRITTEN, result]),
+    ];
     let run = |stop_at| {
         let mut old = [0u64; 2];
         let mut roots = [ptr::without_provenance_mut(1)];
@@ -304,7 +314,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 instructions: vec![
                     StaticRoot {
                         pc: 9,
-                        slot: 1,
+                        slot: Some(1),
                         dst: 1,
                     },
                     CopyRoot { src: 1, dst: 2 },
@@ -325,7 +335,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                     call.extend([
                         StaticRoot {
                             pc: 13,
-                            slot: 1,
+                            slot: Some(1),
                             dst: 1,
                         },
                         // Snapshot the renewed loop destination before replacing it.
@@ -333,15 +343,21 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                         CopyRoot { src: 1, dst: 2 },
                         CopyRoot { src: 0, dst: 3 },
                         // Only an actual consumer exposes this word to Runtime.
-                        Construct {
+                        Construct(Constructor {
                             pc: 14,
-                            scalars: ScalarSnapshot {
-                                first: 1,
-                                base: 3,
-                                count: 1,
+                            dst: 0,
+                            kind: ConstructorKind::Tuple,
+                            args: CallArgs {
+                                ref_base: 3,
+                                roots: 2,
+                                scalars: ScalarSnapshot {
+                                    first: 1,
+                                    base: 3,
+                                    count: 1,
+                                },
                             },
                             requires_host_check: true,
-                        },
+                        }),
                     ]);
                     call
                 },

@@ -4,15 +4,16 @@ use super::{CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_typ
 use crate::{
     program::{CompactTarget, CompactVTable, SlotBank},
     verify::{ReferenceFact, inline::terminal_store},
-    word::{Opcode, Operands},
+    word::Operands,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, DirectCall, FieldLayout,
-        FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction, Prefix, Transfer,
+        BankArgs, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
+        DirectCall, FieldLayout, FieldShape, InlineArgs, InlineBody, InlineCall, JitInstruction,
+        Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -228,9 +229,7 @@ impl Projection<'_> {
                 let (_, slots) = placement(inputs.count, inputs.base, self.slots.len(), ends[1])?;
                 (InlineArgs::Snapshot(inputs), slots)
             };
-            let body = self
-                .forward_getter(index, &body, &args, block)
-                .unwrap_or(body);
+            let body = self.forward_getter(&body, &args, block).unwrap_or(body);
             Some(InlineCall {
                 pc: call.pc,
                 target: call.target,
@@ -255,7 +254,6 @@ impl Projection<'_> {
     /// uninterrupted, reconstructible copy of this exact receiver.
     fn forward_getter(
         &self,
-        index: usize,
         body: &InlineBody,
         args: &InlineArgs,
         block: &[JitInstruction],
@@ -286,31 +284,23 @@ impl Projection<'_> {
         {
             return None;
         }
-        let [
-            ..,
-            JitInstruction::Construct {
-                pc,
-                requires_host_check: false,
-                scalars,
-            },
-        ] = before
+        let JitInstruction::Construct(Constructor {
+            pc,
+            dst,
+            kind: ConstructorKind::Struct,
+            requires_host_check: false,
+            args,
+        }) = *before.last()?
         else {
             return None;
         };
-        let op = self.code[index.checked_sub(2)?];
-        let Operands::Construct { dst, .. } = op.operands else {
-            return None;
-        };
-        if op.opcode != Opcode::MakeStruct
-            || op.start_pc != *pc
-            || dst != root
-            || self.program.reference_fact(self.id, *pc as u32) != Some(ReferenceFact::Outgoing)
+        if dst != root || self.program.reference_fact(self.id, pc) != Some(ReferenceFact::Outgoing)
         {
             return None;
         }
         Some(InlineBody::Fresh {
-            pc: *pc as u32,
-            scalars: *scalars,
+            pc,
+            scalars: args.scalars,
             ordinal: layout.ordinal,
             root,
             result,

@@ -30,8 +30,9 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, DirectCall, InlineArgs,
-        JitInstruction, JitSlot, ScalarOperand, ScalarSnapshot, ScalarTerminator, ScalarValue,
+        ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
+        DirectCall, InlineArgs, JitInstruction, JitSlot, ScalarOperand, ScalarSnapshot,
+        ScalarTerminator, ScalarValue,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -370,15 +371,21 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             JitInstruction::CopyRoot { dst: 2, src: 0 },
             // String storage is opaque, but a closure needs a transitive
             // retention check for any capture graph.
-            JitInstruction::Construct {
+            JitInstruction::Construct(Constructor {
                 pc: 5,
                 requires_host_check: true,
-                scalars: ScalarSnapshot {
-                    first: 1,
-                    base: 2,
-                    count: 1
+                dst: 1,
+                kind: ConstructorKind::Closure(FunctionRef::new(1)),
+                args: CallArgs {
+                    ref_base: 2,
+                    roots: 1,
+                    scalars: ScalarSnapshot {
+                        first: 1,
+                        base: 2,
+                        count: 1
+                    }
                 },
-            },
+            }),
             JitInstruction::Direct(Box::new(DirectCall {
                 pc: 8,
                 target: 1,
@@ -769,15 +776,21 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         .unwrap();
     assert!(matches!(
         body.blocks[0].instructions.first(),
-        Some(JitInstruction::Construct {
+        Some(JitInstruction::Construct(Constructor {
             pc: 0,
             requires_host_check: false,
-            scalars: ScalarSnapshot {
-                first: 0,
-                base: 0,
-                count: 0
+            dst: 0,
+            kind: ConstructorKind::RefArray,
+            args: CallArgs {
+                ref_base: 1,
+                roots: 1,
+                scalars: ScalarSnapshot {
+                    first: 0,
+                    base: 0,
+                    count: 0
+                }
             },
-        })
+        }))
     ));
     let concat = code[ordinal].start_pc;
     assert!(
@@ -952,7 +965,6 @@ fn jit_projection_effects_use_locals_not_receivers_metadata_or_windows() {
         ),
         (Opcode::LoadStaticScalar, [None; 3], other, empty, Some(5)),
         (Opcode::StoreStaticRef, [r, None, None], None, empty, None),
-        (Opcode::LoadStaticRef, [None; 3], r, empty, None),
         (
             Opcode::MakeInterface,
             [Some(Scalar(2)), None, None],

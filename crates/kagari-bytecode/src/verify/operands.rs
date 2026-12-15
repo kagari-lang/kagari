@@ -41,12 +41,8 @@ impl Slot {
 pub(crate) enum Outgoing {
     Unchanged,
     Move(Slot),
-    Consume {
-        start: u32,
-        counts: [u16; 2],
-        /// Absolute start of the contiguous scalar operands in the local frame.
-        scalar_base: u16,
-    },
+    /// Index into the function's verified window descriptors.
+    Consume(u32),
     LocalRefs(Range<u16>),
     Clean,
 }
@@ -60,9 +56,19 @@ pub(crate) struct Operation {
     pub(crate) outgoing: Outgoing,
 }
 
+/// Only actual consumers need both absolute bases and bank counts.
+/// The ordered operands use positions relative to the outgoing windows.
+#[derive(Debug)]
+pub(crate) struct WindowRange {
+    start: u32,
+    pub(crate) bases: [u16; 2],
+    pub(crate) counts: [u16; 2],
+}
+
 #[derive(Debug)]
 pub(crate) struct Operands {
     pub(crate) operations: Box<[Operation]>,
+    windows: Box<[WindowRange]>,
     arguments: Box<[Slot]>,
 }
 
@@ -75,6 +81,7 @@ impl Operands {
     ) -> Result<Self, VerifyError> {
         let local = |slot| Slot::split(slot, roots);
         let mut operations = Vec::with_capacity(steps.len());
+        let mut windows = Vec::new();
         let mut arguments = Vec::new();
         for step in steps {
             budget.check()?;
@@ -93,11 +100,13 @@ impl Operands {
                         budget.check()?;
                         arguments.push(Slot::split(slot, outgoing_roots));
                     }
-                    Outgoing::Consume {
+                    let id = windows.len() as u32;
+                    windows.push(WindowRange {
                         start,
+                        bases: inputs.bases,
                         counts: inputs.counts,
-                        scalar_base: inputs.scalar_base,
-                    }
+                    });
+                    Outgoing::Consume(id)
                 }
             };
             operations.push(Operation {
@@ -109,21 +118,23 @@ impl Operands {
         }
         Ok(Self {
             operations: operations.into_boxed_slice(),
+            windows: windows.into_boxed_slice(),
             arguments: arguments.into_boxed_slice(),
         })
     }
 
+    pub(crate) fn window(&self, id: u32) -> &WindowRange {
+        &self.windows[id as usize]
+    }
+
     /// Window arguments in declaration order, independent of move order.
     pub(crate) fn arguments(&self, index: usize) -> Option<&[Slot]> {
-        let Outgoing::Consume {
-            start,
-            counts: [roots, scalars],
-            ..
-        } = self.operations[index].outgoing
-        else {
+        let Outgoing::Consume(id) = self.operations[index].outgoing else {
             return None;
         };
-        let start = start as usize;
+        let window = self.window(id);
+        let start = window.start as usize;
+        let [roots, scalars] = window.counts;
         Some(&self.arguments[start..start + usize::from(roots) + usize::from(scalars)])
     }
 }

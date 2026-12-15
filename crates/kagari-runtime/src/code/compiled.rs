@@ -2,7 +2,6 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
     verify::VerifiedCompactProgram,
-    word::Opcode,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -10,8 +9,8 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallArgs, CallSite, CallTarget, InstalledOp, JitBody, JitEntry, JitImage,
-        JitInstruction, JitSlot, ScalarPrimitive, ScalarSnapshot, ScalarTerminator,
+        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, JitBody,
+        JitEntry, JitImage, JitInstruction, JitSlot, ScalarPrimitive, ScalarTerminator,
     },
 };
 
@@ -25,10 +24,7 @@ use crate::{
     vm::native::guard::GuardOperation,
 };
 
-use super::{
-    BodyIndex, ClosureTarget, LinkError, PreparedFunc, aggregate::AggregateSite,
-    native::NativeDispatch, poll,
-};
+use super::{BodyIndex, LinkError, PreparedFunc, native::NativeDispatch, poll};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeTier {
@@ -216,30 +212,14 @@ impl NativeDispatch {
                 for op in block.instructions.iter_mut().rev() {
                     poll(cancel)?;
                     match *op {
-                        JitInstruction::Effect {
-                            pc,
-                            inputs: [None, None],
-                            output: None,
+                        JitInstruction::StaticRoot {
+                            pc, ref mut slot, ..
                         } => {
-                            let wire = prepared.instruction(pc);
-                            if wire.opcode() == Opcode::LoadStaticRef {
-                                // The supplier's stable actor slot replaces the module-local
-                                // index at link time. Static access requires a clean window.
-                                *op = JitInstruction::StaticRoot {
-                                    pc,
-                                    slot: wire.index(),
-                                    dst: wire.a(),
-                                };
-                            }
+                            // Only the supplier knows the stable actor slot.
+                            *slot = Some(prepared.instruction(pc).index());
                         }
-                        JitInstruction::Construct {
-                            pc,
-                            requires_host_check,
-                            scalars,
-                        } => {
-                            if let Some(plan) =
-                                allocation(bodies, prepared, pc, scalars, requires_host_check)
-                            {
+                        JitInstruction::Construct(site) => {
+                            if let Some(plan) = allocation(bodies, prepared, site) {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
                         }
@@ -356,66 +336,39 @@ impl NativeDispatch {
 fn allocation(
     bodies: &[PreparedFunc],
     body: &PreparedFunc,
-    pc: usize,
-    scalars: ScalarSnapshot,
-    requires_host_check: bool,
+    site: Constructor,
 ) -> Option<Allocation> {
-    let op = body.instruction(pc);
-    // The verified snapshot supplies the scalar tail for the reservation,
-    // the stores and any reconstruction on a miss.
-    let (roots, ref_base, dst, tail) = match op.opcode() {
-        Opcode::MakeStruct | Opcode::MakeEnum => {
-            let (tag, roots) = match body.aggregate_site(op.extension().bits()) {
-                AggregateSite::Construct { tag, counts } => (tag, counts[0]),
-                AggregateSite::BoxEdge { tag } => (tag, 1),
-                _ => return None,
-            };
-            let tail = if op.opcode() == Opcode::MakeStruct {
-                NativeTail::Struct(body.epoch())
-            } else {
-                NativeTail::Variant(tag)
-            };
-            (roots, op.a(), op.c(), tail)
-        }
-        // Generated closures pin this exact body. The Host graph walk
-        // can poll on captured edges when cancellation is enabled.
-        Opcode::MakeClosure if !EXECUTION_CANCELLATION => {
-            let ClosureTarget::Exact(target) =
-                ClosureTarget::decode(op.extension().function_target())
-            else {
-                return None;
-            };
-            let target_body = bodies.get(target.index() as usize)?;
-            (
-                target_body.closure_captures?[0],
-                op.a(),
-                op.c(),
-                NativeTail::Closure(target, target_body.closure_tag),
-            )
-        }
-        Opcode::MakeArrayRef => (
-            op.extension().bits() as usize,
-            op.b(),
-            op.a(),
-            NativeTail::RefArray,
-        ),
-        _ => return None,
-    };
-    let count = usize::from(scalars.count);
-    if roots + count > Allocation::MAX_INPUTS {
+    let roots = usize::from(site.args.roots);
+    let scalars = usize::from(site.args.scalars.count);
+    if roots + scalars > Allocation::MAX_INPUTS {
         return None;
     }
-    let (request, header) = GcHeap::native_layout(tail, [roots, count])?;
+    let pc = site.pc as usize;
+    let tail = match site.kind {
+        ConstructorKind::Struct => NativeTail::Struct(body.epoch()),
+        ConstructorKind::Variant(tag) => NativeTail::Variant(tag),
+        ConstructorKind::RefArray => NativeTail::RefArray,
+        // The verifier distinguished generated entries from named values.
+        // Only a generated entry has a capture layout (even when empty)
+        // and can pin the wire body. Named values need ordinary selection.
+        // A cancellable Host walk still uses the original operation.
+        ConstructorKind::Closure(wire) if !EXECUTION_CANCELLATION => {
+            let target = bodies.get(wire.index())?;
+            let captures = target.closure_captures?;
+            debug_assert_eq!(captures, [roots, scalars]);
+            NativeTail::Closure(BodyIndex::from_wire(wire), target.closure_tag)
+        }
+        ConstructorKind::Closure(_) | ConstructorKind::ScalarArray | ConstructorKind::Tuple => {
+            return None;
+        }
+    };
+    let (request, header) = GcHeap::native_layout(tail, [roots, scalars])?;
     Some(Allocation {
         pc,
-        requires_host_check: requires_host_check && roots != 0,
+        requires_host_check: site.requires_host_check && roots != 0,
         header,
         request,
-        args: CallArgs {
-            ref_base: ref_base as u16,
-            roots: roots as u16,
-            scalars,
-        },
-        dst,
+        args: site.args,
+        dst: site.dst,
     })
 }

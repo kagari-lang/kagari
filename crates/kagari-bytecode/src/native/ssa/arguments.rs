@@ -12,7 +12,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{JitBlock, JitInstruction, ScalarArguments, ScalarSnapshot, ScalarValue},
+    jit::{CallArgs, JitBlock, JitInstruction, ScalarArguments, ScalarSnapshot, ScalarValue},
 };
 use std::collections::HashMap;
 
@@ -64,26 +64,37 @@ impl Sites {
         self_tail: bool,
         block: &mut Vec<JitInstruction>,
         cancel: &CancellationToken,
-    ) -> Result<(ScalarSnapshot, bool), ProjectionError> {
-        let Outgoing::Consume {
-            counts: [_, count],
-            scalar_base: base,
-            ..
-        } = flow.operands.operations[at].outgoing
-        else {
-            return Ok((ScalarSnapshot::default(), false));
+    ) -> Result<(CallArgs, bool), ProjectionError> {
+        let window = match &flow.operands.operations[at].outgoing {
+            Outgoing::Consume(id) => flow.operands.window(*id),
+            Outgoing::LocalRefs(range) => {
+                let args = CallArgs {
+                    ref_base: range.start,
+                    roots: range.end - range.start,
+                    scalars: ScalarSnapshot::default(),
+                };
+                return Ok((args, false));
+            }
+            _ => return Ok((CallArgs::default(), false)),
+        };
+        let [ref_base, base] = window.bases;
+        let [roots, count] = window.counts;
+        let mut inputs = CallArgs {
+            ref_base,
+            roots,
+            scalars: ScalarSnapshot {
+                base,
+                count,
+                first: 0,
+            },
         };
         if count == 0 {
-            return Ok((ScalarSnapshot::default(), !self_tail));
+            return Ok((inputs, !self_tail));
         }
         let output = self.output.get_or_insert_default();
         let first = output.operands.len();
         // The verifier bounds the sum of window operands.
-        let inputs = ScalarSnapshot {
-            first: first as u32,
-            base,
-            count,
-        };
+        inputs.scalars.first = first as u32;
         let count = usize::from(count);
         // Reuse the final slice to reorder adjacent moves. The graph
         // replaces every position if any move needs an earlier value.

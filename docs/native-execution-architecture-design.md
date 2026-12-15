@@ -2139,7 +2139,7 @@ a 0.989 geometric mean, with Storage ranging from 0.911 to 0.980.
 These are local controls only. The surviving-call gap against the hand
 loop and the full suite targets remain open.
 
-**Checks.** Passed 17 projection, 11 Cranelift including object emission,
+**Checks.** Passed 17 projection, 11 Cranelift JIT,
 27 default SDK, ten cancellation SDK and five Runtime tests. The stripped
 nonadjacent argument controls retained seven observed frames and six
 warm private edges. Structure, fmt, workspace Clippy, links and diff
@@ -2147,6 +2147,52 @@ checks passed. Full suites and platform matrices remain in CI. Next
 carry the constructor identity and root operands through linking, where
 Runtime still decodes the original instruction. Local and reference SSA,
 effects and precise exits remain open.
+
+### NA01 constructor identity and installed static slots
+
+**Would we choose this from scratch?** Yes. Verification knows both
+absolute window bases and both counts. Only actual consumers need a
+[descriptor](../crates/kagari-bytecode/src/verify/operands.rs).
+A reference array can also read a verified range of initialized locals.
+Keep that distinction. The [projector](../crates/kagari-bytecode/src/native/jit/managed.rs)
+chooses the constructor kind, destination, payload, original PC and
+storage obligation before relocation. A fresh getter now matches the
+projected producer and its unique-use proof. Looking two original
+instructions back was an extra dependency on the spelling of the copy.
+
+A generated closure has an exact wire body even with no captures.
+A named function value with no captures still needs ordinary binding.
+The [linker](../crates/kagari-runtime/src/code/compiled.rs) uses the
+verified closure entry to distinguish them and supplies the live tag.
+For a struct it supplies the epoch. For an actor static the verifier
+already knows the operation and root destination, but only the supplier
+knows the installed slot. Unlinked code and a linked null word both
+execute the original effect. This removes the linker search for static
+reads among all effects with no scalar operands. It preserves the
+[existing binding lifetimes](#na01-target-identity-and-physical-entry).
+
+**Evidence.** On the same NA00 host with warm Release builds, 14 AWFY
+artifacts retained 15,949,689 bytes after verification, down 9,924 from
+89b2c0d8b. A compact consumer index replaces inline counts and a base
+on every instruction. Projection stayed at 970,769 bytes. Across seven
+[mixed transfer controls](#na01-mixed-scalar-transfers), all 102 arm64
+blobs matched byte for byte and all observed frames ran natively in the
+JIT run. No timing claim. A stripped static array probe reset element
+zero to 34 and added element one (55) on every invocation. Both the
+interpreter and linked JIT produced 89. Its unlinked canonical projection
+identified five static reads at PCs 0, 4, 6, 7 and 15. Both canonical
+images compiled to two host entries totaling 792 bytes. The native
+effect test now exercises the unlinked callback with no static bank.
+
+**Checks.** Passed 27 projection and async verifier tests, 11 Cranelift
+JIT, 28 default SDK, 11 cancellation SDK and five Runtime tests.
+Structure, fmt, workspace Clippy, links and diff checks passed.
+Corrected the preceding checkpoint's object claim. The object test is
+compiled only on x86_64 Windows MSVC. A direct local attempt to use
+`CraneliftBackend::for_aot()` also reported this target requirement.
+Windows object generation and full matrices remain in CI.
+Next represent typed parameters on the actual incoming edges, including
+switch redirection and loop-carried local definitions.
 
 ### Evidence at each checkpoint
 

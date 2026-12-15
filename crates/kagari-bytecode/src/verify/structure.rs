@@ -330,7 +330,7 @@ impl Checker<'_, '_> {
         // The checked absolute base and each bank count fit MAX_BANK.
         Ok(flow::WindowInputs {
             counts: counts.map(|n| n as u16),
-            scalar_base: bases[1] as u16,
+            bases: bases.map(|base| base as u16),
             slots,
         })
     }

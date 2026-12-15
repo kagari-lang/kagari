@@ -478,10 +478,10 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::Primitive { pc, kind, args } => {
                 self.primitive(pc, kind, args, inputs)?
             }
-            JitInstruction::Construct { pc, scalars, .. } => {
+            JitInstruction::Construct(site) => {
                 self.prepare_outgoing()?;
-                self.consumer_inputs(scalars)?;
-                self.effect(pc, [None, None], None)?;
+                self.consumer_inputs(site.args.scalars)?;
+                self.effect(site.pc as usize, [None, None], None)?;
             }
             JitInstruction::Effect { pc, inputs, output } => {
                 self.prepare_outgoing()?;
