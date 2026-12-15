@@ -5,7 +5,9 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::opaque_storage_reference,
     heap::ArrayKind,
-    jit::{EnumOp, FieldLayout, FieldShape, JitInstruction, JitSlot, TagStorage, Transfer},
+    jit::{
+        ArrayBounds, EnumOp, FieldLayout, FieldShape, JitInstruction, JitSlot, TagStorage, Transfer,
+    },
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
@@ -248,7 +250,7 @@ impl<'a> Layouts<'a> {
                 };
                 Some(JitInstruction::Array {
                     pc,
-                    length: None,
+                    bounds: ArrayBounds::Dynamic,
                     receiver,
                     index,
                     kind,

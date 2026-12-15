@@ -149,19 +149,14 @@ pub(super) fn collect(
         }
     }
 
-    // A single constructor already supplies the count at every direct use.
-    // Copies and redefinitions need the value reaching the indexed operation.
-    let needs_extent = |slot: u32| {
-        let local = locals[slot as usize];
-        local.accessed
-            && !matches!(local.writer, Definition::Single(i) if constructor(code[i as usize].opcode))
-    };
+    // A constructor binding can supply a dynamic length to an
+    // expansion. A per-use proof can remove the comparison entirely.
     let mut known = Receivers::default();
     for (_, range) in flow.reachable() {
         for ordinal in range {
             budget.check()?;
             let op = code[ordinal];
-            if arrays && array_receiver(op).is_some_and(needs_extent) {
+            if arrays && array_receiver(op).is_some() {
                 known.indexed.push(ordinal);
                 continue;
             }

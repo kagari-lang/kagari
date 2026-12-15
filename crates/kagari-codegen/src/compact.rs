@@ -17,9 +17,9 @@ use kagari_exec::{
 /// projected fields and admitted bank windows. Release interior pointers and
 /// publish roots before each potentially collecting callback, then reload
 /// bank bases and current roots before further use. Only the immutable
-/// array length can survive through `BindArrayLength`. A constant extent
-/// on an indexed operation applies only to that use. Reload the base and
-/// read mutable contents at each use.
+/// array length can survive through `BindArrayLength`. An exact extent
+/// or proven index applies only to that use. Always obtain the current
+/// base and preserve the element's storage and validation rules.
 /// The reservation leaf never touches either
 /// bank or pending frames. Pass only the linked allocation class. On a
 /// non-null result, initialize its complete header and tails and publish
