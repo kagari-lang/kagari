@@ -6,6 +6,7 @@ use cranelift_codegen::{
     Context, RelocTarget,
     ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, types},
     isa::CallConv,
+    settings::Flags,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
@@ -249,15 +250,7 @@ pub(super) fn emit(
         .buffer
         .frame_layout()
         .ok_or_else(|| internal_error("compiled Compact native frame layout unavailable"))?;
-    // Cranelift 0.137's SP-to-FP offset includes spills, callee-save storage,
-    // explicit stack slots, and the outgoing ABI argument area. With no machine
-    // tail calls or stack arguments, 128 more bytes cover x86-64/Arm64 linkage,
-    // incoming Win64 home space, alignment, and inline probe reach. Runtime
-    // budgets the Rust helper's own frame(s) separately.
-    const ABI_OVERHEAD: u32 = 128;
-    let stack_bytes = layout
-        .frame_to_fp_offset
-        .checked_add(ABI_OVERHEAD)
+    let stack_bytes = stack_bound(layout.frame_to_fp_offset, module.isa().flags())
         .ok_or_else(|| internal_error("Compact native stack bound overflow"))?;
     let code_bytes = code.code_info().total_size;
     // Cranelift JIT can redirect a distant call to a 16-byte veneer
@@ -277,4 +270,22 @@ pub(super) fn emit(
         stack_bytes,
         code_bytes,
     })
+}
+
+// Cranelift 0.137 charges spills, callee saves, slots and outgoing arguments
+// (including Win64 home space) to this frame. The caller owns incoming
+// arguments. No machine tail calls grow that area. Both supported targets
+// use at most two linkage words, including the x64 return address.
+fn stack_bound(frame_to_fp: u32, flags: &Flags) -> Option<u32> {
+    const LINKAGE: u32 = 16;
+    let bytes = frame_to_fp.checked_add(LINKAGE)?;
+    if flags.enable_probestack() {
+        // Probes start after linkage. Cranelift includes a possible callee's
+        // linkage in the probed size, then loop probes touch whole guards.
+        let guard = 1u32.checked_shl(flags.probestack_size_log2().into())?;
+        if bytes >= guard {
+            return bytes.checked_next_multiple_of(guard)?.checked_add(LINKAGE);
+        }
+    }
+    Some(bytes)
 }

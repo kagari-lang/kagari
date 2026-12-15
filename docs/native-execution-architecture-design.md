@@ -534,8 +534,8 @@ Keep the platform convention as the control. The
 use the target platform convention independently of the caller. In
 particular, a [Windows x64](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention)
 Rust callback expects RCX/RDX and caller-provided home space. A private
-Fast call can use RDI/RSI. Recheck the [128-byte allowance](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
-before admitting stack arguments or machine tail calls. Require measured
+Fast call can use RDI/RSI. Recheck the [physical bound](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+before admitting machine tail calls. Require measured
 gains on each target before selecting Fast.
 
 A scoped native context provides the adopted dispatch bindings, leased
@@ -2765,6 +2765,30 @@ cases and five SDK cases including reentry, retained calls and recursion.
 All six hot-first 129 bodies matched the preceding machine bytes.
 Structure, formatting, workspace Clippy and diff checks passed.
 Windows execution and the complete test matrix remain with CI.
+
+### NA02 stack arguments and probes
+
+A temporary arm64 CLIF function with inline probes and a 20,488-byte
+slot reproduced an underreported bound of 20,624 bytes. The probe loop
+touches the sixth page after saving linkage, requiring 24,592 bytes.
+The separate Runtime helper reserve covered the difference. From scratch
+the emitter should bound every touch before the first instruction of
+the body without borrowing helper headroom.
+
+Cranelift 0.137.1 [final frames](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/abi.rs#L2398-L2409)
+already charge outgoing arguments to the caller. Add up to 16 bytes
+for linkage. No machine tail call enlarges the incoming area.
+[Probing after setup](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/abi.rs#L2299-L2338)
+can include the next linkage. Bound both [x64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/inst/emit.rs#L330-L366)
+and [AArch64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/inst/emit.rs#L3652-L3714)
+by rounding the probed extent up to the ISA guard interval when probes
+are enabled and a whole interval fits. This conservatively includes
+unrolled probes. Rebuild affected Windows artifacts.
+
+The reproduction, Runtime unknown-bound test and SDK recursion, recovery
+and Host reentry passed locally. The [Windows object and JIT test](../crates/kagari-codegen-cranelift/src/object/tests.rs)
+now crosses the loop threshold and checks the sixth page. Its execution
+and the full matrix remain with CI.
 
 ### Evidence at each checkpoint
 

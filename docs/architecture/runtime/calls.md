@@ -197,7 +197,12 @@ Wider inputs and loop parameters use a bank pointer instead of scalar
 words. No private signature crosses an image or AOT boundary.
 
 Before entering code, check the final frame size including the adapter
-and reserve helper headroom on the embedding thread's stack. Limit direct nesting
+and reserve helper headroom on the embedding thread's stack. The
+[Cranelift bound](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+counts linkage and the final spill, save, slot and outgoing argument areas.
+The caller owns incoming stack arguments and Win64 home space. Include
+the deepest inline probe, which can touch beyond the allocated frame.
+Limit direct nesting
 by the largest final entry bound in this image. This conservatively
 counts the adapter even on an internal edge. Scratch supplies the spare
 physical frame slots and the reference and scalar bank capacities. Each

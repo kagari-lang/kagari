@@ -42,7 +42,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             ref_count: 0,
             refs: Box::new([]),
             outgoing_refs: 0,
-            outgoing_scalars: 1024,
+            outgoing_scalars: 2561,
             blocks: vec![JitBlock {
                 parameters: Default::default(),
                 staged_entry: 0,
@@ -62,7 +62,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                             ref_base: 0,
                             roots: 0,
                             scalars: ScalarSnapshot {
-                                base: 1025,
+                                base: 2562,
                                 first: 0,
                                 count: 1,
                             },
@@ -103,7 +103,9 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     let [Some(large), None, Some(small)] = metadata.as_slice() else {
         panic!("expected exact projected body order");
     };
-    assert!(large.stack_bytes >= 8192);
+    // Just over five pages forces a loop probe into the sixth page
+    // after saving the return address and frame pointer.
+    assert!(large.stack_bytes >= 6 * 4096 + 16);
     assert!(small.stack_bytes < 4096);
     assert!(large.code_bytes > small.code_bytes && small.code_bytes > 0);
     for (name, body) in [(b"kagari_compact_0", large), (b"kagari_compact_2", small)] {
