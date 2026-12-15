@@ -1,11 +1,15 @@
 use crate::{
+    CliError,
     args::{ProjectAction, ProjectArgs},
-    checking::project_report,
+    checking,
     compact::runtime_engine,
-    project::{locate, output::Product, run_from},
+    progress::Request,
+    project::locate,
+    report::{Report, product::Product},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
+use kagari_lint::policy::Policy;
 use std::{
     collections::BTreeSet,
     fs, iter,
@@ -13,6 +17,34 @@ use std::{
     process,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+fn run_from(
+    action: ProjectAction,
+    args: ProjectArgs,
+    jit: bool,
+    cwd: &Path,
+) -> Result<Vec<Product>, CliError> {
+    let mut report = Report::new("build");
+    super::run_from(
+        action,
+        args,
+        jit,
+        cwd,
+        &Request::new("Building", Default::default()),
+        &mut report,
+    )?;
+    assert_eq!(report.summary.failed, 0);
+    Ok(report.products)
+}
+
+fn project_report(args: &ProjectArgs, cwd: &Path, policy: Option<&Policy>) -> Report {
+    checking::project_report(
+        args,
+        cwd,
+        policy,
+        &Request::new("Checking", Default::default()),
+    )
+}
 
 fn fixture() -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -126,8 +158,18 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         "pub fn tool() -> i32 { 19 }",
     )
     .unwrap();
-    let error = run_from(app, tool, false, &directory).unwrap_err();
-    assert!(error.to_string().contains("entry"), "{error}");
+    let mut report = Report::new("build");
+    super::run_from(
+        app,
+        tool,
+        false,
+        &directory,
+        &Request::new("Building", Default::default()),
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(report.summary.failed, 1);
+    assert!(report.has_diagnostic("KG_BUILD", "entry"));
     assert!(!directory.join("target/kagari/programs").exists());
     let build = ProjectAction::Build(ArtifactKind::Package);
     let products = run_from(build, all, false, &directory).unwrap();

@@ -394,6 +394,16 @@ lends its verified bodies to `render_mir` and consumes them in `into_program`
 or `into_artifact`. The checked compilation and cancellation token remain
 the same throughout.
 
+For progress, borrow a [CompileObserver](../../crates/kagari/src/engine/source/observer.rs)
+through `Driver::new(Some(observer))`. Use that driver for analysis, checking
+and lowering. The driver reports parsing and HIR preparation once after the
+session borrow ends when those operations actually run. A reusable snapshot
+can omit both. Checking, MIR optimization and bytecode emission have distinct
+stage boundaries. Notify `CompileStage::Linking` before caller-owned linking.
+The observer can cancel through the request token. Independent drivers may
+call a shared observer concurrently. Checked modules and artifacts retain no
+observer or workspace progress state.
+
 ## Direct source preparation
 
 The `source` feature enables `Engine::builder().with_overflow_checks(bool)`.

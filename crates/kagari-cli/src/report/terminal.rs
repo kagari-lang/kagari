@@ -1,11 +1,15 @@
 //! Probe only the diagnostic stream. Redirecting stdout must not affect stderr.
 
+pub(crate) mod shell;
+
 use super::{Color, MessageFormat};
+use crate::args::OutputOptions;
 #[cfg(unix)]
 use anstyle_query::term_supports_ansi_color;
 #[cfg(windows)]
 use anstyle_query::term_supports_color;
 use anstyle_query::{is_ci, no_color};
+use clap::ValueEnum;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::{
@@ -20,10 +24,20 @@ use windows_sys::Win32::System::Console::{
     ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode,
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Progress {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Terminal {
-    pub(super) width: usize,
-    pub(super) color: bool,
+pub(crate) struct Terminal {
+    pub(crate) width: usize,
+    pub(crate) color: bool,
+    cursor: bool,
+    progress: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -39,42 +53,50 @@ struct Environment {
     ci: bool,
 }
 
-pub(super) fn detect(format: MessageFormat, color: Color) -> Terminal {
-    let stderr = io::stderr();
-    let screen = stderr.is_terminal().then(|| probe(&stderr));
+fn detect(stderr: &io::Stderr, options: OutputOptions) -> Terminal {
+    let screen = stderr.is_terminal().then(|| probe(stderr));
     let environment = Environment {
         no_color: no_color(),
         force: force_color(env::var_os("CLICOLOR_FORCE").as_deref()),
         ci: is_ci(),
     };
-    resolve(format, color, screen, environment)
+    resolve(options, screen, environment)
 }
 
 fn force_color(value: Option<&OsStr>) -> bool {
     value.is_some_and(|value| !value.is_empty() && value != "0")
 }
 
-fn resolve(
-    format: MessageFormat,
-    color: Color,
-    screen: Option<Screen>,
-    environment: Environment,
-) -> Terminal {
-    let width = screen
-        .and_then(|screen| screen.width)
+fn resolve(options: OutputOptions, screen: Option<Screen>, environment: Environment) -> Terminal {
+    let measured = screen.and_then(|screen| screen.width);
+    let width = measured
         .filter(|width| *width != 0)
         .map_or(100, usize::from);
-    let color = format != MessageFormat::Json
-        && match color {
+    let cursor = screen.is_some_and(|screen| screen.ansi);
+    let color = options.message_format != MessageFormat::Json
+        && match options.color {
             Color::Never => false,
             Color::Always => true,
             Color::Auto => {
-                !environment.no_color
-                    && (environment.force
-                        || (!environment.ci && screen.is_some_and(|screen| screen.ansi)))
+                !environment.no_color && (environment.force || (!environment.ci && cursor))
             }
         };
-    Terminal { width, color }
+    // The static excerpt fallback is never evidence of a usable screen.
+    let progress = options.message_format == MessageFormat::Human
+        && !options.quiet
+        && cursor
+        && measured.is_some_and(|width| width >= 40)
+        && match options.progress {
+            Progress::Auto => !environment.ci,
+            Progress::Always => true,
+            Progress::Never => false,
+        };
+    Terminal {
+        width,
+        color,
+        cursor,
+        progress,
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -113,6 +135,17 @@ mod tests {
 
     #[test]
     fn color_precedence_keeps_machine_output_plain() {
+        let resolve = |message_format, color, screen, environment| {
+            resolve(
+                OutputOptions {
+                    message_format,
+                    color,
+                    ..Default::default()
+                },
+                screen,
+                environment,
+            )
+        };
         let tty = Some(Screen {
             width: Some(80),
             ansi: true,
@@ -142,14 +175,7 @@ mod tests {
 
     #[test]
     fn excerpt_width_is_independent_of_color_support() {
-        let detect = |screen| {
-            resolve(
-                MessageFormat::Human,
-                Color::Auto,
-                screen,
-                Environment::default(),
-            )
-        };
+        let detect = |screen| resolve(OutputOptions::default(), screen, Environment::default());
         let narrow = detect(Some(Screen {
             width: Some(28),
             ansi: false,
@@ -161,6 +187,75 @@ mod tests {
             let unknown = detect(Some(Screen { width, ansi: true }));
             assert_eq!(unknown.width, 100);
             assert!(unknown.color);
+            assert!(!unknown.progress);
+        }
+    }
+
+    #[test]
+    fn progress_requires_a_capable_human_terminal_even_when_forced() {
+        let tty = Some(Screen {
+            width: Some(40),
+            ansi: true,
+        });
+        let ci = Environment {
+            ci: true,
+            ..Default::default()
+        };
+        let plain = resolve(
+            OutputOptions::default(),
+            tty,
+            Environment {
+                no_color: true,
+                ..Default::default()
+            },
+        );
+        assert!(plain.progress);
+        assert!(!plain.color);
+        assert!(!resolve(OutputOptions::default(), tty, ci).progress);
+        let forced = OutputOptions {
+            progress: Progress::Always,
+            color: Color::Always,
+            ..Default::default()
+        };
+        assert!(resolve(forced, tty, ci).progress);
+        for screen in [
+            None,
+            Some(Screen {
+                width: None,
+                ansi: true,
+            }),
+            Some(Screen {
+                width: Some(39),
+                ansi: true,
+            }),
+            Some(Screen {
+                width: Some(80),
+                ansi: false,
+            }),
+        ] {
+            let terminal = resolve(forced, screen, ci);
+            assert!(terminal.color);
+            assert!(!terminal.progress);
+        }
+        for options in [
+            OutputOptions {
+                progress: Progress::Never,
+                ..forced
+            },
+            OutputOptions {
+                quiet: true,
+                ..forced
+            },
+            OutputOptions {
+                message_format: MessageFormat::Short,
+                ..forced
+            },
+            OutputOptions {
+                message_format: MessageFormat::Json,
+                ..forced
+            },
+        ] {
+            assert!(!resolve(options, tty, Environment::default()).progress);
         }
     }
 }

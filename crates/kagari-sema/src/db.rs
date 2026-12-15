@@ -44,6 +44,8 @@ pub struct SourceCacheStats {
     pub hits: usize,
     pub misses: usize,
     pub evictions: usize,
+    /// Logical modules actually lowered, including uncached inline views.
+    pub lowerings: usize,
 }
 
 /// Pure signature products successfully rebound to one project's current source.

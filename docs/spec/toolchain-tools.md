@@ -181,9 +181,10 @@ before semantic checking. CLI source commands analyze Native registrations direc
 check and lint do not publish generated declaration files or emit executables.
 
 Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
-and diagnostics to stderr. It rejects `--check` with stdin. Check and lint support
-`--message-format human|short|json`. Build and run accept human and short
-diagnostics during compilation. These four commands accept `--color auto|always|never`.
+and diagnostics to stderr. It rejects `--check` with stdin. Check, lint, build
+and `kgc` support `--message-format human|short|json`. Run accepts human and
+short diagnostics during compilation. These commands accept `--color auto|always|never`,
+`--progress auto|always|never` and `--quiet` (also `-q`).
 Formatting and inspection keep their own output options. `check --syntax-only`
 requires one `.kgr` file and reports parser diagnostics without resolving imports,
 installing providers or checking types. Rule help loads no project or engine.
@@ -373,7 +374,21 @@ Color defaults to auto on capable interactive stderr outside CI. A nonempty
 other than `0` requests color on a pipe. Explicit `always` or `never` overrides
 these environment defaults for text diagnostics. JSON is always uncolored.
 
+Live progress uses stderr only in human mode with cursor support and at
+least 40 columns. Auto disables progress in CI. Explicit `always` overrides
+CI suppression but still requires a suitable terminal. The CLI draws at
+most once every 50 ms except to restore status after a diagnostic batch.
+Color and cursor motion are independent. Quiet suppresses routine status,
+product lines and routine summaries. Diagnostics and machine records remain.
+Run clears the display before executing and leaves program streams alone.
+
 JSON output is newline-delimited objects on stdout, ending with one summary.
+A build emits sorted diagnostics, then one `artifact` per available product
+in context and path order. Each has a `context` (package name, explicit root
+name or standalone file), `kind` (`kbc`, `kapp`, `mir`, `dep-info` or `aot`),
+`path` and ordered `dependencies` containing paths. A failed replacement
+never advertises the failed destination or its previous contents. Already
+published products remain visible even if a later output fails.
 Every diagnostic includes `slug`, which is null for lints and operational
 errors. Diagnostics also have `type`, `context` (selected root), `code`, `severity`, `message`,
 nullable `location` and ordered arrays `labels`, `notes`, `helps` and `suggestions`.
@@ -389,12 +404,15 @@ process-local file ID is serialized. A missing/stale revision or invalid range
 produces a null location with a note, never an excerpt from unrelated source.
 
 Records sort by display path, byte offset, severity, code, root context and message.
+Live human output applies that order within each completed root in selection
+order. Static and machine output apply it across the entire request.
 Root-dependent diagnostics remain separate. Spanless IO/cancellation errors use the
 same envelope. `errors` and `warnings` count diagnostic records after applying the
 requested lint policy. One root can have several diagnostics. A denied warning
 counts once as an error and an allowed finding contributes to neither total.
-The summary counts selected roots for check/lint and captured files for
-fmt; incomplete formatting operations/discovery are separate from the file count,
+The summary counts selected roots for check, lint and build. A single
+standalone compilation counts once even with several outputs. Formatting
+counts captured files. Incomplete formatting operations and discovery are separate,
 not a census of unknown children. Configuration failures may have no selected root.
 Messages and excerpts are human text; codes and structured positions identify the
 machine-readable finding. For a successful standalone check:

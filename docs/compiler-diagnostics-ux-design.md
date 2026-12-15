@@ -1,6 +1,6 @@
 # Compiler diagnostics, error codes and build progress
 
-> **Status** — DX01 and DX02 passed focused local acceptance. DX03 is active after the shared driver handoff.
+> **Status** — DX01 through DX03 passed focused local acceptance. DX04 is active.
 > The [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > coordinates the interop and incremental build phases.
 > Examples show the target behavior. The current contracts live in
@@ -321,8 +321,8 @@ The [report](../crates/kagari-cli/src/report.rs) sorts at finish and returns
 a status-only error after writing a failed check or lint report. The
 [command entrypoint](../crates/kagari-cli/src/lib.rs) presents compilation
 failures through the same renderer. Usage, configuration and write failures
-remain visible. [Build output](../crates/kagari-cli/src/project.rs) prints
-product paths separately pending DX03.
+remain visible. [Build output](../crates/kagari-cli/src/report/product.rs)
+uses published products for both text and machine reports.
 
 | Mode | Contract |
 | --- | --- |
@@ -752,6 +752,27 @@ errors containing unresolved types such as `Vec<<error>>` in the existing
    one warning and one error respectively, including the final counts.
 
 ### DX03 — Observers and terminal integration
+
+The [driver](spec/embedding-api.md#explicit-source-requests) observes actual
+parse and HIR cache misses after the semantic session releases its borrow.
+[CLI progress](../crates/kagari-cli/src/progress.rs) assigns selection
+indices within one request. A same-name pair finishing in either order
+retains separate stages and outcomes. Real root execution is still serial.
+The [shell](../crates/kagari-cli/src/report/terminal/shell.rs) serializes
+status, diagnostics, erase and cleanup. Root errors and products use the
+[output contract](spec/toolchain-tools.md#output-contracts).
+
+Local checks sampled SDK reuse, callback cancellation and unchanged bytes,
+CLI option conflicts, terminal policy with a fake clock, pending and failed
+writes, mixed projects, ordered dependencies, strict JSON, a failed export
+after a simulated commit and source-free program output. Windows also ran
+the explicit AOT bundle test with `lld-link`. The process test
+caught the empty workspace-relative key for a root manifest. All project
+reports now use the unique manifest name. A standalone short diagnostic
+again matches run without a redundant filename. Structure, formatting,
+workspace Clippy and diff checks passed. CI retains the full platform and
+feature matrix. IB02 owns real generation export failures, IB03 cache hits
+and IB05 worker and dependency scheduling.
 
 - Connect the two observer scopes to available root and single-unit operations.
   Use one terminal controller for check, lint, build and the compilation part

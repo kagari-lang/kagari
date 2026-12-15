@@ -1,9 +1,17 @@
 //! Terminal and JSON rendering use only presentation records and retained text.
 
 mod human;
-mod terminal;
+pub(crate) mod product;
+pub(crate) mod terminal;
 
-use crate::{CliError, args::OutputOptions, explain};
+use self::{product::Product, terminal::Terminal};
+
+use crate::{
+    CliError,
+    args::OutputOptions,
+    explain,
+    progress::{Request, write_error},
+};
 use clap::ValueEnum;
 use kagari_source::{
     diagnostic::Severity,
@@ -127,6 +135,8 @@ impl Summary {
 
 pub(crate) struct Report {
     records: Vec<Record>,
+    flushed: usize,
+    pub products: Vec<Product>,
     pub summary: Summary,
 }
 
@@ -134,6 +144,8 @@ impl Report {
     pub fn new(command: &'static str) -> Self {
         Self {
             records: Vec::new(),
+            flushed: 0,
+            products: Vec::new(),
             summary: Summary {
                 kind: "summary",
                 command,
@@ -261,33 +273,88 @@ impl Report {
         });
     }
 
-    pub fn finish(mut self, options: OutputOptions) -> Result<(), CliError> {
+    pub fn request_error(&mut self, error: CliError) {
+        self.summary.incomplete += 1;
+        self.summary.exit_code = error.exit_code();
+        if let CliError::Source(diagnostics) = error {
+            self.extend("", &diagnostics);
+            return;
+        }
+        self.operational(
+            "",
+            if error.exit_code() == 2 {
+                "KG_CONFIG"
+            } else {
+                "KG_INPUT"
+            },
+            error.to_string(),
+        );
+    }
+
+    /// Products already committed survive a later error, e.g. a failed export.
+    pub fn built(&mut self, context: &str, result: Result<(), CliError>) {
+        if let Err(error) = result {
+            self.summary.failed += 1;
+            self.summary.exit_code = error.exit_code();
+            if let CliError::Source(diagnostics) = error {
+                self.extend(context, &diagnostics);
+            } else {
+                self.operational(context, "KG_BUILD", error.to_string());
+            }
+        } else {
+            self.summary.succeeded += 1;
+        }
+    }
+
+    pub fn finish(self, options: OutputOptions) -> Result<(), CliError> {
+        self.complete(&Request::new("", options))
+    }
+
+    /// The selection loop calls this only for the next contiguous completed root.
+    pub fn flush_root(&mut self, request: &Request, more: bool) {
+        if request.shell.enabled() && self.flushed != self.records.len() {
+            self.sort_pending();
+            match request.shell.batch(more, |output, screen| {
+                self.write_records(output, screen, request.options)
+            }) {
+                Ok(()) => self.flushed = self.records.len(),
+                Err(error) => request.output_failed(error),
+            }
+        }
+    }
+
+    fn sort_pending(&mut self) {
+        self.records[self.flushed..].sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    }
+
+    pub fn complete(mut self, request: &Request) -> Result<(), CliError> {
+        request.finish()?;
         if self.summary.exit_code == 0 && (self.summary.failed > 0 || self.summary.incomplete > 0) {
             self.summary.exit_code = 1;
         }
-        self.records.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
-        let result = match options.message_format {
+        self.sort_pending();
+        self.products
+            .sort_by(|a, b| (&a.name, &a.path).cmp(&(&b.name, &b.path)));
+        match request.options.message_format {
             MessageFormat::Json => self.write_json(io::stdout().lock()),
-            MessageFormat::Human | MessageFormat::Short => self.write_terminal(options, true),
-        };
-        result.map_err(|error| {
-            CliError::message(1, format!("failed to write diagnostics: {error}"))
-        })?;
+            MessageFormat::Human | MessageFormat::Short => self.write_terminal(request, true),
+        }
+        .map_err(write_error)?;
         match self.summary.exit_code {
             0 => Ok(()),
             status => Err(CliError::Reported(status)),
         }
     }
 
-    // Build and run own their product and program streams separately.
     pub fn write_source_failure(
+        context: &str,
         diagnostics: &DiagnosticReport,
-        options: OutputOptions,
+        request: &Request,
     ) -> io::Result<()> {
         let mut report = Self::new("compile");
-        report.extend("", diagnostics);
-        report.records.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
-        report.write_terminal(options, false)
+        report.extend(context, diagnostics);
+        report.sort_pending();
+        report.write_terminal(request, false)
     }
 
     fn write_json(&self, mut output: impl Write) -> io::Result<()> {
@@ -295,51 +362,72 @@ impl Report {
             to_writer(&mut output, record)?;
             writeln!(output)?;
         }
+        for product in &self.products {
+            product.write_json(&mut output)?;
+        }
         to_writer(&mut output, &self.summary)?;
         writeln!(output)?;
         output.flush()
     }
 
-    fn write_terminal(&self, options: OutputOptions, show_summary: bool) -> io::Result<()> {
-        let screen = terminal::detect(options.message_format, options.color);
-        let mut output = io::stderr().lock();
-        if options.message_format == MessageFormat::Short {
-            for record in &self.records {
-                writeln!(output, "{}", short(record, screen.color))?;
+    fn write_records(
+        &self,
+        output: &mut dyn Write,
+        screen: Terminal,
+        options: OutputOptions,
+    ) -> io::Result<()> {
+        for record in &self.records[self.flushed..] {
+            let line = match options.message_format {
+                MessageFormat::Short => short(record, screen.color),
+                MessageFormat::Human => human::render(record, screen.width, screen.color),
+                MessageFormat::Json => unreachable!("JSON always goes to stdout"),
+            };
+            writeln!(output, "{line}")?;
+        }
+        Ok(())
+    }
+
+    fn write_terminal(&self, request: &Request, show_summary: bool) -> io::Result<()> {
+        request.shell.batch(false, |output, screen| {
+            self.write_records(output, screen, request.options)?;
+            if request.options.quiet || request.options.message_format == MessageFormat::Short {
+                return Ok(());
             }
-            return output.flush();
+            if self.summary.command != "fmt" {
+                let errors = self.summary.errors;
+                let warnings = self.summary.warnings;
+                writeln!(
+                    output,
+                    "{errors} error{}, {warnings} warning{}",
+                    if errors == 1 { "" } else { "s" },
+                    if warnings == 1 { "" } else { "s" },
+                )?;
+            }
+            if show_summary {
+                writeln!(
+                    output,
+                    "{}: {} succeeded, {} failed, {} incomplete",
+                    self.summary.command,
+                    self.summary.succeeded,
+                    self.summary.failed,
+                    self.summary.incomplete
+                )?;
+            }
+            if let Some(hint) =
+                explain::hint(self.records.iter().map(|record| record.code.as_str()))
+            {
+                writeln!(output, "{hint}")?;
+            }
+            Ok(())
+        })?;
+        if !request.options.quiet && !self.products.is_empty() {
+            let mut output = io::stdout().lock();
+            for product in &self.products {
+                product.write_text(&mut output)?;
+            }
+            output.flush()?;
         }
-        for record in &self.records {
-            writeln!(
-                output,
-                "{}",
-                human::render(record, screen.width, screen.color)
-            )?;
-        }
-        if self.summary.command != "fmt" {
-            let errors = self.summary.errors;
-            let warnings = self.summary.warnings;
-            writeln!(
-                output,
-                "{errors} error{}, {warnings} warning{}",
-                if errors == 1 { "" } else { "s" },
-                if warnings == 1 { "" } else { "s" },
-            )?;
-        }
-        if show_summary {
-            writeln!(
-                output,
-                "{}: {} succeeded, {} failed, {} incomplete",
-                self.summary.command,
-                self.summary.succeeded,
-                self.summary.failed,
-                self.summary.incomplete
-            )?;
-        }
-        if let Some(hint) = explain::hint(self.records.iter().map(|record| record.code.as_str())) {
-            writeln!(output, "{hint}")?;
-        }
-        output.flush()
+        Ok(())
     }
 }
 
@@ -442,10 +530,45 @@ mod tests {
             DiagnosticLabel, DiagnosticReport, Suggestion as SourceSuggestion, TextEdit,
         },
     };
-    use serde_json::json;
+    use serde_json::{Value, from_str, json};
+    use std::path::Path;
 
     fn render(record: &Record) -> String {
         human::render(record, 100, false)
+    }
+
+    #[test]
+    fn post_commit_write_failure_preserves_products_and_counts_the_root_once() {
+        let mut report = Report::new("build");
+        let destination = "export/app.kbc";
+        let mut writer = &mut [0u8; 1][..];
+        report.products.push(Product::standalone(
+            "app",
+            "kbc",
+            Path::new("immutable/app.kbc"),
+        ));
+        let result = writer.write_all(b"KBCE").map_err(|error| {
+            CliError::message(1, format!("failed to write {destination}: {error}"))
+        });
+        report.built("app", result);
+        let mut output = Vec::new();
+        report.write_json(&mut output).unwrap();
+        let records = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let [error, artifact, summary] = &records[..] else {
+            panic!("{records:?}")
+        };
+        assert_eq!(error["type"], "diagnostic");
+        assert!(error["message"].as_str().unwrap().contains(destination));
+        assert_eq!(artifact["type"], "artifact");
+        assert_eq!(artifact["path"], "immutable/app.kbc");
+        assert_eq!(summary["succeeded"], 0);
+        assert_eq!(summary["failed"], 1);
+        assert_eq!(summary["exit_code"], 1);
+        assert!(report.write_json(&mut writer).is_err());
     }
 
     #[test]

@@ -4,6 +4,7 @@ use super::{
     CheckedModule, SourceSession,
     analysis::SourceAnalysis,
     discovery::{self, Sources, display_name},
+    driver::Driver,
     inputs::{copy_source_text, source_error},
 };
 use crate::{CompileResult, engine::input::read_bounded, error::EmbeddingError};
@@ -45,11 +46,7 @@ impl SourceSession {
         name: Option<&str>,
         cancel: &CancellationToken,
     ) -> CompileResult<Standalone> {
-        let (analysis, inputs) = self.analyze_standalone(path, mode, name, cancel)?;
-        Ok(Standalone {
-            checked: analysis.check(cancel)?,
-            inputs,
-        })
+        Driver::default().compile_standalone(self, path, mode, name, cancel)
     }
 
     /// Capture an explicit root for checking and linting with this session's
@@ -69,13 +66,44 @@ impl SourceSession {
         name: Option<&str>,
         cancel: &CancellationToken,
     ) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
+        Driver::default().analyze_standalone(self, path, mode, name, cancel)
+    }
+}
+
+impl Driver<'_> {
+    /// Capture and check the same explicit root as [SourceSession::compile_standalone].
+    pub fn compile_standalone(
+        self,
+        session: &SourceSession,
+        path: &Path,
+        mode: SourceMode,
+        name: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Standalone> {
+        let (analysis, inputs) = self.analyze_standalone(session, path, mode, name, cancel)?;
+        Ok(Standalone {
+            checked: self.check(&analysis, cancel)?,
+            inputs,
+        })
+    }
+
+    /// Capture a root for [Self::check] or linting with the same selection rules
+    /// as [SourceSession::analyze_standalone].
+    pub fn analyze_standalone(
+        mut self,
+        session: &SourceSession,
+        path: &Path,
+        mode: SourceMode,
+        name: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-        let path = Path::new(self.sources.borrow().root()).join(path);
+        let path = Path::new(session.sources.borrow().root()).join(path);
         let capture = match mode {
             SourceMode::SingleFile => single(&path, name, cancel)?,
-            SourceMode::ModuleTree => modules(&path, name, cancel)?,
+            SourceMode::ModuleTree => modules(&path, name, &mut self, cancel)?,
         };
-        let source = self.sources.borrow_mut().replace_captured(
+        let source = session.sources.borrow_mut().replace_captured(
             capture.documents,
             Default::default(),
             cancel,
@@ -84,8 +112,8 @@ impl SourceSession {
             .module(&capture.root)
             .ok_or_else(|| source_error("missing standalone root"))?
             .id();
-        let source = self.prepare_snapshot(source, [capture.root.package()], cancel)?;
-        let analysis = self.analyze_snapshot(source, file, cancel)?;
+        let source = session.prepare_snapshot(source, [capture.root.package()], cancel)?;
+        let analysis = session.analyze_snapshot(source, file, self, cancel)?;
         Ok((analysis, capture.inputs))
     }
 }
@@ -134,7 +162,12 @@ fn single(path: &Path, name: Option<&str>, cancel: &CancellationToken) -> Compil
     })
 }
 
-fn modules(path: &Path, name: Option<&str>, cancel: &CancellationToken) -> CompileResult<Capture> {
+fn modules(
+    path: &Path,
+    name: Option<&str>,
+    driver: &mut Driver<'_>,
+    cancel: &CancellationToken,
+) -> CompileResult<Capture> {
     let directory = path
         .parent()
         .ok_or_else(|| source_error("missing source directory"))?;
@@ -147,6 +180,9 @@ fn modules(path: &Path, name: Option<&str>, cancel: &CancellationToken) -> Compi
         .ok_or_else(|| source_error("missing source name"))?;
     let files = FilesystemSources::new(directory)?;
     let discovery = ModuleDiscovery::load(&Sources(&files), entry, Default::default(), cancel)?;
+    if !discovery.files().is_empty() {
+        driver.parsed(cancel)?;
+    }
     discovery::validate([&discovery], cancel)?;
     let tree = discovery.into_complete()?;
     let root = named_root(&tree.files[entry].origin, name)?;

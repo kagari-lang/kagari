@@ -5,6 +5,7 @@ mod compact;
 mod disassembly;
 mod explain;
 mod formatting;
+mod progress;
 mod project;
 mod publication;
 mod report;
@@ -14,6 +15,7 @@ mod tool_config;
 use crate::{
     args::{Cli, Command, OutputOptions},
     formatting::project as format_project,
+    progress::Request,
     report::Report,
 };
 use kagari::error::EmbeddingError;
@@ -47,7 +49,9 @@ fn finish(result: Result<(), CliError>, output: OutputOptions) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(CliError::Reported(code)) => ExitCode::from(code),
         Err(CliError::Source(diagnostics)) => {
-            if let Err(error) = Report::write_source_failure(&diagnostics, output) {
+            if let Err(error) =
+                Report::write_source_failure("", &diagnostics, &Request::new("", output))
+            {
                 let _ = writeln!(io::stderr().lock(), "failed to write diagnostics: {error}");
             }
             ExitCode::FAILURE
@@ -67,22 +71,32 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             source,
             output,
             script,
-        } => aot::build(&source, &output, script),
+        } => aot::build(&source, &output, script, cli.output),
         Command::RunAot { bundle } => {
             require_run_target(&bundle, true)?;
             aot::run(&bundle)
         }
-        Command::Project { action, options } => project::run(action, options, cli.jit),
-        Command::SyntaxOnly { source } => checking::syntax_only(&source).finish(cli.output),
-        Command::Check { source } => checking::source_report(&source, None).finish(cli.output),
+        Command::Project { action, options } => project::run(action, options, cli.jit, cli.output),
+        Command::SyntaxOnly { source } => {
+            let request = Request::new("Checking", cli.output);
+            checking::syntax_only(&source, &request).complete(&request)
+        }
+        Command::Check { source } => {
+            let request = Request::new("Checking", cli.output);
+            checking::source_report(&source, None, &request).complete(&request)
+        }
         Command::Lint { source, policy } => {
-            checking::source_report(&source, Some(&policy)).finish(cli.output)
+            let request = Request::new("Linting", cli.output);
+            checking::source_report(&source, Some(&policy), &request).complete(&request)
         }
         Command::CheckProject { project } => {
-            checking::project_report(&project, &current_dir()?, None).finish(cli.output)
+            let request = Request::new("Checking", cli.output);
+            checking::project_report(&project, &current_dir()?, None, &request).complete(&request)
         }
         Command::LintProject { project, policy } => {
-            checking::project_report(&project, &current_dir()?, Some(&policy)).finish(cli.output)
+            let request = Request::new("Linting", cli.output);
+            checking::project_report(&project, &current_dir()?, Some(&policy), &request)
+                .complete(&request)
         }
         Command::ListRules => explain::list_rules(),
         Command::Explain { query } => explain::run(&query),
@@ -91,10 +105,15 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             output,
             kind,
             script,
-        } => standalone::single_file(source, output, kind, script),
+        } => standalone::single_file(source, output, kind, script, cli.output),
         Command::RunSource { source, script } => {
             require_run_target(&source, false)?;
-            compact::run_source(&source, script, cli.jit)
+            compact::run_source(
+                &source,
+                script,
+                cli.jit,
+                &Request::new("Compiling", cli.output),
+            )
         }
         Command::RunArtifact {
             artifact,

@@ -581,7 +581,12 @@ mod tests {
             )
             .unwrap();
         let (snapshot, providers) = session
-            .analyze_inputs(session.source_snapshot(), false, &cancel)
+            .analyze_inputs(
+                session.source_snapshot(),
+                false,
+                Default::default(),
+                &cancel,
+            )
             .unwrap();
         let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
         let environment = analysis.inputs().environment().clone();

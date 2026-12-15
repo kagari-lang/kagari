@@ -6,10 +6,11 @@ mod tests;
 
 use crate::{
     CliError,
-    args::{ProjectAction, ProjectArgs},
+    args::{OutputOptions, ProjectAction, ProjectArgs},
     compact, embedding_error,
+    progress::Request,
+    report::Report,
 };
-use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
     error::PackageError,
@@ -25,15 +26,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) fn run(action: ProjectAction, args: ProjectArgs, jit: bool) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(io_error)?;
-    for product in run_from(action, args, jit, &cwd)? {
-        println!("built {}: {}", product.name, product.path.display());
-        for (name, path) in product.dependencies {
-            println!("  dependency {name}: {}", path.display());
+pub(crate) fn run(
+    action: ProjectAction,
+    args: ProjectArgs,
+    jit: bool,
+    options: OutputOptions,
+) -> Result<(), CliError> {
+    let request = Request::new(
+        if matches!(action, ProjectAction::Run) {
+            "Compiling"
+        } else {
+            "Building"
+        },
+        options,
+    );
+    let mut report = Report::new("build");
+    let result = env::current_dir()
+        .map_err(io_error)
+        .and_then(|cwd| run_from(action, args, jit, &cwd, &request, &mut report));
+    if matches!(action, ProjectAction::Run) {
+        if result.is_err() {
+            request.finish()?;
         }
+        return result;
     }
-    Ok(())
+    if let Err(error) = result {
+        if error.exit_code() == 2 {
+            request.finish()?;
+            return Err(error);
+        }
+        report.request_error(error);
+    }
+    report.complete(&request)
 }
 
 fn run_from(
@@ -41,8 +65,11 @@ fn run_from(
     args: ProjectArgs,
     jit: bool,
     cwd: &Path,
-) -> Result<Vec<output::Product>, CliError> {
-    let cancel = CancellationToken::default();
+    request: &Request,
+    report: &mut Report,
+) -> Result<(), CliError> {
+    let cancel = &request.cancel;
+    request.selecting();
     let (source, directory) = locate(&args, cwd)?;
     let options = ProjectOptions {
         selection: if args.workspace {
@@ -58,8 +85,9 @@ fn run_from(
         },
         ..Default::default()
     };
+    request.resolving();
     let project =
-        ProjectInputs::load(&source, &directory, &options, &cancel).map_err(package_error)?;
+        ProjectInputs::load(&source, &directory, &options, cancel).map_err(package_error)?;
     if project.programs().is_empty() {
         return Err(CliError::message(2, "no packages selected"));
     }
@@ -80,35 +108,53 @@ fn run_from(
             &source,
             &project.workspace().directory,
             options.resolution,
-            &cancel,
+            cancel,
         )
         .map_err(package_error)?;
     let workspace = source.root().join(&project.workspace().directory);
-    let session = compact::source_session(&cancel)?;
-    let mut products = Vec::new();
+    let session = compact::source_session(cancel)?;
     let output = args.output.map(|path| cwd.join(path));
-    for inputs in project.programs().values() {
-        let checked = session
-            .compile_package(inputs, &cancel)
-            .map_err(embedding_error)?;
+    let total = project.programs().len();
+    request.plan(total);
+    for (index, inputs) in project.programs().values().enumerate() {
+        let name = inputs.root().family.name();
+        let unit = request.unit(index, name);
+        let driver = unit.driver();
+        let checked = driver
+            .compile_package(&session, inputs, cancel)
+            .map_err(embedding_error);
         let ProjectAction::Build(kind) = action else {
-            compact::run_checked(&checked, args.script, jit, &cancel)?;
-            return Ok(Vec::new());
+            let program = checked.and_then(|checked| {
+                compact::prepare_run(driver, &checked, args.script, jit, cancel)
+            });
+            unit.finish(program.is_ok());
+            return compact::run_prepared(program, request, name);
         };
-        let artifact = compact::export_artifact(&checked, args.script, &cancel)?;
-        products.push(output::build(
-            &workspace,
-            output.as_deref(),
-            inputs,
-            checked
-                .package_fingerprint()
-                .expect("checked package inputs"),
-            &artifact,
-            kind,
-            &cancel,
-        )?);
+        let result = checked.and_then(|checked| {
+            let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
+            report.products.push(output::build(
+                &workspace,
+                output.as_deref(),
+                inputs,
+                checked
+                    .package_fingerprint()
+                    .expect("checked package inputs"),
+                &artifact,
+                kind,
+                cancel,
+            )?);
+            Ok(())
+        });
+        let success = result.is_ok();
+        unit.finish(success);
+        report.built(name, result);
+        report.flush_root(request, index + 1 < total && success);
+        if !success || cancel.check().is_err() {
+            report.summary.incomplete += total - index - 1;
+            break;
+        }
     }
-    Ok(products)
+    Ok(())
 }
 
 /// The CLI admits explicitly declared local inputs on the invoking filesystem

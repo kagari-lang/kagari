@@ -2,7 +2,7 @@
 
 use super::{
     CheckedModule, SourceSession,
-    driver::{Lowered, Profile},
+    driver::{Driver, Lowered, Profile},
     inputs::{SourceEdit, copy_source_text},
 };
 use crate::{
@@ -221,14 +221,12 @@ pub fn prepare(
     checked: &CheckedModule,
     lowering: &MirLoweringOptions,
 ) -> CompileResult<VerifiedCompactProgram> {
-    checked.lower(lowering)?.into_program()
+    Driver::default().prepare(checked, lowering)
 }
 
 /// Build a portable artifact, stripped unless source retention is requested.
 pub fn export(checked: &CheckedModule, options: ArtifactOptions) -> CompileResult<CompactArtifact> {
-    checked
-        .lower(&options.lowering)?
-        .into_artifact(options.retain_source)
+    Driver::default().export(checked, options)
 }
 
 pub(super) fn artifact(
@@ -257,7 +255,13 @@ pub(super) fn prepare_retained(
     demands: &DemandEnvelope,
     headers: &[NamedDeclaration],
 ) -> CompileResult<VerifiedCompactProgram> {
-    Lowered::new(candidate, lowering, Some((demands, headers)))?.into_program()
+    Lowered::new(
+        candidate,
+        lowering,
+        Some((demands, headers)),
+        Driver::default(),
+    )?
+    .into_program()
 }
 
 fn source_package(

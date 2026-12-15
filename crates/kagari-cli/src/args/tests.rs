@@ -1,5 +1,5 @@
 use super::{Cli, Command, DisassemblyMode, FormatArgs, OutputOptions, ProjectAction, ProjectArgs};
-use crate::report::{Color, MessageFormat};
+use crate::report::{Color, MessageFormat, terminal::Progress};
 use clap::{Error, error::ErrorKind};
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_lint::{policy::Level, registry::LintId};
@@ -86,30 +86,38 @@ fn source_check_keeps_output_options_separate_from_the_command() {
     );
     assert_eq!(cli.output.message_format, MessageFormat::Json);
     assert_eq!(cli.output.color, Color::Auto);
+    assert_eq!(cli.output.progress, Progress::Auto);
+    assert!(!cli.output.quiet);
 }
 
 #[rstest]
-#[case::lint(&["lint", "--message-format=short", "--color=always"], MessageFormat::Short, Color::Always)]
-#[case::build(&["build", "--color", "never"], MessageFormat::Human, Color::Never)]
-#[case::run(&["run", "main.kgr", "--message-format", "short"], MessageFormat::Short, Color::Auto)]
+#[case::lint(&["lint", "--message-format=short", "--color=always", "-q"], MessageFormat::Short, Color::Always, Progress::Auto, true)]
+#[case::build(&["build", "--color", "never", "--progress=always"], MessageFormat::Human, Color::Never, Progress::Always, false)]
+#[case::build_json(&["build", "main.kgr", "--message-format=json", "--quiet", "--progress=always"], MessageFormat::Json, Color::Auto, Progress::Always, true)]
+#[case::run(&["run", "main.kgr", "--message-format", "short", "--progress", "never"], MessageFormat::Short, Color::Auto, Progress::Never, false)]
 fn diagnostic_output_options(
     #[case] args: &[&str],
     #[case] message_format: MessageFormat,
     #[case] color: Color,
+    #[case] progress: Progress,
+    #[case] quiet: bool,
 ) {
     assert_eq!(
         parse(args).unwrap().output,
         OutputOptions {
             message_format,
-            color
+            color,
+            progress,
+            quiet,
         }
     );
 }
 
 #[rstest]
 #[case::run(&["run", "main.kgr", "--message-format=json"], ErrorKind::InvalidValue)]
-#[case::build(&["build", "--message-format=json"], ErrorKind::InvalidValue)]
 #[case::list_rules(&["lint", "--list-rules", "--color=auto"], ErrorKind::ArgumentConflict)]
+#[case::list_rules_progress(&["lint", "--list-rules", "--progress=auto"], ErrorKind::ArgumentConflict)]
+#[case::list_rules_quiet(&["lint", "--list-rules", "-q"], ErrorKind::ArgumentConflict)]
 #[case::fmt(&["fmt", "--color=always"], ErrorKind::UnknownArgument)]
 #[case::inspect(&["inspect", "main.kbc", "--message-format=short"], ErrorKind::UnknownArgument)]
 fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case] kind: ErrorKind) {

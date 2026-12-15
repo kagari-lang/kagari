@@ -5,7 +5,7 @@ use std::{path::PathBuf, process::Output};
 
 mod fixtures;
 mod tests;
-mod wire;
+pub(super) mod wire;
 
 #[derive(Clone, Copy)]
 struct Case {

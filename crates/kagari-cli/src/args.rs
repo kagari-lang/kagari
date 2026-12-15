@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::report::{Color, MessageFormat};
+use crate::report::{Color, MessageFormat, terminal::Progress};
 use clap::{
     ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
@@ -33,13 +33,21 @@ pub(crate) struct Cli {
 #[group(id = "diagnostics", multiple = true)]
 #[command(next_help_heading = "Diagnostic output")]
 pub(crate) struct OutputOptions {
-    /// Select the diagnostic format. Only check and lint support newline-delimited JSON.
+    /// Select the diagnostic format. Check, lint and build support newline-delimited JSON.
     #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
     pub message_format: MessageFormat,
 
     /// Control color in human and short diagnostics.
     #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
     pub color: Color,
+
+    /// Control live progress on interactive stderr for human output.
+    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
+    pub progress: Progress,
+
+    /// Suppress routine status output while keeping diagnostics and machine records.
+    #[arg(short, long)]
+    pub quiet: bool,
 }
 
 impl OutputOptions {
@@ -487,10 +495,7 @@ impl Cli {
         let options = Arguments::from_arg_matches(&matches)?;
         let (output, command) = match options.command {
             Operation::Run(args) => return args.into_cli(),
-            Operation::Build(args) => (
-                args.diagnostics.text_only("kg build")?,
-                args.into_command()?,
-            ),
+            Operation::Build(args) => (args.diagnostics, args.into_command()?),
             Operation::Check(args) => (args.diagnostics, args.into_command()?),
             Operation::Fmt(args) => (OutputOptions::default(), args.into_command()?),
             Operation::Lint(args) => {

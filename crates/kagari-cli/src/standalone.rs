@@ -14,6 +14,7 @@ use clap::{Parser, ValueEnum};
 use kagari::{
     engine::source::{
         SourceSession,
+        driver::Driver,
         standalone::{SourceMode, Standalone},
     },
     error::EmbeddingError,
@@ -26,7 +27,9 @@ use crate::{
     CliError,
     args::{OutputOptions, ScriptBuild, file_path},
     embedding_error,
+    progress::Request,
     publication::Staged,
+    report::{MessageFormat, Report, product::Product},
 };
 
 #[derive(Parser)]
@@ -123,11 +126,7 @@ impl Emit {
 
 pub(super) fn compiler() -> (Result<(), CliError>, OutputOptions) {
     let request = Compiler::try_parse_from(env::args_os()).unwrap_or_else(|error| error.exit());
-    let diagnostics = request
-        .diagnostics
-        .text_only("kgc")
-        .unwrap_or_else(|error| error.exit());
-    (request.run(&CancellationToken::default()), diagnostics)
+    (request.run(), request.diagnostics)
 }
 
 pub(super) fn single_file(
@@ -135,6 +134,7 @@ pub(super) fn single_file(
     output: PathBuf,
     kind: ArtifactKind,
     script: ScriptBuild,
+    diagnostics: OutputOptions,
 ) -> Result<(), CliError> {
     Compiler {
         source,
@@ -147,9 +147,9 @@ pub(super) fn single_file(
         out_dir: None,
         strip_debug: true,
         script,
-        diagnostics: OutputOptions::default(),
+        diagnostics,
     }
-    .run(&CancellationToken::default())
+    .run()
 }
 
 impl Compiler {
@@ -210,8 +210,38 @@ impl Compiler {
         Ok(paths)
     }
 
-    fn run(&self, cancel: &CancellationToken) -> Result<(), CliError> {
+    fn run(&self) -> Result<(), CliError> {
         let paths = self.outputs()?;
+        let request = Request::new("Building", self.diagnostics);
+        let context = self
+            .name
+            .clone()
+            .unwrap_or_else(|| self.source.display().to_string());
+        request.plan(1);
+        let unit = request.unit(0, &context);
+        let mut report = Report::new("build");
+        let result = self
+            .compile(unit.driver(), &paths, &request.cancel)
+            .and_then(|products| {
+                self.publish(&paths, products, &request.cancel, &context, &mut report)
+            });
+        unit.finish(result.is_ok());
+        let diagnostic_context =
+            if self.name.is_some() || self.diagnostics.message_format == MessageFormat::Json {
+                context.as_str()
+            } else {
+                ""
+            };
+        report.built(diagnostic_context, result);
+        report.complete(&request)
+    }
+
+    fn compile(
+        &self,
+        driver: Driver<'_>,
+        paths: &BTreeMap<Emit, PathBuf>,
+        cancel: &CancellationToken,
+    ) -> Result<BTreeMap<Emit, Vec<u8>>, CliError> {
         cancel
             .check()
             .map_err(|_| embedding_error(EmbeddingError::Cancelled))?;
@@ -222,15 +252,15 @@ impl Compiler {
         };
         let session = SourceSession::with_std_modules(None, self.providers.iter(), cancel)
             .map_err(embedding_error)?;
-        let capture = session
-            .compile_standalone(&self.source, mode, self.name.as_deref(), cancel)
+        let capture = driver
+            .compile_standalone(&session, &self.source, mode, self.name.as_deref(), cancel)
             .map_err(embedding_error)?;
-        let products = self.encode(&capture, &paths, cancel)?;
-        self.publish(&paths, products, cancel)
+        self.encode(driver, &capture, paths, cancel)
     }
 
     fn encode(
         &self,
+        driver: Driver<'_>,
         capture: &Standalone,
         paths: &BTreeMap<Emit, PathBuf>,
         cancel: &CancellationToken,
@@ -245,9 +275,8 @@ impl Compiler {
         }
         if paths.keys().any(|output| *output != Emit::DepInfo) {
             let options = self.script.options(cancel);
-            let lowered = capture
-                .checked
-                .lower(&options.lowering)
+            let lowered = driver
+                .lower(&capture.checked, &options.lowering)
                 .map_err(embedding_error)?;
             if paths.contains_key(&Emit::Mir) {
                 products.insert(
@@ -285,6 +314,8 @@ impl Compiler {
         paths: &BTreeMap<Emit, PathBuf>,
         products: BTreeMap<Emit, Vec<u8>>,
         cancel: &CancellationToken,
+        context: &str,
+        report: &mut Report,
     ) -> Result<(), CliError> {
         cancel
             .check()
@@ -297,14 +328,20 @@ impl Compiler {
         let mut prepared = Vec::new();
         for (output, bytes) in products {
             let path = &paths[&output];
-            prepared.push((path, Staged::write(path, &bytes)?));
+            prepared.push((output, path, Staged::write(path, &bytes)?));
         }
         cancel
             .check()
             .map_err(|_| embedding_error(EmbeddingError::Cancelled))?;
-        for (path, staged) in prepared {
+        for (output, path, staged) in prepared {
             staged.replace(path)?;
-            println!("built {}", path.display());
+            let kind = match output {
+                Emit::DepInfo => "dep-info",
+                _ => output.extension(),
+            };
+            report
+                .products
+                .push(Product::standalone(context, kind, path));
         }
         Ok(())
     }

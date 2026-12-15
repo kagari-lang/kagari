@@ -3,7 +3,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
-use std::{fmt, marker::PhantomData};
+use std::{fmt, marker::PhantomData, process::Output};
 
 // Serde structs and internally tagged enums also accept positional sequences. CLI
 // records, locations and labels are objects; MapAccess preserves derive's field checks.
@@ -42,11 +42,11 @@ struct Position {
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Location {
-    path: String,
+pub(crate) struct Location {
+    pub path: String,
     revision: u64,
-    byte_start: usize,
-    byte_end: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
     #[serde(deserialize_with = "object")]
     start: Position,
     #[serde(deserialize_with = "object")]
@@ -109,15 +109,15 @@ fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Diagnostic {
-    context: String,
-    code: String,
+pub(crate) struct Diagnostic {
+    pub context: String,
+    pub code: String,
     #[serde(deserialize_with = "Deserialize::deserialize")]
-    slug: Option<String>,
-    severity: String,
-    message: String,
+    pub slug: Option<String>,
+    pub severity: String,
+    pub message: String,
     #[serde(deserialize_with = "nullable")]
-    location: Option<Location>,
+    pub location: Option<Location>,
     #[serde(deserialize_with = "objects")]
     labels: Vec<Label>,
     notes: Vec<String>,
@@ -127,9 +127,19 @@ struct Diagnostic {
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Artifact {
+    pub context: String,
+    pub kind: String,
+    pub path: String,
+    pub dependencies: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Record {
     Diagnostic(Box<Diagnostic>),
+    Artifact(Artifact),
     Summary {
         command: String,
         succeeded: usize,
@@ -148,14 +158,66 @@ fn decode(bytes: &[u8]) -> Result<Vec<Record>, String> {
     }
     text.split_terminator('\n')
         .map(|line| {
-            if line.is_empty() {
-                return Err("blank JSON record".into());
+            if line.is_empty() || line.bytes().any(|byte| byte.is_ascii_control()) {
+                return Err("blank JSON record or unexpected control byte".into());
             }
             serde_json::from_str::<Object<Record>>(line)
                 .map(|record| record.0)
                 .map_err(|e| e.to_string())
         })
         .collect()
+}
+
+#[derive(Debug)]
+pub(crate) struct Report {
+    pub diagnostics: Vec<Diagnostic>,
+    pub artifacts: Vec<Artifact>,
+}
+
+/// Check the process envelope before a scenario inspects its own records.
+pub(crate) fn report(output: &Output, command: &str, roots: [usize; 3]) -> Report {
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let mut records = decode(&output.stdout).expect("strict JSON records");
+    let Some(Record::Summary {
+        command: reported,
+        succeeded,
+        failed,
+        incomplete,
+        errors,
+        warnings,
+        exit_code,
+    }) = records.pop()
+    else {
+        panic!("missing terminal summary: {output:?}");
+    };
+    assert_eq!(reported, command);
+    assert_eq!([succeeded, failed, incomplete], roots, "{output:?}");
+    assert_eq!(Some(i32::from(exit_code)), output.status.code());
+    let mut diagnostics = Vec::new();
+    let mut artifacts = Vec::new();
+    for record in records {
+        match record {
+            Record::Diagnostic(diagnostic) => {
+                assert!(artifacts.is_empty(), "diagnostic after artifact");
+                assert!(matches!(diagnostic.severity.as_str(), "error" | "warning"));
+                diagnostics.push(*diagnostic);
+            }
+            Record::Artifact(artifact) => {
+                assert_eq!(command, "build");
+                artifacts.push(artifact);
+            }
+            Record::Summary { .. } => panic!("multiple summaries"),
+        }
+    }
+    assert_eq!(
+        errors,
+        diagnostics.iter().filter(|d| d.severity == "error").count()
+    );
+    assert_eq!(errors + warnings, diagnostics.len());
+    Report {
+        diagnostics,
+        artifacts,
+    }
 }
 
 fn validate(records: &[Record], source: &str, exit: i32) -> Result<(), String> {

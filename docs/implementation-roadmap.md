@@ -286,6 +286,11 @@ comparison, reproducible probe, allocation evidence and timing limitations.
 
 ## Package acceptance and follow-ups
 
+The [source name resolver](../crates/kagari-source/src/source_database.rs)
+can join a `/` session root and `add.kgr` as `//add.kgr` and reject that
+as UNC. Correct the join without admitting UNC names. In-memory callers
+can use `memory:///add.kgr` directly.
+
 [Source packages and workspaces](spec/packages.md) define the implemented local and
 immutable-host source model, one-root/multiple-export Programs, whole-workspace
 locking and host-coordinated rebuild/reload. [Architecture](architecture.md#source-package-inputs)
@@ -1935,18 +1940,18 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-DX03 is active. The [embedding API](spec/embedding-api.md) owns Value,
+DX04 is active. The [embedding API](spec/embedding-api.md) owns Value,
 Native and Host behavior. The [diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan)
 and [incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
 designs own the remaining phases. JIT optimization has a separate owner.
 
 | Order | Phases | Handoff |
 | --- | --- | --- |
-| 1 | DX03 → DX04 | Connect observers to the [driver](spec/embedding-api.md#explicit-source-requests). Define root outcomes, independent failures and reporting before introducing persistent products. |
+| 1 | DX04 | Complete recovery, diagnostic limits and independent root reporting before persistent products. |
 | 2 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
 | 3 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
 
-DX03–DX04 exercise existing root operations first. Verify cache replay and
+The [driver](spec/embedding-api.md#explicit-source-requests) reports single-root stages. Verify cache replay and
 blocked dependency reporting when IB03 and IB05 respectively supply those paths.
 
 ### Joint acceptance

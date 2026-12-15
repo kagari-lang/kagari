@@ -6,6 +6,7 @@ mod discovery;
 pub mod driver;
 mod exports;
 pub(crate) mod inputs;
+pub mod observer;
 pub(crate) mod replay;
 pub mod standalone;
 
@@ -17,7 +18,7 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        source::{analysis::SourceAnalysis, inputs::CheckedInputs},
+        source::{analysis::SourceAnalysis, driver::Driver, inputs::CheckedInputs},
         source_providers::{ProviderSelection, SourceProviders},
     },
     error::{CompilationPhase, EmbeddingError},
@@ -252,9 +253,7 @@ impl SourceSession {
         source: SourceFile,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        let root = self.set_source(source.name(), source.text().to_owned(), SourceLayer::Base)?;
-        let source = self.prepare_session_snapshot(cancel)?;
-        self.analyze_snapshot(source, root, cancel)
+        Driver::default().analyze_source(self, source, cancel)
     }
 
     /// Checks one captured package and its complete declared dependency closure.
@@ -274,7 +273,7 @@ impl SourceSession {
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
-        self.analyze_package(inputs, cancel)?.check(cancel)
+        Driver::default().compile_package(self, inputs, cancel)
     }
 
     /// Captures a complete package closure and retains recoverable semantic facts.
@@ -285,23 +284,7 @@ impl SourceSession {
         inputs: &ProgramInputs,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        let source = inputs.source_snapshot(&mut self.sources.borrow_mut(), cancel)?;
-        let root = ModuleIdentity::root(inputs.root().family.package_id());
-        let file = source
-            .module(&root)
-            .ok_or_else(|| EmbeddingError::Source {
-                message: format!("captured package root is absent: {root}"),
-            })?
-            .id();
-        let recipients = inputs.default_import_recipients();
-        let source = self.prepare_snapshot(source, &recipients, cancel)?;
-        let (snapshot, providers) = self.analyze_inputs(source, true, cancel)?;
-        SourceAnalysis::capture(
-            snapshot,
-            file,
-            Some(PackageBuildInput::capture(self, inputs, cancel)?),
-            providers,
-        )
+        Driver::default().analyze_package(self, inputs, cancel)
     }
 
     pub fn set_source(
@@ -417,14 +400,11 @@ impl SourceSession {
         &self,
         source: SourceSnapshot,
         strict: bool,
+        driver: Driver<'_>,
         cancel: &CancellationToken,
     ) -> CompileResult<(ProjectView, ProviderSelection)> {
         let (source, providers) = self.assemble_source(source, strict, cancel)?;
-        let snapshot = self
-            .analysis
-            .borrow_mut()
-            .snapshot(source, cancel)
-            .map_err(analysis_error)?;
+        let snapshot = driver.snapshot(self, source, cancel)?;
         Ok((snapshot, providers))
     }
 
@@ -448,7 +428,7 @@ impl SourceSession {
         source: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> CompileResult<ProjectView> {
-        self.analyze_inputs(source, false, cancel)
+        self.analyze_inputs(source, false, Driver::default(), cancel)
             .map(|(project, _)| project)
     }
 
@@ -458,16 +438,18 @@ impl SourceSession {
         file: FileId,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
-        self.analyze_snapshot(source, file, cancel)?.check(cancel)
+        self.analyze_snapshot(source, file, Driver::default(), cancel)?
+            .check(cancel)
     }
 
     fn analyze_snapshot(
         &self,
         source: SourceSnapshot,
         file: FileId,
+        driver: Driver<'_>,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
-        let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
+        let (snapshot, providers) = self.analyze_inputs(source, false, driver, cancel)?;
         SourceAnalysis::capture(snapshot, file, None, providers)
     }
 }

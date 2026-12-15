@@ -1,11 +1,13 @@
 //! Required checks and recoverable acquisition reporting share existing SDK analysis.
 
 use crate::{
-    CliError, args::ProjectArgs, compact::source_session, project::locate, read_source,
-    report::Report, tool_config::ToolConfig,
+    CliError, args::ProjectArgs, compact::source_session, embedding_error, progress::Request,
+    project::locate, read_source, report::Report, tool_config::ToolConfig,
 };
 use kagari::{
-    engine::source::{analysis::SourceAnalysis, standalone::SourceMode},
+    engine::source::{
+        analysis::SourceAnalysis, driver::Driver, observer::CompileStage, standalone::SourceMode,
+    },
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
@@ -20,12 +22,17 @@ use kagari_source::{diagnostic::Severity, presentation::DiagnosticRecord};
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::path::Path;
 
-pub(crate) fn syntax_only(path: &Path) -> Report {
+pub(crate) fn syntax_only(path: &Path, request: &Request) -> Report {
     let mut report = Report::new("check");
+    request.plan(1);
+    let unit = request.unit(0, &path.display().to_string());
     let result = (|| {
         let source = read_source(path)?;
-        let parsed = parse(&source, ParseOptions::default(), &Default::default())
-            .expect("fresh cancellation token");
+        unit.driver()
+            .stage(CompileStage::Parsing, &request.cancel)
+            .map_err(embedding_error)?;
+        let parsed = parse(&source, ParseOptions::default(), &request.cancel)
+            .map_err(|_| embedding_error(EmbeddingError::Cancelled))?;
         let mut failed = false;
         for diagnostic in parsed.diagnostics() {
             failed |= diagnostic.severity == Severity::Error;
@@ -42,29 +49,41 @@ pub(crate) fn syntax_only(path: &Path) -> Report {
         }
         Ok(())
     })();
-    request_error(&mut report, result);
+    unit.finish(report.summary.succeeded > 0);
+    if let Err(error) = result {
+        report.request_error(error);
+    }
     report
 }
 
-pub(crate) fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
+pub(crate) fn source_report(path: &Path, policy: Option<&Policy>, request: &Request) -> Report {
     let mut report = Report::new(if policy.is_some() { "lint" } else { "check" });
+    let context = path.display().to_string();
+    request.plan(1);
+    let unit = request.unit(0, &context);
     let result = (|| {
-        let cancel = CancellationToken::default();
-        let session = source_session(&cancel)?;
-        let captured = session.analyze_standalone(path, SourceMode::SingleFile, None, &cancel);
+        let cancel = &request.cancel;
+        let session = source_session(cancel)?;
+        let captured =
+            unit.driver()
+                .analyze_standalone(&session, path, SourceMode::SingleFile, None, cancel);
         if let Err(EmbeddingError::PackageInput { error }) = captured {
             return Err(CliError::message(1, error.to_string()));
         }
         analyze(
             &mut report,
-            &path.display().to_string(),
+            &context,
+            unit.driver(),
             captured.map(|(analysis, _)| analysis),
             policy,
-            &cancel,
+            cancel,
         );
         Ok(())
     })();
-    request_error(&mut report, result);
+    unit.finish(report.summary.succeeded > 0);
+    if let Err(error) = result {
+        report.request_error(error);
+    }
     report
 }
 
@@ -72,6 +91,7 @@ pub(crate) fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
 fn analyze(
     report: &mut Report,
     context: &str,
+    driver: Driver<'_>,
     analysis: Result<SourceAnalysis, EmbeddingError>,
     policy: Option<&Policy>,
     cancel: &CancellationToken,
@@ -80,7 +100,7 @@ fn analyze(
     let mut cancelled = false;
     match analysis {
         Ok(analysis) => {
-            if let Err(error) = analysis.check(cancel) {
+            if let Err(error) = driver.check(&analysis, cancel) {
                 failed = true;
                 cancelled = matches!(error, EmbeddingError::Cancelled);
                 semantic_error(report, context, &error);
@@ -132,10 +152,17 @@ fn analyze(
     cancelled
 }
 
-pub(crate) fn project_report(args: &ProjectArgs, cwd: &Path, policy: Option<&Policy>) -> Report {
+pub(crate) fn project_report(
+    args: &ProjectArgs,
+    cwd: &Path,
+    policy: Option<&Policy>,
+    request: &Request,
+) -> Report {
     let mut report = Report::new(if policy.is_some() { "lint" } else { "check" });
-    let result = project_into(args, cwd, &mut report, policy);
-    request_error(&mut report, result);
+    let result = project_into(args, cwd, &mut report, policy, request);
+    if let Err(error) = result {
+        report.request_error(error);
+    }
     report
 }
 
@@ -144,8 +171,10 @@ fn project_into(
     cwd: &Path,
     report: &mut Report,
     policy: Option<&Policy>,
+    request: &Request,
 ) -> Result<(), CliError> {
-    let cancel = CancellationToken::default();
+    let cancel = &request.cancel;
+    request.selecting();
     let (source, directory) = locate(args, cwd)?;
     let options = ProjectOptions {
         selection: if args.workspace {
@@ -161,7 +190,8 @@ fn project_into(
         },
         ..Default::default()
     };
-    let project = ProjectDiscovery::load(&source, &directory, &options, &cancel)
+    request.resolving();
+    let project = ProjectDiscovery::load(&source, &directory, &options, cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?;
     let workspace = source.root().join(&project.workspace.directory);
     let config = ToolConfig::load(&workspace)?;
@@ -180,22 +210,27 @@ fn project_into(
                 &source,
                 &project.workspace.directory,
                 options.resolution,
-                &cancel,
+                cancel,
             )
             .map_err(|error| CliError::message(1, error.to_string()))?;
     }
-    let session = source_session(&cancel)?;
-    for (member, capture) in &project.roots {
+    let session = source_session(cancel)?;
+    let total = project.roots.len();
+    request.plan(total);
+    for (index, (member, capture)) in project.roots.iter().enumerate() {
+        let member = project.graph.members()[member].family.name();
+        let unit = request.unit(index, member);
+        let succeeded = report.summary.succeeded;
+        let mut cancelled = false;
         if let Some(inputs) = &capture.program {
-            if analyze(
+            cancelled = analyze(
                 report,
                 member,
-                session.analyze_package(inputs, &cancel),
+                unit.driver(),
+                unit.driver().analyze_package(&session, inputs, cancel),
                 policy.as_ref(),
-                &cancel,
-            ) {
-                break;
-            }
+                cancel,
+            );
         } else {
             report.summary.incomplete += 1;
             for discovery in capture.discoveries.values() {
@@ -221,6 +256,12 @@ fn project_into(
                 "module discovery is incomplete; this root was not checked",
             );
         }
+        unit.finish(report.summary.succeeded > succeeded);
+        report.flush_root(request, index + 1 < total && !cancelled);
+        if cancelled || cancel.check().is_err() {
+            report.summary.incomplete += total - index - 1;
+            break;
+        }
     }
     Ok(())
 }
@@ -234,25 +275,5 @@ fn semantic_error(report: &mut Report, context: &str, error: &EmbeddingError) {
         report.extend(context, diagnostics);
     } else {
         report.operational(context, &error.code(), format!("{error:?}"));
-    }
-}
-
-fn request_error(report: &mut Report, result: Result<(), CliError>) {
-    if let Err(error) = result {
-        report.summary.incomplete += 1;
-        report.summary.exit_code = error.exit_code();
-        if let CliError::Source(diagnostics) = error {
-            report.extend("", &diagnostics);
-            return;
-        }
-        report.operational(
-            "",
-            if error.exit_code() == 2 {
-                "KG_CONFIG"
-            } else {
-                "KG_INPUT"
-            },
-            error.to_string(),
-        );
     }
 }

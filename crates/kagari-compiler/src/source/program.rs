@@ -62,6 +62,17 @@ pub fn lower_program_with_demands(
     options: &MirLoweringOptions,
     retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
+    lower_program_observed(program, options, retained, None)
+}
+
+/// As [lower_program_with_demands], with an optional progress notification
+/// once the scheduled candidate is ready to enter MIR optimization.
+pub fn lower_program_observed(
+    program: &CheckedCompilation<'_>,
+    options: &MirLoweringOptions,
+    retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+    before_optimization: Option<&dyn Fn()>,
+) -> Result<VerifiedMirProgram, SourceProgramError> {
     let root = program.root().clone();
     let source_inputs = update_records::collect(program, &options.cancel).map_err(|error| {
         SourceProgramError::Lowering {
@@ -129,7 +140,7 @@ pub fn lower_program_with_demands(
     crate::source::work_metrics::collection_work(collection_start.elapsed());
     #[cfg(test)]
     let candidate_start = Instant::now();
-    let candidate = candidate::build(scheduler.finish()?, &inputs)?;
+    let candidate = candidate::build(scheduler.finish()?, &inputs, before_optimization)?;
     #[cfg(test)]
     crate::source::work_metrics::candidate_work(candidate_start.elapsed());
     candidate::check_retained(&candidate, &mut update_budget, &inputs)?;

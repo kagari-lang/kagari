@@ -3,7 +3,7 @@
 //! This is output storage, not a pre-compilation cache: every request still checks
 //! its current source and native inputs. Existing bytes are compared before reuse.
 
-use crate::{CliError, publication::Staged};
+use crate::{CliError, publication::Staged, report::product::Product};
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
@@ -14,13 +14,6 @@ use std::{
     io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
 };
-
-#[derive(Debug)]
-pub(super) struct Product {
-    pub name: String,
-    pub path: PathBuf,
-    pub dependencies: Vec<(String, PathBuf)>,
-}
 
 pub(super) fn build(
     workspace: &Path,
@@ -76,6 +69,11 @@ pub(super) fn build(
         publish(workspace, root_fingerprint, &bytes, kind)?
     };
     Ok(Product {
+        kind: match kind {
+            ArtifactKind::Package => "kbc",
+            ArtifactKind::Application => "kapp",
+        },
+        project: true,
         name: inputs.root().family.name().to_owned(),
         path,
         dependencies,

@@ -1,10 +1,18 @@
 //! Explicit trusted native bundle commands over the SDK deployment API.
+use crate::{
+    CliError,
+    args::{OutputOptions, ScriptBuild},
+};
 #[cfg(feature = "aot")]
-use crate::compact::{check_file, entry, export_artifact, runtime_engine, source_session};
-use crate::{CliError, args::ScriptBuild};
+use crate::{
+    compact::{check_file, entry, export_artifact, runtime_engine, source_session},
+    progress::Request,
+    report::{Report, product::Product},
+};
 #[cfg(feature = "aot")]
 use kagari::{
     aot::{AotBundle, AotPolicy},
+    engine::source::driver::Driver,
     program::aot::AotBuild,
 };
 #[cfg(feature = "aot")]
@@ -12,22 +20,49 @@ use kagari_base::cancellation::CancellationToken;
 use std::path::Path;
 
 #[cfg(feature = "aot")]
-pub(super) fn build(source: &Path, output: &Path, script: ScriptBuild) -> Result<(), CliError> {
-    let cancel = CancellationToken::default();
-    let session = source_session(&cancel)?;
-    let checked = check_file(&session, source, &cancel)?;
-    let artifact = export_artifact(&checked, script, &cancel)?;
+pub(super) fn build(
+    source: &Path,
+    output: &Path,
+    script: ScriptBuild,
+    options: OutputOptions,
+) -> Result<(), CliError> {
+    let request = Request::new("Building", options);
+    let context = source.display().to_string();
+    request.plan(1);
+    let unit = request.unit(0, &context);
+    let mut report = Report::new("build");
+    let result = publish(source, output, script, unit.driver(), &request.cancel);
+    unit.finish(result.is_ok());
+    if result.is_ok() {
+        report
+            .products
+            .push(Product::standalone(&context, "aot", output));
+    }
+    report.built(&context, result);
+    report.complete(&request)
+}
+
+#[cfg(feature = "aot")]
+fn publish(
+    source: &Path,
+    output: &Path,
+    script: ScriptBuild,
+    driver: Driver<'_>,
+    cancel: &CancellationToken,
+) -> Result<(), CliError> {
+    let session = source_session(cancel)?;
+    let checked = check_file(driver, &session, source, cancel)?;
+    let artifact = export_artifact(driver, &checked, script, cancel)?;
     let missing_entry = || CliError::message(1, "no AOT body for the normal artifact entry");
-    let build = AotBuild::prepare(artifact, &cancel)
+    let build = AotBuild::prepare(artifact, cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?
         .ok_or_else(missing_entry)?;
     if !build.has_normal_entry() {
         return Err(missing_entry());
     }
     build
-        .publish(output, &cancel)
+        .publish(output, cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?;
-    println!("built native bundle {}", output.display());
     Ok(())
 }
 
@@ -49,7 +84,7 @@ pub(super) fn run(directory: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(not(feature = "aot"))]
-pub(super) fn build(_: &Path, _: &Path, _: ScriptBuild) -> Result<(), CliError> {
+pub(super) fn build(_: &Path, _: &Path, _: ScriptBuild, _: OutputOptions) -> Result<(), CliError> {
     Err(CliError::message(
         2,
         "`kg build --aot` requires the aot Cargo feature",
