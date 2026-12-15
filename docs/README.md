@@ -68,6 +68,19 @@ below; the public Pages site has not been activated by this work.
   boundary, GC/heap layouts, stdlib/host interop tiers, language-feature cost
   trade-offs and a convergence roadmap with representation-layer
   prerequisites.
+- [Toolchain, frontend, LSP & bytecode loading review](toolchain-and-frontend-architecture-review.md):
+  read-only architectural review at `e6f933387` covering `.kbc`/`.kapp` size
+  and loading latency (platform image dissection & 12-pass load breakdown),
+  incremental builds and `kgc` (`sessions.bin`, `LibraryUnit`, cache order),
+  compiler frontend bottlenecks (`kagari-hir`/`kagari-sema`/`elaborate`),
+  `kagari-analyzer` LSP reactivity (100k–300k LOC keystroke trace), and a
+  prioritized P0/P1 remediation roadmap.
+- [Ecosystem, safety, concurrency, ergonomics & platform review](ecosystem-and-quality-architecture-review.md):
+  read-only architectural review at `e6f933387` covering `unsafe` soundness and
+  Miri/fuzzer/CI blind spots, async and multi-actor scalability (1,000 tasks /
+  1,000 actors), workspace build coupling and test bloat (458K LOC), language
+  and standard library ergonomics, browser WASM and cross-platform parity, and
+  tooling/observability alignment with `NA00`–`NA09`.
 
 ## Active and queued work
 
