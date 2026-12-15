@@ -9,7 +9,7 @@ pub(crate) mod host;
 mod tests;
 pub(crate) mod traced;
 
-use std::{cmp::Ordering, slice, sync::Arc};
+use std::{slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::layout::EnumStorage;
@@ -152,7 +152,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 let result = match execution.spawn_script_task([first, future], output)? {
                     Ok(root) => root,
                     Err(error) => {
-                        let result = execution.alloc_enum_error(error as u16)?;
+                        let result = execution.native_fieldless(error as u16, Some(1))?;
                         // SAFETY: no collection since the Err allocation.
                         unsafe { execution.heap.root(result) }?
                     }
@@ -568,6 +568,10 @@ impl Execution<'_> {
                 .ok_or(NativeFault::InvalidScalar)
             }
             NativeInvoker::Plain(invoke) | NativeInvoker::StringSlice(invoke) => invoke(cx, bases),
+            NativeInvoker::StringCompare => cx.string_at(bases[0]).and_then(|left| {
+                let right = cx.string_at(bases[0] + 1)?;
+                Ok(NativeOutput::Ordering(left.cmp(right)))
+            }),
             NativeInvoker::Bound(invoke) => invoke(cx, bases),
             NativeInvoker::HostHandles(adapter) => adapter.invoke(cx, bases),
             NativeInvoker::HostText(sink) => cx.string_at(bases[0]).and_then(|text| {
@@ -719,20 +723,8 @@ impl Execution<'_> {
         output: NativeOutput,
     ) -> Result<GcSlot, Fault> {
         Ok(match (encoding, output) {
-            (PreparedRefResult::Ordering { tags, option }, NativeOutput::Ordering(order)) => {
-                let [less, equal, greater] = *tags;
-                let tag = match order {
-                    Ordering::Less => less,
-                    Ordering::Equal => equal,
-                    Ordering::Greater => greater,
-                };
-                let make = |execution: &mut Self| {
-                    execution.enum_leaf(tag, None, cfg!(target_pointer_width = "64"))
-                };
-                match option {
-                    Some(layout) => self.native_option_ref(*layout, make)?,
-                    None => make(self)?,
-                }
+            (PreparedRefResult::Ordering(layout), NativeOutput::Ordering(order)) => {
+                self.native_fieldless(layout.tag(order), layout.wrapper)?
             }
             (PreparedRefResult::Direct(expected), NativeOutput::Value(value)) => {
                 self.materialize_native_ref(value, expected)?
@@ -844,28 +836,31 @@ impl Execution<'_> {
                 // SAFETY: link checked the canonical Ok tag and scalar payload.
                 Ok(unsafe { self.heap.alloc(0, &[], &[bits]) }?)
             }
-            Err(variant) => self.alloc_enum_error(variant),
+            Err(variant) => self.native_fieldless(variant, Some(1)),
         }
     }
 
-    fn alloc_enum_error(&mut self, variant: u16) -> Result<GcSlot, Fault> {
+    // Ordering, scalar Result errors and Spawn errors are fieldless. No
+    // caller can supply a retained value, Host handle or arbitrary edge.
+    fn native_fieldless(&mut self, variant: u16, wrapper: Option<u16>) -> Result<GcSlot, Fault> {
+        let Some(outer) = wrapper else {
+            return self.enum_leaf(variant, None, false);
+        };
         self.with_temp_roots(|execution| {
-            // Scalar Result and Spawn both prove every error variant fieldless.
-            // The enclosing Result still has a reference-bank Err field.
-            let error = if cfg!(target_pointer_width = "64") {
-                GcSlot::inline_enum(variant, None).ok_or(Fault::InvalidAggregateLayout)?
+            let value = if let Some(value) = GcSlot::inline_enum(variant, None) {
+                value
             } else {
-                let payload = execution.heap.scoped_reserve(1)?;
+                let root = execution.heap.scoped_reserve(1)?;
                 execution.poll_tail([0, 0])?;
-                let error = execution.heap.alloc_leaf(variant, &[])?;
-                // SAFETY: protect the fresh error before the Err allocation poll.
-                unsafe { execution.heap.scoped_set(payload, error) };
-                error
+                let value = execution.heap.alloc_leaf(variant, &[])?;
+                // SAFETY: protect the fresh variant before the wrapper poll.
+                unsafe { execution.heap.scoped_set(root, value) };
+                value
             };
             execution.poll_tail([1, 0])?;
-            // SAFETY: link checked tag 1 and the error is inline or rooted.
-            // No GC occurs before the caller publishes the returned Result.
-            Ok(unsafe { execution.heap.alloc(1, &[error], &[]) }?)
+            // SAFETY: the fieldless variant is inline or rooted. No GC
+            // occurs before the caller publishes the checked one-edge box.
+            Ok(unsafe { execution.heap.alloc_edge(outer, value) }?)
         })
     }
 

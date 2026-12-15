@@ -3762,3 +3762,35 @@ Investigate the 449200 ordering calls that published 509802 children.
 Two verifier, seven Runtime, seven SDK and three cancellation cases
 passed including Wide payloads, a high word that would wrap, retained
 code, reentry and GC. Local gates passed. Net +16 production lines.
+
+### JV78 Keep sealed String ordering inside its admitted window
+
+JSON read_digit compares to "0" and "9". At JV77 the two calls
+entered the general Native protocol 449200 times, publishing 509802
+children. Use the [JV26 result boundary](#jv26-keep-short-native-reference-results-out-of-publication)
+with the exact installed invoker. Resolve declared tags and the optional
+one-edge wrapper [at link](../crates/kagari-runtime/src/code/aggregate.rs).
+Only a comparison determined within one byte batch is eligible. Preserve
+the ordinary finite comparison and all existing cancellation points.
+An immediate fieldless value cannot retain a Host handle. Its wrapper
+still requires an independent 16 B allocation and full GC admission.
+Consolidate ordinary fieldless construction with Result and Spawn errors.
+Only the sealed String operation can enter this leaf.
+
+Full JSON, M1 Max release, four pairs 1+3 against JV77. VM 643.31 →
+637.19 ms (0.991), checked JIT 160.71 → 127.83 (0.795, 0.791–0.821).
+The narrower implementation with per-call layout checks gave a similar
+JIT ratio of 0.785 and Havlak 1.008 in three pairs. Keep shared
+construction. In separate worker samples Native call stacks fell from
+44.05% to 28.90% of JSON. The second invocation retained all 6150601
+machine edges. Of 449200 ordering attempts 415 still entered Runtime
+and published 1877 children. The number slice inherited 182246 other
+publications. Total 916823 → 591150, not the sum of local savings.
+Havlak retained 275592 published children.
+
+The strengthened UTF-8 witness crosses a batch midway through a scalar.
+A second rooted input fills a 32 B quota. Only the wrapper fails, at
+its original PC. Releasing that root permits recovery. Five SDK, three
+cancellation, seven Runtime, six standalone Std, fixture format and
+local checks passed. Net +44 production lines. Next recalibrate raw
+calls and isolate page recycling and remaining slice transfers.

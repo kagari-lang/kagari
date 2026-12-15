@@ -390,6 +390,13 @@ UTF-8 slice on an unlimited heap. This must preserve both boundary
 checks, even for an empty range. A finite quota keeps normal String
 allocation admission. Neither fast path accepts an adapted result.
 
+A sealed String comparison can finish within one bounded UTF-8 batch.
+Use the installed declaration's variant ordinals. A direct Ordering is
+fieldless. A partial comparison still constructs a fresh one-edge Some
+with the same charge and collection point as the ordinary result.
+An adapted result, further input batch, or failed reservation keeps the
+original Native call with both arguments and its diagnostic PC.
+
 A linked scalar
 square root uses the [specified width](value-semantics.md#utilities-bounds-and-exact-bits)
 and the ordinary adapter on any installation miss. A method name alone

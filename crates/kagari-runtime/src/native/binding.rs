@@ -42,7 +42,7 @@ use thiserror::Error;
 #[cfg(test)]
 use crate::code::interfaces::InterfaceTarget;
 use crate::{
-    code::aggregate::NativeOptionLayout,
+    code::aggregate::{NativeOptionLayout, NativeOrderingLayout},
     heap::{GcError, roots::Root, storage::NativeString},
     host::HostError,
     host::HostHandle,
@@ -291,18 +291,26 @@ impl IntoOperation<()> for ArrayOperation {
 }
 
 impl Operation {
+    fn exact(signature: Signature, invoker: NativeInvoker, encoding: ResultEncoding) -> Self {
+        Self(Adapter::Exact {
+            signature,
+            receiver_access: None,
+            invoker,
+            encoding,
+            storage: Box::default(),
+        })
+    }
+
     pub(super) fn sqrt(width: FloatType) -> Self {
         let signature = match width {
             FloatType::F32 => signature::<(f32,), f32>(),
             FloatType::F64 => signature::<(f64,), f64>(),
         };
-        Self(Adapter::Exact {
+        Self::exact(
             signature,
-            receiver_access: None,
-            invoker: NativeInvoker::Sqrt(width),
-            encoding: ResultEncoding::Direct,
-            storage: Box::default(),
-        })
+            NativeInvoker::Sqrt(width),
+            ResultEncoding::Direct,
+        )
     }
 
     /// Only the bundled slice adapter may opt into a shared short result.
@@ -313,14 +321,21 @@ impl Operation {
         typed_with::<N>(NativeInvoker::StringSlice)
     }
 
+    pub(super) fn string_compare(result: Ty) -> Self {
+        let params = vec![Ty::builtin(BuiltinType::String); 2];
+        Self::exact(
+            Signature { params, result },
+            NativeInvoker::StringCompare,
+            ResultEncoding::Ordering,
+        )
+    }
+
     pub(super) fn string_length() -> Self {
-        Self(Adapter::Exact {
-            signature: signature::<(&str,), u64>(),
-            receiver_access: None,
-            invoker: NativeInvoker::Scalar(ScalarPrimitive::StringLength),
-            encoding: ResultEncoding::Direct,
-            storage: Box::default(),
-        })
+        Self::exact(
+            signature::<(&str,), u64>(),
+            NativeInvoker::Scalar(ScalarPrimitive::StringLength),
+            ResultEncoding::Direct,
+        )
     }
 
     pub(crate) fn bound(
@@ -328,13 +343,7 @@ impl Operation {
         invoke: Arc<BoundThunk>,
         encoding: ResultEncoding,
     ) -> Self {
-        Self(Adapter::Exact {
-            signature,
-            receiver_access: None,
-            invoker: NativeInvoker::Bound(invoke),
-            storage: Box::default(),
-            encoding,
-        })
+        Self::exact(signature, NativeInvoker::Bound(invoke), encoding)
     }
 }
 
@@ -344,6 +353,7 @@ type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + 
 pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
     StringSlice(NativeThunk),
+    StringCompare,
     Bound(Arc<BoundThunk>),
     HostText(Arc<HostTextSink>),
     HostHandles(HostAdapter),
@@ -360,6 +370,7 @@ impl fmt::Debug for NativeInvoker {
         f.write_str(match self {
             Self::Plain(_) => "Plain",
             Self::StringSlice(_) => "StringSlice",
+            Self::StringCompare => "StringCompare",
             Self::Bound(_) => "Bound",
             Self::HostText(_) => "HostText",
             Self::HostHandles(_) => "HostHandles",
@@ -398,12 +409,23 @@ pub(crate) enum PreparedNativeResult {
     },
 }
 
+impl PreparedNativeResult {
+    /// Exact tags of a fieldless Ordering and its optional one-edge wrapper.
+    /// Adapted results must still follow ordinary interface construction.
+    pub(crate) fn ordering_leaf(&self) -> Option<NativeOrderingLayout> {
+        match self {
+            Self::Ref {
+                encoding: PreparedRefResult::Ordering(layout),
+                vtable: None,
+            } => Some(*layout),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum PreparedRefResult {
-    Ordering {
-        tags: [u16; 3],
-        option: Option<NativeOptionLayout>,
-    },
+    Ordering(NativeOrderingLayout),
     /// The concrete carrier before a possible interface conversion.
     Direct(Ty),
     /// The linked Some payload, even if the provider returns a retained root.

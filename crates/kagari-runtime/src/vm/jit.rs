@@ -45,7 +45,9 @@ use crate::{
     native::binding::NativeInvoker,
 };
 
-use super::{Execution, Fault, FaultOrigin, Location, Returned, Vm, valid_scalar};
+use super::{
+    Execution, Fault, FaultOrigin, Location, Returned, Vm, text::compare_utf8, valid_scalar,
+};
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
 // entire measured frame. Each reentry probes the actual remaining thread stack.
@@ -546,6 +548,19 @@ unsafe extern "C" fn native_leaf(
             NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
                 // SAFETY: the constructor takes a single staged u64.
                 e.heap.try_new_buffer(buffer.kind, unsafe { args.read() })
+            }
+            NativeInvoker::StringCompare => {
+                let layout = linked.result.ordering_leaf()?;
+                let roots = banks.roots.cast::<GcSlot>().wrapping_add(ref_base as usize);
+                // SAFETY: the sealed adapter takes exactly two rooted Strings.
+                // Neither input loan survives the noncollecting reservation.
+                let order = unsafe {
+                    let left = e.heap.string(roots.read()).ok()?;
+                    let right = e.heap.string(roots.add(1).read()).ok()?;
+                    // A second batch requires Runtime's ordinary call boundary.
+                    compare_utf8(left, right, || Err(())).ok()?
+                };
+                e.heap.try_enum_leaf(layout.tag(order), layout.wrapper)
             }
             NativeInvoker::Guard(operation) => {
                 let receiver = banks.roots.wrapping_add(ref_base as usize);

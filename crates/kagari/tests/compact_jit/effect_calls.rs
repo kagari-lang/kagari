@@ -976,12 +976,18 @@ fn j05_unchanged_source_forms_stage_native_calls_and_hot_effects() {
 }
 
 #[test]
-fn installed_slice_falls_back_at_its_original_pc_on_invalid_utf8_or_a_finite_quota() {
+fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites() {
     let cancel = CancellationToken::default();
     let source =
         include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-string-slice.kgr");
     let product = compile("memory:///jit-slice.kgr", source, &cancel);
     let pc = opcode_pc(&product, "slice_bytes", Opcode::CallNative);
+    let partial = instructions(&product, "compare_texts")
+        .iter()
+        .filter(|op| op.opcode == Opcode::CallNative)
+        .nth(1)
+        .expect("cmp followed by partial_cmp")
+        .start_pc;
     let program = link_jit(product, &cancel);
     let slice = program
         .bind::<(u64, u64), StringRoot>("slice_bytes")
@@ -1015,6 +1021,51 @@ fn installed_slice_falls_back_at_its_original_pc_on_invalid_utf8_or_a_finite_quo
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.location().unwrap().word_pc(), pc);
     assert_eq!(bounded.jit_entries(), 1);
+
+    let compare = program
+        .bind::<(StringRoot, StringRoot), i32>("compare_texts")
+        .unwrap();
+    // The first batch ends inside the two differing UTF-8 scalars.
+    let prefix = "a".repeat(TEXT_BATCH_BYTES - 1);
+    let low = actor.root_string(&format!("{prefix}é"), &cancel).unwrap();
+    let high = actor.root_string(&format!("{prefix}ê"), &cancel).unwrap();
+    let before = actor.jit_entries();
+    for (args, expected) in [
+        ((&first, &owned), 13),
+        ((&owned, &first), 31),
+        ((&first, &first), 22),
+        ((&low, &high), 13),
+    ] {
+        assert_eq!(
+            actor.call_with_cancel(compare, args, &cancel).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(actor.jit_entries() - before, 4);
+
+    // A rooted eight-byte input and a fresh Some jointly cost 32 bytes.
+    // Retaining a second input leaves room only for the immediate cmp.
+    let mut tight = program.runtime(RuntimeLimits {
+        max_heap_bytes: 32,
+        ..Default::default()
+    });
+    let a = tight.root_string("01234567", &cancel).unwrap();
+    assert_eq!(
+        tight.call_with_cancel(compare, (&a, &a), &cancel).unwrap(),
+        22
+    );
+    let b = tight.root_string("12345678", &cancel).unwrap();
+    let error = tight
+        .call_with_cancel(compare, (&a, &b), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), partial);
+    drop(b);
+    assert_eq!(
+        tight.call_with_cancel(compare, (&a, &a), &cancel).unwrap(),
+        22
+    );
+    assert_eq!(tight.jit_entries(), 3);
 }
 
 #[test]

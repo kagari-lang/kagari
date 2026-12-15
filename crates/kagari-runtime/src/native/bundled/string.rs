@@ -8,14 +8,12 @@ mod text;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
-use kagari_types::{callable::Signature, language::binding, scalar::BuiltinType, ty::Ty};
+use kagari_types::language::binding;
 
 use crate::{
     native::binding::{
-        NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeOutput, NativeRef, Operation,
-        ReferenceType, ResultEncoding, typed,
+        NativeEnum, NativeFault, NativeFn, NativeNominalSchema, NativeRef, Operation,
+        ReferenceType, typed,
     },
     vm::native::NativeCtx,
 };
@@ -24,11 +22,12 @@ use super::{CompactBinding, ModuleOperation};
 
 impl CompactBinding {
     pub(crate) fn string_cmp() -> Self {
-        comparison(NativeEnum::<OrderingSchema>::ty())
+        Operation::string_compare(NativeEnum::<OrderingSchema>::ty()).into_binding()
     }
 
     pub(crate) fn string_partial_cmp() -> Self {
-        comparison(binding::option(NativeEnum::<OrderingSchema>::ty()))
+        Operation::string_compare(binding::option(NativeEnum::<OrderingSchema>::ty()))
+            .into_binding()
     }
 
     pub(crate) fn string_is_empty() -> Self {
@@ -78,25 +77,6 @@ impl NativeNominalSchema for OrderingSchema {
     const PACKAGE: &'static str = "kagari-core";
     const MODULE: &'static [&'static str] = &["cmp"];
     const NAME: &'static str = "Ordering";
-}
-
-// Both methods have a total order. The linked result selects whether the
-// caller expects Ordering directly or the Some variant of Option<Ordering>.
-fn comparison(result: Ty) -> CompactBinding {
-    let signature = Signature {
-        params: vec![Ty::builtin(BuiltinType::String); 2],
-        result,
-    };
-    Operation::bound(
-        signature,
-        Arc::new(|cx, [base, _]| {
-            let left = cx.string_at(base)?;
-            let right = cx.string_at(base + 1)?;
-            Ok(NativeOutput::Ordering(left.cmp(right)))
-        }),
-        ResultEncoding::Ordering,
-    )
-    .into_binding()
 }
 
 struct IsEmpty;

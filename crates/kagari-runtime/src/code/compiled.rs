@@ -295,6 +295,14 @@ impl NativeDispatch {
                     dst: Some(dst),
                 }
             }
+            (NativeInvoker::StringCompare, ResultSlot::Ref(dst))
+                if linked.result.ordering_leaf().is_some() =>
+            {
+                InstalledOp::NativeLeaf {
+                    slot,
+                    dst: Some(dst),
+                }
+            }
             (NativeInvoker::Sqrt(width), ResultSlot::Scalar(dst)) => InstalledOp::Sqrt(*width, dst),
             (NativeInvoker::Scalar(kind), ResultSlot::Scalar(dst)) => {
                 InstalledOp::Scalar(*kind, dst)

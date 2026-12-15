@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     collections::{HashMap, hash_map::Entry},
     slice,
 };
@@ -147,6 +148,24 @@ pub(crate) struct NativeOptionLayout {
     pub(crate) none: u16,
     pub(crate) payload_bank: SlotBank,
     pub(crate) storage: EnumStorage,
+}
+
+/// The checked fieldless variants, optionally inside a single-edge Some.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NativeOrderingLayout {
+    tags: [u16; 3],
+    pub(crate) wrapper: Option<u16>,
+}
+
+impl NativeOrderingLayout {
+    pub(crate) fn tag(self, order: Ordering) -> u16 {
+        let [less, equal, greater] = self.tags;
+        match order {
+            Ordering::Less => less,
+            Ordering::Equal => equal,
+            Ordering::Greater => greater,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -326,11 +345,14 @@ impl AggregateContracts {
     pub(super) fn native_ordering(
         &self,
         result: &Ty,
-    ) -> Result<([u16; 3], Option<NativeOptionLayout>), NativeLinkFault> {
-        let (ordering, option) = match result.kind() {
+    ) -> Result<NativeOrderingLayout, NativeLinkFault> {
+        let (ordering, wrapper) = match result.kind() {
             TyKind::Enum(ty) if ty.declaration == binding::option_declaration() => {
                 let (layout, payload) = self.native_option(result)?;
-                (payload, Some(layout))
+                if layout.payload_bank != SlotBank::Ref || layout.storage != EnumStorage::Boxed {
+                    return Err(NativeLinkFault::Mismatch);
+                }
+                (payload, Some(layout.some))
             }
             _ => (result, None),
         };
@@ -353,10 +375,10 @@ impl AggregateContracts {
                 .map(|index| index as u16)
                 .ok_or(NativeLinkFault::Mismatch)
         };
-        Ok((
-            [resolve("Less")?, resolve("Equal")?, resolve("Greater")?],
-            option,
-        ))
+        Ok(NativeOrderingLayout {
+            tags: [resolve("Less")?, resolve("Equal")?, resolve("Greater")?],
+            wrapper,
+        })
     }
 
     /// A scalar success and either Never or an enum with fieldless errors.

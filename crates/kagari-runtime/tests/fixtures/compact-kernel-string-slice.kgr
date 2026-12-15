@@ -17,13 +17,17 @@ pub fn compare_slice(start: u64, end: u64) -> i32 {
             return -1;
         }
     };
-    val direct = match part.cmp("é") {
+    compare_texts(part, "é")
+}
+
+pub fn compare_texts(part: String, other: String) -> i32 {
+    val direct = match part.cmp(other) {
         Less => 10,
         Equal => 20,
         Greater => 30
     };
     direct +
-        match "é".partial_cmp(part) {
+        match other.partial_cmp(part) {
         Some(Less) => 1,
         Some(Equal) => 2,
         Some(Greater) => 3,

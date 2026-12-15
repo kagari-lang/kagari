@@ -252,6 +252,22 @@ impl GcHeap {
         slot.map(GcPtr::uninitialized)
     }
 
+    /// Return a fieldless variant as a root word, optionally inside a
+    /// one-edge box. Only a fresh box needs page space or an allocation poll.
+    pub(crate) fn try_enum_leaf(&mut self, tag: u16, wrapper: Option<u16>) -> Option<*mut u8> {
+        let value = GcSlot::inline_enum(tag, None)?;
+        let Some(outer) = wrapper else {
+            // Like any immediate in the root bank, this word is never dereferenced.
+            return Some(value.0.raw.cast());
+        };
+        let layout = ObjectLayout::new(1, 0).ok()?;
+        let ptr = self.reserve_existing(Classes::class_for(layout.complete())?)?;
+        // SAFETY: this exclusive slot fits the exact one-edge layout. The
+        // immediate carries no heap pointer. Publication precedes any transfer.
+        unsafe { ptr.initialize(layout, outer, &[value], &[], false) };
+        Some(GcSlot::from_ptr(ptr).0.raw.cast())
+    }
+
     // Keep weak registration and its lease out of ordinary allocations.
     #[inline(never)]
     fn reserve_closure(&mut self, request: usize, owner: &Arc<CodeLease>) -> Option<GcPtr> {

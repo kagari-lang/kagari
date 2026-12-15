@@ -364,6 +364,17 @@ For `Buffer<i16>::new(2)` the [heap](../../../crates/kagari-runtime/src/heap/arr
 can charge an existing 16-byte slot and initialize two zeros. For
 `"aé".slice(0, 1)` the same callback can obtain the existing
 [static String](../runtime.md#values-and-roots) on an unlimited heap.
+For `left.partial_cmp(right)`, only the sealed String invoker and
+the [linked ordering layout](../../../crates/kagari-runtime/src/code/aggregate.rs)
+authorize the leaf. Read both rooted inputs before the reservation.
+The first UTF-8 batch can determine a total order. A second batch
+or missing slot leaves both arguments intact for the original call.
+Return the declaration's fieldless variant for `cmp` or initialize
+an ordinary Some slot containing that variant for `partial_cmp`.
+The ordinary adapter also shares fieldless construction with native
+Result and Spawn errors. Only a heap payload needs a temporary root
+across allocation of the wrapper.
+
 For `buffer.copy(0, buffer, 1, 2)` the same two roots may name a
 single Buffer. The [shared edit](../../../crates/kagari-runtime/src/vm/native/buffer.rs)
 uses the linked argument counts and the normal heap operations. Copy,
