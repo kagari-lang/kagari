@@ -1,7 +1,6 @@
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::verify::layout::inline_variant;
 use kagari_bytecode::{
     program::SlotBank,
     word::{Opcode, read::PreparedInstruction},
@@ -250,7 +249,7 @@ impl Execution<'_> {
         payload: Option<u64>,
         inline_payloads: bool,
     ) -> Result<GcSlot, Fault> {
-        if inline_variant([0, payload.as_slice().len()], inline_payloads) {
+        if usize::BITS == 64 && (payload.is_none() || inline_payloads) {
             return GcSlot::inline_enum(tag, payload).ok_or(Fault::InvalidAggregateLayout);
         }
         self.poll_tail([0, payload.as_slice().len()])?;

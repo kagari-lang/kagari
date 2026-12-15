@@ -16,7 +16,7 @@ use super::{ProjectionError, scalar_window};
 use crate::{
     program::{CompactFunction, SlotBank},
     verify::{
-        layout::{EnumStorage, ModuleLayout, TailPlan, inline_variant},
+        layout::{EnumStorage, ModuleLayout, TailPlan},
         operands::Operation,
     },
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
@@ -86,9 +86,6 @@ impl<'a> Layouts<'a> {
         op: DecodedInstruction,
         cancel: &CancellationToken,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
-        if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-            return Ok(None);
-        }
         let source = match (op.opcode, op.operands) {
             (Opcode::SetStructFieldRef, Operands::StructFieldWrite { src, .. })
             | (Opcode::ArraySetRef, Operands::Abc { c: src, .. }) => Some(src),
@@ -148,6 +145,7 @@ impl<'a> Layouts<'a> {
             }
             (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg: dst, index }) => {
                 Some(JitInstruction::Literal {
+                    pc,
                     owner: self.owner,
                     dst,
                     index,
@@ -166,17 +164,11 @@ impl<'a> Layouts<'a> {
                 let plan = &self.module.enums[layout as usize];
                 let tag = variant as u16;
                 let counts = plan.variants[variant as usize].counts;
-                let payload = if plan.storage.direct_tag() == Some(tag) {
-                    // The only direct carriers are exact struct or array values.
-                    JitSlot::Root(ref_base)
-                } else if inline_variant(counts, plan.storage == EnumStorage::Scalar) {
-                    if counts[1] == 0 {
-                        JitSlot::Empty
-                    } else {
-                        JitSlot::Scalar(scalar_base)
-                    }
-                } else {
-                    return Ok(None);
+                let payload = match plan.storage.variant(tag, counts) {
+                    EnumStorage::Direct(_) => JitSlot::Root(ref_base),
+                    EnumStorage::Scalar if counts[1] == 0 => JitSlot::Empty,
+                    EnumStorage::Scalar => JitSlot::Scalar(scalar_base),
+                    EnumStorage::Boxed => return Ok(None),
                 };
                 Some(JitInstruction::Enum {
                     pc,

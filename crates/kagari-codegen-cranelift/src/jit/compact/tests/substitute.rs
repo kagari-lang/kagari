@@ -176,6 +176,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             JitBlock {
                 staged_entry: 0,
                 instructions: vec![Literal {
+                    pc: 18,
                     owner: 42,
                     dst: 0,
                     index: 0,

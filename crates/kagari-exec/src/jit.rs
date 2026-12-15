@@ -131,6 +131,7 @@ pub enum JitInstruction {
     },
     /// Index in the executing lease's module-local constant table.
     Literal {
+        pc: usize,
         owner: u32,
         dst: u32,
         index: u32,

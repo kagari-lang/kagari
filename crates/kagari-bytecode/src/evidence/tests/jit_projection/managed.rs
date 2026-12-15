@@ -123,29 +123,21 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 requires_host_check: true,
                 scalars: ScalarWindow { base: 5, count: 1 },
             },
-            if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-                JitInstruction::Array {
-                    bounds: ArrayBounds::InRange,
-                    pc: 5,
-                    kind: ArrayKind::I32,
-                    receiver: 2,
-                    index: 3,
-                    transfer: Transfer::WriteScalar(0),
-                }
-            } else {
-                effect(5, [Some(3), Some(0)], None)
+            JitInstruction::Array {
+                bounds: ArrayBounds::InRange,
+                pc: 5,
+                kind: ArrayKind::I32,
+                receiver: 2,
+                index: 3,
+                transfer: Transfer::WriteScalar(0),
             },
-            if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-                JitInstruction::Array {
-                    bounds: ArrayBounds::InRange,
-                    pc: 6,
-                    kind: ArrayKind::I32,
-                    receiver: 2,
-                    index: 3,
-                    transfer: Transfer::ReadScalar(0),
-                }
-            } else {
-                effect(6, [Some(3), None], Some(0))
+            JitInstruction::Array {
+                bounds: ArrayBounds::InRange,
+                pc: 6,
+                kind: ArrayKind::I32,
+                receiver: 2,
+                index: 3,
+                transfer: Transfer::ReadScalar(0),
             },
             effect(7, [Some(0), Some(1)], None),
             effect(8, [Some(1), None], None),
@@ -154,41 +146,29 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 root: 3,
                 length: ScalarOperand::Slot(1)
             },
-            if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-                JitInstruction::Array {
-                    bounds: ArrayBounds::Dynamic,
-                    pc: 9,
-                    kind: ArrayKind::Ref,
-                    receiver: 3,
-                    index: 3,
-                    transfer: Transfer::WriteRoot(1),
-                }
-            } else {
-                effect(9, [Some(3), None], None)
+            JitInstruction::Array {
+                bounds: ArrayBounds::Dynamic,
+                pc: 9,
+                kind: ArrayKind::Ref,
+                receiver: 3,
+                index: 3,
+                transfer: Transfer::WriteRoot(1),
             },
-            if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-                JitInstruction::Array {
-                    bounds: ArrayBounds::Dynamic,
-                    pc: 10,
-                    kind: ArrayKind::Ref,
-                    receiver: 3,
-                    index: 3,
-                    transfer: Transfer::ReadRoot(4),
-                }
-            } else {
-                effect(10, [Some(3), None], None)
+            JitInstruction::Array {
+                bounds: ArrayBounds::Dynamic,
+                pc: 10,
+                kind: ArrayKind::Ref,
+                receiver: 3,
+                index: 3,
+                transfer: Transfer::ReadRoot(4),
             },
-            if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-                JitInstruction::Equal {
-                    pc: 11,
-                    dst: 2,
-                    left: 4,
-                    right: 0,
-                    text: true,
-                    invert: false,
-                }
-            } else {
-                effect(11, [None, None], Some(2))
+            JitInstruction::Equal {
+                pc: 11,
+                dst: 2,
+                left: 4,
+                right: 0,
+                text: true,
+                invert: false,
             },
         ]
     );

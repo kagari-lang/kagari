@@ -17,6 +17,20 @@ impl BodyLowering<'_> {
         op: EnumOp,
         inputs: &Inputs,
     ) -> Result<(), BackendCompileError> {
+        if !self.direct_heap {
+            self.prepare_outgoing()?;
+            let output = match op {
+                EnumOp::Construct { payload, .. } => {
+                    if let JitSlot::Scalar(slot) = payload {
+                        self.consumer_inputs(slot, 1)?;
+                    }
+                    None
+                }
+                EnumOp::Direct { .. } => None,
+                EnumOp::Scalar { .. } | EnumOp::Tag { .. } => Some(dst),
+            };
+            return self.effect(pc, [None; 2], output);
+        }
         let (miss, output) = match op {
             EnumOp::Construct { tag, payload } => {
                 // Only scalar payloads in i32::MIN..=u32::MAX can

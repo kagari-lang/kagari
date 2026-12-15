@@ -486,9 +486,6 @@ impl Projection<'_> {
         ends: [u32; 2],
         block: &[JitInstruction],
     ) -> Option<(InlineArgs, u32)> {
-        if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-            return None;
-        }
         let caller = self.program.function(self.id)?;
         let callee = self.program.function(target.function)?;
         let [refs, scalars] = self.flow.operands.counts(index)?;

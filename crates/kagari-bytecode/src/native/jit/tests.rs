@@ -706,31 +706,29 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     // back edge can supply an empty array. Both inputs of r3 have one
     // element. r5 changes from the wide to the short copy. r6 takes
     // the temporary made by StrConcatN.
-    if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-        let uses = body
-            .blocks
-            .iter()
-            .flat_map(|block| &block.instructions)
-            .filter_map(|op| match op {
-                JitInstruction::Array {
-                    receiver, bounds, ..
-                } => Some((*receiver, *bounds)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            uses,
-            [
-                (5, ArrayBounds::Dynamic),
-                (0, ArrayBounds::Exact(1)),
-                (2, ArrayBounds::Exact(1)),
-                (5, ArrayBounds::Exact(1)),
-                (6, ArrayBounds::Exact(1)),
-                (3, ArrayBounds::Exact(1)),
-                (0, ArrayBounds::Dynamic)
-            ]
-        );
-    }
+    let uses = body
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|op| match op {
+            JitInstruction::Array {
+                receiver, bounds, ..
+            } => Some((*receiver, *bounds)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        uses,
+        [
+            (5, ArrayBounds::Dynamic),
+            (0, ArrayBounds::Exact(1)),
+            (2, ArrayBounds::Exact(1)),
+            (5, ArrayBounds::Exact(1)),
+            (6, ArrayBounds::Exact(1)),
+            (3, ArrayBounds::Exact(1)),
+            (0, ArrayBounds::Dynamic)
+        ]
+    );
     let canonical = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
@@ -739,9 +737,6 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
 
 #[test]
 fn jit_projection_proves_only_indices_below_every_incoming_length() {
-    if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-        return;
-    }
     let mut fixture = Fixture::new();
     let ty = Ty::builtin(I32);
     let mut body = fixture.script(0, "lookup", vec![ty.clone(), Ty::builtin(Bool)], ty.clone());

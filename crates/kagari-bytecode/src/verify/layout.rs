@@ -10,12 +10,6 @@ use kagari_types::{
 
 use crate::program::{CompactModule, SlotBank};
 
-/// The empty variant always fits the 64-bit managed immediate. Payloads
-/// require the linked application's scalar encoding proof.
-pub fn inline_variant(counts: [usize; 2], inline_payloads: bool) -> bool {
-    cfg!(target_pointer_width = "64") && (counts == [0, 0] || inline_payloads)
-}
-
 /// Storage for nonempty variants of one exact nominal application. Empty
 /// variants always use the existing immediate on 64-bit targets. The sole
 /// reference variant can reuse a non-null, non-immediate object slot.
@@ -27,10 +21,8 @@ pub enum EnumStorage {
 }
 
 impl EnumStorage {
+    /// Classify the payloads independently of the machine running verification.
     pub fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>) -> Self {
-        if !cfg!(target_pointer_width = "64") {
-            return Self::Boxed;
-        }
         let mut storage = None;
         for (index, payload) in variants.enumerate() {
             match payload {
@@ -64,6 +56,24 @@ impl EnumStorage {
             }
         }
         storage.unwrap_or(Self::Scalar)
+    }
+
+    /// Carrier for a single variant of this application. Empty variants
+    /// use an immediate even in an otherwise boxed application. The
+    /// destination must still apply its actual root width.
+    pub fn variant(self, tag: u16, counts: [usize; 2]) -> Self {
+        if self.direct_tag() == Some(tag) {
+            self
+        } else if counts == [0, 0] || self == Self::Scalar {
+            Self::Scalar
+        } else {
+            Self::Boxed
+        }
+    }
+
+    /// Select physical storage when linking an application to a root bank.
+    pub fn for_root_bits(self, bits: u32) -> Self {
+        if bits == 64 { self } else { Self::Boxed }
     }
 
     pub fn direct_tag(self) -> Option<u16> {

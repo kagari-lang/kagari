@@ -278,6 +278,10 @@ impl BodyLowering<'_> {
         site: &InlineCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        if !self.direct_heap && matches!(site.args, InlineArgs::Banks(_)) {
+            self.prepare_outgoing()?;
+            return self.original_call(site, cancel);
+        }
         let miss = self.try_inline(site)?;
         self.recover(miss, |this| this.original_call(site, cancel))
     }
