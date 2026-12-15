@@ -1,6 +1,10 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
-use kagari_exec::jit::{CallArgs, CallSite, JitInstruction::Call, ScalarValue};
+use kagari_exec::jit::{
+    CallArgs, CallSite, DirectArgs, DirectCall,
+    JitInstruction::{Call, Direct},
+    ScalarValue,
+};
 
 #[repr(C)]
 struct EffectTrace {
@@ -271,8 +275,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         }
     }
 
-    // Exercise the linked plan, including any deferred local copies.
-    let body = JitBody {
+    let body = |mut call: Vec<_>| JitBody {
         arguments: None,
         overflow: Default::default(),
         slots: vec![I32, I32, F64],
@@ -303,31 +306,21 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             },
             JitBlock {
                 staged_entry: 0,
-                instructions: vec![
-                    CopyRoot { src: 0, dst: 3 },
-                    CopyRoot { src: 2, dst: 4 },
-                    Constant { dst: 2, bits: 31 },
-                    StageBank { src: 2, dst: 3 },
-                    Call(CallSite {
-                        pc: 12,
-                        target: CallTarget::Native(0),
-                        args: CallArgs::Banks {
-                            refs: 3,
-                            scalars: 3,
+                instructions: {
+                    call.extend([
+                        StaticRoot {
+                            pc: 13,
+                            slot: 1,
+                            dst: 1,
                         },
-                        result: JitSlot::Scalar(2),
-                    }),
-                    StaticRoot {
-                        pc: 13,
-                        slot: 1,
-                        dst: 1,
-                    },
-                    // Snapshot the renewed loop destination before replacing it.
-                    CopyRoot { src: 2, dst: 4 },
-                    CopyRoot { src: 1, dst: 2 },
-                    CopyRoot { src: 0, dst: 3 },
-                    StageBank { src: 2, dst: 3 },
-                ],
+                        // Snapshot the renewed loop destination before replacing it.
+                        CopyRoot { src: 2, dst: 4 },
+                        CopyRoot { src: 1, dst: 2 },
+                        CopyRoot { src: 0, dst: 3 },
+                        StageBank { src: 2, dst: 3 },
+                    ]);
+                    call
+                },
                 terminator: Return {
                     pc: 15,
                     value: JitSlot::Scalar(2),
@@ -335,13 +328,49 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             },
         ],
     };
+    let native = body(vec![
+        CopyRoot { src: 0, dst: 3 },
+        CopyRoot { src: 2, dst: 4 },
+        Constant { dst: 2, bits: 31 },
+        StageBank { src: 2, dst: 3 },
+        Call(CallSite {
+            pc: 12,
+            target: CallTarget::Native(0),
+            args: CallArgs::Banks {
+                refs: 3,
+                scalars: 3,
+            },
+            result: JitSlot::Scalar(2),
+        }),
+    ]);
+    // The sparse batch has no private entry for the exact target. Replay
+    // both banks, including the deferred copy from the loop, at PC 12.
+    let missing = body(vec![
+        Constant { dst: 2, bits: 31 },
+        Direct(Box::new(DirectCall {
+            pc: 12,
+            target: 2,
+            captures: None,
+            args: DirectArgs::Banks(Box::new([0, 2, 2])),
+            bases: [3, 3],
+            params: [2, 1],
+            ends: [2, 1],
+            consumed: [2, 1],
+            extents: [2, 1],
+            result: JitSlot::Scalar(2),
+        })),
+    ]);
     let image = CraneliftBackend::for_host()
         .unwrap()
-        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .compile_jit(
+            &[Some(native), Some(missing), None],
+            &CancellationToken::default(),
+        )
         .unwrap();
-    let entry = image.entry(0).unwrap();
+
     let result = (-0.0f64).to_bits();
-    let run = |reply, success| {
+    let run = |index, reply, success| {
+        let entry = image.entry(index).unwrap();
         // Read an inline static before staging. The callback changes
         // the local, outgoing and static bases at the same time.
         let a = ptr::without_provenance_mut(1);
@@ -402,14 +431,16 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         assert_eq!(grown, [0, 0, 0, if success { result } else { 0 }]);
         ((status, out), trace.trace.polls.sites)
     };
-    assert_eq!(
-        run(CallReply::Scalar(result), true),
-        ((JIT_STATUS_OK, result), vec![instruction(12)])
-    );
-    assert_eq!(
-        run(CallReply::Tail, false),
-        ((JIT_STATUS_TAIL, UNWRITTEN), vec![instruction(12)])
-    );
+    for index in [0, 1] {
+        assert_eq!(
+            run(index, CallReply::Scalar(result), true),
+            ((JIT_STATUS_OK, result), vec![instruction(12)])
+        );
+        assert_eq!(
+            run(index, CallReply::Tail, false),
+            ((JIT_STATUS_TAIL, UNWRITTEN), vec![instruction(12)])
+        );
+    }
 }
 
 #[test]

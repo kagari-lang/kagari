@@ -1920,6 +1920,43 @@ resumed interpreter calling new synchronous JIT entries. Structure,
 fmt, workspace Clippy and diff checks passed. Platform and feature
 matrices remain in CI.
 
+### NA01 target identity and physical entry
+
+The [Storage control](jit-v2-architecture-design.md#scalar-staging-remains-open)
+has six locals and one originally unreachable call. At ccf90db34,
+checked stripped `run(200)` with 26 cold scalar arguments retains a
+direct recursive target at word 168. CLIF calls a private function.
+Arm64 branches to itself at +0x170. With 27 the projector drops that
+target at word 169. CLIF loads the callback from context and arm64 uses
+`blr x4` at +0x134. Both observed runs enter 1,912,002 JIT frames.
+Unobserved warm diagnostic runs take 1,092,401 vs 201 private entries.
+The difference includes 1,092,000 Runtime transfers at that recursive
+PC and 200 at its caller. Allocations and collections agree. The
+[hand CLIF call control](#na01-ordinary-calls) isolates a surviving
+scalar call but lacks this tree and its GC. Use the matched tree
+pair for route attribution.
+
+**From scratch.** Keep original targets through placement. Both
+[projections](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+carry surviving exact synchronous candidates, including across a
+32,770-word demand that the current credit lanes cannot encode.
+Keep the checked user input order distinct from any capture prefix.
+The [target planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+consults the actual ISA. Cancellation builds grant no machine credit
+and exclude unpolled region expansion. A missing body and the
+standalone object path replay the original operation. The physical
+stage still restricts machine calls and region variables. Remove
+that coupling separately. No timing improvement claimed here.
+
+The 17 projection and nine Cranelift checks passed in both default
+and cancellation builds. The sparse-image comparison exercises
+deferred root and scalar replay at PC 12, renewed banks, status and
+return PC alongside an ordinary Native call. Twelve default and six
+cancellation SDK checks passed, sampling live and retained dispatch,
+Host reentry, partial staging, collection and traps. Structure, fmt,
+workspace Clippy, links and diff checks passed. Windows object
+execution, the full suite and feature matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
