@@ -4134,7 +4134,11 @@ executed divides per trip remain. Caller text 272 → 264 B.
 An independent two-arm recurrence refinement removed both checked
 sum guards. It gave 1.002 alone and 1.011 on top of the predicate.
 Reject the extra analysis. Keep the alias and shared-use regression
-at the fact owner. Check both predicate polarities near the last
+at the fact owner. The single-use alias of a shared remainder is a
+distinct risk. Replacing the original remainder would corrupt the
+other arm. Omitting the result-identity guard in a temporary mutation
+produced Imul instead of Urem. The restored focused test and local
+gates passed. Check both predicate polarities near the last
 unsigned multiples with independent Rust, interpreter and JIT results.
 Nine range tests, three SDK tests and two with cancellation, fixture
 format and local gates passed. Net +48 production lines. Next isolate

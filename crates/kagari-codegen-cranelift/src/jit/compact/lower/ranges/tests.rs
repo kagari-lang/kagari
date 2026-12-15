@@ -142,6 +142,12 @@ fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     let shared = c.ins().urem_imm_u(input, 5);
     let nonzero = c.ins().icmp_imm_s(IntCC::NotEqual, shared, 0);
     let other = c.ins().select(nonzero, shared, input);
+    // Forwarding the second remainder creates a single-use alias. Its
+    // producer still supplies the real remainder on the nonzero arm.
+    let original = c.ins().srem_imm_s(masked, 5);
+    let alias = c.ins().srem_imm_s(original, 8);
+    let zero = c.ins().icmp_imm_s(IntCC::Equal, alias, 0);
+    let other = c.ins().select(zero, other, original);
     let result = c.ins().select(multiple, result, other);
     c.ins().return_(&[result]);
 
@@ -154,6 +160,8 @@ fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     assert_eq!(op(unknown), Opcode::Srem);
     assert_eq!(op(private), Imul);
     assert_eq!(op(shared), Urem);
+    assert_eq!(func.dfg.resolve_aliases(alias), original);
+    assert_eq!(op(original), Urem);
 }
 
 #[test]
