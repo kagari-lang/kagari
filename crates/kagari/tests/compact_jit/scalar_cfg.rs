@@ -420,15 +420,24 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
         (-1i32, true, 101i32),
         (0, false, 103),
         (0, true, 7),
-        (1, true, 20),
+        (1, true, -127),
         (2, true, 25),
         (3, true, 32),
-        (4, true, 15),
-        (5, true, 102),
+        (4, true, 131),
+        (5, true, 123_456_794),
+        (8, true, 123_456_797),
     ] {
         backends.returns("dense_dispatch", (value, enabled), expected);
     }
-    for (value, expected) in [(-100i32, 11i32), (7, 22), (1000, 33), (0, 44)] {
+    backends.traps::<_, i32>("dense_dispatch", (i32::MAX, true), OVERFLOW);
+    for (value, expected) in [
+        (-100i32, 11i32),
+        (-99, 15),
+        (-98, 44),
+        (7, 22),
+        (1000, 33),
+        (0, 44),
+    ] {
         backends.returns("sparse_dispatch", (value,), expected);
     }
     backends.returns("step_until", (1i32, 6i32, 2i32), 7i32);

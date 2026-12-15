@@ -525,12 +525,24 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let default = self.block(default)?;
         let (ty, value) = self.read(slot)?;
-        // Case keys are Compact carrier bits, including sign-extended integers.
-        let bits = self.pack_scalar(ty, value);
+        // A verified signed i8/i16/i32 key has the same low word as its
+        // I32 register. Keep that width through Cranelift's switch builder.
+        let narrow = ty == ValueType::I32;
+        let bits = if narrow {
+            value
+        } else {
+            self.pack_scalar(ty, value)
+        };
         let mut switch = Switch::new();
         for &(key, target) in cases {
             check_cancel(cancel)?;
-            let key = u128::from(key);
+            let key = if narrow {
+                let signed = i32::try_from(key as i64)
+                    .map_err(|_| internal_error("invalid Compact JIT signed switch key"))?;
+                u128::from(signed as u32)
+            } else {
+                u128::from(key)
+            };
             if switch.entries().contains_key(&key) {
                 return Err(internal_error("duplicate Compact JIT switch key"));
             }

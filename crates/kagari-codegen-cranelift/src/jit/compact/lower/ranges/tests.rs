@@ -2,7 +2,7 @@ use super::*;
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
-        AbiParam, MemFlagsData,
+        AbiParam, JumpTableData, MemFlagsData,
         Opcode::{
             Band, Iadd, Imul, Isub, Jump, SaddOverflow, SmulOverflow, Srem, SsubOverflow, Urem,
         },
@@ -543,4 +543,30 @@ fn finite_updates_preserve_unknown_edges_and_the_last_possible_overflow() {
         finite_updates(max - 3, max - 15, Path::Wrapping),
         [Opcode::Brif; 2]
     );
+}
+
+#[test]
+fn a_shared_table_arm_can_dominate_direct_uses_after_its_join() {
+    let mut func = Function::new();
+    func.signature.params.push(AbiParam::new(I32));
+    func.signature.returns.push(AbiParam::new(I32));
+    let [entry, arm, join] = std::array::from_fn(|_| func.dfg.make_block());
+    let index = func.dfg.append_block_param(entry, I32);
+    let result = func.dfg.append_block_param(join, I32);
+    let edge = func.dfg.block_call(arm, &[]);
+    let table = func.create_jump_table(JumpTableData::new(edge, &[edge, edge]));
+    let mut c = FuncCursor::new(&mut func);
+    c.insert_block(entry);
+    c.ins().br_table(index, table);
+    c.insert_block(arm);
+    let shared = c.ins().iconst(I32, 7);
+    c.ins().jump(join, &[shared.into()]);
+    c.insert_block(join);
+    let sum = c.ins().iadd(result, shared);
+    c.ins().return_(&[sum]);
+
+    let flags = settings::Flags::new(settings::builder());
+    verify_function(&func, &flags).unwrap();
+    assert!(simplify(&mut func, &CancellationToken::default()).unwrap());
+    verify_function(&func, &flags).unwrap();
 }

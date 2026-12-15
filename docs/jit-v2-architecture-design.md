@@ -3463,3 +3463,42 @@ a missing in-range key, wide offsets at multiple sites, wrapping,
 reload and cancellation. Fixture formatting and local gates passed.
 Production +11 effective lines. Platform matrix remains CI scope.
 Next test lowering of pure table joins using converged SSA facts.
+
+### JV70 Lower pure constant joins after expansion
+
+[Cranelift 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/switch.rs#L201-L259)
+rebases dense ranges and guards wide selectors. Use the original I32
+register and the same low bits of each verified sign-extended key.
+Keep the carrier for wider domains. Like [LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/SimplifyCFG.cpp#L6155-L6173),
+pack a small constant column into an integer. Do this only at finalized
+[SSA](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs),
+within the existing edge budget. No source, arm ordering or profile
+assumption. Require one common I32 join, only pure constant paths, and
+two distinct results. In the rejected single-arm case the CLIF verifier
+caught a use after the join that lost its dominating definition.
+
+For five choices, eight bits each, 0x80 can represent −128. Restore
+the sign only when the whole column fits. A 32-bit default need not fit
+the column. Keep it under an unsigned bound unless convergence proves
+the actual index in range. Masked shifts are total even for a rejected
+index. The independent SDK matrix exercised 636 selections in 24 tables
+of 2–65 lanes including negative keys. Verified VM and native results.
+22 tables folded and the two over 64 remained. The permanent SDK test
+also compares trap PCs for overflow after taking the default.
+
+JV38 on JV69 products, four pairs. I32 width alone on the same control
+kept both near 93 µs. With the join rewrite direct / extracted checked
+93.23 → 29.31 / 93.21 → 32.83 µs. Both wrapping 93.2 → 29.31.
+One machine entry per warm invocation. AArch64 uses a variable shift
+and mask. Only the checked helper form still guards the addition.
+Twelve checked images summed 267.06 → 265.87 ms preparation, 489088 →
+487732 B. Wrapping 256.02 → 258.88 ms, 476928 → 475536 B. Same six
+JV30 cases 0.988–1.032. Richards +3.2% became +0.9% with four pairs
+of two warmups and five samples. All 45 diagnostic extents identical.
+No claim for the cause of that residual.
+
+Six backend checks and four SDK checks passed, including cancellation,
+wide keys and post-join overflow. Standalone JIT artifacts with and
+without cancellation, fixture formatting, dump Clippy and local gates
+passed. Production +93 effective lines. Revisit the remaining checked
+addition at the private return boundary. Cross-ISA results remain open.
