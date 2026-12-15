@@ -22,13 +22,13 @@ another comparison.
 Use [JV08](#jv08-starting-controls) for the before comparison and
 [JV45](#jv45-calibrate-the-native-reference) for the raw protocol and
 [JV63](#jv63-separate-call-boundaries) for the expanded controls.
-The [JV79](#jv79-delay-dominating-stores-until-success) two-round
-screen before the store change gave 1.261 against the required 1.10
-(JV63 1.566, JV45 1.513 on fewer controls). Both ramp calls now fold.
-Require the strongest inline alternatives for them and establish a
-separate physical boundary before scoring. The full AWFY gates and
-the independent VM regression review remain open. Keep the checked
-script profile for primary comparisons. Time wrapping separately.
+The [JV80](#jv80-recalibrate-ordinary-calls-and-warmed-execution)
+two-round checked screen gave 1.148 over the 15 previous rows and
+1.238 on the extended controls against the required 1.10. Both ramp
+calls fold and face the strongest inline alternatives. Warm AWFY
+gave 2.166 Micro, 3.036 Macro and 2.444 overall. Both group gates,
+the independent VM regression review and final acceptance remain open.
+Keep checked scripts for primary comparisons and time wrapping separately.
 
 The independent Windows x64 review on `6bac58dae` reported 2 vs
 50005 entries for inline and extracted eight-way selection (86.6 vs
@@ -3837,3 +3837,96 @@ exact callee PC, versus 64 on replay. Selected SDK and cancellation
 tests, fixture format, diagnostic Clippy and local gates passed.
 Net +31 production lines. Next establish an independent ordinary call
 and recheck full warm HotSpot gaps.
+
+### JV80 Recalibrate ordinary calls and warmed execution
+
+Run `uv run python scripts/bench.py run awfy --full --engines jit,java-jit --runs 2 --warmups 30 --samples 11 --overflow-checks on`
+at clean `b6147419d`. JV08 machine, release, Rust 1.100, source, JIT
+and stdlib. Three warm KBC hits, four compiler workers. Alternate
+fresh processes. Zulu 17.0.7+7 with `-Xss16m`, otherwise defaults.
+Every checksum and full-native route passed. Median of two process
+medians in ms, then geometric means. Keep both Java processes.
+This intermediate comparison does not establish C2 compilation.
+
+| Full input | JIT | Java | JIT/Java | Ratios by round |
+|---|---:|---:|---:|---|
+| sieve | 33.873 | 31.685 | 1.069 | 1.095, 1.044 |
+| mandelbrot | 38.805 | 37.890 | 1.024 | 1.013, 1.035 |
+| nbody | 27.712 | 15.080 | 1.838 | 1.842, 1.834 |
+| queens | 23.100 | 11.302 | 2.044 | 2.075, 2.013 |
+| permute | 30.286 | 17.276 | 1.753 | 1.752, 1.754 |
+| list | 47.545 | 17.376 | 2.736 | 2.724, 2.748 |
+| towers | 48.171 | 17.520 | 2.750 | 2.750, 2.749 |
+| bounce | 30.458 | 11.214 | 2.716 | 2.635, 2.803 |
+| storage | 179.138 | 25.116 | 7.132 | 9.616, 5.664 |
+| json | 128.143 | 53.978 | 2.374 | 2.376, 2.372 |
+| richards | 92.206 | 72.816 | 1.266 | 1.283, 1.250 |
+| deltablue | 39.371 | 11.402 | 3.453 | 3.392, 3.516 |
+| cd | 96.973 | 25.258 | 3.839 | 3.807, 3.871 |
+| havlak | 178.300 | 27.533 | 6.476 | 6.848, 6.142 |
+| Micro | 40.874 | 18.868 | 2.166 | |
+| Macro | 95.739 | 31.531 | 3.036 | |
+| All | 55.394 | 22.666 | 2.444 | |
+
+The group limits remain open. Storage's Java medians of 18.67 and
+31.56 ms warrant separate compilation and collector evidence.
+[JV74](#jv74-attribute-samples-to-finalized-definitions) showed
+significant work both inside and outside machine bodies. Compare
+collector ownership and the cost of allocating under a pending chain
+separately on Storage and Havlak.
+
+**Controls.** Keep both folded calls and all their strongest
+substitutions. Use a [new indexed update](../benchmarks/README.md#jit-isolation-controls)
+to measure a distinct physical boundary. For example, slot 2 reads
+the word just written, whereas slot 3 reads slot 7. The checked
+Kagari and Java procedures share this order. Rust independently
+derives the lag from the position. Handwritten CLIF tests an actual
+call, a flat version and four scalar lags. It checks the eight final
+slots and header on the first two. A separate branch alternative
+tests divisibility of a nonnegative word by 3 using its modular
+inverse. For unsigned 32-bit arithmetic a quotient at most
+`u32::MAX / 3` multiplies back without wrapping, proving both directions.
+
+Checked release, two JV45 rounds. The existing 15 rows with the old
+branch alternatives give 1.148 on the new binaries. Adding the better
+branch test gives 1.153 and the indexed call brings 16 rows to 1.238.
+The inline alternative to that call would give 1.283. The full raw
+suite retains the original 51 variants and all six configurations.
+One fixed winner per series. Report times in µs. The ordinary raw
+column uses the unmodified named kernel at its best level and loop
+placement. The Java controls used one process as a cross-check only.
+
+| Kernel | Java | Ordinary raw | Best raw | JIT | Paired ratio range |
+|---|---:|---:|---:|---:|---|
+| Branch | | 227.94 | 182.20 | 213.19 | 1.168–1.172 |
+| Single | 27.66 | 72.90 | 28.95 | 55.42 | 1.913–1.916 |
+| Pair | 84.30 | 94.76 | 32.39 | 63.33 | 1.954–1.957 |
+| Window | 73.04 | 89.06 | 62.02 | 221.69 | 3.570–3.580 |
+| Window vs inline | | | 34.93 | 221.69 | 6.335–6.360 |
+
+The branch previously scored 1.092 on these same runs. Also open
+are known interface 1.350 and packed i32 1.174. Other weighted rows
+0.965–1.092. Unweighted dynamic interface 3.692 versus scalarized.
+Keep the stronger comparison. No production or algorithm change.
+
+Use the same timed KBC digests with a separate jit-dump worker.
+Both field helpers have no physical call at words 15 and 28 and two
+entries per input. Window word 28 transfers one root and three scalars.
+Follow the wrapper and loop calls in the plan, optimized CLIF, VCode and
+relocated bytes. Resolve the signed BL offset from the instruction
+address in perf.map. Both raw physical forms call their respective
+helpers in all six configurations. The other forms do not. The
+indexed helper writes before reading. Both bounds misses lead to
+cold effects. A separate JV67 probe counted 50004 direct entries
+and one outer entry per warm invocation. Only the pre-loop array
+constructor published a frame. The first unobserved invocation of
+each workload entered 50005 times with zero direct edges. Keep
+warmup and measurement counters separate.
+
+All 49 prior KBC products per overflow policy were byte identical.
+The new 50th returned 320410 under both, Lua, Java (default and
+`-Xint`) and every raw control. The 21 selected driver checks,
+fixture format and local gates passed. An initial zsh driver attempt
+expanded its reserved options variable into invalid raw arguments.
+Reran both policies with explicit arguments. No failed check remains.
+Next attribute and bound page reuse under active call chains.

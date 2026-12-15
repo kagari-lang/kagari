@@ -1,7 +1,7 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. An unexpected
 //! checked overflow stops the process. There is no Runtime trap adapter.
-use super::{BUCKETS, Cell, Edges, Method, READERS, Wrapper};
+use super::{BUCKETS, Cell, Edges, Method, READERS, Window, Wrapper};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
     condcodes::IntCC,
@@ -236,14 +236,26 @@ fn fib<const CHECKED: bool>(
     out
 }
 
-fn branch(b: &mut FunctionBuilder, state: Value, specialized: bool) -> Value {
-    let modulo = if specialized { nonnegative_rem } else { rem };
+fn branch(b: &mut FunctionBuilder, state: Value, name: &str) -> Value {
+    let modulo = if name == "branches" {
+        rem
+    } else {
+        nonnegative_rem
+    };
     let yes = b.create_block();
     let no = b.create_block();
     let done = b.create_block();
     let out = b.append_block_param(done, I32);
-    let m = modulo(b, state, 3);
-    let zero = b.ins().icmp_imm_s(IntCC::Equal, m, 0);
+    let zero = if name == "branches_divisible" {
+        // 3 * 0xaaaa_aaab = 1 modulo 2^32. Exactly the multiples
+        // of 3 map into the quotient interval 0..=u32::MAX / 3.
+        let scaled = b.ins().imul_imm_u(state, 0xaaaa_aaab_i64);
+        b.ins()
+            .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, scaled, 0x5555_5555)
+    } else {
+        let m = modulo(b, state, 3);
+        b.ins().icmp_imm_s(IntCC::Equal, m, 0)
+    };
     b.ins().brif(zero, yes, &[], no, &[]);
     for (block, divisor) in [(yes, 97), (no, 31)] {
         b.switch_to_block(block);
@@ -432,6 +444,73 @@ fn rebase(b: &mut FunctionBuilder, i: Value) -> Value {
     b.ins().icmp_imm_u(IntCC::Equal, phase, 2)
 }
 
+fn sample(b: &mut FunctionBuilder, i: Value) -> Value {
+    let byte = b.ins().band_imm_u(i, 255);
+    b.ins().iadd_imm_s(byte, -128)
+}
+
+const HISTORY: i32 = offset_of!(Window, tail) as i32;
+
+// Private calls only receive indices in 0..8. The read can alias the
+// preceding write, including on the first traversal of the ring.
+fn window_step<const CHECKED: bool>(b: &mut FunctionBuilder, args: [Value; 4]) -> Value {
+    let [history, write, read, current] = args;
+    let mem = MemFlagsData::trusted();
+    let dst = address(b, history, write);
+    b.ins().store(mem, current, dst, HISTORY);
+    let src = address(b, history, read);
+    let baseline = b.ins().load(I32, mem, src, HISTORY);
+    delta::<CHECKED>(b, current, baseline)
+}
+
+fn window<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    args: &[Value],
+    target: Option<FuncRef>,
+) -> Value {
+    let n = args[0];
+    let zero = b.ins().iconst(I32, 0);
+    let [sum, last] = if let Some(&history) = args.get(1) {
+        let four = b.ins().iconst(I32, 4);
+        let [sum] = counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
+            let current = sample(b, i);
+            let slot = b.ins().band_imm_u(i, 7);
+            let lag = b.ins().bxor(slot, four);
+            let reset = b.ins().icmp_imm_u(IntCC::Equal, slot, 2);
+            let read = b.ins().select(reset, slot, lag);
+            let inputs = [history, slot, read, current];
+            let distance = match target {
+                Some(f) => {
+                    let call = b.ins().call(f, &inputs);
+                    b.inst_results(call)[0]
+                }
+                None => window_step::<CHECKED>(b, inputs),
+            };
+            [add::<CHECKED>(b, sum, distance)]
+        });
+        let last = b.ins().iadd_imm_s(n, -1);
+        let slot = b.ins().band_imm_u(last, 7);
+        let src = address(b, history, slot);
+        [
+            sum,
+            b.ins().load(I32, MemFlagsData::trusted(), src, HISTORY),
+        ]
+    } else {
+        // The only demanded prior sample is four positions back. On a
+        // rebase the read sees the current value. All four start at zero.
+        let [sum, _, _, _, last] =
+            counted::<LATCH, _>(b, n, [zero; 5], |b, i, [sum, old, x, y, z]| {
+                let current = sample(b, i);
+                let reset = rebase(b, i);
+                let baseline = b.ins().select(reset, current, old);
+                let distance = delta::<CHECKED>(b, current, baseline);
+                [add::<CHECKED>(b, sum, distance), x, y, z, current]
+            });
+        [sum, last]
+    };
+    add::<CHECKED>(b, sum, last)
+}
+
 fn deltas<const CHECKED: bool, const LATCH: bool>(
     b: &mut FunctionBuilder,
     args: &[Value],
@@ -440,10 +519,6 @@ fn deltas<const CHECKED: bool, const LATCH: bool>(
 ) -> Value {
     let n = args[0];
     let zero = b.ins().iconst(I32, 0);
-    let sample = |b: &mut FunctionBuilder, i| {
-        let byte = b.ins().band_imm_u(i, 255);
-        b.ins().iadd_imm_s(byte, -128)
-    };
     let [sum, last] = if let Some(&ptr) = args.get(1) {
         let [sum] = counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
             let current = sample(b, i);
@@ -593,6 +668,10 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
         "delta_pair" | "delta_pair_flat" | "delta_pair_scalarized" => {
             return deltas::<CHECKED, LATCH>(b, args, target, true);
         }
+        "delta_window_step" => return window_step::<CHECKED>(b, args.try_into().unwrap()),
+        "delta_window" | "delta_window_flat" | "delta_window_scalarized" => {
+            return window::<CHECKED, LATCH>(b, args, target);
+        }
         "switch_step" => return switch_step::<CHECKED>(b, args[0], args[1]),
         "switch_step_table" => return switch_table::<CHECKED>(b, args[0], args[1]),
         "switch_dispatch" | "switch_call" | "switch_dispatch_table" | "switch_call_table" => {
@@ -641,13 +720,13 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
             "arithmetic_unsigned" => nonnegative_rem(b, i, 97),
             "branches" => {
                 state = step::<CHECKED>(b, state, false);
-                branch(b, state, false)
+                branch(b, state, name)
             }
-            "branches_specialized" => {
+            "branches_specialized" | "branches_divisible" => {
                 // The seed and modulus bound the input to 0..=65520.
                 let next = bounded_mul_add(b, state, 17, 13);
                 state = nonnegative_rem(b, next, 65521);
-                branch(b, state, true)
+                branch(b, state, name)
             }
             "forms_direct" | "forms_helper" => {
                 state = match target {

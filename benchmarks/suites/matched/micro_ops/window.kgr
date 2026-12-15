@@ -1,0 +1,27 @@
+const N: i32 = __N__;
+
+fn window_delta(history: [i32], write: i32, read: i32, sample: i32) -> i32 {
+    history[write] = sample;
+    val baseline = history[read];
+    if sample < baseline {
+        return baseline - sample;
+    }
+    sample - baseline
+}
+
+pub fn delta_window() -> i32 {
+    val history: [i32] = [0; 8];
+    var i = 0;
+    var sum = 0;
+    while i < N {
+        val slot = i & 7;
+        val reference = if slot == 2 {
+            slot
+        } else {
+            slot ^ 4
+        };
+        sum += window_delta(history, slot, reference, (i & 255) - 128);
+        i += 1;
+    }
+    sum + history[(N - 1) & 7]
+}

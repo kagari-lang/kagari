@@ -101,7 +101,7 @@ and selected [micro cases](suites/matched/micro_ops/).
 javac -encoding UTF-8 -d target/bench/java-matched benchmarks/tools/MatchedRunner.java
 java -cp target/bench/java-matched MatchedRunner
 java -Xint -cp target/bench/java-matched MatchedRunner forms_direct forms_helper
-java -cp target/bench/java-matched MatchedRunner switch_dispatch switch_call delta_call delta_pair
+java -cp target/bench/java-matched MatchedRunner switch_dispatch switch_call delta_call delta_pair delta_window
 ```
 
 For each case the worker reads a volatile input on every invocation, doubles
@@ -234,12 +234,24 @@ Cell. Both physical controls use the same header and sign-extended
 field, with the same ordered writes. The bounded versions use the
 signed-byte range and check the trip limit before timing.
 
+[`delta_window`](suites/matched/micro_ops/window.kgr) records each signed
+sample in an eight-slot history before measuring a four-sample change.
+At slot 2 the two indices coincide and the change must be zero. Otherwise
+the read selects the opposite slot, initially zero. The called and flat
+CLIF controls use an eight-byte array header and eight packed i32 values.
+Only the private caller supplies indices, masked to 0 through 7. The
+scalarized control carries the last four samples and selects the new one
+at a rebase. Both actual and substituted forms retain the checked and
+separately bounded arithmetic variants.
+
 The diagnostic geometric mean gives each row with a limit one vote.
-Only a surviving `delta_pair` receives the ordinary-call allowance
-against its fastest actual call. The `delta_pair/inline` row compares
-those same JIT samples with inline and scalarized versions. If the
-entry count is inconsistent with a surviving call, compare against
-all variants at the removable-call limit and withhold the mean.
+Screen `delta_pair` and `delta_window` independently. Only a surviving
+call receives the ordinary-call allowance against its fastest actual
+call. Each `/inline` row compares the same JIT samples with inline and
+scalarized versions. A folded or ambiguous site faces all variants
+at the removable-call limit. Withhold the mean if neither site survives
+or either is ambiguous. A timed invocation has one entry plus an
+optional wrapper when folded, plus 50,003 more for a surviving call.
 The direct, helper, field and captured-cell forms use the same
 recurrence as the concrete generic and known interface rows. Keep
 their costs visible without weighting that recurrence four more times.
@@ -250,11 +262,13 @@ The first invocation can grow Scratch and take a different route.
 Compute `entries_per_invocation` from measured invocations alone.
 Counts are a screen. Confirm the actual machine edge with a separate
 [diagnostic worker](#inspect-jit-code), `--check --micro-ops`,
-`--only=delta_pair`, `--fixture-evidence` and the timed KBC and policy.
-Check the planned and emitted call to the two-root field update in
-the loop. The warmed `OUTER_DIRECT_ENTRIES` must be 50,003 or 50,004
+`--only=delta_pair` or `--only=delta_window`, `--fixture-evidence` and
+the timed KBC and policy. Check the planned and emitted call from
+the actual loop to the two-root field update or the indexed
+write followed by a read. The warmed `OUTER_DIRECT_ENTRIES` for
+a surviving call must be 50,003 or 50,004
 including a possible wrapper, and exactly one less than the matching
-unobserved JIT count. If this call folds, find a surviving ordinary
+unobserved JIT count. If both calls fold, find a surviving ordinary
 call before claiming that target.
 The raw workers have no actor, quota, collection or reload behavior.
 Account separately for those differences even on equivalent payloads.
@@ -293,7 +307,10 @@ both children in order and check the same oracle. Keep every depth in
 the fastest-reference comparison. `arithmetic_unsigned` uses the nonnegative induction variable.
 `branches_specialized` bounds the recurrence by the modulus and
 `calls_specialized` proves the second modulus redundant after inlining.
-All three use the selected accumulation policy. `forms_specialized` uses the recurrence's proven range, shared by
+`branches_divisible` also compares a modular product to test divisibility
+without computing the quotient. These kernels use the selected accumulation
+policy unless the bounded variant discharges the accumulation check.
+`forms_specialized` uses the recurrence's proven range, shared by
 the helper, concrete generic, field and known interface forms.
 `forms_indirect` retains a function pointer call. The floating-point loop
 uses exact subtraction. The field pair compares two canonical eight-byte

@@ -15,14 +15,14 @@ ORDER = ("none", "original", "speed-latch", "speed", "forms", "speed_and_size-la
 LEVELS = tuple(label for label in ORDER if label not in ("original", "forms", "micro"))
 RECURRENCE = ("forms_direct", "forms_helper", "forms_specialized", "forms_specialized_bounded")
 SWITCH = ("switch_dispatch", "switch_dispatch_table", "switch_dispatch_bounded")
-PAIR_INLINE = ("delta_pair_flat", "delta_pair_flat_bounded",
-               "delta_pair_scalarized", "delta_pair_scalarized_bounded")
+CALLS = ("delta_pair", "delta_window")
 # A /suffix compares the same JIT samples with a different raw boundary.
 # Only one row for each workload gets a vote in the diagnostic mean.
 CASES = {
     "arithmetic": (1.10, ("arithmetic", "arithmetic_unsigned", "arithmetic_unsigned_bounded")),
     "float_f64_loop": (1.10, ("float_f64_loop",)),
-    "branches": (1.10, ("branches", "branches_specialized", "branches_specialized_bounded")),
+    "branches": (1.10, ("branches", "branches_specialized", "branches_specialized_bounded",
+                        "branches_divisible", "branches_divisible_bounded")),
     "nested_loop": (1.10, ("nested_loop", "nested_loop_bounded")),
     "calls": (1.10, ("calls", "calls_inline", "calls_specialized", "calls_specialized_bounded")),
     "forms_concrete_generic": (1.10, RECURRENCE),
@@ -37,8 +37,9 @@ CASES = {
     "switch_dispatch": (None, SWITCH),
     "delta_call": (1.10, ("delta_call", "delta_call_bounded", "delta_flat", "delta_flat_bounded",
                           "delta_scalarized", "delta_scalarized_bounded")),
-    "delta_pair": (1.30, ("delta_pair", "delta_pair_bounded")),
-    "delta_pair/inline": (None, PAIR_INLINE),
+    **{name: (1.30, (name, f"{name}_bounded")) for name in CALLS},
+    **{f"{name}/inline": (None, (f"{name}_flat", f"{name}_flat_bounded",
+                                f"{name}_scalarized", f"{name}_scalarized_bounded")) for name in CALLS},
     "forms_direct": (None, RECURRENCE),
     "forms_helper": (None, RECURRENCE),
     "forms_field": (None, RECURRENCE),
@@ -48,13 +49,28 @@ CASES = {
 }
 
 
-def compare(times, contracts, *, ordinary):
+def call_screen(counts):
+    # The entry count is a screen, never proof of a direct machine edge.
+    require(counts, "missing call evidence")
+    boundaries = {}
+    for name in CALLS:
+        n = MICRO_CASES[name]
+        if all(c[name] in (n + 1, n + 2) for c in counts):
+            boundaries[name] = "candidate"
+        elif all(c[name] in (1, 2) for c in counts):
+            boundaries[name] = "folded"
+        else:
+            boundaries[name] = "ambiguous"
+    return boundaries
+
+
+def compare(times, contracts, *, boundaries):
     comparisons = []
     for workload, (limit, variants) in CASES.items():
         name = workload.partition("/")[0]
-        if workload == "delta_pair" and not ordinary:
+        if workload in CALLS and boundaries[workload] != "candidate":
             # A folded or ambiguous edge loses the ordinary-call allowance.
-            limit, variants = 1.10, (*variants, *PAIR_INLINE)
+            limit, variants = 1.10, (*variants, *CASES[f"{name}/inline"][1])
         inputs = contracts["execute", name]
         for variant in variants:
             require(contracts["execute", variant] == inputs, f"mismatch for {name}/{variant}")
@@ -93,7 +109,7 @@ def evidence(label, path, policy):
         require(lines.count(f"RAW_LOOP_LATCH,{latch}") == 1, f"missing loop layout at {path}")
     if label == "micro":
         counts = {}
-        for name in ("switch_dispatch", "switch_call", "delta_call", "delta_pair"):
+        for name in ("switch_dispatch", "switch_call", "delta_call", *CALLS):
             calls = [line.split(",") for line in lines if line.startswith(f"UNOBSERVED_JIT_ENTRIES,{name},")]
             require(len(calls) == 1 and len(calls[0]) == 6, f"missing {name} route at {path}")
             warmups, cold, outer, entries = map(int, calls[0][2:])
@@ -141,12 +157,14 @@ def run(args):
         require(jit_pair.digest(Path(info["worker"])) == info["binary_sha256"], f"worker changed: {label}")
     micro = workers["micro"]
     require(kbc_hashes(out / "micro/kbc", micro["micro_cases"]) == micro["kbc_sha256"], "micro bytes changed")
-    # Entry counts alone cannot distinguish a direct call from a Runtime bridge.
-    n = MICRO_CASES["delta_pair"]
-    survives = len(counts) == args.rounds and all(c["delta_pair"] in (n + 1, n + 2) for c in counts)
-    comparisons = compare(times, contracts, ordinary=survives)
-    mean = geometric_mean(r["ratio"] for r in comparisons if r["limit"]) if survives else None
-    result = dict(runs=runs, comparison=comparisons, entries_per_invocation=counts, diagnostic_geomean=mean)
+    require(len(counts) == args.rounds, "incomplete call evidence")
+    boundaries = call_screen(counts)
+    comparisons = compare(times, contracts, boundaries=boundaries)
+    mean = None
+    if "candidate" in boundaries.values() and "ambiguous" not in boundaries.values():
+        mean = geometric_mean(r["ratio"] for r in comparisons if r["limit"])
+    result = dict(runs=runs, comparison=comparisons, entries_per_invocation=counts,
+                  call_screen=boundaries, diagnostic_geomean=mean)
     (out / "results.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print("workload,reference,jit_ns,raw_ns,ratio,min_ratio,max_ratio,limit")
     for r in comparisons:

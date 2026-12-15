@@ -54,6 +54,7 @@ const DATA: Fixture = fixture!("data");
 const DYNAMIC: Fixture = fixture!("dynamic");
 const VALUES: Fixture = fixture!("values");
 const ABSTRACTION: Fixture = fixture!("abstraction");
+const WINDOW: Fixture = fixture!("window");
 const N: i32 = 50_003;
 
 struct Case {
@@ -137,6 +138,7 @@ const CASES: &[Case] = &[
     // Rebase at 2, 10, ... before measuring. Each suppresses exactly
     // one rising step, never the initial value or a 127 to -128 reset.
     Case::new("delta_pair", DATA, |n| delta_score(n) - (n + 5) / 8),
+    Case::new("delta_window", WINDOW, window_score),
     Case::new("array_i32_rw", DATA, array_score),
     Case::new("array_ref_rw", DATA, ref_array_score),
     Case::new("array_ref_rw_host", DATA, ref_array_score),
@@ -209,6 +211,17 @@ fn delta_score(n: i32) -> i32 {
     2 * (steps - steps / 256)
 }
 
+fn window_score(n: i32) -> i32 {
+    // A four-sample lag starts from zero. At phase two the just-written
+    // value replaces the baseline, including across a signed reset.
+    let sample = |i: i32| if i < 0 { 0 } else { i % 256 - 128 };
+    (0..n)
+        .filter(|i| i % 8 != 2)
+        .map(|i| (sample(i) - sample(i - 4)).abs())
+        .sum::<i32>()
+        + sample(n - 1)
+}
+
 fn array_score(n: i32) -> i32 {
     7 * (n / 256) + i32::from(n % 256 > 0) + 2 * i32::from(n % 256 > 127)
 }
@@ -263,7 +276,7 @@ fn selected_cases(options: &Options) -> Vec<&'static Case> {
 
 pub(super) fn run(options: &Options) {
     let cases = selected_cases(options);
-    for fixture in [CONTROL, DATA, DYNAMIC, VALUES, ABSTRACTION] {
+    for fixture in [CONTROL, DATA, DYNAMIC, VALUES, ABSTRACTION, WINDOW] {
         emit_fixture(
             options.fixture_evidence,
             &format!("micro_ops/{}.kgr", fixture.stem),

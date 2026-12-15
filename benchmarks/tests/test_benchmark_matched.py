@@ -300,12 +300,12 @@ class MatchedHarnessTests(unittest.TestCase):
         contracts = {("execute", name): (250, 42, None) for name in ("script", "plain", "bounded")}
         with patch.object(jit_reference, "CASES", {"script": (1.1, ("plain", "bounded"))}), \
                 patch.object(jit_reference, "LEVELS", ("none", "speed")):
-            row, = jit_reference.compare(times, contracts, ordinary=True)
+            row, = jit_reference.compare(times, contracts, boundaries={})
             self.assertEqual(row["reference"], "speed/bounded")
             self.assertEqual(row["ratio"], 1.5)
             contracts["execute", "plain"] = (249, 42, None)
             with self.assertRaisesRegex(EvidenceError, "mismatch for script/plain"):
-                jit_reference.compare(times, contracts, ordinary=True)
+                jit_reference.compare(times, contracts, boundaries={})
 
     def test_cold_capacity_miss_does_not_count_as_a_timed_call(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -314,16 +314,22 @@ class MatchedHarnessTests(unittest.TestCase):
                      "UNOBSERVED_JIT_ENTRIES,switch_dispatch,3,4,11,11",
                      "UNOBSERVED_JIT_ENTRIES,switch_call,3,50007,11,11",
                      "UNOBSERVED_JIT_ENTRIES,delta_call,3,50007,11,11",
-                     "UNOBSERVED_JIT_ENTRIES,delta_pair,3,150015,11,550055"]
+                     "UNOBSERVED_JIT_ENTRIES,delta_pair,3,50007,11,22",
+                     "UNOBSERVED_JIT_ENTRIES,delta_window,3,150015,11,550055"]
             log.write_text("\n".join(lines), encoding="utf-8")
             self.assertEqual(jit_reference.evidence("micro", log, "on"),
-                             dict(switch_dispatch=1, switch_call=1, delta_call=1, delta_pair=50005))
+                             dict(switch_dispatch=1, switch_call=1, delta_call=1, delta_pair=2, delta_window=50005))
             lines[2] = "UNOBSERVED_JIT_ENTRIES,switch_call,3,50007,11,12"
             log.write_text("\n".join(lines), encoding="utf-8")
             with self.assertRaisesRegex(EvidenceError, "irregular switch_call"):
                 jit_reference.evidence("micro", log, "on")
 
-    def test_folded_pair_must_face_the_inline_reference(self):
+    def test_window_cannot_lend_its_call_allowance_to_a_folded_pair(self):
+        measured = dict(delta_pair=2, delta_window=50005)
+        boundaries = jit_reference.call_screen([measured])
+        self.assertEqual(boundaries, dict(delta_pair="folded", delta_window="candidate"))
+        combined = jit_reference.call_screen([measured, dict(delta_pair=50004, delta_window=50004.5)])
+        self.assertEqual(combined, dict(delta_pair="ambiguous", delta_window="ambiguous"))
         cases = {k: jit_reference.CASES[k] for k in ("delta_pair", "delta_pair/inline")}
         variants = (*cases["delta_pair"][1], *cases["delta_pair/inline"][1])
         contracts = {("execute", k): (250, 42, None) for k in variants}
@@ -332,11 +338,12 @@ class MatchedHarnessTests(unittest.TestCase):
         costs["speed", "delta_pair_bounded"] = 100
         costs["speed", "delta_pair_scalarized_bounded"] = 50
         with patch.object(jit_reference, "CASES", cases), patch.object(jit_reference, "LEVELS", ("speed",)):
-            call, inline = jit_reference.compare([costs], contracts, ordinary=True)
+            surviving = jit_reference.call_screen([dict(delta_pair=50004, delta_window=1)])
+            call, inline = jit_reference.compare([costs], contracts, boundaries=surviving)
             self.assertEqual((call["ratio"], call["limit"]), (1.30, 1.30))
             self.assertEqual(inline["jit_ns"], call["jit_ns"])
             self.assertIsNone(inline["limit"])
-            folded, _ = jit_reference.compare([costs], contracts, ordinary=False)
+            folded, _ = jit_reference.compare([costs], contracts, boundaries=boundaries)
             self.assertEqual(folded["reference"], "speed/delta_pair_scalarized_bounded")
             self.assertEqual((folded["ratio"], folded["limit"]), (2.60, 1.10))
 

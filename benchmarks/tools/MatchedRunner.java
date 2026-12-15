@@ -227,6 +227,23 @@ public final class MatchedRunner {
     return addExact(sum, state.value);
   }
 
+  private static int windowDelta(int[] history, int write, int read, int sample) {
+    history[write] = sample;
+    int baseline = history[read];
+    return sample < baseline ? subtractExact(baseline, sample) : subtractExact(sample, baseline);
+  }
+
+  private static int deltaWindow(int n) {
+    int[] history = new int[8];
+    int sum = 0;
+    for (int i = 0; i < n; i = addExact(i, 1)) {
+      int slot = i & 7;
+      int reference = slot == 2 ? slot : slot ^ 4;
+      sum = addExact(sum, windowDelta(history, slot, reference, subtractExact(i & 255, 128)));
+    }
+    return addExact(sum, history[subtractExact(n, 1) & 7]);
+  }
+
   private static int field(int n) {
     Counter counter = new Counter(1);
     int sum = 0;
@@ -626,6 +643,7 @@ public final class MatchedRunner {
       new Case("switch_call", 50003, 712529, MatchedRunner::switchCall),
       new Case("delta_call", 50003, 99614, MatchedRunner::deltaCall),
       new Case("delta_pair", 50003, 93363, MatchedRunner::deltaPair),
+      new Case("delta_window", 50003, 320410, MatchedRunner::deltaWindow),
       new Case("arrays", 2000, 286670, MatchedRunner::arrays),
       new Case("maps", 1000, 47995, MatchedRunner::maps),
       new Case("array_i32_rw", 50003, 1366, MatchedRunner::packed),

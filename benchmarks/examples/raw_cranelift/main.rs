@@ -15,7 +15,7 @@ use kagari_codegen_cranelift::dump::Recording;
 use kagari_exec::heap::{self, ArrayKind};
 use std::{collections::HashMap, env, hint::black_box, mem, ptr, time::Instant};
 
-const CASES: [(&str, i32, i32); 51] = [
+const CASES: [(&str, i32, i32); 59] = [
     ("arithmetic", 50000, 2398830),
     ("branches", 30000, 775385),
     ("calls", 10000, 8283268),
@@ -69,6 +69,14 @@ const CASES: [(&str, i32, i32); 51] = [
     ("delta_pair_flat_bounded", 50003, 93363),
     ("delta_pair_scalarized", 50003, 93363),
     ("delta_pair_scalarized_bounded", 50003, 93363),
+    ("delta_window", 50003, 320410),
+    ("delta_window_bounded", 50003, 320410),
+    ("delta_window_flat", 50003, 320410),
+    ("delta_window_flat_bounded", 50003, 320410),
+    ("delta_window_scalarized", 50003, 320410),
+    ("delta_window_scalarized_bounded", 50003, 320410),
+    ("branches_divisible", 30000, 775385),
+    ("branches_divisible_bounded", 30000, 775385),
 ];
 
 // The private bounded entries are called only with 0..=n. The original
@@ -79,7 +87,7 @@ fn checked_domain(name: &str, n: i32) -> &str {
         return name;
     };
     let max = match kernel {
-        "arithmetic_unsigned" | "branches_specialized" => i32::MAX / 96,
+        "arithmetic_unsigned" | "branches_specialized" | "branches_divisible" => i32::MAX / 96,
         "calls_specialized" => i32::MAX / (96 * 17 + 13),
         "forms_specialized" => i32::MAX / 250,
         "switch_call" | "switch_dispatch" => i32::MAX / 29,
@@ -90,7 +98,10 @@ fn checked_domain(name: &str, n: i32) -> &str {
         | "delta_scalarized"
         | "delta_pair"
         | "delta_pair_flat"
-        | "delta_pair_scalarized" => (i32::MAX - 127) / 255,
+        | "delta_pair_scalarized"
+        | "delta_window"
+        | "delta_window_flat"
+        | "delta_window_scalarized" => (i32::MAX - 127) / 255,
         // Every result in the recursion tree is at most 2^n.
         _ if kernels::recursion_depth(kernel).is_some() => 30,
         _ => unreachable!(),
@@ -119,11 +130,13 @@ struct Object<T> {
 
 type Cell = Object<i64>;
 type Edges = Object<[*const Cell; 8]>;
+type Window = Object<[i32; 8]>;
 type Pair = Object<[i64; 2]>;
 type Wrapper = Object<*mut Pair>;
 
 const _: () = assert!(
     mem::offset_of!(Edges, tail) == heap::HEADER as usize
+        && mem::offset_of!(Window, tail) == heap::HEADER as usize
         && mem::offset_of!(Cell, tail) == heap::HEADER as usize
         && mem::offset_of!(Wrapper, tail) == heap::HEADER as usize
         && mem::offset_of!(Pair, tail) == heap::HEADER as usize
@@ -168,6 +181,8 @@ fn compile<const LATCH: bool>(
         "delta_step_bounded",
         "delta_pair_step",
         "delta_pair_step_bounded",
+        "delta_window_step",
+        "delta_window_step_bounded",
     ]
     .into_iter()
     .chain(CASES.map(|case| case.0))
@@ -179,13 +194,15 @@ fn compile<const LATCH: bool>(
         let sig = &mut ctx.func.signature;
         let pointer = module.target_config().pointer_type();
         sig.params.push(AbiParam::new(
-            if READERS.contains(&name) || name == "delta_pair_step" {
+            if READERS.contains(&name) || matches!(name, "delta_pair_step" | "delta_window_step") {
                 pointer
             } else {
                 I32
             },
         ));
-        if matches!(name, "switch_step" | "switch_step_table") {
+        if name == "delta_window_step" {
+            sig.params.extend([AbiParam::new(I32); 3]);
+        } else if matches!(name, "switch_step" | "switch_step_table") {
             sig.params.push(AbiParam::new(I32));
         } else if matches!(name, "array_ref_rw" | "delta_pair" | "delta_pair_flat") {
             sig.params.extend([AbiParam::new(pointer); 2]);
@@ -200,6 +217,8 @@ fn compile<const LATCH: bool>(
                 | "delta_pair_step"
                 | "delta_call"
                 | "delta_flat"
+                | "delta_window"
+                | "delta_window_flat"
                 | "vec_expanded_reserved"
                 | "struct_field_flat_rw"
                 | "struct_field_rw"
@@ -217,6 +236,8 @@ fn compile<const LATCH: bool>(
             "delta_call_bounded" => Some(ids["delta_step_bounded"]),
             "delta_pair" => Some(ids["delta_pair_step"]),
             "delta_pair_bounded" => Some(ids["delta_pair_step_bounded"]),
+            "delta_window" => Some(ids["delta_window_step"]),
+            "delta_window_bounded" => Some(ids["delta_window_step_bounded"]),
             "calls" => Some(ids["mix"]),
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
@@ -250,6 +271,18 @@ fn compile<const LATCH: bool>(
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
+        "delta_window" | "delta_window_flat" | "delta_window_scalarized" => {
+            let mut history = [0; 8];
+            let mut sum = 0;
+            for i in 0..n {
+                let current = i % 256 - 128;
+                let slot = i as usize % 8;
+                history[slot] = current;
+                let read = if slot == 2 { slot } else { (slot + 4) % 8 };
+                sum += (current - history[read]).abs();
+            }
+            return sum + history[(n as usize + 7) % 8];
+        }
         "float_f64_loop" => return 2 + 5 * (n % 2),
         "switch_dispatch" | "switch_call" | "switch_dispatch_table" | "switch_call_table" => {
             let scores = [7, 19, 3, 29, 11, 23, 5, 17];
@@ -302,7 +335,7 @@ fn oracle(name: &str, n: i32) -> i32 {
     for i in 0..n {
         match name {
             "arithmetic" | "arithmetic_unsigned" => sum += i % 97,
-            "branches" | "branches_specialized" => {
+            "branches" | "branches_specialized" | "branches_divisible" => {
                 state = (state * 17 + 13) % 65521;
                 sum += state % if state % 3 == 0 { 97 } else { 31 };
             }
@@ -511,6 +544,29 @@ fn main() {
                     ring.swap(i, 8);
                 }
                 assert_eq!(edges.tail, ring[..8]);
+            }
+            "delta_window"
+            | "delta_window_bounded"
+            | "delta_window_flat"
+            | "delta_window_flat_bounded" => {
+                let f: unsafe extern "C" fn(i32, *mut Window) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                let header =
+                    (8 << 32) | ((ArrayKind::I32 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+                let mut history = Window {
+                    header,
+                    tail: [0; 8],
+                };
+                measure(case, check, |n| {
+                    history.tail.fill(0);
+                    unsafe { f(n, &mut history) }
+                });
+                assert_eq!(history.header, header);
+                for (i, value) in history.tail.into_iter().enumerate() {
+                    let last = case.1 - 1;
+                    let written = last - ((last - i as i32) & 7);
+                    assert_eq!(value, written % 256 - 128);
+                }
             }
             "delta_call"
             | "delta_call_bounded"
