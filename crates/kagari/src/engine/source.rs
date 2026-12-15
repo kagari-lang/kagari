@@ -2,9 +2,12 @@
 
 pub mod analysis;
 pub(crate) mod compilation;
+mod discovery;
+pub mod driver;
 mod exports;
 pub(crate) mod inputs;
 pub(crate) mod replay;
+pub mod standalone;
 
 #[cfg(feature = "stdlib")]
 pub use exports::standard;
@@ -251,8 +254,7 @@ impl SourceSession {
     ) -> CompileResult<SourceAnalysis> {
         let root = self.set_source(source.name(), source.text().to_owned(), SourceLayer::Base)?;
         let source = self.prepare_session_snapshot(cancel)?;
-        let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
-        SourceAnalysis::capture(snapshot, root, None, providers)
+        self.analyze_snapshot(source, root, cancel)
     }
 
     /// Checks one captured package and its complete declared dependency closure.
@@ -456,7 +458,16 @@ impl SourceSession {
         file: FileId,
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
+        self.analyze_snapshot(source, file, cancel)?.check(cancel)
+    }
+
+    fn analyze_snapshot(
+        &self,
+        source: SourceSnapshot,
+        file: FileId,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceAnalysis> {
         let (snapshot, providers) = self.analyze_inputs(source, false, cancel)?;
-        SourceAnalysis::capture(snapshot, file, None, providers)?.check(cancel)
+        SourceAnalysis::capture(snapshot, file, None, providers)
     }
 }

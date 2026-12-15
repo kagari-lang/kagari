@@ -4,7 +4,10 @@ use crate::{
     CliError, args::ProjectArgs, compact::source_session, project::locate, read_source,
     report::Report, tool_config::ToolConfig,
 };
-use kagari::{engine::source::analysis::SourceAnalysis, error::EmbeddingError};
+use kagari::{
+    engine::source::{analysis::SourceAnalysis, standalone::SourceMode},
+    error::EmbeddingError,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{LintError, lint, policy::Policy};
 use kagari_package::{
@@ -46,13 +49,16 @@ pub(crate) fn syntax_only(path: &Path) -> Report {
 pub(crate) fn source_report(path: &Path, policy: Option<&Policy>) -> Report {
     let mut report = Report::new(if policy.is_some() { "lint" } else { "check" });
     let result = (|| {
-        let source = read_source(path)?;
         let cancel = CancellationToken::default();
         let session = source_session(&cancel)?;
+        let captured = session.analyze_standalone(path, SourceMode::SingleFile, None, &cancel);
+        if let Err(EmbeddingError::PackageInput { error }) = captured {
+            return Err(CliError::message(1, error.to_string()));
+        }
         analyze(
             &mut report,
             &path.display().to_string(),
-            session.analyze_source(source, &cancel),
+            captured.map(|(analysis, _)| analysis),
             policy,
             &cancel,
         );

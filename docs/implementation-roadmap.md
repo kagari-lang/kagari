@@ -1935,17 +1935,16 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-IB01 is active. The [embedding API](spec/embedding-api.md) owns Value,
+DX03 is active. The [embedding API](spec/embedding-api.md) owns Value,
 Native and Host behavior. The [diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan)
 and [incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
 designs own the remaining phases. JIT optimization has a separate owner.
 
 | Order | Phases | Handoff |
 | --- | --- | --- |
-| 1 | IB01 | Give `kg`, `kgc` and source builds a shared driver, effective options and [provider inputs](spec/embedding-api.md#registered-module-identity). |
-| 2 | DX03 → DX04 | Connect observers to the driver. Define root outcomes, independent failures and reporting before introducing persistent products. |
-| 3 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
-| 4 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
+| 1 | DX03 → DX04 | Connect observers to the [driver](spec/embedding-api.md#explicit-source-requests). Define root outcomes, independent failures and reporting before introducing persistent products. |
+| 2 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
+| 3 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
 
 DX03–DX04 exercise existing root operations first. Verify cache replay and
 blocked dependency reporting when IB03 and IB05 respectively supply those paths.

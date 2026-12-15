@@ -2,7 +2,7 @@
 
 use super::{
     CheckedModule, SourceSession,
-    compilation::lower_mir,
+    driver::{Lowered, Profile},
     inputs::{SourceEdit, copy_source_text},
 };
 use crate::{
@@ -16,23 +16,22 @@ use kagari_bytecode::{
     source_package::SourcePackageError,
     verify::VerifiedCompactProgram,
 };
-use kagari_compiler::{
-    bytecode::compact_emit::emit_with_level,
-    source::{
-        admission::CheckedCompilation, lower::instances::MirLoweringOptions,
-        provenance::collect_authored_sources,
-    },
+use kagari_compiler::source::{
+    admission::CheckedCompilation, lower::instances::MirLoweringOptions,
+    provenance::collect_authored_sources,
 };
 use kagari_exec::source::{SourceDocument, SourcePackage};
 use kagari_exec::{
     declarations::executable::ExecutableModule, exec_types::named::NamedDeclaration,
     updates::DemandEnvelope,
 };
-use kagari_mir::{passes::PassOptions, program::VerifiedMirProgram};
+use kagari_mir::passes::PassOptions;
 #[cfg(feature = "stdlib")]
 use kagari_runtime::compact::Engine;
 use kagari_runtime::compact::{LinkError, SharedProgram, Update};
 use kagari_source::{presentation::DiagnosticReport, source_database::SourceSnapshot};
+#[cfg(feature = "std-modules")]
+use kagari_stdlib::selection::StdModule;
 #[cfg(feature = "stdlib")]
 use kagari_stdlib::{io::OutputBindings, portable};
 use kagari_types::arithmetic::OverflowPolicy;
@@ -62,7 +61,20 @@ impl ArtifactOptions {
     /// multiplication and signed negation. Division and remainder still check
     /// for zero divisors and signed overflow.
     pub fn release() -> Self {
-        Self::default().with_overflow_checks(false)
+        Self::for_profile(Profile::Release, None, &CancellationToken::default())
+    }
+
+    /// Set arithmetic policy once, independently of optional MIR passes.
+    pub fn for_profile(profile: Profile, checks: Option<bool>, cancel: &CancellationToken) -> Self {
+        let enabled = checks.unwrap_or(profile == Profile::Dev);
+        Self::with_policy(OverflowPolicy::from_checks(enabled), cancel)
+    }
+
+    pub(super) fn with_policy(overflow: OverflowPolicy, cancel: &CancellationToken) -> Self {
+        let mut options = Self::default();
+        options.lowering.overflow = overflow;
+        options.lowering.cancel = cancel.clone();
+        options
     }
 
     /// Override the script profile for ordinary integer arithmetic.
@@ -77,6 +89,18 @@ impl SourceSession {
     /// Check source with the bundled Core and Alloc providers.
     pub fn core(source_root: Option<&str>, cancel: &CancellationToken) -> CompileResult<Self> {
         let providers = SourceProviders::load_core(cancel)?;
+        Self::new(source_root, providers)
+    }
+
+    /// Check with Core, Alloc and only the selected Std groups and their
+    /// dependencies. No runtime installation or callback is required.
+    #[cfg(feature = "std-modules")]
+    pub fn with_std_modules(
+        source_root: Option<&str>,
+        groups: impl IntoIterator<Item = StdModule>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Self> {
+        let providers = SourceProviders::load_selected(groups.into_iter().collect(), cancel)?;
         Self::new(source_root, providers)
     }
 
@@ -197,22 +221,28 @@ pub fn prepare(
     checked: &CheckedModule,
     lowering: &MirLoweringOptions,
 ) -> CompileResult<VerifiedCompactProgram> {
-    let compilation = checked.compilation_input(&lowering.cancel)?;
-    emit_verified(lower_mir(checked, &compilation, lowering, None)?, lowering)
+    checked.lower(lowering)?.into_program()
 }
 
 /// Build a portable artifact, stripped unless source retention is requested.
 pub fn export(checked: &CheckedModule, options: ArtifactOptions) -> CompileResult<CompactArtifact> {
-    let cancel = &options.lowering.cancel;
-    let compilation = checked.compilation_input(cancel)?;
-    let mir = lower_mir(checked, &compilation, &options.lowering, None)?;
-    let verified = emit_verified(mir, &options.lowering)?;
+    checked
+        .lower(&options.lowering)?
+        .into_artifact(options.retain_source)
+}
+
+pub(super) fn artifact(
+    compilation: &CheckedCompilation<'_>,
+    verified: VerifiedCompactProgram,
+    retain_source: bool,
+    cancel: &CancellationToken,
+) -> CompileResult<CompactArtifact> {
     let artifact = CompactArtifact::from_verified(verified, cancel)
         .map_err(|error| compact_error("artifact construction", error, cancel))?;
-    if !options.retain_source {
+    if !retain_source {
         return Ok(artifact);
     }
-    let package = source_package(&compilation, &artifact, cancel)?;
+    let package = source_package(compilation, &artifact, cancel)?;
     artifact
         .with_source_package(package, cancel)
         .map_err(|error| match error {
@@ -227,21 +257,7 @@ pub(super) fn prepare_retained(
     demands: &DemandEnvelope,
     headers: &[NamedDeclaration],
 ) -> CompileResult<VerifiedCompactProgram> {
-    let compilation = candidate.compilation_input(&lowering.cancel)?;
-    let mir = lower_mir(candidate, &compilation, lowering, Some((demands, headers)))?;
-    emit_verified(mir, lowering)
-}
-
-fn emit_verified(
-    mir: VerifiedMirProgram,
-    lowering: &MirLoweringOptions,
-) -> CompileResult<VerifiedCompactProgram> {
-    let cancel = &lowering.cancel;
-    let program = emit_with_level(&mir, lowering.optimization.level, cancel)
-        .map_err(|error| compact_error("emission", error, cancel))?;
-    drop(mir);
-    VerifiedCompactProgram::new(program, cancel)
-        .map_err(|error| compact_error("verification", error, cancel))
+    Lowered::new(candidate, lowering, Some((demands, headers)))?.into_program()
 }
 
 fn source_package(
@@ -290,7 +306,11 @@ fn source_package(
     })
 }
 
-fn compact_error(stage: &str, error: impl Display, cancel: &CancellationToken) -> EmbeddingError {
+pub(super) fn compact_error(
+    stage: &str,
+    error: impl Display,
+    cancel: &CancellationToken,
+) -> EmbeddingError {
     if cancel.check().is_err() {
         EmbeddingError::Cancelled
     } else {

@@ -34,13 +34,6 @@ pub(crate) struct Replay {
 
 pub(crate) struct Candidate(CheckedModule, Origin);
 
-fn options(overflow: OverflowPolicy, cancel: &CancellationToken) -> ArtifactOptions {
-    let mut options = ArtifactOptions::default();
-    options.lowering.overflow = overflow;
-    options.lowering.cancel = cancel.clone();
-    options
-}
-
 impl Engine {
     /// Open an independent analysis session with this engine's provider profile.
     pub fn source_session(&self, root: Option<&str>) -> Result<SourceSession> {
@@ -58,7 +51,10 @@ impl Engine {
     }
 
     fn link_source(&self, candidate: Candidate, cancel: &CancellationToken) -> Result<Program> {
-        let verified = exports::prepare(&candidate.0, &options(self.0.overflow, cancel).lowering)?;
+        let verified = exports::prepare(
+            &candidate.0,
+            &ArtifactOptions::with_policy(self.0.overflow, cancel).lowering,
+        )?;
         let inner = self.0.engine.link(verified, cancel)?;
         Ok(Program {
             inner,
@@ -228,7 +224,10 @@ impl Candidate {
         overflow: OverflowPolicy,
         cancel: &CancellationToken,
     ) -> Result<CompactArtifact> {
-        Ok(exports::export(&self.0, options(overflow, cancel))?)
+        Ok(exports::export(
+            &self.0,
+            ArtifactOptions::with_policy(overflow, cancel),
+        )?)
     }
 
     fn capture(self) -> Replay {
@@ -247,7 +246,7 @@ impl Candidate {
     ) -> Result<(VerifiedCompactProgram, Replay)> {
         let product = exports::prepare_retained(
             &self.0,
-            &options(overflow, cancel).lowering,
+            &ArtifactOptions::with_policy(overflow, cancel).lowering,
             demands,
             headers,
         )?;

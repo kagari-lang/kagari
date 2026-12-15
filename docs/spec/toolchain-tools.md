@@ -14,10 +14,49 @@ and required language checks as CLI compilation; neither emits MIR, bytecode or
 native products. See [CLI loading](module-loading.md#cli-loading) for dependency
 resolution, filesystem boundaries, output defaults and execution commands.
 
+## Explicit root compiler
+
+`kgc` compiles one explicit root without searching for projects, locks or
+implicit libraries. It follows declared modules within the parent directory
+of the input. `--single-file` reads only the named source. Without an explicit
+`--name`, this mode has the same identity and stripped output as `kg build FILE`.
+For other roots the compiler derives identity from the physical source origin
+and the logical name, defaulting to the input stem.
+
+```sh
+kgc main.kgr --kind app --std io --emit kapp,mir,dep-info --out-dir build
+kgc rules.kgr --name combat --kind pkg --strip-debug -o combat.kbc
+kgc standalone.kgr --single-file --profile release --overflow-checks on
+```
+
+- `--kind pkg` (default) emits a package. `--kind app` requires a runnable
+  application. Use `--emit` to request a comma-separated subset of the
+  matching binary (`kbc` or `kapp`), `mir` and `dep-info`. MIR text describes
+  the same verified lowering used for bytecode. A dep-info-only request
+  checks the sources without generating code.
+- Choose `--std all` (default), `--std none`, or a comma-separated list of
+  `collections`, `math`, `json`, `random`, `debug` and `io`. Required group
+  dependencies, Core and Alloc remain available.
+- Module tree builds retain optional source text by default. Use
+  `--strip-debug` to omit it. Required anchors and verification evidence
+  remain in the product. A single-file build always omits source text.
+- `-o` accepts one output with the corresponding extension. Otherwise the
+  compiler writes `NAME.kbc`, `NAME.kapp`, `NAME.mir` or `NAME.d` beside the
+  root or under `--out-dir`. All requested outputs are prepared before
+  replacement. Each file is replaced independently. A write failure can
+  leave previously replaced files available.
+- The UTF-8 depfile has one GNU Make rule with the output paths and all
+  physical source prerequisites. Use ordinary single expansion. The writer
+  escapes spaces, `#`, `$` and drive colons, uses forward slashes on Windows
+  and rejects ambiguous filenames, including control characters and wildcard
+  syntax. Embedded providers, absent candidates and unreferenced files do
+  not appear. An external build rule must detect new module candidates.
+
 ## Script integer overflow
 
-`kg build` and `kg run` on source files or projects default to the checked
-development profile. `--release` selects the wrapping script profile.
+`kgc`, `kg build` and `kg run` on source files or projects default to
+`--profile dev` with checked arithmetic. Use `--profile release` or its
+shortcut `--release` for the wrapping script profile.
 `--overflow-checks on|off` overrides the profile in either argument order.
 These options also apply when building an application or trusted AOT bundle.
 
@@ -29,7 +68,7 @@ kg run main.kbc
 ```
 
 The last two commands inspect and execute the checked artifact. Running a
-`.kbc`, `.kapp` or AOT bundle rejects both build flags. Inspect reports
+`.kbc`, `.kapp` or AOT bundle rejects source build flags. Inspect reports
 `integer_overflow`. For the embedding API, use
 `Engine::builder().with_overflow_checks(false)` for source builds or
 `ArtifactOptions::release().with_overflow_checks(true)` for a checked export.

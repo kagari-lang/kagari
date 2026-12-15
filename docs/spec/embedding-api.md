@@ -376,6 +376,24 @@ Script and use [closed helpers](../native-registration.md#closed-declarations-an
 for operations with supported carriers. The [language-owned contracts](standard-declarations.md#language-owned-contracts)
 are not registration hooks.
 
+## Explicit source requests
+
+Choose a [SourceSession](../../crates/kagari/src/engine/source.rs) with Core,
+selected Std groups via `with_std_modules`, or the installed providers of an
+Engine. Use [analyze_standalone and compile_standalone](../../crates/kagari/src/engine/source/standalone.rs)
+for one file or one bounded module tree. Both return the actual source paths.
+Acquisition precedes replacement of the session's documents. A capture
+that succeeds can still produce diagnostics. Previous snapshots keep their
+own inputs. Package requests continue to use the complete `ProgramInputs`.
+
+Resolve the requested profile and optional overflow override through
+`ArtifactOptions::for_profile`. A live update uses the current program's
+policy. To inspect MIR and build a product together, call `checked.lower`
+once. The [lowered result](../../crates/kagari/src/engine/source/driver.rs)
+lends its verified bodies to `render_mir` and consumes them in `into_program`
+or `into_artifact`. The checked compilation and cancellation token remain
+the same throughout.
+
 ## Direct source preparation
 
 The `source` feature enables `Engine::builder().with_overflow_checks(bool)`.

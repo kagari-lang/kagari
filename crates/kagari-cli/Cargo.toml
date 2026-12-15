@@ -2,6 +2,7 @@
 # Test helpers use named modules; only the targets below are standalone tests.
 autotests = false
 name = "kagari-cli"
+default-run = "kg"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,6 +10,10 @@ license.workspace = true
 [[bin]]
 name = "kg"
 path = "src/main.rs"
+
+[[bin]]
+name = "kgc"
+path = "src/bin/kgc.rs"
 
 [dependencies]
 anstyle-query = "1"

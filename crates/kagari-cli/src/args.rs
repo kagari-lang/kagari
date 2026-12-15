@@ -9,6 +9,8 @@ use clap::{
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
     error::{ContextKind, ContextValue, ErrorKind},
 };
+use kagari::engine::source::{ArtifactOptions, driver::Profile};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_format::Newline;
 use kagari_lint::{
@@ -41,11 +43,11 @@ pub(crate) struct OutputOptions {
 }
 
 impl OutputOptions {
-    fn text_only(self, command: &str) -> Result<Self, Error> {
+    pub(crate) fn text_only(self, command: &str) -> Result<Self, Error> {
         if self.message_format == MessageFormat::Json {
             return Err(Error::raw(
                 ErrorKind::InvalidValue,
-                format!("kg {command} accepts only human or short for --message-format"),
+                format!("{command} accepts only human or short for --message-format"),
             ));
         }
         Ok(self)
@@ -267,12 +269,35 @@ struct Resolution {
 #[command(next_help_heading = "Source compilation")]
 pub(crate) struct ScriptBuild {
     /// Build a release script. Ordinary integer +, -, * and negation wrap by default.
-    #[arg(long)]
-    pub release: bool,
+    #[arg(long, conflicts_with = "profile")]
+    release: bool,
 
-    /// Override integer overflow checks. Defaults to on without --release.
+    /// Select source defaults independently of optimization.
+    #[arg(long, value_name = "dev|release", value_parser = profile)]
+    profile: Option<Profile>,
+
+    /// Override ordinary integer overflow checks for either profile.
     #[arg(long, value_name = "on|off", value_parser = overflow_checks)]
     pub overflow_checks: Option<bool>,
+}
+
+impl ScriptBuild {
+    pub(crate) fn options(self, cancel: &CancellationToken) -> ArtifactOptions {
+        let profile = self.profile.unwrap_or(if self.release {
+            Profile::Release
+        } else {
+            Profile::Dev
+        });
+        ArtifactOptions::for_profile(profile, self.overflow_checks, cancel)
+    }
+}
+
+fn profile(value: &str) -> Result<Profile, &'static str> {
+    match value {
+        "dev" => Ok(Profile::Dev),
+        "release" => Ok(Profile::Release),
+        _ => Err("profile must be dev or release"),
+    }
 }
 
 fn overflow_checks(value: &str) -> Result<bool, &'static str> {
@@ -462,7 +487,10 @@ impl Cli {
         let options = Arguments::from_arg_matches(&matches)?;
         let (output, command) = match options.command {
             Operation::Run(args) => return args.into_cli(),
-            Operation::Build(args) => (args.diagnostics.text_only("build")?, args.into_command()?),
+            Operation::Build(args) => (
+                args.diagnostics.text_only("kg build")?,
+                args.into_command()?,
+            ),
             Operation::Check(args) => (args.diagnostics, args.into_command()?),
             Operation::Fmt(args) => (OutputOptions::default(), args.into_command()?),
             Operation::Lint(args) => {
@@ -484,7 +512,7 @@ impl Cli {
 
 impl RunArgs {
     fn into_cli(self) -> Result<Cli, Error> {
-        let output = self.diagnostics.text_only("run")?;
+        let output = self.diagnostics.text_only("kg run")?;
         let command = if self.aot {
             Command::RunAot {
                 bundle: self.target.expect("--aot requires a target"),
@@ -528,7 +556,7 @@ impl RunArgs {
         {
             return Err(Error::raw(
                 ErrorKind::ArgumentConflict,
-                "--release and --overflow-checks require source or a project. Artifacts use their build settings.",
+                "--profile, --release and --overflow-checks require source or a project. Artifacts use their build settings.",
             ));
         }
         Ok(Cli {
@@ -691,7 +719,7 @@ fn require_source(path: &Path, command: &str) -> Result<(), Error> {
     }
 }
 
-fn file_path() -> impl TypedValueParser<Value = PathBuf> {
+pub(crate) fn file_path() -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(|path| {
         if path.as_os_str() == "-" {
             Err("stdin is supported only by fmt")

@@ -3,18 +3,16 @@
 //! This is output storage, not a pre-compilation cache: every request still checks
 //! its current source and native inputs. Existing bytes are compared before reuse.
 
-use crate::CliError;
+use crate::{CliError, publication::Staged};
 use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
 use kagari_package::snapshot::ProgramInputs;
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{self, ErrorKind, Read, Write},
+    fs::{self, File},
+    io::{self, ErrorKind, Read},
     path::{Path, PathBuf},
-    process,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Debug)]
@@ -72,7 +70,7 @@ pub(super) fn build(
         }
     };
     let path = if let Some(path) = output {
-        fs::write(path, bytes).map_err(io_error)?;
+        Staged::write(path, &bytes)?.replace(path)?;
         path.to_owned()
     } else {
         publish(workspace, root_fingerprint, &bytes, kind)?
@@ -107,11 +105,8 @@ fn publish(
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(error) => return Err(io_error(error)),
     }
-    let (temporary, mut file) = temporary(&directory)?;
-    file.write_all(bytes).map_err(io_error)?;
-    file.sync_all().map_err(io_error)?;
-    drop(file);
-    match fs::hard_link(&temporary.0, &target) {
+    let temporary = Staged::write(&target, bytes)?;
+    match temporary.link(&target) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {
             if !matches_file(&target, bytes).map_err(io_error)? {
@@ -138,34 +133,6 @@ fn matches_file(path: &Path, bytes: &[u8]) -> io::Result<bool> {
     Ok(previous == bytes)
 }
 
-fn temporary(directory: &Path) -> Result<(Temporary, File), CliError> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    for _ in 0..128 {
-        let path = directory.join(format!(
-            ".{}-{}.tmp",
-            process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((Temporary(path), file)),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(io_error(error)),
-        }
-    }
-    Err(CliError::message(
-        1,
-        "cannot allocate temporary project output",
-    ))
-}
-
 fn io_error(error: io::Error) -> CliError {
     CliError::message(1, format!("cannot publish project output: {error}"))
-}
-
-struct Temporary(PathBuf);
-
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }

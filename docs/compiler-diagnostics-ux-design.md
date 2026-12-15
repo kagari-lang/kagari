@@ -1,6 +1,6 @@
 # Compiler diagnostics, error codes and build progress
 
-> **Status** — DX01 and DX02 passed focused local acceptance. DX03–DX04 follow IB01.
+> **Status** — DX01 and DX02 passed focused local acceptance. DX03 is active after the shared driver handoff.
 > The [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > coordinates the interop and incremental build phases.
 > Examples show the target behavior. The current contracts live in
@@ -319,7 +319,7 @@ byte coordinates even when a control character expands to several cells.
 
 The [report](../crates/kagari-cli/src/report.rs) sorts at finish and returns
 a status-only error after writing a failed check or lint report. The
-[command entrypoint](../crates/kagari-cli/src/main.rs) presents compilation
+[command entrypoint](../crates/kagari-cli/src/lib.rs) presents compilation
 failures through the same renderer. Usage, configuration and write failures
 remain visible. [Build output](../crates/kagari-cli/src/project.rs) prints
 product paths separately pending DX03.

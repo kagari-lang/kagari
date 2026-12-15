@@ -122,8 +122,9 @@ and continue executable validation.
 
 The CLI uses the same loader model as embedded hosts.
 
-The `kagari-cli` package provides the `kg` executable. A subcommand is required;
-there is no implicit file execution. See [CLI help and source tools](toolchain-tools.md)
+The `kagari-cli` package provides `kg` and the
+[explicit root compiler](toolchain-tools.md#explicit-root-compiler) `kgc`.
+Only `kg` discovers projects and runs scripts. It requires a subcommand. See [CLI help and source tools](toolchain-tools.md)
 for help, formatting, linting and offline inspection.
 
 - `kg check [FILE.kgr]` checks a file or the selected package closures;

@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Active in the joint rollout.** IB01 is in progress. The
+> **Active in the joint rollout.** IB01 passed focused local acceptance. DX03 is active. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
@@ -74,7 +74,7 @@ Resolve the request once for `kg`, `kgc` and SDK source builds. Carry the
 effective overflow policy independently of the profile, optimization passes,
 source retention, target, platform selection and delivery kind. Preserve
 [script integer semantics](spec/toolchain-tools.md#script-integer-overflow)
-and the [existing CLI overrides](../crates/kagari-cli/src/compact.rs#L83).
+and the [CLI overrides](../crates/kagari-cli/src/args.rs).
 
 | Source build | Ordinary integer arithmetic |
 | --- | --- |
@@ -528,6 +528,33 @@ the complete checked graph. Introduce library, external-unit and contract
 file options with IB04. Compare entrypoints for matching options,
 output, diagnostics and cancellation. Extend the [existing overflow scenario](../crates/kagari-cli/tests/toolchain.rs#L174)
 to check profile overrides in either order and execution after removing source.
+
+**Local acceptance.** The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler)
+and `kg build FILE` share one request. Project builds keep their selected
+graphs. The [SDK driver](spec/embedding-api.md#explicit-source-requests)
+retains checked inputs through a single verified lowering. Profile defaults
+and reload policy converge on the same arithmetic setting. Existing
+optimization choices and executable formats are unchanged.
+
+Rust 1.100.0 `rustc --help -v` separates naming, `--emit` and destinations.
+The [rustc driver](https://github.com/rust-lang/rust/blob/1.89.0/compiler/rustc_interface/src/passes.rs#L623-L641)
+lists source prerequisites for its outputs. Kagari uses one rule with
+the actual paths from discovery, without placeholder input rules.
+[GNU Make](https://github.com/mirror/make/blob/4.4.1/src/read.c#L1022-L1034)
+parses colons and drive syntax before resolving prerequisites. The
+[writer](../crates/kagari-cli/src/standalone/dep_info.rs) targets single
+expansion and refuses lossy paths. Local GNU Make 4.2.1 and focused Rust
+checks covered literal special characters, including Windows drive paths.
+
+[Process cases](../crates/kagari-cli/tests/toolchain.rs) check equal single-file
+bytes and short reports, syntax failures, explicit app and MIR output, actual
+dep-info, restricted Std, conflicting destinations, retention, and arithmetic
+overrides in either order after source deletion. Missing files still count
+as incomplete input. SDK tests cover cancellation before capture and after
+lowering, source replacement, provider selection and replay. CLI project
+and lint regressions and all local gates passed. Other platforms and full
+workspace validation remain with CI. Build JSON and display budgets follow
+in DX03 and DX04. Managed publication and reuse begin in IB02 and IB03.
 
 ### IB02 — Managed output generations
 

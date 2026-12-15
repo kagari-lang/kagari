@@ -242,12 +242,12 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Compiler diagnostics and build progress](compiler-diagnostics-ux-design.md)
   covers short compiler codes, `kg explain`, revision-bound SDK, CLI and LSP
   reports and deterministic machine output. DX03–DX04 add workspace and
-  compiler progress observers after IB01.
+  compiler progress observers. DX03 is active.
 - [Incremental builds, target layout and the kgc compiler](incremental-build-and-target-layout-design.md)
   proposes a shared driver, atomic publication under `target/kagari/` and
   cross-process reuse of complete roots. Later phases cover independent library
   units, explicit Host contracts, package scheduling and reuse of checked bodies
-  and MIR. IB01 is active. See the [shared sequence and acceptance
+  and MIR. The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler) is available. IB02 follows DX04. See the [shared sequence and acceptance
   scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
   for the interop, diagnostics and build plans.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):

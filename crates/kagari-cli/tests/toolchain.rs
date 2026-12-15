@@ -170,19 +170,158 @@ fn project_build_freezes_the_script_overflow_policy() {
     };
     let checked = build(&["build"]);
     let wrapping = build(&["build", "--release"]);
-    assert_ne!(checked, wrapping);
+    let release_first = build(&[
+        "build",
+        "--release",
+        "--overflow-checks",
+        "on",
+        "-o",
+        "first.kbc",
+    ]);
+    let release_last = build(&[
+        "build",
+        "--overflow-checks",
+        "on",
+        "--release",
+        "-o",
+        "last.kbc",
+    ]);
     fs::remove_file(project.0.join("src/lib.kgr")).unwrap();
 
-    let trap = project.run(&["run", &checked]);
-    assert_eq!(trap.status.code(), Some(1), "{trap:?}");
-    let message = String::from_utf8_lossy(&trap.stderr);
-    assert!(
-        message.starts_with("KG_RUNTIME_SCRIPT_TRAP: integer overflow"),
-        "{trap:?}"
-    );
-    assert!(!message.contains("kg explain"), "{message}");
+    for artifact in [checked, release_first, release_last] {
+        assert_ne!(artifact, wrapping);
+        let trap = project.run(&["run", &artifact]);
+        assert_eq!(trap.status.code(), Some(1), "{trap:?}");
+        let message = String::from_utf8_lossy(&trap.stderr);
+        assert!(
+            message.starts_with("KG_RUNTIME_SCRIPT_TRAP: integer overflow"),
+            "{trap:?}"
+        );
+        assert!(!message.contains("kg explain"), "{message}");
+    }
     let run = project.run(&["run", &wrapping]);
     assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
+fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
+    let project = Project::new();
+    project.write("Kagari.toml", "[broken");
+    project.write("Kagari.lock", "[broken");
+    project.write("unused.kgr", "fn (");
+    project.write("main.kgr", include_str!("fixtures/standalone/main.kgr"));
+    project.write("bonus.kgr", include_str!("fixtures/standalone/bonus.kgr"));
+
+    let built = project.kgc(&[
+        "main.kgr",
+        "--name",
+        "rules",
+        "--kind",
+        "app",
+        "--profile",
+        "release",
+        "--std",
+        "io",
+        "--emit",
+        "kapp,mir,dep-info",
+        "--out-dir",
+        "out",
+    ]);
+    assert!(built.status.success(), "{built:?}");
+    let mir = fs::read_to_string(project.0.join("out/rules.mir")).unwrap();
+    assert!(mir.contains("overflow=Wrapping"));
+    assert!(
+        mir.lines()
+            .any(|line| line.starts_with("fn ") && line.contains("main"))
+    );
+    let dep_info = fs::read_to_string(project.0.join("out/rules.d")).unwrap();
+    let (targets, inputs) = dep_info.split_once(": ").unwrap();
+    assert!(
+        targets.contains("rules.kapp") && targets.contains("rules.mir"),
+        "{targets}"
+    );
+    for expected in ["main.kgr", "bonus.kgr"] {
+        assert!(inputs.contains(expected), "{inputs}");
+    }
+    for excluded in ["unused.kgr", "Kagari.toml", "Kagari.lock"] {
+        assert!(!inputs.contains(excluded), "{inputs}");
+    }
+
+    let cancel = CancellationToken::default();
+    let load = |file: &str| {
+        CompactArtifact::from_bytes(&fs::read(project.0.join(file)).unwrap(), &cancel).unwrap()
+    };
+    let original = load("out/rules.kapp");
+    assert!(original.source_package().is_some());
+    let stripped = project.kgc(&[
+        "main.kgr",
+        "--name",
+        "rules",
+        "--kind",
+        "app",
+        "--std",
+        "io",
+        "--release",
+        "--strip-debug",
+        "-o",
+        "stripped.kapp",
+    ]);
+    assert!(stripped.status.success(), "{stripped:?}");
+    let stripped = load("stripped.kapp");
+    assert!(stripped.source_package().is_none());
+    assert_eq!(
+        stripped.executable_fingerprint(),
+        original.executable_fingerprint()
+    );
+
+    let missing = project.kgc(&[
+        "main.kgr",
+        "--release",
+        "--std",
+        "none",
+        "--message-format",
+        "short",
+    ]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("std::io::println"),
+        "{missing:?}"
+    );
+    assert!(!project.0.join("main.kbc").exists());
+
+    for source in ["main.kgr", "bonus.kgr"] {
+        fs::remove_file(project.0.join(source)).unwrap();
+    }
+    let output = project.run(&["run", "out/rules.kapp"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"score=-2147483648\n");
+}
+
+#[test]
+fn kgc_rejects_conflicting_outputs_before_writing() {
+    let project = Project::new();
+    project.write("main.kgr", include_str!("fixtures/scalar-main.kgr"));
+    project.write("chosen.kbc", "original");
+    for (args, expected) in [
+        (["main.kgr", "--emit", "kbc,mir", "-o", "chosen.kbc"], "-o"),
+        (
+            ["main.kgr", "--out-dir", "out", "-o", "chosen.kbc"],
+            "--out-dir",
+        ),
+        (["main.kgr", "--kind", "app", "--emit", "kbc"], "--kind"),
+    ] {
+        let rejected = project.kgc(&args);
+        assert_eq!(rejected.status.code(), Some(2), "{args:?}: {rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(expected),
+            "{rejected:?}"
+        );
+    }
+    assert_eq!(fs::read(project.0.join("chosen.kbc")).unwrap(), b"original");
+    for path in ["out", "main.kbc", "main.kapp", "main.mir"] {
+        assert!(!project.0.join(path).exists(), "{path}");
+    }
 }
 
 #[test]
@@ -199,6 +338,15 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
 
     let built = project.run(&["build", "single/output.kgr"]);
     assert!(built.status.success(), "{built:?}");
+    let standalone = project.kgc(&[
+        "single/output.kgr",
+        "--single-file",
+        "--profile",
+        "dev",
+        "-o",
+        "standalone.kbc",
+    ]);
+    assert!(standalone.status.success(), "{standalone:?}");
     assert!(!project.0.join("target/kagari-declarations").exists());
     fs::remove_file(project.0.join("single/output.kgr")).unwrap();
     let artifact = project.run(&["run", "single/output.kbc"]);
@@ -207,6 +355,10 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
 
     let cancel = CancellationToken::default();
     let bytes = fs::read(project.0.join("single/output.kbc")).unwrap();
+    assert!(
+        bytes == fs::read(project.0.join("standalone.kbc")).unwrap(),
+        "kg build and kgc --single-file produced different packages"
+    );
     let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(decoded.source_package().is_none());
     let (verified, _) = decoded.into_parts();
@@ -522,6 +674,19 @@ fn syntax_only_reports_parse_errors_without_semantic_checking() {
     assert!(short.stdout.is_empty());
     let line = String::from_utf8(short.stderr).unwrap();
     assert_eq!(line.lines().count(), 1, "{line}");
+    for output in [
+        project.run(&["build", "ill-typed.kgr", "--message-format", "short"]),
+        project.kgc(&[
+            "ill-typed.kgr",
+            "--single-file",
+            "--message-format",
+            "short",
+        ]),
+    ] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), line);
+    }
     assert!(line.ends_with("ill-typed.kgr:1:18: error[E0229]: return type mismatch in function `broken`: expected `i32`, found `bool`\n"), "{line}");
 
     let colored = project.run(&["check", "ill-typed.kgr", "--color", "always"]);

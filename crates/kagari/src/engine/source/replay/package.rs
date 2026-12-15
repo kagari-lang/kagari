@@ -1,6 +1,10 @@
 //! A staged directory supplies new bytes for the same logical manifest tree.
 use super::{Candidate, Origin, SourceSession};
-use crate::{Error, Result, error::EmbeddingError};
+use crate::{
+    Error, Result,
+    engine::source::discovery::{self, Sources, display_name},
+    error::EmbeddingError,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     error::PackageError,
@@ -12,29 +16,15 @@ use kagari_package::{
     project::ProjectDiscovery,
     snapshot::{ProgramCapture, ProgramInputs},
 };
-use kagari_source::presentation::{DiagnosticRecord, DiagnosticReport};
-use std::result::Result as RustResult;
 use std::{
-    collections::BTreeMap,
     path::{self, Path, PathBuf},
+    result::Result as RustResult,
 };
 
 pub(super) fn utf8(path: &Path) -> Result<&str> {
     path.to_str()
         .map(display_name)
         .ok_or_else(|| Error::Configuration("non-UTF-8 source path".into()))
-}
-
-// Keep canonical keys for identity. The source database accepts ordinary
-// drive paths, while Windows canonicalization returns verbatim paths.
-fn display_name(path: &str) -> &str {
-    #[cfg(windows)]
-    if let Some(drive) = path.strip_prefix(r"\\?\")
-        && drive.as_bytes().get(1) == Some(&b':')
-    {
-        return drive;
-    }
-    path
 }
 
 #[derive(Clone)]
@@ -89,29 +79,9 @@ impl Location {
     }
 }
 
-// Preserve typed acquisition errors. When discovery failed on syntax alone,
-// keep all independent parser findings before consuming the strict capture.
 fn complete(capture: ProgramCapture, cancel: &CancellationToken) -> Result<ProgramInputs> {
     if capture.program.is_none() && capture.errors.is_empty() {
-        let mut sources = BTreeMap::new();
-        let mut records = Vec::new();
-        for discovery in capture.discoveries.values() {
-            cancel.check()?;
-            if let Some(error) = discovery.errors().first() {
-                return Err(EmbeddingError::from(error.clone()).into());
-            }
-            for (source, diagnostics) in discovery.diagnostics() {
-                sources.insert(source.id(), source);
-                for diagnostic in diagnostics {
-                    cancel.check()?;
-                    records.push(DiagnosticRecord::from_diagnostic(diagnostic, source));
-                }
-            }
-        }
-        if !records.is_empty() {
-            let report = DiagnosticReport::capture(records, |id| sources.get(&id).copied());
-            return Err(EmbeddingError::Diagnostics { report }.into());
-        }
+        discovery::validate(capture.discoveries.values(), cancel)?;
     }
     Ok(capture.into_complete().map_err(EmbeddingError::from)?)
 }
@@ -128,11 +98,7 @@ impl SourceInput for Tree<'_> {
         max_bytes: usize,
         cancel: &CancellationToken,
     ) -> RustResult<Option<SourceText>, PackageError> {
-        let mut file = self.files.read(path, max_bytes, cancel)?;
-        if let Some(file) = &mut file {
-            file.origin = display_name(&file.origin).to_owned();
-        }
-        Ok(file)
+        Sources(&self.files).read(path, max_bytes, cancel)
     }
 }
 
