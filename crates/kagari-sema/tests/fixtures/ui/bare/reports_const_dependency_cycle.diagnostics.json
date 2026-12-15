@@ -1,5 +1,26 @@
 [
   {
+    "code": "E0211",
+    "labels": [
+      {
+        "message": "primary",
+        "span": {
+          "end": 62,
+          "path": "test.kg",
+          "start": 37
+        }
+      }
+    ],
+    "message": "unknown const type `Count` in const `SIZE`",
+    "notes": [],
+    "primary": {
+      "end": 62,
+      "path": "test.kg",
+      "start": 37
+    },
+    "severity": "error"
+  },
+  {
     "code": "E0214",
     "labels": [
       {
@@ -17,6 +38,27 @@
       "end": 18,
       "path": "test.kg",
       "start": 1
+    },
+    "severity": "error"
+  },
+  {
+    "code": "E0214",
+    "labels": [
+      {
+        "message": "primary",
+        "span": {
+          "end": 62,
+          "path": "test.kg",
+          "start": 37
+        }
+      }
+    ],
+    "message": "cyclic const dependency involving `SIZE`",
+    "notes": [],
+    "primary": {
+      "end": 62,
+      "path": "test.kg",
+      "start": 37
     },
     "severity": "error"
   }

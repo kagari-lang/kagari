@@ -87,10 +87,23 @@ fn reports_const_dependency_cycle() {
         Environment::Bare,
     );
     let diagnostics = fixture.result().diagnostics();
-    assert!(diagnostics.iter().any(|diagnostic| diagnostic.kind
-        == DiagnosticKind::ConstCycle {
-            const_name: "A".to_string(),
-        }));
+    for name in ["A", "SIZE"] {
+        assert!(
+            diagnostics.iter().any(|diagnostic| matches!(
+                &diagnostic.kind, DiagnosticKind::ConstCycle { const_name } if const_name == name
+            )),
+            "{diagnostics:?}"
+        );
+    }
+    assert!(diagnostics.iter().any(|d| matches!(
+        &d.kind, DiagnosticKind::UnknownConstType { const_name, type_name }
+            if const_name == "SIZE" && type_name == "Count"
+    )));
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|d| matches!(d.kind, DiagnosticKind::InvalidConstInitializer { .. }))
+    );
 }
 
 #[test]

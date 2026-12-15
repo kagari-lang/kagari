@@ -605,10 +605,14 @@ Full workspace tests and feature and platform matrices remain CI work.
 
 ### DX02 — Evidence, SDK reports and consumers
 
-The E0211 handbook example exposed a secondary E0212 claiming an unresolved
-constant type is heap-backed. Check the recovery path in
-[constant checking](../crates/kagari-sema/src/typeck/check/constants.rs)
-when suppressing unsupported secondary claims. Preserve independent errors.
+**In progress.** [Constant checking](../crates/kagari-sema/src/typeck/check/constants.rs)
+now skips the storage claim for an unknown, erroneous or inferred type head.
+The checker still visits the initializer. The E0211 example
+`const SIZE: Count = 8;` now returns only E0211 with exit status 1. Replacing
+`8` with `SIZE` preserves the independent cycle diagnostic. Typed and UI tests
+cover both cycles and actual heap-backed types, alongside composite recovery.
+Structure, formatting, workspace Clippy and whitespace checks passed. Next
+bind evidence and retain the candidate sources for SDK reports.
 
 1. Extend the detached record and bind primary, related and edit locations at
    the producer handoff. Implement the first-wave cases in §3.2.
