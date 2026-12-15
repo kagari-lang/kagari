@@ -40,7 +40,7 @@ pub fn saved(left: i32, right: i32) -> i32 {
 }
 
 fn score(value: i32) -> i32 {
-    1500000000 - value
+    value * 1000000000
 }
 
 fn make_loop() -> fn() -> i32 {

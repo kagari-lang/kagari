@@ -4216,9 +4216,10 @@ paired update 1.061 and +560 code bytes across the five controls.
 Keep field and array dependencies as a separate problem.
 
 The retained loop fixture first needed its PartialOrd import.
-On reload the old loop still runs twice, now seeing 1499999999
-and 1499999998. Assert four native entries and the old caller's
-second-add overflow PC. The new closure runs once. Inspecting
+On reload the old loop adds one billion and then two billion.
+Reusing the first argument would leave the second sum in range.
+Assert four native entries and the old caller's second-add overflow
+PC. The new closure runs once. Inspecting
 the dump confirmed the first increment precedes admission, one
 callback, a checked cold sum and a separate back edge. The SDK
 calls control expected two warm entries even on unmodified JV84.

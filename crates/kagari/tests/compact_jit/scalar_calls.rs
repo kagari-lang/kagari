@@ -234,12 +234,12 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
     assert_eq!(pinned.jit_entries() - before, 3);
 
-    // Both iterations of the old loop call the new helper. Each result
-    // fits, their sum overflows. Replaying the first increment would exit
-    // after only one call, as would incorrectly replacing the old loop.
+    // The retained loop adds one billion then two billion. Replaying
+    // the first increment would exit after one call. Reusing its argument
+    // would leave the second sum in range.
     assert_eq!(
         fresh.call_with_cancel(saved_loop, (), &cancel).unwrap(),
-        1_499_999_999
+        1_000_000_000
     );
     let before = reader.jit_entries();
     let trap = reader
