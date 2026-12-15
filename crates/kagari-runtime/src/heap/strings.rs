@@ -1,3 +1,5 @@
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::{
     borrow::Borrow,
     collections::HashSet,
@@ -53,6 +55,8 @@ impl GcHeap {
         unsafe { writer.writer.finish_page(ptr) };
         reservation.0.reserved_string = None;
         reservation.0.live_bytes = live_bytes;
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::allocation(class.bytes, false);
         Ok(GcSlot::from_ptr(ptr))
     }
 }

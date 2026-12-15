@@ -14,6 +14,8 @@ pub mod compact;
 pub mod error;
 mod heap;
 pub mod host;
+#[cfg(feature = "jit-dump")]
+mod jit_metrics;
 pub mod native;
 mod scalar;
 mod task;

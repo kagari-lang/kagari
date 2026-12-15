@@ -1,4 +1,6 @@
 //! Synchronous handoff from a suspended native caller.
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
 use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
@@ -43,6 +45,13 @@ impl Execution<'_> {
             .expect("admitted native caller body");
         let caller = self.publish_pc(caller_body.exec_pc(pc));
         let instruction = *caller_body.record(caller.pc);
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::helper(
+            caller_lease.image_id(),
+            caller.body.index(),
+            pc,
+            instruction.opcode(),
+        );
         if instruction.opcode() == Opcode::CallNative {
             let ext = instruction.extension();
             let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;

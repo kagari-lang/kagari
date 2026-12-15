@@ -1,0 +1,13 @@
+use core::cmp::PartialOrd;
+
+use core::future::Future;
+
+pub async fn work(input: Future<i32>, tag: i32) -> i32 {
+    val payload = [tag, helper(tag)];
+    val reply = input.await;
+    payload[1] * 1000 + payload[0] + helper(reply) + 100
+}
+
+fn main() -> i32 {
+    helper(13) + 300
+}

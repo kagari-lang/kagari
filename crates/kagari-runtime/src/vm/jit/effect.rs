@@ -1,5 +1,7 @@
 //! Execute one projected effect using the current frame's rooted banks.
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::ffi::c_void;
 
 use kagari_bytecode::word::Opcode;
@@ -24,6 +26,13 @@ impl Execution<'_> {
         let lease = self.frame_lease(frame).clone();
         let body = lease.body(frame.body).expect("admitted native effect body");
         let instruction = body.instruction(pc);
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::helper(
+            lease.image_id(),
+            frame.body.index(),
+            pc,
+            instruction.opcode(),
+        );
         let ref_base = frame.ref_base as usize;
         let r = |slot: u32| ref_base + slot as usize;
         match instruction.opcode() {

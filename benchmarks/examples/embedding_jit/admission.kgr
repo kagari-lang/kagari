@@ -1,0 +1,22 @@
+use core::cmp::PartialOrd;
+
+fn helper(value: i32) -> i32 {
+    value + 1
+}
+
+fn offset(value: i32) -> i32 {
+    helper(value) + 1
+}
+
+pub fn mixed(count: i32) -> i32 {
+    if count == 0 {
+        return offset(count);
+    }
+    var value = 0;
+    var total = 0;
+    while value < count {
+        total += helper(value);
+        value += 1;
+    }
+    total
+}

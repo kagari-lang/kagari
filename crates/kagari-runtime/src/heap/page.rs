@@ -1,5 +1,7 @@
 //! Page geometry, bitmap allocation, and bounded page recycling.
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::{
     alloc::Layout,
     sync::{Arc, Mutex},
@@ -240,6 +242,8 @@ impl Class {
                 None => Block::new(PAGE_LAYOUT)?,
             };
             let page = Page::new(class, block);
+            #[cfg(feature = "jit-dump")]
+            jit_metrics::record(|c| c.pages += 1);
             self.pages.push(page);
             let last = self.pages.len() - 1;
             self.pages.swap(0, last);

@@ -162,6 +162,47 @@ Each run writes metadata and worker logs under `target/bench/runs/`. Timing adds
 For multiple `run` rounds, `checkpoint-N/` contains completed rounds through N,
 not a final report. No checkpoint publishes a freeze or refreshes a reference.
 
+## Native transfers and managed storage
+
+Locate a checked KBC in the normal worker's cache metadata. Build a
+separate diagnostic worker to explain the observed cost. See
+[code inspection](../../README.md#inspect-jit-code) to match a wire
+function and call PC to the relocated machine code.
+
+```sh
+uv run python scripts/bench.py run awfy --only storage --full --engines jit --overflow-checks on
+cargo build --release --locked -p kagari-bench --bin kagari-bench --features jit-dump
+KAGARI_JIT_METRICS=1 target/release/kagari-bench awfy jit full 2 1 0 false storage 0 PATH_TO_KBC
+```
+
+With two warmups and one unbatched sample, read the last group on
+stderr. The separate observed probe checks canonical frame counts.
+Each group covers one synchronous top-level unobserved JIT invocation
+and nested execution on the same thread, including reentry. Discard
+timing columns from this worker.
+
+* `JIT_ENTRIES` separates entries from Runtime and children entered
+  directly by machine code. The latter exclude inlined work. One
+  chain can publish several frames. A finish callback completes a
+  published child or handles an exceptional return.
+* `JIT_SITE` gives image ID, body index, word PC, opcode and count
+  for ordinary call and effect callbacks. `JIT_HELPER` totals those
+  callbacks by opcode. Body indices in a regular full image follow
+  wire order. Image IDs are process-local.
+* `JIT_HEAP` counts physical reservations by charged size. Individual
+  objects use separate blocks. Page counts include attachments from a
+  pool. A reservation leaf can miss without an allocation.
+  The separate Native leaf count includes successful and failed attempts.
+* `JIT_GC` includes successful collections, lengths of the VM root
+  slices, traced objects and scanned reference-tail slots including
+  holes. Root length includes nulls and immediate values. Mark time
+  includes root release and page preparation. Sweep time excludes the
+  intervening weak pass. Total and maximum pause include all three.
+  Counting affects durations, especially on small collections.
+
+The [window diagnostic](../../tools/storage_windows.py) runs a checked
+`run(200)` perturbation separately. Keep its cases out of the full score.
+
 ## What is comparable
 
 Algorithms and data structures under test run in Script, including the JSON

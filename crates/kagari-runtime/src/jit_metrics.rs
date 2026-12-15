@@ -1,0 +1,143 @@
+//! Diagnostic counts for one synchronous, unobserved native invocation.
+//! Nested calls, reentry and collections on its thread share the scope.
+//! Use a separate ordinary build to measure steady execution.
+use kagari_bytecode::word::Opcode;
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    env,
+    io::{self, Write},
+    time::Instant,
+};
+
+thread_local! {
+    static ACTIVE: RefCell<Option<Counters>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+pub(crate) struct Counters {
+    pub(crate) entered: u64,
+    pub(crate) direct: u64,
+    pub(crate) published: usize,
+    pub(crate) chains: usize,
+    pub(crate) finishes: usize,
+    pub(crate) polls: usize,
+    pub(crate) reserves: usize,
+    pub(crate) misses: usize,
+    pub(crate) leaves: usize,
+    pub(crate) pages: usize,
+    sites: BTreeMap<(u64, u32, usize), (Opcode, usize)>,
+    objects: usize,
+    bytes: usize,
+    large: usize,
+    collections: usize,
+    roots: usize,
+    traced: usize,
+    edges: usize,
+    mark_ns: u128,
+    sweep_ns: u128,
+    pause_ns: u128,
+    longest_ns: u128,
+}
+
+pub(crate) struct Scope;
+
+pub(crate) fn begin() -> Option<Scope> {
+    env::var_os("KAGARI_JIT_METRICS")?;
+    ACTIVE
+        .try_with(|state| {
+            let mut current = state.try_borrow_mut().ok()?;
+            if current.is_some() {
+                return None;
+            }
+            *current = Some(Counters::default());
+            Some(Scope)
+        })
+        .ok()?
+}
+
+pub(crate) fn record(f: impl FnOnce(&mut Counters)) {
+    // Leaf callbacks cannot unwind, even during worker TLS teardown.
+    let _ = ACTIVE.try_with(|state| {
+        if let Ok(mut current) = state.try_borrow_mut()
+            && let Some(counters) = current.as_mut()
+        {
+            f(counters);
+        }
+    });
+}
+
+pub(crate) fn helper(image: u64, body: u32, pc: usize, op: Opcode) {
+    record(|c| {
+        let (_, count) = c.sites.entry((image, body, pc)).or_insert((op, 0));
+        *count += 1;
+    });
+}
+
+pub(crate) fn allocation(bytes: usize, large: bool) {
+    record(|c| {
+        c.objects += 1;
+        c.bytes += bytes;
+        c.large += usize::from(large);
+    });
+}
+
+pub(crate) fn traced(objects: usize, edges: usize) {
+    record(|c| {
+        c.traced += objects;
+        c.edges += edges;
+    });
+}
+
+pub(crate) fn collected(start: Instant, marked: Instant, sweep: Instant, roots: usize) {
+    let end = Instant::now();
+    record(|c| {
+        let elapsed = (end - start).as_nanos();
+        c.collections += 1;
+        c.roots += roots;
+        c.mark_ns += (marked - start).as_nanos();
+        c.sweep_ns += (end - sweep).as_nanos();
+        c.pause_ns += elapsed;
+        c.longest_ns = c.longest_ns.max(elapsed);
+    });
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        let Ok(Some(c)) = ACTIVE.try_with(RefCell::take) else {
+            return;
+        };
+        let mut out = io::stderr().lock();
+        let _ = writeln!(
+            out,
+            "JIT_ENTRIES,outer={},direct={},chains={},published={},finishes={},polls={}",
+            c.entered, c.direct, c.chains, c.published, c.finishes, c.polls
+        );
+        let _ = writeln!(
+            out,
+            "JIT_HEAP,objects={},bytes={},individual={},pages={},reserve={},miss={},leaf={}",
+            c.objects, c.bytes, c.large, c.pages, c.reserves, c.misses, c.leaves
+        );
+        let _ = writeln!(
+            out,
+            "JIT_GC,cycles={},vm_roots={},traced={},edge_slots={},mark_ns={},sweep_ns={},pause_ns={},max_ns={}",
+            c.collections,
+            c.roots,
+            c.traced,
+            c.edges,
+            c.mark_ns,
+            c.sweep_ns,
+            c.pause_ns,
+            c.longest_ns
+        );
+        let mut helpers = BTreeMap::new();
+        for ((image, body, pc), (op, n)) in c.sites {
+            let _ = writeln!(out, "JIT_SITE,{image},{body},{pc},{op},{n}");
+            let (_, count) = helpers.entry(op as u8).or_insert((op, 0));
+            *count += n;
+        }
+        for (opcode, count) in helpers.into_values() {
+            let _ = writeln!(out, "JIT_HELPER,{opcode},{count}");
+        }
+    }
+}

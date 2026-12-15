@@ -4,6 +4,8 @@ mod call;
 mod direct;
 mod effect;
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use std::{
     any::Any,
     ffi::c_void,
@@ -289,6 +291,12 @@ impl Execution<'_> {
         };
         context.capacity = JitCapacity::available(depth, stack_credit, [refs, slots]);
         let mut result = 0;
+        #[cfg(feature = "jit-dump")]
+        let _metrics = if active && state.execution.scratch.frames.len() == 1 {
+            jit_metrics::begin()
+        } else {
+            None
+        };
         // SAFETY: the exact lease owns the code, the admitted scalar prefix
         // and roots are exclusively projected from initialized Scratch.
         // No slice survives entry. The prefix is refreshed after callbacks.
@@ -308,6 +316,11 @@ impl Execution<'_> {
                 context.direct_entries
             );
         }
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::record(|c| {
+            c.entered += 1;
+            c.direct += context.direct_entries;
+        });
         let stopped = state.stopped;
         if context.direct_entries != 0 {
             let total = &mut self
@@ -487,6 +500,11 @@ impl Invocation<'_, '_> {
             match catch_unwind(AssertUnwindSafe(|| {
                 if self.banks.pending != 0 {
                     let count = mem::take(&mut self.banks.pending);
+                    #[cfg(feature = "jit-dump")]
+                    jit_metrics::record(|c| {
+                        c.chains += 1;
+                        c.published += count;
+                    });
                     // SAFETY: the executing chain initialized the pending
                     // PCs, root locals, youngest outgoing roots and
                     // live scalar operands. Publication clears any gaps.
@@ -521,9 +539,15 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     // SAFETY: admission pins this image and excludes Host capabilities.
     // The caller completes the object before any transfer or safepoint.
-    leaf(state, |e, _| unsafe {
+    let slot = leaf(state, |e, _| unsafe {
         e.heap.reserve_native(request, &e.image.code)
-    })
+    });
+    #[cfg(feature = "jit-dump")]
+    jit_metrics::record(|c| {
+        c.reserves += 1;
+        c.misses += usize::from(slot.is_null());
+    });
+    slot
 }
 
 /// A sealed same-image operation. Read the current window, which can
@@ -536,6 +560,8 @@ unsafe extern "C" fn native_leaf(
 ) -> *mut u8 {
     // SAFETY: as for reserve. The pinned image owns this installed slot.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    #[cfg(feature = "jit-dump")]
+    jit_metrics::record(|c| c.leaves += 1);
     leaf(state, |e, banks| {
         let scalars = if banks.pending == 0 {
             banks.scalars.cast_const()
@@ -624,6 +650,8 @@ fn leaf(
 }
 
 unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
+    #[cfg(feature = "jit-dump")]
+    jit_metrics::record(|c| c.polls += 1);
     let Some(site) = PollSite::decode(raw_site) else {
         return JIT_STATUS_INVALID_RUNTIME;
     };

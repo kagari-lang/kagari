@@ -5,7 +5,11 @@
 //! scopes/roots may supply slots at safepoints. Inactive scratch entries and
 //! other copies may become stale; an address does not prove liveness or ownership.
 
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use core::{error::Error, fmt};
+#[cfg(feature = "jit-dump")]
+use std::time::Instant;
 use std::{alloc::Layout, slice, sync::Arc};
 
 use crate::{code::CodeLease, host::HostHandle};
@@ -375,6 +379,8 @@ impl GcHeap {
         let live = self.admit_bytes(bytes).ok()?;
         let ptr = self.classes.existing(class)?;
         self.live_bytes = live;
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::allocation(bytes, false);
         Some(ptr)
     }
 
@@ -400,6 +406,8 @@ impl GcHeap {
             (ptr, true)
         };
         self.live_bytes = live_bytes;
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::allocation(bytes, large);
         Ok((ptr, large))
     }
 
@@ -413,6 +421,8 @@ impl GcHeap {
             .try_reserve(1)
             .map_err(|_| GcError::AllocationFailure)?;
         let slot = GcSlot::from_ptr(block.object_ptr());
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::allocation(block.size(), true);
         self.individual.push(block);
         self.live_bytes = live_bytes;
         Ok(slot)
@@ -740,6 +750,8 @@ impl GcHeap {
         prune: impl FnOnce(&Marked<'_>),
     ) -> Result<(), GcError> {
         self.check_quarantine()?;
+        #[cfg(feature = "jit-dump")]
+        let start = Instant::now();
         self.roots.drain_releases();
         self.classes.commit_allocations();
         let mut cycle = MarkCycle {
@@ -749,6 +761,8 @@ impl GcHeap {
         // SAFETY: VM roots are validated by the caller and other root sources
         // are established by their registration contracts.
         unsafe { cycle.mark(vm_roots)? };
+        #[cfg(feature = "jit-dump")]
+        let end_mark = Instant::now();
         let mut marked = Marked { heap: cycle.heap };
         prune(&marked);
         // SAFETY: marking completed and no allocations have been reclaimed.
@@ -758,8 +772,12 @@ impl GcHeap {
         // A destructor failure is reported after reclamation, not as an
         // aborted mark: weak entries are already pruned and Drop is irreversible.
         cycle.heap.quarantined = cycle.heap.finalize_native(false);
+        #[cfg(feature = "jit-dump")]
+        let sweep = Instant::now();
         cycle.heap.sweep();
         cycle.finished = true;
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::collected(start, end_mark, sweep, vm_roots.len());
         cycle.heap.check_quarantine()
     }
 
@@ -859,12 +877,22 @@ impl MarkCycle<'_> {
                 return Err(GcError::AllocationFailure);
             }
         }
+        #[cfg(feature = "jit-dump")]
+        let (mut traced, mut slots) = (0, 0);
         while let Some(ptr) = gray.pop() {
+            #[cfg(feature = "jit-dump")]
+            {
+                traced += 1;
+            }
             // SAFETY: gray objects live through tracing and all reported edges
             // were admitted to this heap. Marking only touches disjoint headers
             // and bitmaps, not the tails or payload lent to the visitor.
             unsafe {
                 ptr.visit_edges(&mut |edges| {
+                    #[cfg(feature = "jit-dump")]
+                    {
+                        slots += edges.len();
+                    }
                     // Inline enums and vacant slots have no tracing work.
                     for edge in edges.iter().copied().filter_map(GcSlot::ptr) {
                         Self::visit(&mut gray, callables, edge)?;
@@ -873,6 +901,8 @@ impl MarkCycle<'_> {
                 })?;
             }
         }
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::traced(traced, slots);
         Ok(())
     }
 

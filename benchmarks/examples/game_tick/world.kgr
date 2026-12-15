@@ -1,0 +1,62 @@
+use core::cmp::PartialOrd;
+
+use game::{Feed, Player};
+
+struct Update {
+    val energy: i32,
+    val buff: i32,
+    val points: i32
+}
+
+static var PLAYERS: [Player] = [];
+
+pub fn reset(rows: [Player]) {
+    PLAYERS = rows;
+}
+
+fn resolve(p: Player, pulse: i32) -> Update {
+    var buff = p.buff;
+    if (p.gear + pulse) % 17 == 0 {
+        buff = 10;
+    } else if buff > 0 {
+        buff -= 1;
+    }
+    var power = p.base + p.gear;
+    if buff > 0 {
+        power += 13;
+    }
+    var energy = p.energy + power;
+    var points = 0;
+    if energy >= 200 {
+        energy -= 200;
+        points = power + pulse;
+    }
+    Update { energy, buff, points }
+}
+
+pub fn tick(pulse: i32) -> i32 {
+    val rows = PLAYERS;
+    val count = rows.len();
+    var total = 0;
+    var i = 0u64;
+    while i < count {
+        val p = rows[i];
+        val update = resolve(p, pulse);
+        p.energy = update.energy;
+        p.buff = update.buff;
+        total += update.points;
+        i += 1u64;
+    }
+    total
+}
+
+pub fn hosted(feed: Feed) -> i32 {
+    val pulse = feed.read();
+    val points = tick(pulse);
+    feed.commit(points)
+}
+
+pub fn state(slot: i32) -> i32 {
+    val p = PLAYERS[slot];
+    p.energy + 200 * (p.buff + 11 * (p.gear + 10 * p.base))
+}

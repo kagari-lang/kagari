@@ -1063,6 +1063,228 @@ cases passed in both cancellation configurations. Workspace Clippy,
 formatting, structure and diff checks passed. Other platforms, full
 workspace tests and exhaustive combinations remain CI work.
 
+### Actual transfers and allocation
+
+Use the [diagnostic worker](../benchmarks/suites/awfy/README.md#native-transfers-and-managed-storage)
+for every full input in the checked [arm64 environment](#full-checked-controls).
+The following sample is `f7ddc26a2` plus instrumentation. Use a fresh
+process per case, the same already exported input, two warmups and one
+sample without batching. Every observed probe was full native. In the
+unobserved samples the site totals agreed with the opcode totals and
+each published frame had a finish. Counts exclude work in an expanded
+expression. A callback is a call or effect transfer. Reserve counts
+include misses and exclude Native leaves. Bytes are charged allocation
+traffic, independent of retained size. Traced edge slots include nulls.
+Pauses include diagnostics. Never subtract them from ordinary timings.
+
+| Case | Runtime entries | Direct children | Frames published | Callbacks | Reserve | Miss | Native leaves | Objects | Charged B | Collections | Edge slots | Pause ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| sieve | 1 | 6,001 | 3,001 | 3,000 | 0 | 0 | 0 | 3,000 | 15,024,000 | 58 | 0 | 0.054 |
+| mandelbrot | 1 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0.000 |
+| nbody | 1 | 250,003 | 0 | 0 | 7 | 0 | 0 | 7 | 384 | 0 | 0 | 0.000 |
+| queens | 1 | 1,141,001 | 11,001 | 40,004 | 1 | 0 | 0 | 40,005 | 1,280,112 | 5 | 20 | 0.007 |
+| permute | 1 | 3,621,001 | 1,001 | 1,001 | 1 | 0 | 0 | 1,002 | 32,048 | 0 | 0 | 0.000 |
+| list | 1 | 4,296,001 | 6,001 | 387 | 46,501 | 387 | 0 | 46,501 | 1,488,016 | 6 | 47 | 0.009 |
+| towers | 1 | 9,830,401 | 136 | 72 | 9,002 | 72 | 0 | 9,002 | 288,048 | 1 | 17 | 0.002 |
+| bounce | 1 | 2,148,001 | 3,391 | 3,390 | 151,500 | 1,890 | 0 | 153,000 | 8,436,000 | 32 | 0 | 0.070 |
+| storage | 1 | 5,462,001 | 162,496 | 44,999 | 5,462,001 | 44,999 | 0 | 5,462,001 | 346,432,016 | 1,000 | 14,319,000 | 29.204 |
+| json | 1 | 6,150,601 | 581,393 | 257,504 | 1,175,900 | 363 | 3,558,000 | 2,055,300 | 48,121,600 | 101 | 1,749,026 | 8.943 |
+| richards | 21 | 13,240,701 | 407 | 860 | 2,820 | 60 | 0 | 3,600 | 176,000 | 1 | 99 | 0.005 |
+| deltablue | 72,227 | 1,573,291 | 28,412 | 134,785 | 672,365 | 2,107 | 108,443 | 840,748 | 27,218,896 | 8 | 1,548,575 | 4.341 |
+| cd | 927 | 6,109,574 | 54,807 | 61,987 | 3,126,598 | 6,743 | 318,350 | 3,337,070 | 117,780,104 | 664 | 5,853,048 | 13.401 |
+| havlak | 3,488 | 9,350,662 | 140,353 | 23,170 | 4,501,813 | 8,198 | 2,276,326 | 6,515,947 | 264,920,648 | 54 | 15,158,287 | 41.250 |
+
+Towers has 9.83 million private entries with 136 frame publications.
+A faster collector alone cannot eliminate that call traffic. Storage
+runs a reservation leaf per object and traces over fourteen million
+slots. Accelerating a successful reservation and reducing the number of
+collections exercise different contracts. Inspect both. CD, JSON and
+Havlak also need analysis of short Native operations. Link PCs to the
+exact image used for a run. For example in JSON, body 116 PC 78 and
+body 120 PC 74 account for 173,900 and 66,900 `CallNative` transfers.
+DeltaBlue makes 60,162 interface callbacks, 12,000 closure callbacks and
+60,160 tuple callbacks. These explain where to intervene. Event counts
+alone do not rank the latency of different callbacks.
+
+### Stateful game tick and sensitivity to past Host use
+
+[Reproducer](../benchmarks/examples/game_tick/README.md), source under test
+`911b55711` plus the benchmark, Apple M1 Max 32 GiB, macOS 26.6.2 arm64,
+Rust 1.100.0, workspace defaults in Release with source, JIT, stdlib,
+checked arithmetic and default cancellation off, Go 1.27.3,
+Zulu HotSpot 17.0.7+7, default build parallelism. Default warm Cargo
+and Go caches and a fresh Java class directory. Build serially before
+timing. Four rounds in alternating forward and reverse order, fresh
+processes, one execution thread, seed 271, 128 players per actor,
+one cold round, 16,384 warmups and 8,192 measured rounds. Each process
+retained every actor score and all final player fields. All 112 process
+traces including the source controls matched Rust. Separate 64-tick
+probes also matched the independent expiry and energy model including VM.
+Kagari's observed eight-actor probes ran 66,048 JIT frames for either
+scalar route and 66,560 for Host, with zero interpreted frames.
+Observation changes call lowering and was disabled for timing.
+
+Medians across processes. Latencies in ns per serial round across all
+actors. Throughput in millions of player updates per second.
+
+| Actors | Measure | Rust | Go | HotSpot | JIT | After scope | Host |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | p50 | 167 | 208 | 875 | 1,792 | 20,312 | 20,729 |
+| 1 | p99 | 209 | 209 | 1,105 | 3,833 | 22,167 | 22,626 |
+| 1 | Rate | 742.1 | 629.9 | 149.7 | 70.2 | 6.29 | 6.16 |
+| 8 | p50 | 1,375 | 1,583 | 6,333 | 15,042 | 163,271 | 166,792 |
+| 8 | p99 | 1,417 | 1,688 | 7,083 | 32,292 | 178,250 | 181,730 |
+| 8 | Rate | 749.0 | 642.5 | 164.2 | 66.8 | 6.24 | 6.11 |
+
+JIT at eight actors took 27.43 ms for the engine, 64.27 ms to export
+8,962 bytes, 9.14 ms to load and bind, 0.70 ms to prepare all actors
+and 35.42 µs for their first round. Actor count measures residency and
+serial pressure. Different headers, field widths, integer checks,
+execution limits and call boundaries preclude attributing the full
+peer gap to code generation. Separate Go counters saw zero bytes
+allocated during the full eight-actor sequence, and G1 reported no
+collections. The diagnostic Rust allocator for the shorter eight-actor
+64-tick probe requested 2,186,768 bytes in 575 requests on JIT and
+2,186,672 bytes in 573 requests after the scope. These counters cannot
+identify managed object counts or pauses. The p99 difference alone
+does not establish GC as its cause.
+
+Go's compiler inlined `(*player).resolve` at cost 74. Persistent players
+escaped. The optimized arm64 `(*actor).tick` has no nested call, spill
+frame or index panic edge. Constant remainder uses multiplication and
+shifts and the updates use a paired store. HotSpot initially declined
+the 90-byte callee at tier 3, inlined it at tier 4 and recorded allocation
+elimination for the Update record within the compiled tick.
+
+Kagari's [MIR promotion](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
+requires local field-only uses. The constructor in `resolve` ends in
+`ReturnRef`. The caller sees three field reads but no constructor.
+The verified [getter substitution](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+handles the opposite direction. The projected `tick` at PC 12 fully
+expands `resolve`, then asks for a 32-byte slot **after** checked
+arithmetic. The generated arm64 code tests the reservation callback,
+calls it indirectly, writes the header, three fields and a root,
+then reloads all three words to update the player and total. A null
+callback or refused slot transfers to the original PC, replaying the
+callee through Runtime before those commits. The allocation is still
+physical and the ordinary length and index checks remain distinct.
+
+The old Host store treated any issued handle as a permanent restriction,
+even after revocation. It withheld both the allocation callback and
+installed primitives. The latter affects length once per actor tick.
+The former transfers every player to Runtime despite the Update having
+no reference payload. Across 196,616 actor ticks, unobserved JIT entries
+rose from 405,222 to 25,363,464, exactly 129 per tick after revocation.
+The Host route had another 196,616 entries. Paired median p50 ratios
+for after-scope over JIT were 11.335 (11.041–11.347) at one actor and
+10.854 (10.680–10.889) at eight. Host over after-scope was 1.021 and
+1.022. The large cost arose without any timed callback.
+
+A separate worker accepted the original script and the three
+[diagnostic edits](../benchmarks/examples/game_tick/README.md#separating-physical-allocation-from-call-admission)
+during setup. At eight actors, returning points after the same two
+ordered player writes reduced median p50 from 15,104 to 8,438 ns on
+JIT and 162,771 to 8,771 ns after scope. Paired ratios were 1.794
+(1.778–1.803) and 18.584 (18.159–18.691). The remaining after-scope
+ratio was 1.040. Source inlining with the constructor left in place
+produced identical 796-byte arm64 tick text to removing it manually.
+Their after-scope ratios were both 1.030. These are sensitivity controls.
+They change call and failure boundaries and cannot replace production
+measurements. The differences include materialization, memory traffic,
+admission, miss recovery and altered machine layout. They cannot be
+added as independent costs.
+
+### Publication, admission and retained code
+
+Build the [embedding example](../benchmarks/examples/embedding_jit/main.rs)
+in a separate worker per candidate. `--check` exercises results and
+routes. Omit it for measurement. Use `--reverse` to alternate order.
+The admission comparison reproduces the [mixed demand experiment](#outgoing-capacity-and-site-admission).
+
+```sh
+cargo build --release --locked -p kagari-bench --example embedding_jit
+target/release/examples/embedding_jit --admission --check
+target/release/examples/embedding_jit --reload --check
+target/release/examples/embedding_jit --reload
+```
+
+Apple M1 Max, arm64 macOS 26.6.2, Rust and Cargo 1.100.0, Cranelift
+0.137.1, `911b55711`, workspace Release and default parallelism.
+Use the eager JIT, default cancellation feature off, checked arithmetic
+on, no diagnostics, one thread driving each process and no concurrent
+build or benchmark. Export KBC at startup, outside steady measurements.
+Each process uses fresh actors, code and heap. File system caches
+remain warm. Keep observations in a separate correctness run. Each
+unobserved row doubles the batch until 10 ms, warms three more batches
+and takes eleven independent batches. Divide by batch before taking the
+median per process. The tables give medians across processes and paired
+elapsed ratios taken within each process before final aggregation.
+
+**Retained execution.** A matched pair of actors retained a closure,
+unclaimed cold Future, queued entry and parked async frame. One set was
+selected before publication and one afterwards. Running current code
+with the old state still live took one JIT entry for 5,000 calls, as did
+the fresh state. Invoking the retained callback instead took 5,002 JIT
+entries against one for its current counterpart. Both used the current
+helper. The old callback added 10 and the current one added 20 after
+the loop, giving 12,507,510 and 12,507,520. The queued invocation, cold
+Future and suspended frame separately checked selected body, admission
+identity where exposed, pre-suspension values and current inner calls.
+
+The generated current dispatcher compared the exact closure tag before
+entering the expanded scalar loop. In this run it compared against tag
+two, tested the packed region demand, executed checked arithmetic with
+no loop calls and added the current bias. An old tag must miss. The
+retained body was itself compiled, including its original inline helper.
+Its zero credit forces the handler at each ordinary call so the active
+version supplies the new helper. Giving that body current credit would
+be incorrect. A proposal must bind the *new* target even inside the
+old callback, preserve its captures, old error locations and local
+helpers, respect exact depth, GC and cancellation, and release bindings
+with the owners of both images. Repeated epoch lookup on every active
+call does not follow from this case.
+
+**Publication.** Use the [embedding procedure](../benchmarks/README.md#jit-isolation-controls)
+with `--reload`. As a control change the detached
+`Vm::dedicated` initializer from `dedicated: Some(Box::default())` to
+`dedicated: None` so both actors borrow the same thread-local Scratch
+pool. Build once per configuration. Run four independent pairs in
+base/control, control/base, control/base, base/control order, swapping
+actor order with `--reverse` on pairs two and four.
+
+| Base comparison, numerator / denominator | One inner call, ns | Ratio | 5,000 inner calls, µs | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| Subscribed / fixed | 149.47 / 93.67 | 1.5962× | 3.276 / 3.218 | 1.0181× |
+| One update / none | 149.38 / 149.47 | 0.9996× | 3.279 / 3.276 | 1.0009× |
+| Repeated / one update | 149.45 / 149.38 | 1.0005× | 3.279 / 3.279 | 0.9999× |
+| Current call with old / fresh state | 149.56 / 149.36 | 1.0015× | 3.280 / 3.279 | 1.0001× |
+| Invoking old / fresh closure | 376.95 / 153.82 | 2.4481× | 535.337 / 2.592 | 206.5682× |
+| Control, both borrowing Scratch | 149.06 / 148.59 | 1.0021× | 3.278 / 3.327 | 0.9853× |
+
+The controlled single-call ratio ranged from 1.0006× to 1.0673×,
+compared with 1.5488× to 1.5980× in the base build. Scratch management
+explains most of the public entry difference here. The residual does not
+isolate the hardware cost of an acquire load. The old closure ratio on
+5,000 calls ranged from 206.20× to 206.66×, also present in the control.
+
+Median first update preparation, publication, first call including
+adoption and immediate second call took 10.163 ms, 82.71 µs, 16.69 µs
+and 271 ns. Repeating fourteen alternating updates on the same actor and
+handle, with the first two as warmup, gave 8.507 ms, 81.44 µs, 21.25 µs
+and 250 ns. Old / fresh queued drive took 9.29 / 6.65 µs, cold drive
+10.00 / 9.75 µs, and parked resume 3.67 / 3.29 µs. Each drive has just
+one observation per process, a varying scheduler and cache history and
+no tail-latency claim. The async bodies are interpreted. Their helpers
+were separately confirmed native. All checks preserve the original code
+versions, call selection rules and input size.
+
+**Coverage of the controls.** The oracle checked all seven workers at
+both actor counts. The admission and retained workloads checked exact
+faults, recovered values and observed execution in default and cancellation
+builds. A separate diagnostic Clippy run, workspace Clippy, structure,
+formatting, local links and diff checks passed. The measurements use
+default cancellation only. Full suites and other platforms remain with CI.
+
 ## Current design boundaries
 
 The interpreter is Tier 0. Eager and [background](spec/jit.md#optional-background-compilation)

@@ -1,6 +1,8 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. Roots stay in place. Only the innermost scalar stage is live.
 use super::{Invocation, scalar_trap};
+#[cfg(feature = "jit-dump")]
+use crate::jit_metrics;
 use crate::{
     heap::GcSlot,
     vm::{CallFrame, Execution, Fault, call::CallHandoff},
@@ -125,6 +127,8 @@ pub(super) unsafe fn publish(
 pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, result: u64) -> i32 {
     // SAFETY: generated code releases the invocation for this callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    #[cfg(feature = "jit-dump")]
+    jit_metrics::record(|c| c.finishes += 1);
     state.helper(|e, _| {
         let status = (control >> 32) as i32;
         if let Some((trap, word)) = ScalarTrap::from_status(status) {

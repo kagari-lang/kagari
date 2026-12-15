@@ -1,5 +1,9 @@
 //! Measure eager JIT execution across installation and publication boundaries.
 //! Plain and registered load identical KBC. Scoped rows share a separate package.
+
+mod admission;
+mod reload;
+
 use kagari::{Engine, Executable, Result, Runtime, SharedProgram};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::host::{HostField, HostType};
@@ -31,21 +35,32 @@ fn setup<T>(name: &str, phase: &str, action: impl FnOnce() -> T) -> T {
     result
 }
 
+struct Kernel<'a> {
+    name: &'a str,
+    n: i32,
+    frames: u64,
+    expected: i32,
+}
+
 fn measure(
     actor: &mut Runtime,
     name: &str,
     phase: &str,
-    kernel: &str,
-    expected: i32,
+    kernel: Kernel<'_>,
     check: bool,
     mut invoke: impl FnMut(&mut Runtime) -> i32,
 ) {
+    let Kernel {
+        name: kernel,
+        n,
+        frames,
+        expected,
+    } = kernel;
     if check {
         // Observation forces canonical calls. Never use those counts for timing.
         actor.start_backend_observation();
         let value = invoke(actor);
         let counts = actor.take_backend_observation().unwrap();
-        let frames = if kernel == "call" { N as u64 + 1 } else { 1 };
         assert_eq!(value, expected);
         assert_eq!((counts.jit, counts.interpreted, counts.aot), (frames, 0, 0));
     }
@@ -66,7 +81,7 @@ fn measure(
         assert!(entries >= count as u64, "missing JIT entry for {kernel}");
         if let Some(sample) = sample {
             println!(
-                "{EXECUTION_CANCELLATION},{name},{phase},{kernel},{N},{count},{sample},{ns},{checksum},{entries}"
+                "{EXECUTION_CANCELLATION},{name},{phase},{kernel},{n},{count},{sample},{ns},{checksum},{entries}"
             );
         }
         ns
@@ -120,7 +135,13 @@ fn pair(
         let sum = N * (N + 1) / 2 + N * revision;
         for (cases, expected) in [(&loops, sum), (&objects, N)] {
             for &(kernel, function) in cases {
-                measure(&mut actor, name, phase, kernel, expected, check, |actor| {
+                let case = Kernel {
+                    name: kernel,
+                    n: N,
+                    frames: if kernel == "call" { N as u64 + 1 } else { 1 },
+                    expected,
+                };
+                measure(&mut actor, name, phase, case, check, |actor| {
                     actor.call(function, (N,)).unwrap()
                 });
             }
@@ -150,8 +171,12 @@ fn scoped(engine: &Engine, check: bool) -> Result<()> {
                 &mut actor,
                 name,
                 phase,
-                kernel,
-                N * (N + 1) / 2 + revision,
+                Kernel {
+                    name: kernel,
+                    n: N,
+                    frames: 1,
+                    expected: N * (N + 1) / 2 + revision,
+                },
                 check,
                 |actor| actor.scope_host(function, &mut input, (N, 1)).unwrap(),
             );
@@ -160,29 +185,47 @@ fn scoped(engine: &Engine, check: bool) -> Result<()> {
     })
 }
 
+enum Experiment {
+    Embedding,
+    Reload,
+    Admission,
+}
+
 fn main() -> Result<()> {
     let mut check = false;
     let mut reverse = false;
+    let mut experiment = Experiment::Embedding;
     for arg in env::args().skip(1) {
         match arg.as_str() {
             "--check" => check = true,
             "--reverse" => reverse = true,
-            _ => panic!("expected [--check] [--reverse]"),
+            "--reload" if matches!(experiment, Experiment::Embedding) => {
+                experiment = Experiment::Reload
+            }
+            "--admission" if matches!(experiment, Experiment::Embedding) => {
+                experiment = Experiment::Admission
+            }
+            _ => panic!("expected [--check] [--reverse] [--reload | --admission]"),
         }
     }
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
     let plain = Engine::builder().with_jit().build()?;
+    eprintln!("installation,phase,ns");
+    println!("cancellation,installation,phase,kernel,n,batch,sample,ns,checksum,jit_entries");
+    match experiment {
+        Experiment::Reload => return reload::run(&plain, check, reverse),
+        Experiment::Admission => return admission::run(&plain, check, reverse),
+        Experiment::Embedding => {}
+    }
     let registered = Engine::builder()
         .with_jit()
         .module("game", |module| module.host_type::<Input>())?
         .build()?;
     assert_eq!(SOURCE.matches("value + 1").count(), 2);
     let next = SOURCE.replace("value + 1", "value + 2");
-    eprintln!("installation,phase,ns");
     let original = setup("shared", "export_v1", || plain.export_bytes(SOURCE))?;
     let replacement = setup("shared", "export_v2", || plain.export_bytes(&next))?;
-    println!("cancellation,installation,phase,kernel,n,batch,sample,ns,checksum,jit_entries");
     let mut cases = [("plain", &plain), ("registered", &registered)];
     if reverse {
         cases.reverse();
