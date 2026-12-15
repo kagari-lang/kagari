@@ -2,6 +2,8 @@
 
 #[path = "native_results/members.rs"]
 mod members;
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::engine::with_jit;
 use kagari::{
     CompileResult,
     engine::source::{CheckedModule, SourceSession, export},
@@ -26,6 +28,7 @@ use kagari_runtime::{
         NativeNominalSchema, NativeRef, NativeStruct, NativeTarget, RuntimeLimits, TracedNative,
         typed,
     },
+    error::RuntimeErrorKind,
     native_data,
 };
 use kagari_source::{
@@ -51,7 +54,7 @@ const ARRAY_METHOD: &str =
     include_str!("../fixtures/embedding/native-results/nested-array-method.kgr");
 const DISTINCT_NOMINAL: &str =
     include_str!("../fixtures/embedding/native-results/distinct-nominal-results.kgr");
-const WRONG: &str = include_str!("../fixtures/embedding/native-results/wrong-result.kgr");
+const ANSWER: &str = include_str!("../fixtures/embedding/native-results/answer.kgr");
 
 native_data! { struct ScalarBox { value: i32 } }
 
@@ -573,7 +576,7 @@ fn reflected_interface_uses_the_installed_native_member() {
 fn installation_and_link_reject_incompatible_native_results() {
     let cancel = CancellationToken::default();
     let provider = evidence();
-    let decoded = product(WRONG, &provider, &cancel);
+    let decoded = product(ANSWER, &provider, &cancel);
     let answer = child(
         &DefinitionId::root(provider.identity.clone()).unwrap(),
         DefinitionKind::Function,
@@ -610,17 +613,65 @@ fn installation_and_link_reject_incompatible_native_results() {
     );
 }
 
-#[test]
-fn native_registration_rejects_an_unimplemented_result_interface() {
-    let cancel = CancellationToken::default();
+fn scalar_answer(ty: BuiltinType) -> ExecutableModule {
     let mut provider = evidence();
-    let wrong = provider
+    let answer = provider
         .native_declarations
         .iter_mut()
         .find(|decl| decl.declaration.name() == Some("answer"))
         .unwrap();
-    wrong.concrete_result = Some(Ty::builtin(BuiltinType::I32));
-    let error = artifact(WRONG, provider, &cancel).err().unwrap();
+    answer.concrete_result = Some(Ty::builtin(ty));
+    provider
+}
+
+struct Flag;
+
+impl NativeFn for Flag {
+    type Args = ();
+    type Output = bool;
+
+    fn call(_: &mut NativeCtx<'_, '_>, (): ()) -> Result<bool, NativeFault> {
+        Ok(true)
+    }
+}
+
+#[test]
+fn native_scalar_result_enters_a_script_interface_method() {
+    let cancel = CancellationToken::default();
+    let provider = scalar_answer(BuiltinType::Bool);
+    let decoded = product(ANSWER, &provider, &cancel);
+    let engine = install::<Flag>(&provider, &cancel).unwrap();
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    let engine = with_jit(engine).unwrap();
+    let program = engine.link(decoded, &cancel).unwrap();
+    let run = program.bind::<(), i32>("run").unwrap();
+    // Only the interface box is charged. A scalar has no separate
+    // managed allocation and cannot bypass admission for the box.
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 16,
+        ..Default::default()
+    });
+    actor.start_backend_observation();
+    assert_eq!(actor.call_with_cancel(run, (), &cancel).unwrap(), 42);
+    let frames = actor.take_backend_observation().unwrap();
+    let native = cfg!(all(feature = "jit", not(target_family = "wasm")));
+    assert_eq!(
+        (frames.interpreted, frames.jit, frames.aot),
+        if native { (0, 2, 0) } else { (2, 0, 0) }
+    );
+    let mut short = program.runtime(RuntimeLimits {
+        max_heap_bytes: 15,
+        ..Default::default()
+    });
+    let error = short.call_with_cancel(run, (), &cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+}
+
+#[test]
+fn native_registration_rejects_an_unimplemented_result_interface() {
+    let cancel = CancellationToken::default();
+    let provider = scalar_answer(BuiltinType::I32);
+    let error = artifact(ANSWER, provider, &cancel).err().unwrap();
     assert!(
         error
             .to_string()

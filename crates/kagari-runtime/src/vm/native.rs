@@ -34,7 +34,7 @@ use crate::{
     },
     code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
-        GcError, GcSlot,
+        GcError, GcSlot, InterfaceReceiver,
         roots::Root,
         storage::{NativeString, ShortLiteral, StringBuilder, native::NativePayload},
     },
@@ -56,7 +56,7 @@ use super::{
     call::CallHandoff,
     driver::TaskOrigin,
     dto::types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
-    poll_heap,
+    poll_heap, valid_scalar,
 };
 
 impl Vm {
@@ -700,6 +700,20 @@ impl Execution<'_> {
             (PreparedNativeResult::Scalar, NativeOutput::Value(NativeValue::Scalar(bits))) => {
                 Returned::Scalar(bits)
             }
+            (
+                PreparedNativeResult::ScalarInterface {
+                    receiver,
+                    application,
+                },
+                NativeOutput::Value(NativeValue::Scalar(bits)),
+            ) => {
+                if !valid_scalar(receiver, bits) {
+                    return Err(Fault::InvalidAggregateLayout);
+                }
+                Returned::Ref(
+                    self.box_native_interface(*application, InterfaceReceiver::Scalar(bits))?,
+                )
+            }
             (PreparedNativeResult::Host, NativeOutput::Host(handle)) => {
                 // The closed Host call validated this capability before
                 // releasing its loans. No store operation intervenes.
@@ -708,7 +722,7 @@ impl Execution<'_> {
             (PreparedNativeResult::Ref { encoding, vtable }, output) => {
                 let slot = self.materialize_reference_output(encoding, output)?;
                 if let Some(table) = vtable {
-                    Returned::Ref(self.box_native_interface(*table, slot)?)
+                    Returned::Ref(self.box_native_interface(*table, InterfaceReceiver::Ref(slot))?)
                 } else {
                     Returned::Ref(slot)
                 }

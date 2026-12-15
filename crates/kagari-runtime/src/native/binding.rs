@@ -402,6 +402,11 @@ pub(crate) enum PreparedNativeResult {
     Never,
     Unit,
     Scalar,
+    /// A direct scalar from Rust wrapped in the linked interface application.
+    ScalarInterface {
+        receiver: Ty,
+        application: u32,
+    },
     Host,
     Ref {
         encoding: PreparedRefResult,

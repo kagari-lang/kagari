@@ -425,8 +425,12 @@ the admitted adapter for the target slot. If a Host callback reenters script, th
 trapping releases the inner suffix without invalidating rooted outer values.
 
 For a managed result the [linked adapter](../../../crates/kagari-runtime/src/code/native.rs)
-names the concrete carrier before interface conversion. For a typed
-`Some` result it names the payload. An adapter returning an existing
+names the concrete carrier before interface conversion. When a Native
+function returns a scalar implementing the declared interface, validate
+its bits against that carrier and pass the scalar to ordinary interface
+allocation. A reference needs a temporary root across this admission.
+Both become a single boxed interface value. For a typed `Some` result
+the adapter names the payload. An adapter returning an existing
 reference carries its actual type and root to materialization. Check them
 against the linked type and the actor's current root table before boxing
 or publishing. Sealed Runtime operations can return a root directly when

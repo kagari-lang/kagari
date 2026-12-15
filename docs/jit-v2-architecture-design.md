@@ -4259,3 +4259,22 @@ entry totals across these inputs and JSON. 7041 collections including
 warmup. Reject all three. Neither fewer instructions nor saving a
 header decode alone justified changing the heap contract. Keep dense
 slot ordinals, raw pointers and no additional metadata.
+
+### JV87 Preserve the receiver bank of Native results
+
+While checking the provenance of interface boxes, a stripped SDK
+product passed verification, installation and linking, then panicked
+at a supposedly unreachable reference decode in vm/native.rs. A
+provider returned true for a declared interface implemented by bool.
+The exported value belongs in a root slot. The actual Rust return
+belongs in the scalar bank. [Link the concrete carrier](architecture/runtime/calls.md#native-call-prepared-slots-and-mutable-services)
+and application once. Check the scalar bits before ordinary boxing.
+Keep the temporary root for a reference, the existing admission point
+and cancellation priority. No new Native fast path.
+
+The stripped fixture now returns 42 via two observed VM frames or
+two JIT frames. The 16 B budget succeeds and 15 B fails at allocation.
+Keep missing-implementation, wrong binding, missing table, reference,
+reflection, reentry and reload checks. The affected SDK cases, five
+Runtime tests, two cancellation cases, fixture formatting and local
+gates passed. Net +33 production lines. No performance claim.

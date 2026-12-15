@@ -498,6 +498,20 @@ impl<'a> NativeTargets<'a> {
                 Err(NativeLinkFault::Mismatch)
             };
         }
+        // The script observes a box, but the provider returns its concrete
+        // receiver. Resolve the bank before preparing a reference decoder.
+        if let Some(application) = vtable
+            && SlotBank::for_value(provider_result) == SlotBank::Scalar
+        {
+            return if matches!(encoding, ResultEncoding::Direct) {
+                Ok(PreparedNativeResult::ScalarInterface {
+                    receiver: provider_result.clone(),
+                    application,
+                })
+            } else {
+                Err(NativeLinkFault::Mismatch)
+            };
+        }
         if SlotBank::for_value(result) == SlotBank::Ref {
             let encoding = match encoding {
                 ResultEncoding::Ordering => {

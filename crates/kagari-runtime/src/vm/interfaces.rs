@@ -93,14 +93,18 @@ impl Execution<'_> {
     pub(super) fn box_native_interface(
         &mut self,
         application: u32,
-        slot: GcSlot,
+        receiver: InterfaceReceiver,
     ) -> Result<GcSlot, Fault> {
+        let InterfaceReceiver::Ref(slot) = receiver else {
+            // SAFETY: a scalar carries no edge across allocation admission.
+            return unsafe { self.box_interface(application, receiver) };
+        };
         self.with_temp_roots(|execution| {
             let root = execution.heap.scoped_reserve(1)?;
             // SAFETY: the Native result is live; reserving its root cannot collect.
             unsafe { execution.heap.scoped_set(root, slot) };
             // SAFETY: the receiver is now rooted through allocation admission.
-            unsafe { execution.box_interface(application, InterfaceReceiver::Ref(slot)) }
+            unsafe { execution.box_interface(application, receiver) }
         })
     }
 

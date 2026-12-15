@@ -47,3 +47,13 @@ pub trait Factory<T> {
         self.make(value)
     }
 }
+
+impl Item<i32> for bool {
+    fn value(self) -> i32 {
+        if self {
+            42
+        } else {
+            0
+        }
+    }
+}
