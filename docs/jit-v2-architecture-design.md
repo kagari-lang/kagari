@@ -4228,3 +4228,34 @@ cancellation keeps the polled loop physical. Cold still takes 130.
 Eleven focused SDK cases and five with cancellation, fixture
 format and local gates passed after the import review. Net +155
 production lines. Full tests and other targets remain CI scope.
+
+### JV86 Check page indexing and gray work items
+
+[OpenJDK 17.0.7 MarkBitMap](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/markBitMap.hpp#L28-L62)
+indexes by minimum alignment. A Kagari page has exactly 256 aligned
+positions and four bitmap words. Use a constant class mask for complete
+slot starts in the header's padding. This removed the dynamic stride
+from marking and allocation. On arm64 Class::take_slot fell from
+376 to 296 bytes. It also spread larger slots across more bitmap words.
+A second variant shifted by the largest power of two dividing each
+stride. Separately, try retaining a direct prefix of one to eight
+references in the gray item's four alignment bits. Restore the
+original base with map_addr before reading, leaving other shapes on
+the ordinary visit path. This kept JV83's one-word stack.
+
+Checked JV30 release pairs on the JV08 machine against JV85,
+source, stdlib, JIT and cached full inputs. Fresh serial workers.
+First row 4 pairs of 2+4, remaining rows 3 pairs of 1+3.
+
+| Candidate / baseline | Storage | Havlak | CD | DeltaBlue |
+|---|---:|---:|---:|---:|
+| Fixed alignment | 1.028 | 0.994 | 1.018 | 0.992 |
+| Class shift | 1.022 | 1.004 | 1.023 | 1.012 |
+| Gray prefix | 0.995 | 1.040 | 1.017 | 1.002 |
+
+A separate fixed-alignment JV81 census matched the full sequence
+of charges, occupancy, marks, empty pages, active class sizes and
+entry totals across these inputs and JSON. 7041 collections including
+warmup. Reject all three. Neither fewer instructions nor saving a
+header decode alone justified changing the heap contract. Keep dense
+slot ordinals, raw pointers and no additional metadata.
