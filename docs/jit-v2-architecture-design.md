@@ -4555,3 +4555,57 @@ to absorb its borrow where possible. Three backend cases each
 including cancellation, eight normal and five cancellation SDK cases,
 recursive admission, cleanup, retained calls and local gates passed.
 Net −2 production lines. Windows execution remains CI scope.
+
+### JV94 Preserve fixed extents across private calls
+
+In JV93 the array still had its proven length in the caller. The
+expanded body loaded the same length at +4 to check `slot = i & 7`
+and `slot ^ 4`. Each private call already binds explicit actuals,
+after captures, in its own numbering space. Use that boundary for
+the [same extent fact](spec/jit.md) in both directions. The callee
+may reassign a parameter even when the caller's local has a single
+writer. Give each bound parameter a distinct SSA count and update it
+at its root write. The verifier requires exact local and argument
+types. Outgoing slots never overlap parameters. No inference through
+copied aliases, additional runtime state or new bytecode evidence.
+
+LLVM 20.1.8 [KnownBits](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Support/KnownBits.cpp#L1019-L1032)
+preserves zeros common to both operands of OR and XOR. Our interval
+analysis can preserve the common leading zeros without a
+second domain. If both inputs are nonnegative and below 2^k, so is
+their result. Use the smallest such power in unsigned arithmetic
+even at the signed maximum. The bound for 127 OR 128 must admit 255.
+
+JV38 M1 Max release, Rust 1.100, source + stdlib + JIT, primed KBC,
+serial workers, four alternating checked pairs. With JV93 the isolated
+length transfer gives 73.77 → 67.98 µs on `delta_window`. The bit
+fact alone gives 73.48 → 73.50. Adding it after length transfer erases
+the second check and 8 bytes with no resolved timing gain (0.999).
+One shared binding mechanism gives 73.48 → 67.85 (0.908–0.925).
+The length load and both unsigned compares disappear, caller 588 →
+564 B, still two entries. For `array_i32_rw,array_ref_rw,array_ref_rw_host,
+delta_pair,delta_window,interface_poly,switch_call` the six other
+medians are 1.000–1.002. Total preparation 32.43 → 32.30 ms, text
+36368 → 36344 B. A separate array, Buffer and Vec sequence run
+repeats 0.923 with controls at 0.998–1.005. Four wrapping pairs
+show no gain on the window. The checked gap to JV92's 34.93 µs hand
+control remains large. JV30 checked full 1+3, three pairs, Sieve,
+NBody, Bounce, Storage, JSON, DeltaBlue, CD and Havlak at 0.999,
+0.989, 0.981, 0.988, 0.999, 1.011, 0.999 and 0.997 respectively.
+DeltaBlue spans 0.900–1.051. No algorithm-wide gain claimed.
+
+Rejected independently on JV93 a loop-carried scalar field refreshed
+after transfers. Removing the payload load added an alias comparison
+and selection while preserving the stores. Single 47.85 → 47.79 µs,
+pair 55.67 → 58.77 (1.055–1.057), text 41792 → 41828 B. Revisit
+field lifetime together with observable stores.
+
+Ten backend range tests, bytecode single-writer test, nine SDK cases,
+the cancellation rebind case, fixture format and local gates passed.
+A verified Compact move replaces a store, rebinding only the child's
+two-element parameter to an array of three. Rebuild update evidence
+before admission. Omitting that step failed verification in the first
+test draft. Suppressing the count refresh made the native route take
+two entries instead of one, even though replay returned the right value.
+A first sequence command used non-member case names and was rerun
+with the sequence suite. Broader and cross-target coverage stays in CI.

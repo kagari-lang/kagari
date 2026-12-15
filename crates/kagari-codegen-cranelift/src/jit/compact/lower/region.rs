@@ -14,7 +14,7 @@ use kagari_exec::{
     abi::representation::ValueType,
     jit::{DirectCall, JitBody, JitSlot, ScalarTerminator},
 };
-use std::mem;
+use std::{collections::BTreeMap, mem};
 
 // Successful exits define the caller's typed variable directly. A root
 // stays private until the caller's root window has been restored.
@@ -107,6 +107,7 @@ impl<'a> BodyLowering<'a> {
         let [refs, scalars] = site.extents.map(usize::from);
         let outgoing = root_window(body, self.pointer)?;
         let mut root_vars = Vec::with_capacity(refs);
+        let mut lengths = BTreeMap::new();
         let order = path.and_then(|p| p.blocks(site));
         let region = Region {
             path,
@@ -125,6 +126,13 @@ impl<'a> BodyLowering<'a> {
             } else if let Some(&src) = root_args.get(index - ref_prefix.len()) {
                 let word = self.load_root(src)?;
                 self.builder.def_var(v, word);
+                if let Some(&count) = self.array_lengths.get(&src) {
+                    // Give each explicit parameter an independent length.
+                    let length = self.builder.use_var(count);
+                    let bound = self.builder.declare_var(types::I64);
+                    self.builder.def_var(bound, length);
+                    lengths.insert(index as u32, bound);
+                }
             }
             root_vars.push(v);
         }
@@ -159,12 +167,14 @@ impl<'a> BodyLowering<'a> {
             JitSlot::Root(dst) => Destination::Root(dst, self.builder.declare_var(self.pointer)),
         };
         let parent = self.region.replace(region);
+        let lengths = mem::replace(&mut self.array_lengths, lengths);
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
         self.region_body(body, miss, order, destination, defer_entry, cancel)?;
         self.region = parent;
+        self.array_lengths = lengths;
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
         self.slots = slots;

@@ -55,7 +55,9 @@ impl BodyLowering<'_> {
             ScalarOperand::Slot(slot) => self.read_bits(slot)?,
             ScalarOperand::Immediate(n) => self.builder.ins().iconst(types::I64, i64::from(n)),
         };
-        if self.region.is_some() || self.array_lengths.insert(root, length).is_some() {
+        let count = self.builder.declare_var(types::I64);
+        self.builder.def_var(count, length);
+        if self.region.is_some() || self.array_lengths.insert(root, count).is_some() {
             return Err(internal_error("invalid Compact array binding"));
         }
         Ok(())
@@ -221,6 +223,11 @@ impl BodyLowering<'_> {
         if let Some(&var) = self.root_vars.get(dst as usize) {
             self.builder.def_var(var, value);
             if self.region.is_some() {
+                // The same typed parameter may now name a different fixed array.
+                if let Some(&count) = self.array_lengths.get(&dst) {
+                    let length = self.physical_length(value);
+                    self.builder.def_var(count, length);
+                }
                 return Ok(());
             }
         } else if self.region.is_some() {
@@ -502,11 +509,8 @@ impl BodyLowering<'_> {
         let miss = self.miss_block();
         let position = self.read_bits(index)?;
         let ptr = self.load_root(receiver)?;
-        // An expansion has a separate numbering space.
-        let length = if self.region.is_none()
-            && let Some(&length) = self.array_lengths.get(&receiver)
-        {
-            length
+        let length = if let Some(&count) = self.array_lengths.get(&receiver) {
+            self.builder.use_var(count)
         } else {
             self.physical_length(ptr)
         };

@@ -1,6 +1,10 @@
 use super::{compile, link_jit, opcode_pc};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
+use kagari_bytecode::{
+    evidence::project_evidence,
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands, encode},
+};
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_runtime::{compact::RuntimeLimits, error::RuntimeErrorKind};
 
@@ -269,6 +273,8 @@ fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let read = record_pc(&product, "overlap", Opcode::ArrayGetScalar);
+    let write = record_pc(&product, "overlap", Opcode::ArraySetScalar);
+    let mut rebound = product.program().clone();
     let program = link_jit(product, &cancel);
     let indexed = program.bind::<(bool, u64, u64), i32>("indexed").unwrap();
     let inspect = program.bind::<(), i32>("inspect").unwrap();
@@ -306,6 +312,31 @@ fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
     assert_eq!(at.function().declaration.name(), Some("overlap"));
     assert_eq!(at.word_pc(), read);
     assert_eq!(actor.call(inspect, ()).unwrap(), previous + 1);
+
+    // Source parameters are immutable, but verified Compact can reuse their
+    // typed slots. Replace the initial a[0] store with a = b. The child can
+    // now read b[2] while the caller still sees its own two-element array.
+    let child = rebound
+        .functions
+        .iter_mut()
+        .find(|body| body.identity.declaration.name() == Some("overlap"))
+        .unwrap();
+    let copy = encode(Opcode::MoveRef, Operands::Ab { a: 0, b: 1 }).unwrap();
+    child.words[write] = copy.as_words()[0];
+    project_evidence(&mut rebound, &cancel).unwrap();
+    let program = link_jit(
+        VerifiedCompactProgram::new(rebound, &cancel).unwrap(),
+        &cancel,
+    );
+    let indexed = program.bind::<(bool, u64, u64), i32>("indexed").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    assert_eq!(actor.call(indexed, (false, 0, 2)).unwrap(), 4003);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(indexed, (false, 0, 2)).unwrap(), 4003);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
+    );
 }
 
 #[test]

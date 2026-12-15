@@ -269,7 +269,12 @@ fn unsigned_comparison_needs_the_entire_index_range_and_preserves_edge_values() 
     let out = func.dfg.append_block_param(done, I64);
     let mut c = FuncCursor::new(&mut func);
     c.insert_block(entry);
-    let masked = c.ins().band_imm_u(input, 255);
+    // Combining two values can exceed either upper bound, up to 255.
+    let low = c.ins().band_imm_u(input, 127);
+    let high_bit = c.ins().iconst(I64, 128);
+    let bank = c.ins().bor(low, high_bit);
+    let flip = c.ins().iconst(I64, 64);
+    let masked = c.ins().bxor(bank, flip);
     let length = c.ins().iconst(I64, 256);
     let valid = c.ins().icmp(IntCC::UnsignedLessThan, masked, length);
     let safe = c

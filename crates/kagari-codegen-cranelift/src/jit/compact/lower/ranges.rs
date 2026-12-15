@@ -322,6 +322,14 @@ fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type)
                     hi: y.hi - 1,
                 },
                 Opcode::Band if y.lo >= 0 => Interval { lo: 0, hi: y.hi },
+                Opcode::Bor | Opcode::Bxor if x.lo >= 0 && y.lo >= 0 => {
+                    // Neither operation can set bits above both operands.
+                    let end = (x.hi.max(y.hi) as u64 + 1).next_power_of_two();
+                    Interval {
+                        lo: 0,
+                        hi: (end - 1) as i64,
+                    }
+                }
                 _ => x.arithmetic(opcode, y, full).values,
             }
         }

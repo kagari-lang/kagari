@@ -262,8 +262,13 @@ A non-parameter fixed array root with exactly one reachable writer,
 including hidden writes, may also carry its immutable length across
 transitions. The successful constructor must dominate every direct use.
 Each execution snapshots the new count, even if a copied alias still
-names an earlier allocation. An index still needs a full-width unsigned
-bounds proof.
+names an earlier allocation. Private expansion can pass this fact with
+an explicit argument. Each such parameter gets its own SSA count. Any
+write to its exact-typed local binds the new array's physical length,
+including on just one arm of a branch. Returning restores the caller's
+bindings before assigning any result. An index still needs a full-width
+unsigned bounds proof. No binding implies unique ownership or stable
+element contents.
 
 Enum values retain their exact application-specific encoding. Each
 variant test or ordinal read observes the current live value. An

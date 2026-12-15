@@ -241,7 +241,7 @@ struct BodyLowering<'a> {
     direct_calls: DirectCalls<'a>,
     copies: u32,
     region: Option<Region<'a>>,
-    array_lengths: BTreeMap<u32, ir::Value>,
+    array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
     out: Option<ir::Value>,
     error: ir::Block,

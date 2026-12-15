@@ -104,7 +104,7 @@ pub fn indexed(alias: bool, put: u64, pick: u64) -> i32 {
     val b = if alias {
         a
     } else {
-        [7, 9]
+        [7, 9, 23]
     };
     val sign = [0i8];
     val result = records::overlap(a, b, sign, records::SAVED, put, pick);
