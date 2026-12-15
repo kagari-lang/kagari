@@ -233,19 +233,35 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     assert_eq!(at.word_pc(), store_pc);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 53);
 
-    // The other path returns immediately, but one successor can miss.
-    // An early commit followed by a replay would increment twice.
-    let conditional = program.bind::<(u64,), ()>("conditional_store").unwrap();
-    actor.call_with_cancel(conditional, (0,), &cancel).unwrap();
-    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 54);
+    // Both exits write through a possible alias after the entry increment.
+    // Neither exit's final write may be forwarded into its sibling.
+    let conditional = program
+        .bind::<(u64, bool), i32>("conditional_store")
+        .unwrap();
+    for (args, stored, after) in [
+        ((0, true), 0, 57),
+        ((1, true), 58, 60),
+        ((1, false), 9, 61),
+        ((0, false), 0, 62),
+    ] {
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(conditional, args).unwrap(), stored);
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION { 2 } else { 1 }
+        );
+        assert_eq!(actor.call(inspect, ()).unwrap(), after);
+    }
+    // Only the entry increment survives the failed store. An early commit
+    // followed by a replay would leave 64, a reordered local write 65.
     let error = actor
-        .call_with_cancel(conditional, (1,), &cancel)
+        .call_with_cancel(conditional, (2, true), &cancel)
         .unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
     let at = error.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("update_then_store"));
     assert_eq!(at.word_pc(), late_pc);
-    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 55);
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 63);
 }
 
 #[test]

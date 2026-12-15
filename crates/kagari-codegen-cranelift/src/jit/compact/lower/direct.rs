@@ -191,7 +191,7 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         if let Some(parent) = &self.region {
-            return self.expand(site, parent.miss, parent.path, cancel);
+            return self.expand(site, parent.miss, parent.path, false, cancel);
         }
         let Some(route) = self.direct_calls.plan.route(site) else {
             self.prepare_outgoing()?;
@@ -208,7 +208,7 @@ impl BodyLowering<'_> {
             let slow = self.miss_block();
             let enough = capacity(&mut self.builder, self.calls.credit, partial.need);
             self.require(enough, slow);
-            self.expand(site, slow, Some(&partial.path), cancel)?;
+            self.expand(site, slow, Some(&partial.path), false, cancel)?;
             self.recover(slow, call)?;
         } else {
             call(self)?;
@@ -227,10 +227,10 @@ impl BodyLowering<'_> {
     ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
         let available = self.calls.credit;
         let (target, demand) = match *route {
-            Call::Expand(need) => {
+            Call::Expand { need, defer_entry } => {
                 let ready = capacity(&mut self.builder, available, need);
                 self.require(ready, miss);
-                self.expand(site, miss, None, cancel)?;
+                self.expand(site, miss, None, defer_entry, cancel)?;
                 return Ok(None);
             }
             Call::Machine(target, demand, _) => (target, demand),

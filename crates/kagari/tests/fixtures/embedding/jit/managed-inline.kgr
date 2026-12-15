@@ -23,11 +23,14 @@ mod records {
     pub fn write(other: [i32], skip: i32, counter: Counter, value: i32) {
         counter.value = value;
     }
-    pub fn update_then_store(counter: Counter, slots: [i32], index: u64) {
+    pub fn update_then_store(counter: Counter, other: Counter, slots: [i32], index: u64) {
         counter.value += 1;
-        if index != 0u64 {
-            slots[index] = 1;
+        if index == 0u64 {
+            other.value += 3;
+            return;
         }
+        slots[index] = other.value;
+        other.value += 2;
     }
     pub fn walk(counter: Counter, depth: i32) {
         counter.value += 1;
@@ -72,8 +75,16 @@ pub fn inspect() -> i32 {
     records::read(records::SAVED)
 }
 
-pub fn conditional_store(index: u64) {
-    records::update_then_store(records::SAVED, [0], index);
+pub fn conditional_store(index: u64, alias: bool) -> i32 {
+    val first = records::SAVED;
+    val other = if alias {
+        first
+    } else {
+        records::SPARE
+    };
+    val slots = [0, 0];
+    records::update_then_store(first, other, slots, index);
+    slots[1]
 }
 
 pub fn staged(index: u64, extra: bool) -> i32 {

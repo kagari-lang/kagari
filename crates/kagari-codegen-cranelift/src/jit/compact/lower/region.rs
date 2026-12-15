@@ -99,6 +99,7 @@ impl<'a> BodyLowering<'a> {
         site: &DirectCall,
         miss: ir::Block,
         path: Option<&'a Path>,
+        defer_entry: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
@@ -161,7 +162,7 @@ impl<'a> BodyLowering<'a> {
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
-        self.region_body(body, miss, order, destination, cancel)?;
+        self.region_body(body, miss, order, destination, defer_entry, cancel)?;
         self.region = parent;
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
@@ -180,9 +181,11 @@ impl<'a> BodyLowering<'a> {
         miss: ir::Block,
         order: Option<&[usize]>,
         destination: Destination,
+        defer_entry: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let join = self.builder.create_block();
+        let mut prefix = 0;
         self.builder.ins().jump(self.blocks[0], &[]);
         for (index, successor) in block_order(body, order) {
             let block = &body.blocks[index];
@@ -213,10 +216,20 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let region = self.region.as_mut().expect("active region");
-            for (base, offset, bits) in region.writes.drain(..) {
-                self.builder
-                    .ins()
-                    .store(MemFlagsData::trusted(), bits, base, offset);
+            if defer_entry && index == 0 {
+                prefix = region.writes.len();
+            }
+            if !defer_entry || matches!(block.terminator, ScalarTerminator::Return { .. }) {
+                for &(base, offset, bits) in &region.writes {
+                    self.builder
+                        .ins()
+                        .store(MemFlagsData::trusted(), bits, base, offset);
+                }
+                // Only the entry dominates the other exits. Remove all
+                // local writes before emitting another block.
+                region.writes.truncate(prefix);
+            } else {
+                debug_assert_eq!(region.writes.len(), prefix);
             }
             if let ScalarTerminator::Return { value, .. } = block.terminator {
                 match (destination, value) {

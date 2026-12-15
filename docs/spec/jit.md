@@ -133,8 +133,11 @@ potentially modified array, managed call, poll or collection can intervene.
 Commit the block's writes in program order only if every continuation
 must return without a miss, poll, call or trap. For example, a branch
 selecting a constant scalar store on each arm is safe. If either arm
-can fail a bounds check, even the preceding store must remain with the
-original call. No fallback may follow the first visible store. On any
+can fail a bounds check, the preceding store cannot commit at the branch.
+An acyclic full expansion may keep an ordered prefix from its entry
+because the same values dominate every exit. Only the returning block
+can extend this prefix. Each successful exit commits the prefix before
+its own writes. No fallback may follow the first visible store. On any
 earlier miss the original call owns the entire sequence, including
 effects before a trap.
 

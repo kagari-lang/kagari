@@ -23,7 +23,7 @@ pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
 
 pub(super) enum Call {
-    Expand(u64),
+    Expand { need: u64, defer_entry: bool },
     Machine(Target, u64, Option<Box<PartialExpansion>>),
 }
 
@@ -257,7 +257,10 @@ pub(super) fn prepare(
                     } else if plans[i].expansion == Expansion::None {
                         plans[i].expansion = Expansion::Acyclic;
                     }
-                    Call::Expand(need)
+                    Call::Expand {
+                        need,
+                        defer_entry: demand.prefix != 0,
+                    }
                 } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {
                     if !dynamic && !EXECUTION_CANCELLATION {
                         let candidate = (plans[i].calls.len(), site);
@@ -439,6 +442,8 @@ pub(super) fn block_order(
 
 struct Demand {
     has_loop: bool,
+    // Conservative cost. A Unit store checks its index but emits no store.
+    prefix: usize,
     depth: u32,
     banks: [u32; 2],
 }
@@ -459,6 +464,7 @@ fn qualify(
     let body = bodies.get(site.target)?.as_ref()?;
     let mut demand = Demand {
         has_loop: false,
+        prefix: 0,
         depth: 1,
         banks: site.ends,
     };
@@ -489,6 +495,10 @@ fn qualify(
                 false
             }
             ScalarTerminator::Return { .. } => {
+                // The entry already paid for the first copy of each store.
+                if returns {
+                    *budget = budget.checked_sub(demand.prefix)?;
+                }
                 returns = true;
                 can_commit
             }
@@ -502,9 +512,9 @@ fn qualify(
         // A selected path has no merge. Preserve all outstanding aliases
         // until it returns, including through a guarded branch.
         if order.is_none() {
-            writes = 0;
+            writes = demand.prefix;
         }
-        for (index, op) in block.instructions.iter().enumerate() {
+        for (position, op) in block.instructions.iter().enumerate() {
             let nested = match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
@@ -535,8 +545,19 @@ fn qualify(
                     kind: InstalledOp::Write(_),
                     ..
                 } if can_commit => {
-                    if order.is_none() && writes == 0 && !returning {
-                        infallible_suffix(body, &block.terminator, budget)?;
+                    if order.is_none() && !returning {
+                        // Prefer the existing early commit. Otherwise only
+                        // the full outer entry dominates all exits. No
+                        // intermediate block may add a path-dependent write.
+                        let deferred = demand.prefix != 0
+                            || writes == 0
+                                && infallible_suffix(body, &block.terminator, budget).is_none();
+                        if deferred {
+                            if index != 0 || levels != MAX_LEVELS || path.is_some() {
+                                return None;
+                            }
+                            demand.prefix += 1;
+                        }
                     }
                     writes += 1;
                     continue;
@@ -556,7 +577,7 @@ fn qualify(
                 JitInstruction::Direct(child) if order.is_none() => {
                     // A child can commit only if every expanded ancestor
                     // returns immediately, with no staged writes of its own.
-                    let terminal = returning && index + 1 == block.instructions.len();
+                    let terminal = returning && position + 1 == block.instructions.len();
                     qualify(bodies, child, levels - 1, terminal, budget, path)?
                 }
                 JitInstruction::Inline(child)
@@ -576,6 +597,7 @@ fn qualify(
                     }
                     Demand {
                         has_loop: false,
+                        prefix: 0,
                         depth: child.depth.into(),
                         banks: inline_ends(child),
                     }
@@ -588,6 +610,9 @@ fn qualify(
                 *end = (*end).max(site.consumed[n].checked_add(nested.banks[n])?);
             }
         }
+    }
+    if demand.prefix != 0 && demand.has_loop {
+        return None;
     }
     (returns && (order.is_none() || writes != 0)).then_some(demand)
 }

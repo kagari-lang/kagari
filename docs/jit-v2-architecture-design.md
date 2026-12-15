@@ -22,10 +22,11 @@ another comparison.
 Use [JV08](#jv08-starting-controls) for the before comparison and
 [JV45](#jv45-calibrate-the-native-reference) for the raw protocol and
 [JV63](#jv63-separate-call-boundaries) for the expanded controls.
-The JV63 two-round screen at 1.566 misses the required 1.10.
-The JV45 mean of 1.513 used fewer controls. Recalibrate against
-all retained alternatives before scoring. Check the physical call
-and the optimized inline case separately. The full AWFY gates and
+The [JV79](#jv79-delay-dominating-stores-until-success) two-round
+screen before the store change gave 1.261 against the required 1.10
+(JV63 1.566, JV45 1.513 on fewer controls). Both ramp calls now fold.
+Require the strongest inline alternatives for them and establish a
+separate physical boundary before scoring. The full AWFY gates and
 the independent VM regression review remain open. Keep the checked
 script profile for primary comparisons. Time wrapping separately.
 
@@ -3794,3 +3795,45 @@ its original PC. Releasing that root permits recovery. Five SDK, three
 cancellation, seven Runtime, six standalone Std, fixture format and
 local checks passed. Net +44 production lines. Next recalibrate raw
 calls and isolate page recycling and remaining slice transfers.
+
+### JV79 Delay dominating stores until success
+
+Before changing stores, run [JV63](#jv63-separate-call-boundaries)
+with JV78 release, checked, 2 fresh rounds against all six CLIF
+configurations. M1 Max diagnostic geometric mean 1.261. The two
+switches took 29.73 / 29.33 µs against 31.03 and one warm entry
+each. Shared field 1.013, Fibonacci 1.059, branch 1.099 (1.074–1.124),
+known interface 1.355, packed i32 1.173. The single and paired ramp
+helpers at PC 15 / 28 still cost 137.81 / 155.10 µs against 28.95
+scalarized and 50.45 called or 32.40 scalarized. Timed and diagnostic
+workers agreed on 50005 entries, 50004 through the private route.
+Checked the actual loop call, private signatures and no child bridge.
+
+Consider assigning the sample then subtracting the smaller value.
+Both arms can overflow. Early commitment would make a failed guard
+replay the function against an already modified field. Retain
+[JV53](#jv53-commit-before-a-proven-return-suffix) first. Only when
+the continuation proof fails, let the outer complete acyclic
+[plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+delay the dominating writes. Keep the [same ordered write list](architecture/runtime/calls.md#same-image-machine-calls)
+with no register or Runtime state added to the ABI. Reuse JV32 alias
+checks. Charge extra copies per return. Refuse intermediate writes,
+nested uses of the new rule and back edges. Removing the old proof
+lost 6579000 Richards and 2976328 DeltaBlue expansions from non-entry
+blocks. Two pairs regressed 14.6% and 18.8%. Reject that simplification.
+
+Four checked pairs. Single 140.31 → 56.44 µs and pair 157.92 → 64.52
+(0.402 and 0.408). Seven images 102872 → 100968 B, prepare 66.62 →
+67.72 ms. Each helper lost 50003 machine calls. Inspect the same KBC
+with jit-dump. Two entries remain per invocation including the wrapper.
+All other dynamic edges agreed across 14 full AWFY and 15 micro controls.
+Richards 1.000, DeltaBlue 0.985 and CD 1.010 (1+3). Both ramps still
+reload fields and guard the signed differences and sum. Do not apply
+the 1.30 ordinary-call allowance to either one.
+
+The previous path entered twice on the new guarded store. Both exits
+now write through a possible alias. An invalid index leaves 63 at the
+exact callee PC, versus 64 on replay. Selected SDK and cancellation
+tests, fixture format, diagnostic Clippy and local gates passed.
+Net +31 production lines. Next establish an independent ordinary call
+and recheck full warm HotSpot gaps.

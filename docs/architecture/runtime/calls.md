@@ -139,6 +139,15 @@ On overflow before commitment, return to the original call with its
 inputs intact. Only the actual callee can report the failing word PC.
 Keep back edges requiring cancellation polls out of expansion.
 
+For a store followed by a branch, prefer committing before a proven
+infallible continuation. Otherwise the outer acyclic expansion can
+retain stores issued in its entry block. This block dominates every
+successor. Carry the same addresses and values through field reads
+and guards. On each successful exit emit the prefix and the exit's
+own stores in order. Drop the exit-local stores before lowering the
+next block. The plan charges each possible copy, including checked
+Unit stores that emit no data. The lowerer retains only actual writes.
+
 If complete expansion fails, a direct machine edge can still carry one
 acyclic path around a conditional call. Spend remaining budget first on
 terminal forwarding chains and then on branching callees. This can include
