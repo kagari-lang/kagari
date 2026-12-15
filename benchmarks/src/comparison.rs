@@ -1,10 +1,11 @@
-//! One untimed frame probe per workload and route, followed by unobserved timing.
+//! One frame probe per route, followed by unobserved timing or private entry counts.
 pub(super) mod aot;
 
 use std::{fmt::Display, hint::black_box, time::Instant};
 
 use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, jit::COUNT_PRIVATE_ENTRIES};
 use kagari_runtime::compact::{
     Engine, Program, Runtime, RuntimeLimits, TypedFunc, jit::BackendCounts,
 };
@@ -107,17 +108,20 @@ impl Case<'_> {
         );
     }
 
-    fn timed(&self, backend: Backend, sample: usize, mut action: impl FnMut() -> i32) {
+    fn sample(&self, backend: Backend, sample: usize, mut action: impl FnMut() -> i32) {
         let mut sum = 0_i64;
-        let start = Instant::now();
+        let start = (!COUNT_PRIVATE_ENTRIES).then(Instant::now);
         for _ in 0..self.batch {
             sum += i64::from(black_box(action()));
         }
-        let elapsed = start.elapsed().as_nanos();
+        let (phase, elapsed) = match start {
+            Some(start) => ("execute", start.elapsed().as_nanos()),
+            None => ("entry_check", 0),
+        };
 
         self.verify(backend, sum, self.batch);
         self.report
-            .emit("execute", backend.label(), self.batch, sample, elapsed, sum);
+            .emit(phase, backend.label(), self.batch, sample, elapsed, sum);
     }
 
     pub(super) fn observe(&self, backend: Backend, counts: BackendCounts) -> bool {
@@ -314,18 +318,22 @@ impl<'a> Comparison<'a> {
                 };
                 let backend = backends[(index + sample % len) % len];
                 match backend {
-                    Backend::Interpreter => case.timed(backend, sample, &mut vm),
-                    Backend::Jit => case.timed(backend, sample, || native(&mut jit_actor)),
-                    Backend::Aot => case.timed(backend, sample, || native(&mut aot_actor)),
-                    Backend::Lua => case.timed(backend, sample, &mut lua),
+                    Backend::Interpreter => case.sample(backend, sample, &mut vm),
+                    Backend::Jit => case.sample(backend, sample, || native(&mut jit_actor)),
+                    Backend::Aot => case.sample(backend, sample, || native(&mut aot_actor)),
+                    Backend::Lua => case.sample(backend, sample, &mut lua),
                 }
             }
         }
-        // Observation selects ordinary call admission. Read the existing
-        // actor counter outside timing to see which entries actually ran.
+        // Only the separate diagnostic build counts private machine calls.
         if options.fixture_evidence && jit_actor.is_some() {
+            let scope = if COUNT_PRIVATE_ENTRIES {
+                "physical"
+            } else {
+                "runtime"
+            };
             eprintln!(
-                "UNOBSERVED_JIT_ENTRIES,{},{},{},{},{}",
+                "UNOBSERVED_JIT_ENTRIES,{},{scope},{EXECUTION_CANCELLATION},{},{},{},{}",
                 case.report.name,
                 options.warmups,
                 after_warmup - initial_entries,

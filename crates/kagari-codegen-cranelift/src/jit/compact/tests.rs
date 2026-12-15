@@ -20,7 +20,7 @@ use kagari_exec::{
         },
     },
     jit::{
-        BlockParams, CallArgs, CallTarget,
+        BlockParams, COUNT_PRIVATE_ENTRIES, CallArgs, CallTarget,
         Home::{Root, Scalar},
         JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StageRoot, StaticRoot},
@@ -44,6 +44,10 @@ use kagari_types::{
 use std::{array, ffi::c_void, mem, ptr, sync::Mutex};
 
 const UNWRITTEN: u64 = 0xfeed_face_feed_face;
+
+fn counted_private(entries: u64) -> u64 {
+    if COUNT_PRIVATE_ENTRIES { entries } else { 0 }
+}
 
 fn scalars(homes: &[u16]) -> NativeSsa {
     NativeSsa {

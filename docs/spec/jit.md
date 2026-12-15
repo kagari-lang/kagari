@@ -185,8 +185,16 @@ Protect the result before clearing its source. An internal return must
 leave the outer entry's sentinel untouched. A materialized child returns
 via Runtime, which resolves references by the actual verified return PC.
 Neither path exposes a reference through the C scalar output.
-Count each actual native entry, including faulted children.
-Backend observation selects the ordinary route.
+`Runtime::jit_entries()` counts transfers from Runtime into JIT code,
+including reentries and faulted entries. A call made entirely inside
+the same machine image has no Runtime transfer. The SDK's explicit
+`jit-entry-counts` diagnostic build also counts those private machine
+entries, including faulted children. Expanded operations and AOT
+entries contribute to neither JIT count. A diagnostic count does not
+establish which edge ran in a different build.
+
+Backend observation selects the ordinary route. Use it to check
+coverage independently of unobserved execution and timing.
 
 An installed child without roots, shared staging, polls or stateful
 transfers can expose its frame only on terminal failure. Admission still
@@ -200,7 +208,8 @@ A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/cal
 when every operation and return is proved total. Check the input,
 logical depth, native stack and bank requirements before entering it.
 It cannot observe, poll, collect, trap or change shared state. Preserve
-both child evaluations and count actual machine entries. Insufficient
+both child evaluations. Count recursive machine entries only in the
+diagnostic build. Insufficient
 capacity or an unproved input keeps ordinary execution from the start.
 The ordinary route owns any failure, including the first failing call
 or arithmetic PC.

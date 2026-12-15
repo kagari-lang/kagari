@@ -1,5 +1,7 @@
 //! Physical handoff and cleanup when an unobserved caller has pending children.
-use super::{MIXED, MIXED_URI, compile, function_ref, instructions, link_jit, opcode_pc};
+use super::{
+    MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions, link_jit, opcode_pc,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::project_evidence,
@@ -48,7 +50,7 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
     let Err(error) = actor.call_with_cancel(handoff, (&spare, 0), &cancel) else {
         panic!("expected checked division failure")
     };
-    assert_eq!(actor.jit_entries() - before, 5);
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 5));
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     let site = error.location().unwrap();
     assert_eq!(site.function().declaration.name(), Some("consume"));
@@ -110,7 +112,7 @@ fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
     assert_eq!(actor.call(run, (&items, 3)).unwrap(), 7);
     assert_eq!(
         actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 4 } else { 2 }
+        counted_entries(1, if EXECUTION_CANCELLATION { 4 } else { 2 })
     );
     assert_eq!(actor.call(read, (&items,)).unwrap(), 21);
 
@@ -198,7 +200,13 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
         let result = actor
             .call_with_cancel(call, (&spare, bump, 2048), &cancel)
             .unwrap();
-        assert_eq!(actor.jit_entries() - before, 3);
+        // The first call grows the two widened banks. Later invocations
+        // can enter both children directly from the caller.
+        assert_eq!(
+            actor.jit_entries() - before,
+            counted_entries(if i == 0 { 3 } else { 1 }, 3),
+            "iteration {i}"
+        );
         assert_eq!(
             actor.call_with_cancel(read, (&result,), &cancel).unwrap(),
             bump

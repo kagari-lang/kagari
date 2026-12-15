@@ -418,13 +418,16 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
     );
     ctx.capacity = JitCapacity::available(1, 1, [1, 2]);
     ctx.finish = Some(finish);
+    // Ordinary code must leave even an existing counter untouched.
+    ctx.direct_entries = UNWRITTEN;
     let mut out = UNWRITTEN;
     let entry = image.entry(1).unwrap();
     // SAFETY: the caller lends one PC, one root and two scalar words to
     // its only child. Both scalar windows stay live across relocation.
     let status = unsafe { entry.invoke(&mut ctx, args.as_ptr(), &mut out) };
     assert_eq!((status, out), (JIT_STATUS_CANCELLED, UNWRITTEN));
-    assert_eq!((ctx.direct_entries, sites), (1, [4]));
+    assert_eq!(sites, [4]);
+    assert_eq!(ctx.direct_entries, UNWRITTEN + counted_private(1));
     assert_eq!(trace.visits, expected);
     let word = |base| ScalarWindow { base, count: 1 };
     assert_eq!(

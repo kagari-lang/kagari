@@ -72,8 +72,10 @@ impl Runtime {
         self
     }
 
-    /// Number of Compact JIT entries started by this actor, including faulted
-    /// calls. AOT entries are not counted.
+    /// Number of Runtime transfers into JIT code, including faulted entries.
+    ///
+    /// The SDK's diagnostic `jit-entry-counts` feature also counts private
+    /// JIT machine calls. Neither mode counts expanded calls or AOT entries.
     pub fn jit_entries(&self) -> u64 {
         self.vm.jit_entries()
     }

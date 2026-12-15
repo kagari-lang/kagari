@@ -269,6 +269,11 @@ jobs:
       - name: Run SDK differential and reload tests
         run: cargo test --locked -p kagari --no-default-features --features source,stdlib,jit --test compact_jit --no-fail-fast
 
+      - name: Check private machine entry counts in diagnostic builds
+        run: |
+          cargo test --locked -p kagari-codegen-cranelift --features kagari-exec/jit-entry-counts --lib jit::compact --no-fail-fast
+          cargo test --locked -p kagari --no-default-features --features source,stdlib,jit-entry-counts --test compact_jit --no-fail-fast
+
       - name: Run source-free JIT consumer
         run: uv run --locked python scripts/check_features.py --jit-only
 

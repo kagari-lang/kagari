@@ -102,8 +102,10 @@ Check the [JIT dump](../../README.md#inspect-jit-code) for `tick` and
 `resolve` together. A fully expanded call can still request a heap slot
 and transfer to Runtime at the original call PC on a miss. Compare the
 counter `jit_entries` in each process log to the number of actor ticks.
-That counter includes physical Runtime reentries. Use the separate
-observed probe for logical frames and interpreter transitions.
+That counter records Runtime transfers into JIT code, including
+reentries. Only the diagnostic build adds private machine calls.
+Use the separate observed probe for logical frames and interpreter
+transitions.
 
 ## Separate diagnostics
 

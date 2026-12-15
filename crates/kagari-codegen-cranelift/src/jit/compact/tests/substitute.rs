@@ -342,7 +342,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         assert_eq!(actual, status);
         assert_eq!(ctx.return_pc, usize::MAX);
         assert_eq!(out, UNWRITTEN);
-        assert_eq!(ctx.direct_entries, count);
+        assert_eq!(ctx.direct_entries, counted_private(count));
         assert_eq!(banks.pending, 0);
         if caller == 2 {
             assert_eq!(roots[..2], [held, held]);
@@ -494,7 +494,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
         if depth == 1 {
             // Exhaustion at the inner edge recovers the original argument,
             // even though each caller has since overwritten its local.
-            assert_eq!(ctx.direct_entries, 1);
+            assert_eq!(ctx.direct_entries, counted_private(1));
             assert_eq!(recovery.argument, Some((8, 41)));
             assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
             assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
@@ -502,7 +502,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             continue;
         }
         assert_eq!(recovery.argument, None);
-        assert_eq!(ctx.direct_entries, 2);
+        assert_eq!(ctx.direct_entries, counted_private(2));
         if input == i32::MAX {
             assert_eq!(status, ScalarTrap::Overflow.status(13).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
@@ -744,7 +744,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         // root words and static cell live through this non-collecting invocation.
         let status = unsafe { entry.invoke(&mut ctx, [0, 2].as_ptr(), &mut out) };
         assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
-        assert_eq!(ctx.direct_entries, 3);
+        assert_eq!(ctx.direct_entries, counted_private(3));
         assert_eq!(sites, [3, 8]);
         assert_eq!(banks.pending, 2);
         assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(34));
@@ -812,7 +812,8 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             .unwrap()
             .invoke(&mut ctx, [].as_ptr(), &mut out)
     };
-    assert_eq!((status, ctx.direct_entries, site), (JIT_STATUS_OK, 1, 4));
+    assert_eq!((status, site), (JIT_STATUS_OK, 4));
+    assert_eq!(ctx.direct_entries, counted_private(1));
     assert_eq!(renewal.banks.pending, 0);
     assert_eq!(previous, [other; 41]);
     assert_eq!(fresh[0], held);

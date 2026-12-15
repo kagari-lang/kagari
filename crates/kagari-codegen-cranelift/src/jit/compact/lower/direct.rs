@@ -16,7 +16,7 @@ use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
-    jit::{DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
+    jit::{COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
 };
 use std::{collections::BTreeMap, mem::offset_of};
 
@@ -234,7 +234,9 @@ impl BodyLowering<'_> {
             .inst_results(call)
             .first_chunk()
             .expect("private results");
-        self.count_child();
+        if COUNT_PRIVATE_ENTRIES {
+            self.count_child();
+        }
         if target.exposure == FrameExposure::DuringCall {
             return Ok(Some([bits, terminal, frame.roots]));
         }

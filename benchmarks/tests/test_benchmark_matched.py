@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -65,6 +66,22 @@ def runner_rows(suite, *, aot=True):
                 yield "execute", name, engine, size, batch, 0, batch * 3000, -42 * batch
         batch = 4 if name == "entry" else 1
         yield "execute", name, lua, size, batch, 0, batch * 2000, -42 * batch
+
+
+def micro_rows(cases, *, counts=False):
+    for entry in runner_rows("micro", aot=False):
+        row = dict(zip(FIELDS, entry, strict=True))
+        if row["workload"] not in cases:
+            continue
+        if row["phase"] == "source_to_artifact":
+            row["phase"] = "artifact_read"
+        if row["phase"] == "execute":
+            if counts:
+                row.update(phase="entry_check", ns=0)
+            for i in range(11):
+                yield dict(row, sample=i)
+        else:
+            yield row
 
 
 class MatchedHarnessTests(unittest.TestCase):
@@ -234,19 +251,12 @@ class MatchedHarnessTests(unittest.TestCase):
         case = "array_i32_rw"
         fixtures = {name: "c" * 64 for name in fixture_names("micro")}
         info = dict(argv=["worker"], micro_cases=[case], fixture_sha256=fixtures)
-        rows = []
-        for entry in runner_rows("micro", aot=False):
-            row = dict(zip(FIELDS, entry, strict=True))
-            if row["workload"] == case:
-                if row["phase"] == "source_to_artifact":
-                    row["phase"] = "artifact_read"
-                rows.extend(dict(row, sample=i) for i in range(11 if row["phase"] == "execute" else 1))
-
+        rows = list(micro_rows([case]))
         contracts = {}
 
-        def read():
+        def read(**kwargs):
             with patch("matched.run_csv", return_value=(copy.deepcopy(rows), 0, fixtures)):
-                return jit_pair.process("micro", info, Path("."), "run", [], contracts)
+                return jit_pair.process("micro", info, Path("."), "run", [], contracts, **kwargs)
 
         processes, sizes = read()
         self.assertEqual(sizes, {case: 733})
@@ -262,6 +272,16 @@ class MatchedHarnessTests(unittest.TestCase):
                 row["checksum"] += 1
         with self.assertRaisesRegex(EvidenceError, "changed input or result"):
             read()
+        with self.assertRaisesRegex(EvidenceError, "require a private entry count worker"):
+            read(entry_counts=True)
+        rows = list(micro_rows([case], counts=True))
+        with self.assertRaisesRegex(EvidenceError, "cannot supply timings"):
+            read()
+        for row in rows:
+            if row["phase"] == "entry_check":
+                row["checksum"] += 1
+        with self.assertRaisesRegex(EvidenceError, "changed input or result"):
+            read(entry_counts=True)
 
     def test_saved_raw_batches_compare_exact_results_and_pair_process_medians(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -307,24 +327,80 @@ class MatchedHarnessTests(unittest.TestCase):
             with self.assertRaisesRegex(EvidenceError, "mismatch for script/plain"):
                 jit_reference.compare(times, contracts, boundaries={})
 
-    def test_cold_capacity_miss_does_not_count_as_a_timed_call(self):
+    def test_reference_screens_only_physical_entries_on_the_same_warmed_artifact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            args = Namespace(jit=root / "timed", entry_counts=root / "counts", raw=root / "raw",
+                             rounds=2, overflow_checks="on")
+            for path in (args.jit, args.entry_counts, args.raw):
+                path.write_bytes(path.name.encode())
+            cases = {name: (1.30, (name,)) for name in jit_reference.CALLS}
+            orders = []
+
+            def runner(argv, output, stem, fixtures, **kwargs):
+                path = Path(argv[0])
+                log = output / f"{stem}.stderr.log"
+                if path == args.raw:
+                    log.write_text("(overflow checks true)\nRAW_LOOP_LATCH,false", encoding="utf-8")
+                    rows = [dict(workload=name, size=MICRO_CASES[name], batch=1, sample=i, checksum=-42, ns=2000)
+                            for name in cases for i in range(11)]
+                    return rows, 0, fixtures
+                if stem == "precompile":
+                    self.assertEqual(path, args.jit)
+                    for name in cases:
+                        (output / "kbc" / f"{name}.kbc").write_bytes(name.encode())
+                    rows = [dict(phase="source_to_artifact", workload=name, engine="kagari_vm",
+                                 size=MICRO_CASES[name], batch=1, sample=0, ns=1, checksum=0) for name in cases]
+                    return rows, 0, fixtures
+                orders.append((path, "--reverse" in argv))
+                self.assertIn(f"--load-kbc={output.parent / 'micro/kbc'}", argv)
+                counts = path == args.entry_counts
+                mode, total = ("physical", 550044) if counts else ("runtime", 11)
+                lines = ["BENCH_OVERFLOW_CHECKS,on",
+                         *(f"UNOBSERVED_JIT_ENTRIES,{name},{mode},false,3,50007,11,{total}" for name in cases)]
+                log.write_text("\n".join(lines), encoding="utf-8")
+                return list(micro_rows(cases, counts=counts)), 0, fixtures
+
+            with patch("jit_reference.ROOT", root), patch("jit_reference.run_metadata", return_value={}), \
+                    patch("jit_reference.ORDER", ("micro", "speed")), patch("jit_reference.LEVELS", ("speed",)), \
+                    patch("jit_reference.CASES", cases), patch("matched.run_csv", side_effect=runner), \
+                    redirect_stdout(io.StringIO()):
+                jit_reference.run(args)
+            self.assertEqual(orders, [(p, reverse) for p in (args.jit, args.entry_counts) for reverse in (False, True)])
+            out, = (root / "target/bench/runs").iterdir()
+            result = json.loads((out / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["runtime_entries_per_invocation"], [dict.fromkeys(cases, 1)] * 2)
+            self.assertEqual(result["physical_entries_per_invocation"], [dict.fromkeys(cases, 50004)] * 2)
+            self.assertEqual(result["call_screen"], dict.fromkeys(cases, "candidate"))
+            self.assertTrue(all(r["jit_ns"] == [3000, 3000] for r in result["comparison"]))
+            workers = json.loads((out / "metadata.json").read_text(encoding="utf-8"))["workers"]
+            self.assertEqual(workers["entry_counts"]["binary_sha256"], jit_pair.digest(args.entry_counts))
+            with self.assertRaisesRegex(EvidenceError, "distinct workers"):
+                jit_reference.counter_worker(args.jit, workers["micro"])
+
+    def test_cold_capacity_miss_does_not_count_as_a_warm_call(self):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / "micro.log"
             lines = ["BENCH_OVERFLOW_CHECKS,on",
-                     "UNOBSERVED_JIT_ENTRIES,switch_dispatch,3,4,11,11",
-                     "UNOBSERVED_JIT_ENTRIES,switch_call,3,50007,11,11",
-                     "UNOBSERVED_JIT_ENTRIES,delta_call,3,50007,11,11",
-                     "UNOBSERVED_JIT_ENTRIES,delta_pair,3,50007,11,22",
-                     "UNOBSERVED_JIT_ENTRIES,delta_window,3,150015,11,550055",
-                     "UNOBSERVED_JIT_ENTRIES,palette_call,3,150015,11,550044"]
+                     "UNOBSERVED_JIT_ENTRIES,switch_dispatch,physical,false,3,4,11,11",
+                     "UNOBSERVED_JIT_ENTRIES,switch_call,physical,false,3,50007,11,11",
+                     "UNOBSERVED_JIT_ENTRIES,delta_call,physical,false,3,50007,11,11",
+                     "UNOBSERVED_JIT_ENTRIES,delta_pair,physical,false,3,50007,11,22",
+                     "UNOBSERVED_JIT_ENTRIES,delta_window,physical,false,3,150015,11,550055",
+                     "UNOBSERVED_JIT_ENTRIES,palette_call,physical,false,3,150015,11,550044"]
+            expected = dict(switch_dispatch=1, switch_call=1, delta_call=1, delta_pair=2,
+                            delta_window=50005, palette_call=50004)
+            info = dict(overflow_checks="on", micro_cases=list(expected))
             log.write_text("\n".join(lines), encoding="utf-8")
-            self.assertEqual(jit_reference.evidence("micro", log, "on"),
-                             dict(switch_dispatch=1, switch_call=1, delta_call=1, delta_pair=2,
-                                  delta_window=50005, palette_call=50004))
-            lines[2] = "UNOBSERVED_JIT_ENTRIES,switch_call,3,50007,11,12"
-            log.write_text("\n".join(lines), encoding="utf-8")
-            with self.assertRaisesRegex(EvidenceError, "irregular switch_call"):
-                jit_reference.evidence("micro", log, "on")
+            self.assertEqual(jit_reference.evidence("entry_counts", log, info), (expected, False))
+            with self.assertRaisesRegex(EvidenceError, "invalid runtime entry evidence"):
+                jit_reference.evidence("micro", log, info)
+            for values, message in (("3,50007,11,12", "irregular switch_call"),
+                                    ("0,0,1,1", "invalid switch_call warmup")):
+                lines[2] = f"UNOBSERVED_JIT_ENTRIES,switch_call,physical,false,{values}"
+                log.write_text("\n".join(lines), encoding="utf-8")
+                with self.assertRaisesRegex(EvidenceError, message):
+                    jit_reference.evidence("entry_counts", log, info)
 
     def test_window_cannot_lend_its_call_allowance_to_a_folded_pair(self):
         measured = dict(delta_pair=2, delta_window=50005, palette_call=50004)

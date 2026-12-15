@@ -1,6 +1,6 @@
 use super::{
-    MIXED, MIXED_URI, compile, function_ref, instructions, link_jit, opcode_pc, release_lowering,
-    warm_inline_call,
+    MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions, link_jit, opcode_pc,
+    release_lowering, warm_inline_call,
 };
 use kagari::engine::{
     core_engine,
@@ -346,7 +346,9 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
             .unwrap(),
         53
     );
-    assert_eq!(actor.jit_entries() - before, 3);
+    // The interpreted middle still dispatches leaf through Runtime.
+    // Only observe can take the warm private edge.
+    assert_eq!(actor.jit_entries() - before, counted_entries(2, 3));
 
     // Preserve the actual Host read, then allow a pure scalar call in its
     // scope. The one-element array also warms the small-object page before
@@ -468,8 +470,9 @@ fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
             VALUES,
             &[
                 ("string_eq_same_ref", 259, 2),
-                ("string_eq_different_length", -259, 2),
-                ("string_eq_equal_length", -259, 2),
+                // The first comparison warms score_string_eq's frame.
+                ("string_eq_different_length", -259, counted_entries(1, 2)),
+                ("string_eq_equal_length", -259, counted_entries(1, 2)),
             ],
         ),
         (
@@ -878,7 +881,7 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
     // fill may finish with store_item. Its parent still has a fallible read.
     assert_eq!(
         actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 4 } else { 2 }
+        counted_entries(1, if EXECUTION_CANCELLATION { 4 } else { 2 })
     );
     for (put, pick, name, pc, saved) in [
         (1, 1u64 << 32, "filled_at", read, 3),
@@ -1171,7 +1174,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     );
     assert_eq!(
         actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 2 }
+        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 2 })
     );
     let error = actor
         .call_with_cancel(choose, (&items, 11, 0, true), &cancel)

@@ -1,4 +1,4 @@
-use super::{release_lowering, warm_inline_call};
+use super::{counted_entries, release_lowering, warm_inline_call};
 use kagari::engine::{
     source::{prepare, standard},
     with_jit,
@@ -58,12 +58,12 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             let result = actor.run_entry(&cancel).unwrap();
             assert_eq!(result.scalar::<i32>(), Some(expected));
             // Main, the first fib and sixteen calls at depth four.
-            let physical = if EXECUTION_CANCELLATION {
+            let warm_entries = if EXECUTION_CANCELLATION {
                 entries
             } else {
-                2 + 16
+                counted_entries(1, 2 + 16)
             };
-            assert_eq!(actor.jit_entries() - before, physical, "{name}");
+            assert_eq!(actor.jit_entries() - before, warm_entries, "{name}");
         }
         if name == "calls" {
             let before = actor.jit_entries();

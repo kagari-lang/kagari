@@ -1,4 +1,6 @@
-use super::{compile, function_ref, instructions, link_jit, opcode_pc, release_lowering};
+use super::{
+    compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
+};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
@@ -405,7 +407,7 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
     let denied = tight.call_with_cancel(tree, (5,), &cancel).unwrap_err();
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(denied.location().unwrap().word_pc(), call_pc);
-    assert_eq!(tight.jit_entries() - before, 5);
+    assert_eq!(tight.jit_entries() - before, counted_entries(1, 5));
 
     let mut actor = program.runtime(RuntimeLimits {
         frames: 6,
@@ -424,12 +426,12 @@ fn a_checked_tree_preserves_the_first_fault_and_counts_only_machine_calls() {
         }
         // The failing parent enters normally. Each safe subtree enters its
         // own core plus sixteen calls at depth four.
-        let physical = if observed || EXECUTION_CANCELLATION {
+        let entries = if observed || EXECUTION_CANCELLATION {
             63
         } else {
-            1 + 2 * (1 + 16)
+            counted_entries(1, 1 + 2 * (1 + 16))
         };
-        assert_eq!(actor.jit_entries() - before, physical);
+        assert_eq!(actor.jit_entries() - before, entries);
     }
     assert_eq!(
         actor.call_with_cancel(tree, (4,), &cancel).unwrap(),
@@ -461,7 +463,7 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
     let denied = tight.call_with_cancel(recur, (16,), &cancel).unwrap_err();
     assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(denied.location().unwrap().word_pc(), call_pc);
-    assert_eq!(tight.jit_entries() - before, 16);
+    assert_eq!(tight.jit_entries() - before, counted_entries(1, 16));
     assert_eq!(tight.call_with_cancel(recur, (1,), &cancel).unwrap(), 3);
 
     let scheduled = program
@@ -506,10 +508,23 @@ fn native_recursion_checks_the_thread_stack_and_leaves_the_actor_reusable() {
             );
             assert_eq!(actor.jit_entries(), before, "cancelled before native entry");
 
-            let recovered = actor.submit_with_cancel(scheduled, (3,), &cancel).unwrap();
-            assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
-            assert_eq!(recovered.outcome().unwrap().result().unwrap(), 5);
-            assert_eq!(actor.jit_entries() - before, 4, "four native recur frames");
+            // A failed deep chain can leave an oversized allocation outside
+            // the Scratch pool. Establish the four frames before checking
+            // the warm private route independently of that storage history.
+            actor.start_backend_observation();
+            for observed in [true, false] {
+                let before = actor.jit_entries();
+                let recovered = actor.submit_with_cancel(scheduled, (3,), &cancel).unwrap();
+                assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+                assert_eq!(recovered.outcome().unwrap().result().unwrap(), 5);
+                let expected = if observed {
+                    assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
+                    4
+                } else {
+                    counted_entries(1, 4)
+                };
+                assert_eq!(actor.jit_entries() - before, expected);
+            }
         })
         .unwrap()
         .join()

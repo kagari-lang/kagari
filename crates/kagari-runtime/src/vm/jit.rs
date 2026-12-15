@@ -33,7 +33,10 @@ use kagari_exec::{
         representation::SlotBank,
     },
     declarations::native::BufferMethod,
-    jit::{JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitVmCtx, PollSite, ScalarTrap},
+    jit::{
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitVmCtx,
+        PollSite, ScalarTrap,
+    },
 };
 use kagari_types::{
     arithmetic::ArithmeticError,
@@ -327,7 +330,7 @@ impl Execution<'_> {
             c.direct += context.direct_entries;
         });
         let stopped = state.stopped;
-        if context.direct_entries != 0 {
+        if COUNT_PRIVATE_ENTRIES && context.direct_entries != 0 {
             let total = &mut self
                 .native
                 .as_deref_mut()

@@ -1,4 +1,4 @@
-use super::{compile, link_jit, opcode_pc};
+use super::{compile, counted_entries, link_jit, opcode_pc};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::project_evidence,
@@ -374,7 +374,7 @@ fn a_recursive_exit_still_needs_logical_capacity_before_its_write() {
     actor.call(walk, (1,)).unwrap();
     assert_eq!(
         actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 2 }
+        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 2 })
     );
     assert_eq!(actor.call(inspect, ()).unwrap(), 41);
 
@@ -416,7 +416,11 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     // The conditional arm has to re-enter both omitted calls.
     for (extra, expected, entries) in [
         (false, 29, if EXECUTION_CANCELLATION { 3 } else { 1 }),
-        (true, 40, if EXECUTION_CANCELLATION { 4 } else { 3 }),
+        (
+            true,
+            40,
+            counted_entries(1, if EXECUTION_CANCELLATION { 4 } else { 3 }),
+        ),
     ] {
         let before = actor.jit_entries();
         assert_eq!(
