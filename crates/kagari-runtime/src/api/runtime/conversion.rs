@@ -1,7 +1,11 @@
 //! Sealed argument preparation for synchronous calls. Ordinary roots and
 //! scalars keep their exact direct representation, even in a mixed tuple.
 
-use std::{fmt, marker::PhantomData};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    fmt,
+    marker::PhantomData,
+};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::ty::{Ty, TyKind};
@@ -18,11 +22,8 @@ use crate::{
         dto::{
             DtoValue,
             derive::DtoDefinition,
-            named::{RegisteredCodec, decode_registered, encode_registered},
-            schema::DtoSchemas,
-            types::{
-                Codec, Conversion, Decode, DtoDecode, DtoEncode, DtoReference, Encode, reference,
-            },
+            element::{Read, Types, Write},
+            types::{DtoReference, reference},
         },
     },
 };
@@ -246,50 +247,24 @@ impl<T: NativeIdentity> Output for NativeRoot<T> {
     }
 }
 
-pub(in crate::api) trait Owned: Sized + 'static {
-    fn target(schemas: &DtoSchemas) -> Option<Ty>;
+pub(in crate::api) trait Owned: Read + Write + 'static {}
 
-    fn encode_owned(self, scope: &mut Conversion<'_, '_>) -> Result<DtoValue, Fault>;
-
-    fn decode_owned(value: DtoValue, scope: &mut Conversion<'_, '_>) -> Result<Self, Fault>;
-}
-
-impl<T: DtoDefinition> Owned for T
-where
-    T::Codec: RegisteredCodec<T>,
-{
-    fn target(schemas: &DtoSchemas) -> Option<Ty> {
-        schemas.target::<T>().map(|id| T::KIND.ty(id.clone()))
-    }
-
-    fn encode_owned(self, scope: &mut Conversion<'_, '_>) -> Result<DtoValue, Fault> {
-        encode_registered(self, scope, 0)
-    }
-
-    fn decode_owned(value: DtoValue, scope: &mut Conversion<'_, '_>) -> Result<Self, Fault> {
-        decode_registered(value, scope, 0)
-    }
-}
+impl<T: DtoDefinition + Read + Write> Owned for T {}
 
 macro_rules! structural {
     ($ty:ty $(, $param:ident)*) => {
-        impl<$($param: DtoEncode + DtoDecode),*> Owned for $ty {
-            fn target(_: &DtoSchemas) -> Option<Ty> {
-                Some(<Self as Codec>::ty())
-            }
-
-            fn encode_owned(self, scope: &mut Conversion<'_, '_>) -> Result<DtoValue, Fault> {
-                <Self as Encode>::encode(self, scope, 0)
-            }
-
-            fn decode_owned(value: DtoValue, scope: &mut Conversion<'_, '_>) -> Result<Self, Fault> {
-                <Self as Decode>::decode(value, scope, 0)
-            }
-        }
+        impl<$($param: 'static),*> Owned for $ty where Self: Read + Write {}
     };
 }
 
 structural!(String);
+structural!(Vec<T>, T);
+structural!(VecDeque<T>, T);
+structural!(Box<[T]>, T);
+structural!(HashSet<T, S>, T, S);
+structural!(BTreeSet<T>, T);
+structural!(HashMap<K, V, S>, K, V, S);
+structural!(BTreeMap<K, V>, K, V);
 structural!(Option<T>, T);
 structural!(Result<T, E>, T, E);
 structural!((A,), A);
@@ -305,7 +280,7 @@ impl<T: Owned> Input for T {
     type Arg<'a> = T;
 
     fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
-        T::target(&image.code.dto_schemas).as_ref() == Some(ty)
+        T::element_type(Types::image(image)).as_ref() == Some(ty)
     }
 
     fn prepare<'a>(
@@ -339,15 +314,13 @@ fn encode<T: Owned>(
     cancel: &CancellationToken,
     index: usize,
 ) -> Result<TypedRoot, Fault> {
-    vm.convert(cancel, |scope| reference(value.encode_owned(scope)?))
+    vm.convert(cancel, |scope| reference(value.write(scope, 0)?))
         .map_err(|e| ConversionStage::Input { index }.failure(e))
 }
 
 fn decode<T: Owned>(vm: &mut Vm, root: TypedRoot, cancel: &CancellationToken) -> Result<T, Fault> {
-    vm.convert(cancel, |scope| {
-        T::decode_owned(DtoValue::from_root(root), scope)
-    })
-    .map_err(|e| ConversionStage::Output.failure(e))
+    vm.convert(cancel, |scope| T::read(DtoValue::from_root(root), scope, 0))
+        .map_err(|e| ConversionStage::Output.failure(e))
 }
 
 /// An actor-local lease on a value with an owned conversion. Pass by shared
@@ -400,7 +373,7 @@ fn check_root<T: Owned>(vm: &Vm, root: &Root<T>) -> Result<(), Fault> {
     // Root slab validation checks the owning actor and live slot generation.
     // An actor cannot change lineages, even when adopting a new publication.
     vm.heap.root_slot(root.value.root())?;
-    if T::target(vm.dto_schemas()).as_ref() != Some(root.value.ty()) {
+    if T::element_type(vm.dto_types()).as_ref() != Some(root.value.ty()) {
         return Err(Fault::InvalidAggregateLayout);
     }
     Ok(())

@@ -1,0 +1,22 @@
+use game::{Inventory, restock};
+
+static var CALLS: i32 = 0;
+
+pub fn update(value: Inventory, mode: i32) -> Inventory {
+    CALLS += 1;
+    val raw: u8 = value.bytes[1];
+    value.bytes[0] = raw;
+    value.items = restock(value.items);
+    val (key, price) = value.prices[0];
+    value.items[0].count += price + value.slots[1] + value.waiting[0] + value.zones[0];
+    if mode == 1 {
+        value.prices[1] = (key, price + 1);
+    } else if mode == 2 {
+        value.badges[2] = value.badges[0];
+    }
+    value
+}
+
+pub fn calls() -> i32 {
+    CALLS
+}

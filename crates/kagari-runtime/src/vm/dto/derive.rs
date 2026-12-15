@@ -21,6 +21,13 @@ use super::{
     types::Codec,
 };
 
+/// Select the checked codec used inside structural carriers. A derived record
+/// selects itself so nested uses retain its installation-local declaration.
+#[doc(hidden)]
+pub trait DtoCarrier {
+    type Route;
+}
+
 /// Rust's static record description, independent of an individual value.
 pub trait DtoDefinition: 'static {
     /// Select direct field conversion or the optional Serde representation.

@@ -1,4 +1,7 @@
-use super::{DtoLayout, DtoValue, FieldTag, types::Conversion};
+use super::{
+    DtoLayout, DtoValue, FieldTag,
+    types::{Conversion, Decode, Encode},
+};
 use crate::{
     api::compact_fixture::{compile_fixture, stripped_product},
     code::{
@@ -15,6 +18,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_source::source::SourceFile;
 use kagari_types::{
     language::binding,
@@ -103,6 +107,78 @@ fn captured_children_keep_scalar_domains_and_survive_a_changed_only_parent_edge(
         vm.heap.collect_with_weak(&[], |marked| {
             assert!(!marked.is_marked(old_slot));
             assert!(marked.is_marked(new_slot));
+        })
+    }
+    .unwrap();
+}
+
+#[test]
+fn array_decoding_roots_later_edges_before_visiting_the_first_element() {
+    let cancel = CancellationToken::default();
+    let (mut vm, _) = fixture(&cancel);
+    let result = vm
+        .convert(&cancel, |scope| {
+            let item = Ty::builtin(BuiltinType::String);
+            let input = vec!["first".to_owned(), "second".to_owned()].encode(scope, 0)?;
+            let slot = scope.execution.heap.root_slot(input.root()?.root())?;
+            // SAFETY: the input still owns this exact String array.
+            let alias = unsafe { scope.execution.heap.root(slot) }?;
+            let mut replace = true;
+            scope.unpack(item, input, 0, |value, scope, depth| {
+                if replace {
+                    replace = false;
+                    let execution = &mut scope.execution;
+                    let array = execution.heap.root_slot(&alias)?;
+                    // SAFETY: this writable alias owns the array and its
+                    // first String. All ordinary roots are visible to GC.
+                    unsafe {
+                        let first = execution.heap.array_ref(array, 0)?;
+                        execution.heap.array_set_ref(array, 1, first)?;
+                        execution.heap.collect(&execution.scratch.refs)?;
+                    }
+                }
+                String::decode(value, scope, depth)
+            })
+        })
+        .unwrap();
+    assert_eq!(result, ["first", "second"]);
+}
+
+#[test]
+fn cancellation_during_array_encoding_releases_staged_element_roots() {
+    let cancel = CancellationToken::default();
+    let (mut vm, _) = fixture(&cancel);
+    let mut visited = 0;
+    let mut last = None;
+    let result = vm.convert(&cancel, |scope| {
+        let item = Ty::builtin(BuiltinType::String);
+        scope.pack(
+            item,
+            ["one", "two", "three"].into_iter(),
+            0,
+            |s, scope, depth| {
+                visited += 1;
+                let child = s.to_owned().encode(scope, depth)?;
+                last = Some(scope.execution.heap.root_slot(child.root()?.root())?);
+                if visited == 2 {
+                    cancel.cancel();
+                }
+                Ok(child)
+            },
+        )
+    });
+    if EXECUTION_CANCELLATION {
+        assert!(matches!(result, Err(Fault::Cancelled)));
+        assert_eq!(visited, 2);
+    } else {
+        drop(result.unwrap());
+        assert_eq!(visited, 3);
+    }
+    // SAFETY: no frames are active. The last allocated String is only
+    // observed through the collector's marking view.
+    unsafe {
+        vm.heap.collect_with_weak(&[], |marked| {
+            assert!(!marked.is_marked(last.unwrap()));
         })
     }
     .unwrap();

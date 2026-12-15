@@ -26,7 +26,10 @@ use super::{
     check_execution_cancel, valid_scalar,
 };
 
+mod array;
+mod collections;
 pub(crate) mod derive;
+pub(crate) mod element;
 pub(crate) mod named;
 pub(crate) mod schema;
 #[cfg(feature = "serde")]

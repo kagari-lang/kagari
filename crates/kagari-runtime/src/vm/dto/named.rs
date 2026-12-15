@@ -6,22 +6,14 @@ use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{TypeDef, TypeDefKind};
 use kagari_types::ty::{NominalTy, Ty};
 
-use crate::{
-    api::value::NativeRoot,
-    code::aggregate::FieldTag,
-    native::{
-        binding::NativeFault,
-        managed::{ModuleRelative, NativeIdentity},
-        payload::NativeData,
-    },
-    vm::Fault,
-};
+use crate::{code::aggregate::FieldTag, native::binding::NativeFault, vm::Fault};
 
 use super::{
     DtoLayout, DtoMember, DtoValue, at_member,
     derive::DtoDefinition,
+    element::{Read, Resolve, Types, Write},
     schema::DtoSchemas,
-    types::{Codec, Conversion, Decode, DtoDecode, DtoEncode, DtoType, Encode, Reference},
+    types::{Codec, Conversion, Decode, Encode, Reference},
 };
 
 /// Select one exact, closed script declaration. Providers authorize its full
@@ -103,109 +95,6 @@ pub trait DtoRecord: Sized + 'static {
     fn read(fields: &mut DtoReader<'_, '_, '_>) -> Result<Self, NativeFault>;
 }
 
-// The marker distinguishes built-in structural carriers from independently
-// registered records. Callers cannot implement either conversion mechanism.
-trait Field<K> {
-    fn field_type(scope: &Conversion<'_, '_>) -> Result<Ty, Fault>;
-}
-
-trait WriteField<K>: Field<K> {
-    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault>;
-}
-
-trait ReadField<K>: Field<K> + Sized {
-    fn read_field(
-        value: DtoValue,
-        scope: &mut Conversion<'_, '_>,
-        depth: usize,
-    ) -> Result<Self, Fault>;
-}
-
-impl<T: DtoType> Field<()> for T {
-    fn field_type(_: &Conversion<'_, '_>) -> Result<Ty, Fault> {
-        Ok(<T as Codec>::ty())
-    }
-}
-
-impl<T: DtoEncode> WriteField<()> for T {
-    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        self.encode(scope, depth)
-    }
-}
-
-impl<T: DtoDecode> ReadField<()> for T {
-    fn read_field(
-        value: DtoValue,
-        scope: &mut Conversion<'_, '_>,
-        depth: usize,
-    ) -> Result<Self, Fault> {
-        T::decode(value, scope, depth)
-    }
-}
-
-// A module-relative root has no context-free Codec type. Select its
-// declaration from the active image, keeping the ordinary root checks.
-impl<T: NativeData + NativeIdentity<Origin = ModuleRelative>> Field<ModuleRelative>
-    for NativeRoot<T>
-{
-    fn field_type(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
-        scope
-            .execution
-            .image
-            .native_storage()
-            .payload_type::<T>()
-            .ok_or(Fault::InvalidAggregateLayout)
-    }
-}
-
-impl<T: NativeData + NativeIdentity<Origin = ModuleRelative>> WriteField<ModuleRelative>
-    for NativeRoot<T>
-{
-    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        self.encode_payload(scope, depth)
-    }
-}
-
-impl<T: NativeData + NativeIdentity<Origin = ModuleRelative>> ReadField<ModuleRelative>
-    for NativeRoot<T>
-{
-    fn read_field(
-        value: DtoValue,
-        scope: &mut Conversion<'_, '_>,
-        depth: usize,
-    ) -> Result<Self, Fault> {
-        Self::decode_payload(value, scope, depth)
-    }
-}
-
-impl<T: DtoDefinition> Field<((),)> for T {
-    fn field_type(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
-        registered::<T>(&scope.lease.dto_schemas).map(|(ty, _)| ty)
-    }
-}
-
-impl<T: DtoDefinition> WriteField<((),)> for T
-where
-    T::Codec: RegisteredCodec<T>,
-{
-    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        encode_registered(self, scope, depth)
-    }
-}
-
-impl<T: DtoDefinition> ReadField<((),)> for T
-where
-    T::Codec: RegisteredCodec<T>,
-{
-    fn read_field(
-        value: DtoValue,
-        scope: &mut Conversion<'_, '_>,
-        depth: usize,
-    ) -> Result<Self, Fault> {
-        decode_registered(value, scope, depth)
-    }
-}
-
 pub struct DtoWriter<'a, 'scope, 'vm> {
     scope: &'a mut Conversion<'scope, 'vm>,
     fields: &'a Members,
@@ -219,30 +108,26 @@ pub struct DtoWriter<'a, 'scope, 'vm> {
 )]
 impl DtoWriter<'_, '_, '_> {
     /// Write an exact field once in a script struct.
-    pub fn field<T: WriteField<K>, K>(&mut self, name: &str, value: T) -> Result<(), NativeFault> {
+    pub fn field<T: Write>(&mut self, name: &str, value: T) -> Result<(), NativeFault> {
         let index = self.fields.index(name)?;
         self.write(index, value)
             .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
     }
 
     /// Write one exact positional element in an enum payload.
-    pub fn element<T: WriteField<K>, K>(
-        &mut self,
-        index: usize,
-        value: T,
-    ) -> Result<(), NativeFault> {
+    pub fn element<T: Write>(&mut self, index: usize, value: T) -> Result<(), NativeFault> {
         self.write(index, value)
             .map_err(|error| at_member(error, DtoMember::Element(index)).into())
     }
 
-    fn write<T: WriteField<K>, K>(&mut self, index: usize, value: T) -> Result<(), Fault> {
+    fn write<T: Write>(&mut self, index: usize, value: T) -> Result<(), Fault> {
         let slot = member(
-            T::field_type(self.scope)?,
+            T::checked(self.scope)?,
             &self.fields.types,
             &mut self.children,
             index,
         )?;
-        *slot = Some(value.write_field(self.scope, self.depth)?);
+        *slot = Some(value.write(self.scope, self.depth)?);
         Ok(())
     }
 }
@@ -264,26 +149,26 @@ impl DtoReader<'_, '_, '_> {
     }
 
     /// Copy an exact field from the captured script struct.
-    pub fn field<T: ReadField<K>, K>(&mut self, name: &str) -> Result<T, NativeFault> {
+    pub fn field<T: Read>(&mut self, name: &str) -> Result<T, NativeFault> {
         let index = self.fields.index(name)?;
         self.read(index)
             .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
     }
 
     /// Copy an exact positional element from the captured enum payload.
-    pub fn element<T: ReadField<K>, K>(&mut self, index: usize) -> Result<T, NativeFault> {
+    pub fn element<T: Read>(&mut self, index: usize) -> Result<T, NativeFault> {
         self.read(index)
             .map_err(|error| at_member(error, DtoMember::Element(index)).into())
     }
 
-    fn read<T: ReadField<K>, K>(&mut self, index: usize) -> Result<T, Fault> {
-        if self.fields.types.get(index) != Some(&T::field_type(self.scope)?) {
+    fn read<T: Read>(&mut self, index: usize) -> Result<T, Fault> {
+        if self.fields.types.get(index) != Some(&T::checked(self.scope)?) {
             return Err(Fault::InvalidAggregateLayout);
         }
         let child = self.children[index]
             .take()
             .ok_or(Fault::DtoDuplicateMember)?;
-        T::read_field(child, self.scope, self.depth)
+        T::read(child, self.scope, self.depth)
     }
 }
 
@@ -375,6 +260,12 @@ pub(super) fn nominal(declaration: DefinitionId) -> Ty {
 }
 
 impl<S: DtoSchema, T: DtoRecord> Reference for NamedDto<S, T> {}
+
+impl<S: DtoSchema, T: DtoRecord> Resolve for NamedDto<S, T> {
+    fn resolve(_: Types<'_>) -> Option<Ty> {
+        Some(Self::ty())
+    }
+}
 
 impl<S: DtoSchema, T: DtoRecord> Codec for NamedDto<S, T> {
     fn ty() -> Ty {

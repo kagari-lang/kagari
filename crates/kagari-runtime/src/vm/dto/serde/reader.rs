@@ -16,7 +16,7 @@ use serde::{
 
 use crate::vm::dto::{
     DtoMember, DtoValue,
-    types::{Conversion, Decode},
+    types::{Codec, Conversion, Decode},
 };
 
 use super::{Error, Shape, check_option, unsupported};
@@ -29,7 +29,7 @@ pub(super) struct Reader<'a, 'scope, 'vm> {
 }
 
 impl<'a, 'scope, 'vm> Reader<'a, 'scope, 'vm> {
-    fn scalar<T: Decode>(self) -> Result<T, Error> {
+    fn scalar<T: Codec + Decode>(self) -> Result<T, Error> {
         if self.expected != &T::ty() {
             return Err(unsupported("scalar type"));
         }

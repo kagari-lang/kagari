@@ -124,6 +124,12 @@ pub(super) enum Fault {
     #[error("duplicate DTO aggregate member")]
     DtoDuplicateMember,
 
+    #[error("duplicate map key")]
+    DtoDuplicateKey,
+
+    #[error("duplicate set element")]
+    DtoDuplicateElement,
+
     #[error("missing DTO aggregate member")]
     DtoMissingMember,
 

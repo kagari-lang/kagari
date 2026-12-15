@@ -1,6 +1,9 @@
 //! The SDK's typed conversions use the same actor as dynamic roots and callbacks.
 #![cfg(feature = "source")]
 
+#[cfg(feature = "derive")]
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+
 use kagari::advanced::BindError;
 #[cfg(feature = "derive")]
 use kagari::advanced::{LinkError, NativeRoot};
@@ -56,6 +59,100 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
         other.call(reuse, (&root,)).unwrap_err().kind(),
         RuntimeErrorKind::StaleHandle
     );
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Result<()> {
+    #[derive(Clone, Debug, PartialEq, KagariValue)]
+    struct Item {
+        count: i32,
+    }
+
+    #[derive(Clone, Debug, PartialEq, KagariValue)]
+    enum Reward {
+        Empty,
+        Granted(Item),
+    }
+
+    #[derive(Clone, Debug, PartialEq, KagariValue)]
+    struct Inventory {
+        items: Vec<Item>,
+        featured: Option<Item>,
+        reward: Reward,
+        bytes: Vec<u8>,
+        slots: Box<[i32]>,
+        waiting: VecDeque<i32>,
+        prices: BTreeMap<i32, i32>,
+        labels: HashMap<i32, String>,
+        zones: BTreeSet<i32>,
+        badges: HashSet<i32>,
+    }
+
+    let engine = Engine::builder()
+        .module("game", |module| {
+            module.value_type::<Inventory>()?;
+            module.func("restock", |mut items: Vec<Item>| {
+                items.push(Item {
+                    count: items[0].count + items[1].count,
+                });
+                items
+            })
+        })?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/packed-collections.kgr");
+    let input = Inventory {
+        items: vec![Item { count: 2 }, Item { count: 7 }],
+        featured: Some(Item { count: 4 }),
+        reward: Reward::Granted(Item { count: 11 }),
+        bytes: vec![0, 0xff, 0x80, 0],
+        slots: Box::new([20, 5]),
+        waiting: VecDeque::from([9, 1]),
+        prices: BTreeMap::from([(8, 3), (2, 17)]),
+        labels: HashMap::from([(4, "ring".into()), (9, "gem".into())]),
+        zones: BTreeSet::from([6, 3]),
+        badges: HashSet::from([42, 11, 27]),
+    };
+    let mut expected = input.clone();
+    expected.bytes[0] = 0xff;
+    expected.items.push(Item { count: 9 });
+    expected.items[0].count += 17 + 5 + 9 + 3;
+    let compiled = engine.compile(source)?;
+    let update = compiled.bind::<(Inventory, i32), Inventory>("update")?;
+    assert_eq!(compiled.actor().call(update, (input.clone(), 0))?, expected);
+
+    let bytes = engine.export_bytes(source)?;
+    let program = engine.load_bytes(&bytes)?;
+    let update = program.bind::<(Inventory, i32), Inventory>("update")?;
+    let calls = program.bind::<(), i32>("calls")?;
+    let mut actor = program.actor().with_conversion_limits(ConversionLimits {
+        max_nodes: 128,
+        ..ConversionLimits::default()
+    });
+
+    let mut oversized = input.clone();
+    oversized.bytes.resize(128, 0xff);
+    let error = actor.call(update, (oversized, 0)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(
+        error.conversion_stage(),
+        Some(ConversionStage::Input { index: 0 })
+    );
+    assert_eq!(actor.call(calls, ())?, 0);
+
+    for (mode, reason) in [
+        (1, "DTO field prices: DTO element 1: duplicate map key"),
+        (2, "DTO field badges: DTO element 2: duplicate set element"),
+    ] {
+        let error = actor.call(update, (input.clone(), mode)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+        assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(actor.call(calls, ())?, mode);
+    }
+    assert_eq!(actor.call(update, (input, 0))?, expected);
+    assert_eq!(actor.call(calls, ())?, 3);
     Ok(())
 }
 

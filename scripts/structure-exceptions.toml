@@ -77,7 +77,7 @@ reason = "Typed Native return and actor ingress share exact structural DTO carri
 [[exceptions]]
 path = "crates/kagari-runtime/src/compact.rs"
 rule = "reexport-whitelist"
-declaration = "pub use crate::{ api::value::DtoRoot, vm::dto::{ derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape}, named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto}, types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType}, }, };"
+declaration = "pub use crate::{ api::value::DtoRoot, vm::dto::{ derive::{DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape}, named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto}, types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType}, }, };"
 evidence = "docs/architecture/runtime.md"
 reason = "Direct consumers such as the compact composition map entry tests use DtoRoot with independently admitted schemas. The SDK derives and actor conversions use the same checked field, shape and limit contracts."
 
@@ -147,7 +147,7 @@ evidence = "docs/architecture/runtime.md"
 [[exceptions]]
 path = "crates/kagari/src/__private.rs"
 rule = "reexport-whitelist"
-declaration = "pub use kagari_runtime::{ compact::{ DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration, DtoShape, DtoWriter, HostType, InstallError, ManagedType, ModuleRelative, NativeData, NativeFault, NativeIdentity, NativeTarget, }, host::HostField, };"
+declaration = "pub use kagari_runtime::{ compact::{ DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration, DtoShape, DtoWriter, HostType, InstallError, ManagedType, ModuleRelative, NativeData, NativeFault, NativeIdentity, NativeTarget, }, host::HostField, };"
 reason = "SDK derive expansions require the exact checked DTO, Host and Native contracts in standalone consumers without a direct Runtime dependency."
 evidence = "docs/spec/embedding-api.md"
 

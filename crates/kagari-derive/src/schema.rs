@@ -105,6 +105,10 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
+        impl #runtime::DtoCarrier for #ident {
+            type Route = Self;
+        }
+
         impl #runtime::DtoDefinition for #ident {
             type Codec = #runtime::SerdeDto<(), Self>;
 

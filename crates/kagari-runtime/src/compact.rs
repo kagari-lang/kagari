@@ -65,7 +65,7 @@ pub use crate::{
 pub use crate::{
     api::value::DtoRoot,
     vm::dto::{
-        derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
+        derive::{DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
         named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto},
         types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType},
     },

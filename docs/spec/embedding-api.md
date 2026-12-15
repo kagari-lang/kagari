@@ -156,6 +156,22 @@ for a loose document with that identity. Matching field names alone never
 grant access. See [value interop](../../crates/kagari/examples/value_interop.rs)
 and [Serde](../../crates/kagari/examples/serde_interop.rs).
 
+For direct `KagariValue` fields, owned calls and module callbacks, `Vec<T>`,
+`Box<[T]>`, `VecDeque<T>` and sets convert to packed `[T]`. Maps convert
+to `[(K, V)]`. Both tree and hash containers use their Rust iteration order.
+Hash order is unspecified. This representation needs only Core. A `Vec<u8>`
+preserves all byte values. An array can contain another collection, a
+registered record or a structural value such as `Option<Score>`. Nested
+declarations use the enclosing installation's bindings.
+
+Conversion charges the container and each child against the node budget.
+Decoding snapshots immediate elements before visiting them. For a map or
+set, a duplicate under the destination's key or element rules fails at the
+second occurrence. The error identifies its zero-based index and any
+enclosing fields. A failed output conversion discards the partial Rust
+collection and keeps script effects. See the
+[collection example](../../crates/kagari/tests/fixtures/sdk/values/packed-collections.kgr).
+
 Module callbacks registered with `func` or `func_with_ctx` accept up to
 eight user arguments. A Native `method` accepts up to six. The injected
 context, cancellation token and receiver do not count toward these limits.

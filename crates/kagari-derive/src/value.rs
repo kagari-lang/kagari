@@ -54,7 +54,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 let ty = &field.ty;
                 schemas.push(quote! { (#name, registration.field::<#ty>()?) });
                 encoders.push(quote! { fields.field(#name, self.#member)?; });
-                decoders.push(quote! { #member: fields.field::<#ty, _>(#name)? });
+                decoders.push(quote! { #member: fields.field::<#ty>(#name)? });
             }
             (
                 quote! { Struct },
@@ -113,7 +113,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                     names.push(quote! { Self::#member(..) => #name });
                     encoders
                         .push(quote! { Self::#member(#(#variables),*) => { #(#writers)* ::core::result::Result::Ok(()) } });
-                    decoders.push(quote! { ::core::option::Option::Some(#name) => ::core::result::Result::Ok(Self::#member(#(fields.element::<#types, _>(#indices)?),*)) });
+                    decoders.push(quote! { ::core::option::Option::Some(#name) => ::core::result::Result::Ok(Self::#member(#(fields.element::<#types>(#indices)?),*)) });
                 }
             }
             (
@@ -135,6 +135,10 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         }
     };
     Ok(quote! {
+        impl #runtime::DtoCarrier for #ident {
+            type Route = Self;
+        }
+
         impl #runtime::DtoDefinition for #ident {
             type Codec = Self;
 

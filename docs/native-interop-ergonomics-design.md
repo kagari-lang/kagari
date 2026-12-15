@@ -702,8 +702,24 @@ only for the payloads it admitted. This lets `root_native` and typed calls
 resolve module-relative carriers without guessing the owner of a nested
 DTO field. An explicit low-level `ManagedType` still has a static target.
 
-Next implement packed collection conversion and adapter demands. Host
-methods and their coordinated acceptance remain open.
+[Owned collections](spec/embedding-api.md#registered-module-identity)
+use Core arrays. The existing scalar and reference array allocation paths
+own the layout. A derived carrier selects a checked codec that resolves
+nested records during provider preparation and again against the linked
+schemas while converting. For example, an `Option<Item>` inside an inventory
+uses the same exact `Item` declaration as a callback receiving `Vec<Item>`.
+Low-level static carriers keep their context-free type contract.
+
+Encoding fills rooted private scalar storage directly. A reference array is
+initialized only after validating and rooting every child. Decoding retains
+a snapshot of the immediate edges or scalar bits, bounded by the conversion
+node budget. This preserves the pre-visitor values if another alias mutates
+a later element during the first visit. Duplicate detection uses destination
+insertion during the same indexed walk. These codecs implement the direct
+Value path. The separate Serde visitor still accepts its existing subset.
+
+Next implement explicit batch adapters and their demands. Host methods
+and their coordinated acceptance remain open.
 
 Local checks covered the module and SDK value cases, including the
 previously failing nested-first registration order, mixed argument banks
@@ -715,7 +731,14 @@ Runtime sample exercises storage linking, receiver policy, traced payloads,
 GC, reentry and retained Native calls. Both interop examples, renamed SDK
 derive checks without source support, Host and Native compile-fail cases,
 structure checks, formatting, workspace Clippy and diff checks passed.
-Broader feature and backend coverage remains with CI.
+The [inventory fixture](../crates/kagari/tests/fixtures/sdk/values/packed-collections.kgr)
+exercises source and stripped execution with a nested enum and optional
+record, a record-array callback, non-UTF-8 bytes, both map and set families,
+boxed slices and deques. The SDK checks input limits before effects and
+indexed duplicate failures after effects. Runtime tests replace a later
+edge and collect during a visit, and check staged root release after
+mid-encode cancellation. Broader feature and backend coverage remains
+with CI.
 
 - Define the [provider contract](#provider-contract). Check equivalent exports
   across independent installations and registration orders. A change to a

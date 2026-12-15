@@ -119,6 +119,7 @@ impl TypeIndex {
     fn validate(&self, ty: &Ty) -> Result<()> {
         let valid = match ty.kind() {
             TyKind::Builtin(_) => true,
+            TyKind::Array(element) => return self.validate(element),
             TyKind::Tuple(elements) => {
                 for ty in elements {
                     self.validate(ty)?;

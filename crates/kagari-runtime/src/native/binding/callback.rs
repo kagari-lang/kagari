@@ -18,8 +18,9 @@ use crate::{
         dto::{
             DtoValue,
             derive::DtoDefinition,
+            element::Types,
             named::{RegisteredCodec, decode_registered, encode_registered},
-            types::{Codec, DtoDecode, DtoEncode, DtoReference, reference},
+            types::{Decode, Encode, Reference, reference},
         },
         native::NativeCtx,
     },
@@ -96,13 +97,14 @@ impl<T: Scalar> Return<Value> for T {
     }
 }
 
-impl<T: DtoReference + DtoEncode> Return<Owned> for T {
-    fn result(_: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
-        Some(<T as Codec>::ty())
+impl<T: Reference + Encode + 'static> Return<Owned> for T {
+    fn result(index: &ProviderIndex, _: &mut Vec<StorageUse>) -> Option<Ty> {
+        T::resolve(Types::Preparing(index))
     }
 
     fn finish(self, cx: &mut NativeCtx<'_, '_>) -> Result<NativeOutput, NativeFault> {
-        Ok(Output::encode(cx.encode_dto(self)?))
+        let root = reference(self.encode(&mut cx.conversion(), 0)?)?;
+        Ok(NativeOutput::Value(NativeValue::Managed(root)))
     }
 }
 
@@ -218,17 +220,22 @@ impl Input<Text> for &'static str {
     }
 }
 
-impl<T: DtoReference + DtoDecode> Input<Owned> for T {
+impl<T: Reference + Decode + 'static> Input<Owned> for T {
     type Staged<'call> = T;
     type View<'a> = T;
 
-    fn ty(_: &ProviderIndex) -> Option<Ty> {
-        Some(<T as Codec>::ty())
+    fn ty(index: &ProviderIndex) -> Option<Ty> {
+        T::resolve(Types::Preparing(index))
     }
 
     fn decode<'call>(cx: &mut NativeCtx<'call, '_>, cursor: &mut Cursor) -> Result<T, NativeFault> {
-        let argument = cursor.reference(cx);
-        cx.decode_dto(&argument)
+        let argument = cursor.reference::<T>(cx);
+        let root = cx.root_argument(&argument)?;
+        Ok(T::decode(
+            DtoValue::from_root(root),
+            &mut cx.conversion(),
+            0,
+        )?)
     }
 
     fn view<'a, 'call>(_: &'a NativeCtx<'call, '_>, value: T) -> Result<T, NativeFault> {

@@ -20,6 +20,7 @@ use crate::{code::aggregate::FieldTag, vm::Fault};
 
 use super::{
     DtoLayout, DtoMember, DtoValue, at_member,
+    element::{Resolve, Types},
     named::{DtoSchema, RegisteredCodec, nominal},
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
@@ -36,6 +37,12 @@ impl<S, T> SerdeDto<S, T> {
 }
 
 impl<S: DtoSchema, T: 'static> Reference for SerdeDto<S, T> {}
+
+impl<S: DtoSchema, T: 'static> Resolve for SerdeDto<S, T> {
+    fn resolve(_: Types<'_>) -> Option<Ty> {
+        Some(Self::ty())
+    }
+}
 
 impl<S: DtoSchema, T: 'static> Codec for SerdeDto<S, T> {
     fn ty() -> Ty {

@@ -23,7 +23,7 @@ pub(super) struct Writer<'a, 'scope, 'vm> {
 }
 
 impl<'a, 'scope, 'vm> Writer<'a, 'scope, 'vm> {
-    fn scalar<T: Encode>(self, value: T) -> Result<DtoValue, Error> {
+    fn scalar<T: Codec + Encode>(self, value: T) -> Result<DtoValue, Error> {
         if self.expected != &T::ty() {
             return Err(unsupported("scalar type"));
         }

@@ -140,9 +140,11 @@ fn fault_kind(mut fault: &Fault) -> RuntimeErrorKind {
         | Fault::DtoStringLimit
         | Fault::Heap(GcError::LimitExceeded) => RuntimeErrorKind::ResourceLimitExceeded,
         Fault::Heap(GcError::InvalidSlot) | Fault::StaleImage => RuntimeErrorKind::StaleHandle,
-        Fault::DtoCycle | Fault::DtoDuplicateMember | Fault::DtoMissingMember => {
-            RuntimeErrorKind::ModuleValidation
-        }
+        Fault::DtoCycle
+        | Fault::DtoDuplicateMember
+        | Fault::DtoDuplicateKey
+        | Fault::DtoDuplicateElement
+        | Fault::DtoMissingMember => RuntimeErrorKind::ModuleValidation,
         #[cfg(feature = "serde")]
         Fault::DtoConversion(_) => RuntimeErrorKind::ModuleValidation,
         Fault::RequiredAotSchedulerEntry | Fault::SuspensionUnavailable => {
