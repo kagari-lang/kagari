@@ -58,20 +58,22 @@ change script call admission. Host operations still publish pending
 callers and use the original field or Native adapter. A target requiring its own literal table
 or outside this compilation uses Runtime selection.
 
-Runtime selects a [public entry and its own stack bound](../../../crates/kagari-exec/src/jit.rs)
-before committing a reserved call. At execution the same rule uses the
-admitted frame's image index and the frozen publication. The local
-lease pins that selection across callbacks. Only a current JIT frame
+Before committing a reserved call, require room for at least one
+eligible [entry and its stack bound](../../../crates/kagari-exec/src/jit.rs).
+On execution recheck the actual remaining stack before entering the
+implementation. Prefer current code when eligible and its bound fits,
+otherwise use general code if it fits. The admitted image index and
+frozen publication determine eligibility. The local lease pins the
+selection across callbacks. Only a current JIT frame
 with no exclusions, observation or sticky reentry failure receives
 active capacity. Active capacity can have zero spare storage.
 
-A body with a full or partial image expansion has a distinct general
-entry. That entry keeps the original calls for retained and observed
+A body with a full or partial image expansion or a terminal call
+reserved in its stack bound has a distinct general entry. That entry keeps the original calls for retained and observed
 execution. The current entry and its private callees can use the
 expansion without testing activation at each site. They still check
 dynamic receiver identity, physical admission for surviving machine
-calls and all operation-specific guards. Bodies without these expansions
-share code. Charge all emitted text to the image, and only current
+calls and all operation-specific guards. Other bodies share code. Charge all emitted text to the image, and only current
 implementations to the largest private stack bound.
 
 For example, a call from module A to a literal-free B wrapper and
@@ -244,6 +246,17 @@ checks both full bank ends before subtracting the displacement to the
 child's outgoing starts. A shortfall follows the original call, which
 can grow Scratch, report a fault or enter another backend. A scalar
 leaf that cannot publish needs only permission and machine headroom.
+
+Without cancellation, the current caller reserves its largest such
+child once. After emission add the maximum final child core bound,
+including linkage and probes but excluding the child's unused C
+adapter. This is a single level. The child has no further machine
+edges or pending frames. Siblings and loop iterations reuse the
+reservation. A private caller itself enters under the image's largest
+bound. A public caller too close to the thread stack limit can take
+the general entry from the start. That implementation admits each
+original call only when reached. Cancellation keeps the original
+poll and admission boundary.
 
 An [inline call](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
 or expanded region uses the caller's values. Its private temporaries

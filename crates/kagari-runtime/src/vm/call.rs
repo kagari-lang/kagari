@@ -140,7 +140,16 @@ impl Execution<'_> {
         let frame = reserved.frame;
         let bound = self
             .select_native_entry(lease, frame.body, frame.image == 0)
-            .map(|(_, code, _)| code.stack_bytes());
+            // At least one legal implementation must fit. The drive
+            // rechecks actual headroom before choosing its implementation.
+            .map(|(_, entry, current)| {
+                let general = entry.select(false).stack_bytes();
+                if current {
+                    general.min(entry.select(true).stack_bytes())
+                } else {
+                    general
+                }
+            });
         // A native caller needs room for a nested Rust drive even for an interpreted target.
         if let Some(bytes) = bound.or(from_native.then_some(0)) {
             check_native_call_stack(bytes)?;

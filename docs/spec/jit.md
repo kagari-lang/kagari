@@ -169,7 +169,11 @@ to the original caller.
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing
 area with the child's roots. Check private permission and machine
-stack headroom before entering the child. When the child can publish,
+stack headroom before entering the child. A bound established at
+caller admission can cover repeated terminal scalar calls. Include
+the largest such callee's final private stack requirement. Without
+that space select a compatible implementation that fits before any
+effects, or report real stack exhaustion. When the child can publish,
 also require a spare frame and both complete bank extents. A pending
 child may reuse the published caller's outgoing scalar storage
 for the current transfer. Preserve partially staged arguments across any

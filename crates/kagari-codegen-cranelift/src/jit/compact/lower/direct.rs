@@ -6,7 +6,7 @@ use crate::{
     jit::compact::{
         abi,
         banks::clear_words,
-        plan::{Call, Plan},
+        plan::{Admission, Call, Plan},
     },
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
@@ -181,6 +181,9 @@ impl BodyLowering<'_> {
         } else {
             call(self)?;
         }
+        if matches!(route, Call::Machine(_, Admission::Reserved, _)) {
+            return Ok(());
+        }
         self.recover(miss, |this| this.fallback_call(site, cancel))
     }
 
@@ -204,8 +207,13 @@ impl BodyLowering<'_> {
         };
         let function = self.direct_calls.imports[&target.id];
         let flags = MemFlagsData::trusted();
-        let available = self.calls.credit()?;
-        let ready = capacity(&mut self.builder, available, demand);
+        if let Admission::Check(need) = demand {
+            let available = self.calls.credit()?;
+            let ready = capacity(&mut self.builder, available, need);
+            self.require(ready, miss);
+        } else if target.framed() || target.literals.is_some() {
+            return Err(internal_error("reserved target can require publication"));
+        }
         // A literal-free intermediate can cross modules without switching
         // tables. Compare with the actual outer table even for local calls.
         if let Some(owner) = target.literals {
@@ -221,8 +229,8 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
             self.require(same, miss);
         }
-        self.require(ready, miss);
         let credit = if target.framed() {
+            let available = self.calls.credit()?;
             let cost = JitCapacity::demand(1, 1, site.consumed)
                 .ok_or_else(|| internal_error("invalid child displacement"))?;
             Some(self.builder.ins().iadd_imm_s(available, -(cost as i64)))

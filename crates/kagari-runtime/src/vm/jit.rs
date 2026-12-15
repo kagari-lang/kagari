@@ -34,7 +34,7 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitCode, JitTrapOrigin,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitTrapOrigin,
         JitVmCtx, PollSite, ScalarTrap,
     },
 };
@@ -152,7 +152,7 @@ impl Execution<'_> {
         lease: &'code CodeLease,
         index: BodyIndex,
         current: bool,
-    ) -> Option<(NativeTier, &'code JitCode, bool)> {
+    ) -> Option<(NativeTier, &'code JitEntry, bool)> {
         let state = self.native_state()?;
         if state.publication == 0 {
             return None;
@@ -168,13 +168,13 @@ impl Execution<'_> {
             return None;
         }
         // The adopted image cannot change during synchronous execution.
-        // Admission and invocation select the same implementation and bound.
+        // The same binding is eligible at reservation and actual entry.
         let active = current
             && entry.0 == NativeTier::Jit
             && state.exclusions.is_empty()
             && self.scratch.reentry_failure.is_none()
             && self.observation.is_none();
-        Some((entry.0, entry.1.select(active), active))
+        Some((entry.0, entry.1, active))
     }
 
     #[inline]
@@ -195,7 +195,7 @@ impl Execution<'_> {
         // Keep the exact owner local so the selected code remains borrowed
         // across helpers without a second lookup in the publication table.
         let lease = Arc::clone(self.frame_lease(frame));
-        let Some((tier, native, active)) =
+        let Some((tier, entry, current)) =
             self.select_native_entry(&lease, frame.body, frame.image == 0)
         else {
             return Ok(None);
@@ -209,7 +209,13 @@ impl Execution<'_> {
             .expect("selected native entry")
             .publication;
         let remaining = remaining_stack();
-        check_stack(native.stack_bytes(), remaining)?;
+        // A cold leaf can make the current peak too large. Use the
+        // general implementation from the start, before any effects.
+        let active = current && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
+        let native = entry.select(active);
+        if !active {
+            check_stack(native.stack_bytes(), remaining)?;
+        }
         let ref_out = frame.ref_base as usize + body.local_refs;
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();

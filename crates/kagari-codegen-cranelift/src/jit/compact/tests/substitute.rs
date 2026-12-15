@@ -484,11 +484,14 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     // the machine child or the second inside its expansion. Neither
     // can publish a frame. The caller PC must still be 8 in both cases.
     let mut leaf = vec![add(13, 1)];
-    let mut probes = vec![(41, 2), (i32::MAX, 2), (41, 1)];
+    // With no poll, admitting the middle caller also reserves its
+    // terminal child. Zero spare machine frames still miss at word 3.
+    let required = if EXECUTION_CANCELLATION { 2 } else { 1 };
+    let mut probes = vec![(41, required), (i32::MAX, required), (41, required - 1)];
     let outgoing = usize::from(!EXECUTION_CANCELLATION);
     if !EXECUTION_CANCELLATION {
         leaf.extend([call(14, 3, 1), Copy { src: 1, dst: 3 }]);
-        probes.push((i32::MAX - 1, 2));
+        probes.push((i32::MAX - 1, required));
     }
     leaf.extend((leaf.len() as u32..=REGION_BUDGET as u32).map(|src| Copy { src, dst: src + 1 }));
     let leaf = body(leaf, outgoing, 17 + REGION_BUDGET);
@@ -561,12 +564,17 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                 .invoke(&mut ctx, scalars.as_ptr(), &mut out)
         };
         let banks = recovery.banks;
-        if machine == 1 {
-            // Exhaustion at the inner edge recovers the original argument,
-            // even though each caller has since overwritten its local.
-            assert_eq!(ctx.direct_entries, counted_private(1));
-            assert_eq!(recovery.argument, Some((8, 41)));
-            assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
+        if machine < required {
+            // The exhausted edge recovers the evaluated argument,
+            // even though its caller has since overwritten that home.
+            let (pc, pending, first) = if EXECUTION_CANCELLATION {
+                (8, 1, 3)
+            } else {
+                (3, 0, u32::MAX)
+            };
+            assert_eq!(ctx.direct_entries, counted_private(pending as u64));
+            assert_eq!(recovery.argument, Some((pc, 41)));
+            assert_eq!((banks.pending, sites), (pending, [first, u32::MAX]));
             assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
             continue;

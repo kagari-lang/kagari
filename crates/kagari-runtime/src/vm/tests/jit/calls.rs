@@ -106,6 +106,7 @@ struct RetainedCallShim {
     old: JitBody,
     current: JitBody,
     current_stack_bytes: usize,
+    general_stack_bytes: usize,
 }
 
 // SAFETY: The shim checks the verified caller's exact instruction sequence and
@@ -138,12 +139,12 @@ unsafe impl JitPreparation for RetainedCallShim {
             return Err(invalid());
         }
         let mut entries: Vec<_> = (0..bodies.len()).map(|_| None).collect();
-        // Only v1 general and v2 current should be admitted. Reject even
-        // a preliminary stack check against the other implementation.
+        // The old body can use only its general implementation.
+        // The successor can have room for just one implementation.
         let (general, current) = if retained {
             (stack_bytes, isize::MAX as usize)
         } else {
-            (isize::MAX as usize, stack_bytes)
+            (self.general_stack_bytes, stack_bytes)
         };
         // SAFETY: both implementations use the verified shim. The inflated
         // bounds only make admission more conservative.
@@ -389,10 +390,12 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         + 6 * size_of::<u64>()
         + size_of::<GcSlot>()
         + 2 * size_of::<Arc<CodeLease>>();
-    for (bytes, current_stack_bytes, fault_pc) in [
-        (tight, SHIM_STACK_BYTES, None),
-        (tight - 1, SHIM_STACK_BYTES, Some(EXACT_PC)),
-        (tight, isize::MAX as usize, Some(TAIL_PC)),
+    let too_large = isize::MAX as usize;
+    for (bytes, current_stack_bytes, general_stack_bytes, fault_pc) in [
+        (tight, SHIM_STACK_BYTES, too_large, None),
+        (tight, too_large, SHIM_STACK_BYTES, None),
+        (tight - 1, SHIM_STACK_BYTES, too_large, Some(EXACT_PC)),
+        (tight, too_large, too_large, Some(TAIL_PC)),
     ] {
         let old = checked_fixture(true);
         let replacement = checked_fixture(false);
@@ -410,6 +413,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
             old: expected(&old, CALLER),
             current: expected(&replacement, CURRENT_CALLER),
             current_stack_bytes,
+            general_stack_bytes,
         };
         let caller = FunctionRef::new(CALLER);
         let [tail] = old.self_tail_calls(caller).unwrap() else {

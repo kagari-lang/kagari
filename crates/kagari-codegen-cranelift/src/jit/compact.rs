@@ -10,7 +10,10 @@ mod tests;
 
 #[cfg(feature = "jit-dump")]
 use self::plan::Call;
-use self::plan::{Expansion, Plan};
+use self::{
+    lower::Definition,
+    plan::{Expansion, Plan},
+};
 use super::CodeMemory;
 #[cfg(feature = "jit-dump")]
 use crate::dump::Recording;
@@ -19,9 +22,7 @@ use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{
-    compact::CompactJitCompiler, diagnostic::BackendCompileError, object::ObjectBody,
-};
+use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
 use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage};
 use std::{
     mem,
@@ -54,6 +55,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
         let (plans, tables) = plan::prepare(module, bodies, cancel)?;
+        let mut reservations = Vec::new();
         for (i, (body, plan)) in bodies.iter().zip(plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
@@ -71,17 +73,20 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         (*pc, *target, native)
                     })
                     .collect::<Vec<_>>();
-                // Only expansions rely on current binding independently
-                // of machine admission. Keep the original call edges in
-                // a general C entry for retained and observed invocations.
-                let general =
-                    (plan.expansion != Expansion::None).then(|| Plan::new(plan.direct_heap));
+                // Expansions and calls reserved in the caller's bound
+                // require a current binding even with no spare capacity.
+                let children: Vec<_> = plan.reserved_children().collect();
+                let general = (plan.expansion != Expansion::None || !children.is_empty())
+                    .then(|| Plan::new(plan.direct_heap));
+                if !children.is_empty() {
+                    reservations.push((i, children));
+                }
                 let current =
-                    lower::define_linked(module, None, body, cancel, plan, bodies, &tables)?;
+                    lower::define_linked(module, None, body, cancel, &plan, bodies, &tables)?;
                 let general = general
                     .map(|plan| {
                         check_cancel(cancel)?;
-                        lower::define_linked(module, None, body, cancel, plan, bodies, &tables)
+                        lower::define_linked(module, None, body, cancel, &plan, bodies, &tables)
                     })
                     .transpose()?;
                 #[cfg(feature = "jit-dump")]
@@ -89,8 +94,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .body(
                         i,
                         core,
-                        current.0,
-                        general.as_ref().map(|e| e.0),
+                        current.id,
+                        general.as_ref().map(|e| e.id),
                         body,
                         &routes,
                     )
@@ -98,6 +103,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 entries[i] = Some((current, general));
             }
         }
+        reserve_children(&mut entries, reservations, cancel)?;
         check_cancel(cancel)?;
         module
             .finalize_definitions()
@@ -107,8 +113,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .into_iter()
             .map(|entry| {
                 let (current, general) = entry?;
-                let resolve = |(id, bounds): (_, ObjectBody)| {
-                    let pointer = module.get_finalized_function(id);
+                let resolve = |code: Definition| {
+                    let bounds = code.bounds;
+                    let pointer = module.get_finalized_function(code.id);
                     // SAFETY: both public entries have the JitEntryFn signature.
                     let function = unsafe { mem::transmute::<*const u8, JitEntryFn>(pointer) };
                     (
@@ -134,6 +141,33 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         // SAFETY: entries are in body order and only reference this owner's code.
         Ok(unsafe { JitImage::new(entries, Arc::new(owner)) })
     }
+}
+
+/// Unframed children cannot have surviving calls of their own. Add
+/// the maximum simultaneous child requirement, excluding its C adapter.
+/// Both public admission and the image's private divisor use this peak.
+fn reserve_children(
+    entries: &mut [Option<(Definition, Option<Definition>)>],
+    reservations: Vec<(usize, Vec<usize>)>,
+    cancel: &CancellationToken,
+) -> Result<(), BackendCompileError> {
+    for (i, children) in reservations {
+        let mut peak = 0;
+        for child in children {
+            check_cancel(cancel)?;
+            let stack = entries[child]
+                .and_then(|(code, _)| code.core_stack)
+                .ok_or_else(|| internal_error("missing reserved scalar core"))?;
+            peak = peak.max(stack);
+        }
+        let (code, _) = entries[i].as_mut().expect("compiled caller");
+        code.bounds.stack_bytes = code
+            .bounds
+            .stack_bytes
+            .checked_add(peak)
+            .ok_or_else(|| internal_error("reserved scalar stack bound overflow"))?;
+    }
+    Ok(())
 }
 
 fn compact_isa(isa: &Arc<dyn TargetIsa>) -> Result<Arc<dyn TargetIsa>, BackendCompileError> {

@@ -1149,9 +1149,11 @@ impl JitEntry {
     /// locals before entry. Initialize arguments before use and the youngest
     /// outgoing roots before publication. The publisher must initialize
     /// skipped parent slots before extending the root bank. Stage scalar
-    /// operands and restore the parent only on success. A pure
-    /// subtree may prepay all capacity at once if it cannot exit to Runtime
-    /// before success. No pending frame or raw address may escape the invocation.
+    /// operands and restore the parent only on success. Include each
+    /// unconditionally reserved child's peak in the caller's stack bound.
+    /// A pure subtree may prepay all capacity at once if it cannot exit
+    /// to Runtime before success or a terminal scalar trap. No pending
+    /// frame or raw address may escape the invocation.
     /// `code_bytes` includes private implementations and entry adapters.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {
         let general = JitCode {
