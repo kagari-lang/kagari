@@ -17,7 +17,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, import_callback, scalar_type};
+use super::{BodyLowering, abi, scalar_type};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -87,9 +87,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
         self.effect_inputs(inputs)?;
-        let signature = *self.effects.get_or_insert_with(|| {
-            import_callback(&mut self.builder, [self.pointer; 2], types::I32)
-        });
+        let signature = self.site_callback();
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, effect));
         let status = self.invoke(signature, callback, &[self.runtime, pc]);
@@ -644,7 +642,8 @@ impl BodyLowering<'_> {
                 let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
                 self.require(enabled, miss);
                 self.spill_window(args.scalars)?;
-                let sig = import_callback(
+                let sig = abi::import_callback(
+                    self.module,
                     &mut self.builder,
                     [self.pointer, types::I32, types::I32, types::I32],
                     self.pointer,
@@ -883,7 +882,12 @@ impl BodyLowering<'_> {
             heap::TEXT_BATCH_BYTES as i64,
         );
         self.require(short, miss);
-        let sig = import_callback(&mut self.builder, [self.pointer; 3], types::I32);
+        let sig = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer; 3],
+            types::I32,
+        );
         let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, compare_bytes));
         let [left, right] =
             [a, b].map(|ptr| self.builder.ins().iadd_imm_u(ptr, i64::from(heap::HEADER)));

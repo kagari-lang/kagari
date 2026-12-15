@@ -1,6 +1,6 @@
 //! Same-image direct calls overlap the caller's outgoing area with the
 //! child's Scratch frame. The result stays in registers until publication.
-use super::{BodyLowering, call::capacity, check_cancel, import_callback};
+use super::{BodyLowering, call::capacity, check_cancel};
 use crate::{
     internal_error,
     jit::compact::{
@@ -462,7 +462,8 @@ impl BodyLowering<'_> {
         scalar: ir::Value,
     ) -> Result<(), BackendCompileError> {
         let signature = *self.direct_calls.finish.get_or_insert_with(|| {
-            import_callback(
+            abi::import_callback(
+                self.module,
                 &mut self.builder,
                 [self.pointer, types::I64, types::I64],
                 types::I32,

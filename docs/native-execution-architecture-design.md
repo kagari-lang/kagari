@@ -529,10 +529,9 @@ are backend choices. Never assume binary compatibility between them.
 Route indirect calls through a compatible entry or adapter. Measure argument
 moves, stack arguments, clobbers, spills and actual surviving calls.
 
-Keep the platform convention as the control. Current short scalar entries
-already pass register arguments and return two words. Before changing any
-private convention, fix [helper imports](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
-to use the target platform convention independently of the caller. In
+Keep the platform convention as the control. The
+[helper imports](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+use the target platform convention independently of the caller. In
 particular, a [Windows x64](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention)
 Rust callback expects RCX/RDX and caller-provided home space. A private
 Fast call can use RDI/RSI. Recheck the [128-byte allowance](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
@@ -2748,6 +2747,24 @@ cold callbacks. The earliest unnecessary staging decision is
 [private signature selection](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs),
 which forces any looping callee through an argument pointer. Replace
 that model and separate helper conventions. Keep the regression open.
+
+### NA02 platform callbacks
+
+A private core calling a Rust poll function used to copy its own calling
+convention into the import. Changing only that core to Fast could silently
+change the callback's parameter registers and home space on Win64. From
+scratch the owner of an external function determines its ABI. Use the
+[Cranelift 0.137.1 module's target signature](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/module/src/module.rs#L878-L884)
+for all Rust imports. The caller still declares the actual parameter
+and result types. Keep production private calls on the platform convention.
+
+The [mixed-convention test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/calls.rs)
+checks an import inside a Fast caller against the target triple. Local
+arm64 runs covered seven callback and bank cases, three cancellation
+cases and five SDK cases including reentry, retained calls and recursion.
+All six hot-first 129 bodies matched the preceding machine bytes.
+Structure, formatting, workspace Clippy and diff checks passed.
+Windows execution and the complete test matrix remain with CI.
 
 ### Evidence at each checkpoint
 

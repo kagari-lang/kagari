@@ -1,11 +1,30 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
+use crate::jit::compact::abi;
+use cranelift_codegen::{ir::types, isa::CallConv};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::Module;
 use kagari_exec::jit::{
     CallSite, Constructor, ConstructorKind, DirectCall,
     JitInstruction::{Call, Construct, Direct},
     ScalarTerminator::Select,
     ScalarWindow, Selection,
 };
+
+#[test]
+fn a_private_caller_cannot_change_the_runtime_callback_abi() {
+    let mut owner = host_module();
+    let module = owner.0.get_mut().unwrap().as_ref().unwrap();
+    let mut context = module.make_context();
+    context.func.signature.call_conv = CallConv::Fast;
+    let mut frontend = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
+    let pointer = module.target_config().pointer_type();
+    let sig = abi::import_callback(module, &mut builder, [pointer; 4], types::I32);
+    let platform = CallConv::triple_default(module.isa().triple());
+    assert_ne!(platform, CallConv::Fast);
+    assert_eq!(builder.func.dfg.signatures[sig].call_conv, platform);
+}
 
 #[repr(C)]
 struct EffectTrace {
