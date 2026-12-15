@@ -429,9 +429,10 @@ verified scalar prototype independent until the NA01 handoff.
 [Removing the logical call-depth quota](native-execution-architecture-design.md#call-depth-and-storage)
 is decided for the interpreter, JIT and AOT. Keep actual storage and machine
 stack protection during NA02.
-Migrate [D07 shift counts](native-execution-architecture-design.md#product-decisions)
+[D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
-independently of each other and of backend performance changes. NA07 is a
+landed independently. NA01 continues with verified executable SSA and
+ordinary call targets independent of expansion. NA07 is a
 synchronous checkpoint. NA08 delivers [async native lowering](native-execution-architecture-design.md#async-native-lowering)
 for Cranelift JIT and LLVM AOT. NA09 requires the [integrated product](native-execution-architecture-design.md#closing-the-plan)
 to meet the [JIT scorecard](native-execution-architecture-design.md#scorecard),

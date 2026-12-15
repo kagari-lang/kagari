@@ -147,7 +147,7 @@ impl i8 {
     /// ```
     pub native fn overflowing_sub(self, rhs: i8) ->(i8, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -156,7 +156,7 @@ impl i8 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> i8;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -305,7 +305,7 @@ impl i16 {
     /// ```
     pub native fn overflowing_sub(self, rhs: i16) ->(i16, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -314,7 +314,7 @@ impl i16 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> i16;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -463,7 +463,7 @@ impl i32 {
     /// ```
     pub native fn overflowing_sub(self, rhs: i32) ->(i32, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -472,7 +472,7 @@ impl i32 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> i32;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -621,7 +621,7 @@ impl i64 {
     /// ```
     pub native fn overflowing_sub(self, rhs: i64) ->(i64, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -630,7 +630,7 @@ impl i64 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> i64;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -779,7 +779,7 @@ impl u8 {
     /// ```
     pub native fn overflowing_sub(self, rhs: u8) ->(u8, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -788,7 +788,7 @@ impl u8 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> u8;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -946,7 +946,7 @@ impl u16 {
     /// ```
     pub native fn overflowing_sub(self, rhs: u16) ->(u16, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -955,7 +955,7 @@ impl u16 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> u16;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -1113,7 +1113,7 @@ impl u32 {
     /// ```
     pub native fn overflowing_sub(self, rhs: u32) ->(u32, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -1122,7 +1122,7 @@ impl u32 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> u32;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -1280,7 +1280,7 @@ impl u64 {
     /// ```
     pub native fn overflowing_sub(self, rhs: u64) ->(u64, bool);
 
-    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern left, moving high bits into low positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///
@@ -1289,7 +1289,7 @@ impl u64 {
     /// ```
     pub native fn rotate_left(self, count: u32) -> u64;
 
-    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness. Unlike ordinary shifts, counts at or above the width do not trap.
+    /// Rotate the receiver's fixed-width bit pattern right, moving low bits into high positions. The count is u32 and is reduced modulo the receiver's bit width; zero and multiples of the width leave the value unchanged. Signed results reinterpret the rotated bits at the same signedness.
     ///
     /// # Examples
     ///

@@ -287,7 +287,7 @@ impl NumericOp {
     }
 
     /// Check that sign-extending this byte yields a canonical integer RHS.
-    /// Counts use their own domain. Shift range and overflow remain runtime faults.
+    /// Counts use their own domain. Negative shifts and checked overflow remain runtime faults.
     pub fn immediate_contract(self, imm: i8) -> Option<NumericContract> {
         let Self::Binary { op, input, rhs } = self else {
             return None;

@@ -342,15 +342,16 @@ impl BodyLowering<'_> {
         let domain = kind.domain();
         let lhs = self.unpack_integer(domain, lhs)?;
         let count = self.numeric_operand(rhs, integer_representation(count_domain))?;
-        let (bits, signed) = domain.layout();
-        // Check the full count before any narrowing or CLIF's implicit masking.
-        // Negative signed counts also exceed the limit when compared unsigned.
-        let invalid = self.builder.ins().icmp_imm_u(
-            IntCC::UnsignedGreaterThanOrEqual,
-            count,
-            i64::from(bits),
-        );
-        self.trap_if(ScalarTrap::ShiftOutOfRange, exit, invalid)?;
+        let (_, signed) = domain.layout();
+        if count_domain.layout().1 {
+            let negative = self
+                .builder
+                .ins()
+                .icmp_imm_s(IntCC::SignedLessThan, count, 0);
+            self.trap_if(ScalarTrap::ShiftOutOfRange, exit, negative)?;
+        }
+        // CLIF masks to the width of the unpacked lhs. After the sign check
+        // the low word contains every bit needed even for a u64 count.
         let count = self.resize_integer(count, types::I32, false);
         let value = match kind {
             ShiftKind::Left(_) => self.builder.ins().ishl(lhs, count),

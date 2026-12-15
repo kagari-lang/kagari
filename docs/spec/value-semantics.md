@@ -541,10 +541,13 @@ errors; embedding classifies them as script failures rather than engine faults.
 ## Fixed-width bitwise operations
 
 Integer `&`, `|`, `^` and `!` operate on the operand's declared width. Binary
-bitwise operands have the same type. `<<` and `>>` accept any integer count,
-return the left operand's type, and trap for negative counts or counts at least
-that type's width. Left shift discards high bits; signed right shift extends the
-sign and unsigned right shift fills with zero. These rules also apply to consts.
+bitwise operands have the same type. `<<` and `>>` accept any integer count
+and return the left operand's type. A negative signed count traps before any
+narrowing. For a nonnegative count and left operand width W, the effective
+count is `count & (W - 1)`. For example, `1u8 << 8` yields `1u8` and
+`1u8 << 9u64` yields `2u8`. Left shift discards high bits. Signed right shift
+extends the sign and unsigned right shift fills with zero. The same rules
+apply to required constants and in both integer overflow modes.
 
 Precedence, from tight to loose, is arithmetic, shifts, `&`, `^`, `|`, comparison,
 equality, `&&`, `||`. The shift characters must be adjacent; nested generic
@@ -604,7 +607,8 @@ inventory are in [builtins](builtins.md#numeric-scalar-methods).
 - `rotate_left` and `rotate_right` circularly rotate the fixed-width bit pattern.
   Their `u32` count is reduced modulo the receiver's bit width; zero and multiples
   of the width leave it unchanged. Signed results reinterpret the rotated bits
-  at the original signedness. Ordinary shifts still trap for out-of-width counts.
+  at the original signedness. [Ordinary shifts](#fixed-width-bitwise-operations)
+  also reduce nonnegative counts modulo the width and discard shifted-out bits.
 
 Receiver and arguments must match the declared types exactly and are evaluated
 once, left to right. These policies replace only the selected arithmetic failure

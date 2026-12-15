@@ -254,10 +254,9 @@ Under [D04–D06](native-execution-architecture-design.md#integer-arithmetic),
 guard division and remainder by zero and signed `MIN / -1` and `MIN % -1`
 in both modes before emitting the affected IR operation, unless a proof
 excludes the failing inputs. Preserve the original trap location.
-Guard invalid shift counts under the current specification.
-When [D07](native-execution-architecture-design.md#product-decisions) lands,
-reject negative signed counts before narrowing and mask nonnegative counts
-to the left operand width before emitting a shift.
+For [shifts](spec/value-semantics.md#fixed-width-bitwise-operations), reject
+negative signed counts before narrowing. Mask the remaining count with
+`W - 1` before emitting an LLVM shift on a W-bit left operand.
 Follow the verified operation order. For [compound updates](spec/value-semantics.md#static-roots),
 keep static initialization before the RHS and read the current destination
 after it completes. Reuse an earlier load only with proof that the value,

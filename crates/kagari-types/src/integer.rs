@@ -49,6 +49,17 @@ pub fn wrap(value: i128, bits: u32, signed: bool) -> i128 {
     }
 }
 
+/// Mask a shift count to the admitted left operand width (8, 16, 32 or 64).
+///
+/// Returns a shift error for negative counts before narrowing.
+#[inline]
+pub fn shift_count(count: i128, width: u32) -> Result<u32, ScalarError> {
+    if count < 0 {
+        return Err(ScalarError::ShiftOutOfRange);
+    }
+    Ok(count as u32 & (width - 1))
+}
+
 /// Evaluate in the selected fixed-width domain with checked arithmetic.
 ///
 /// # Errors
@@ -66,16 +77,13 @@ pub fn integer_operation(
     if !matches!(bits, 8 | 16 | 32 | 64) {
         return Err(ScalarError::InvalidIntegerWidth);
     }
-    if matches!(op, IntegerOp::Shl | IntegerOp::Shr) && (rhs < 0 || rhs >= i128::from(bits)) {
-        return Err(ScalarError::ShiftOutOfRange);
-    }
     let result = match op {
         IntegerOp::BitAnd => lhs & rhs,
         IntegerOp::BitOr => lhs | rhs,
         IntegerOp::BitXor => lhs ^ rhs,
         IntegerOp::BitNot => !lhs,
-        IntegerOp::Shl => lhs << rhs as u32,
-        IntegerOp::Shr => lhs >> rhs as u32,
+        IntegerOp::Shl => lhs << shift_count(rhs, bits)?,
+        IntegerOp::Shr => lhs >> shift_count(rhs, bits)?,
         _ => {
             let arithmetic = op.arithmetic().expect("exhausted bitwise operations");
             return arithmetic::fixed_binary(arithmetic, lhs, rhs, bits, signed)
@@ -207,7 +215,7 @@ mod tests {
                 Err(ScalarError::InvalidIntegerWidth)
             );
         }
-        for count in [-1, 32, i128::MAX] {
+        for count in [-1, i128::MIN] {
             assert_eq!(
                 integer_operation(IntegerOp::Shl, 1, count, 32, true),
                 Err(ScalarError::ShiftOutOfRange)

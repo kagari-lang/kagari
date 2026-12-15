@@ -167,6 +167,28 @@ mod tests {
     use kagari_types::integer::IntegerOp;
 
     #[test]
+    fn shift_folding_preserves_the_count_domain_and_negative_trap() {
+        let fold = |domain, count| {
+            Scalar::I64(1).numeric(
+                NumericOperation {
+                    op: IntegerOp::Shl,
+                    input: BuiltinType::U8,
+                    rhs: Some(domain),
+                },
+                Some(count),
+                OverflowPolicy::Checked,
+            )
+        };
+        // Identical low bits, but folding the negative count would erase its fault PC.
+        let bits = (1u64 << 63) + 9;
+        assert!(matches!(
+            fold(BuiltinType::U64, Scalar::U64(bits)),
+            Some(Scalar::I64(2))
+        ));
+        assert!(fold(BuiltinType::I64, Scalar::I64(bits as i64)).is_none());
+    }
+
+    #[test]
     fn char_folds_preserve_scalar_order_without_admitting_numeric_operations() {
         let a = Scalar::from_constant(&Constant::Char('\u{d7ff}')).unwrap();
         let b = Scalar::from_constant(&Constant::Char('\u{e000}')).unwrap();

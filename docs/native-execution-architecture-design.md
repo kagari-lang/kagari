@@ -256,15 +256,10 @@ the current language and SDK contracts for all comparisons.
   floating point and NaN behavior. Use explicit fused operations where
   requested. Optimize tuple returns and enum niches without changing
   object identity or observable allocation effects.
-- **D07.** Adopt masked nonnegative shift counts for primitive shifts.
-  For a left operand of width `W`, reject a negative signed count before
-  narrowing, then use `count & (W - 1)`. For example, `1u8 << 8` yields
-  `1u8`. Preserve right-shift signedness. Keep the existing negative-count
-  trap pending any separate decision. Migrate [the shift contract](spec/value-semantics.md#fixed-width-bitwise-operations),
-  const evaluation, folding, verifier assumptions, interpreter, both native
-  paths and artifact invalidation together, separately from performance
-  comparisons. Cover counts 0, W−1, W, W+1 and wide counts in both overflow
-  modes. Apply [D14](#d14-compound-assignment) to compound forms.
+- **D07.** [Primitive shifts](spec/value-semantics.md#fixed-width-bitwise-operations)
+  now mask nonnegative counts in both overflow modes. Reject negative
+  signed counts at full precision. Apply [D14](#d14-compound-assignment)
+  to compound forms. See the [migration evidence](#d07-shift-counts).
 - **D13 and D15–D19.** Keep once-only evaluation, precise traps, committed
   effects, collection cursor invalidation and user Hash/Eq reentry rules.
   Optimize proven pure cases without relaxing these guarantees.
@@ -326,6 +321,37 @@ Elide a check only when the failing input is provably unreachable. For
 example, `x % 97` needs neither divisor check. Preserve the original trap
 location and completed effects for dynamic inputs.
 
+### D07 Shift counts
+
+Before migration, required evaluation of `1u8 << 8` failed with E0212
+and shifting by `4294967305i64` trapped at PC 1 in a JIT probe. The
+results for a left operand of 1 are now 1 and 2. The [scalar rule](../crates/kagari-types/src/integer.rs)
+accepts the full signed or unsigned count and masks to the left operand
+width. Constants, MIR folding and the interpreter share it. Admission
+still checks operand domains, including immediate representability.
+An unsigned high bit and a negative signed count can have identical bits.
+
+From scratch we would keep the count domain through sign testing and
+lower according to the target IR contract. Both Cranelift producers use
+[exact-width shifts](../crates/kagari-codegen-cranelift/src/jit/compact/lower/numeric.rs).
+Cranelift 0.137.1 [ishl, ushr and sshr](https://docs.rs/cranelift-codegen/0.137.1/cranelift_codegen/ir/trait.InstBuilder.html#method.ishl)
+already reduce the count modulo that width. Only signed counts need a
+negative exit before narrowing. LLVM needs an explicit mask before its
+shift. Rebuild affected KBC, application images and native products,
+including folded constants. The updated Core documentation changed the
+image identity. Regenerated Core and dependent Std images passed freshness
+checking with unchanged format and ABI identifiers.
+
+**NA01 semantic checkpoint.** Five scalar, const, verifier, payload and VM
+tests, one MIR fold test and two stripped interpreter/JIT tests passed.
+The latter cover 0, W−1, W, W+1, wide counts, signed right shifts and
+negative fault locations in checked and wrapping execution. A separate
+source and stripped CLI probe combined both decisions. With `S: u8`,
+`S <<= rhs(4294967305i64)` left 20 after the RHS wrote 10 under both
+engines and policies. Fixture formatting, structure, workspace fmt,
+all-target Clippy and diff checks passed. Actual Windows AOT and the
+full matrix remain CI gates. LLVM lowering is pending.
+
 ### D14 Compound assignment
 
 The [assignment contract](spec/value-semantics.md#evaluation-and-assignment)
@@ -365,7 +391,7 @@ printing to the CLI probe made the required JIT entry ineligible. The JIT
 control used a checked result branch instead. Keep that independent
 coverage gap for native lowering. Structure, fixture formatting, workspace
 fmt, all-target Clippy and diff checks passed. Windows AOT and the full
-matrix remain CI gates. D07 and the executable SSA work remain open.
+matrix remain CI gates. Executable SSA remains open.
 
 ## Optimization rules
 

@@ -168,9 +168,9 @@ pub trait BitXor<Rhs> {
     fn bitxor(self, rhs: Rhs) -> Self::Output;
 }
 
-/// Defines `value << count`. The right operand describes the shift rather
-/// than a second value to combine. Builtin integers check the count against
-/// the left operand's width and discard bits shifted past that width.
+/// Defines `value << count`. Builtin integers reject negative counts and
+/// reduce nonnegative counts modulo the left operand's bit width.
+/// Bits shifted past that width are discarded.
 #[lang = "shl"]
 pub trait Shl<Rhs> {
     /// Type of the left-shifted value.
@@ -180,8 +180,8 @@ pub trait Shl<Rhs> {
     fn shl(self, count: Rhs) -> Self::Output;
 }
 
-/// Defines `value >> count`. Builtin integers check the shift count; a signed
-/// right shift extends the sign bit, unlike shifting an unsigned integer.
+/// Defines `value >> count`. Builtin integers use the same count rules as
+/// `<<`. Signed values extend the sign bit and unsigned values fill with zero.
 #[lang = "shr"]
 pub trait Shr<Rhs> {
     /// Type of the right-shifted value.

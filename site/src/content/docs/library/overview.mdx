@@ -68,9 +68,11 @@ meaning of ordinary `+`, `-` or `*`:
   Match `Some(value)` or `None`; this does not suppress unrelated runtime failures.
 - `overflowing_add` returns a wrapped value and an arithmetic overflow flag;
   `saturating_add` clamps to the type's range. Neither is an alias for checked `+`.
-- `bits.rotate_left(13u32)` uses a `u32` count modulo the receiver's bit width,
-  unlike a shift that traps for an out-of-width count. Unsigned
-  `wrapping_add_signed` instead takes the corresponding signed-width offset.
+- `bits.rotate_left(13u32)` wraps shifted-out bits around to the other end.
+  Rotations and ordinary shifts reduce nonnegative counts modulo the bit width.
+  Rotations take a `u32` count. Ordinary shifts accept any integer type and
+  trap on negative counts.
+- Unsigned `wrapping_add_signed` takes the corresponding signed-width offset.
 
 Receiver and operands need their exact declared types. For example, a `u64`
 wrapping multiply needs a `u64` multiplier, not an implicitly widened `i32`.

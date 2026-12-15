@@ -86,6 +86,18 @@ impl Backends {
         assert_eq!(actual, [expected; 2], "{name}");
     }
 
+    fn shifts(&mut self) {
+        for (count, expected) in [(0i16, -128i8), (7, -1), (8, -128), (9, -64), (256, -128)] {
+            self.returns("signed_shift", (i8::MIN, count), expected);
+        }
+        self.traps::<_, i8>("signed_shift", (i8::MIN, -1i16), SHIFT_OUT_OF_RANGE);
+        self.returns("unsigned_shift", (1u64 << 63, 63u64), 1u64);
+        self.returns("unsigned_shift", (1u64 << 63, 1u64 << 32), 1u64 << 63);
+        self.returns("unsigned_shift", (1u64 << 63, u64::MAX), 1u64);
+        self.returns("shift_update", ((1i64 << 32) + 9,), 2u8);
+        self.traps::<_, u8>("shift_update", (i64::MIN,), SHIFT_OUT_OF_RANGE);
+    }
+
     fn traps<A, R>(&mut self, name: &str, args: A, message: &str) -> usize
     where
         A: Copy + for<'a> Parameters<Inputs<'a> = A>,
@@ -156,7 +168,7 @@ fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
             pc
         );
     }
-    backends.traps::<_, i8>("signed_shift", (i8::MIN, 8i16), SHIFT_OUT_OF_RANGE);
+    backends.shifts();
 
     let mixed = load(include_str!("../fixtures/embedding/jit/mixed-calls.kgr"));
     let remainder = opcode_pc(&mixed, "checked", Opcode::NumericBinary);
@@ -305,16 +317,7 @@ fn scalar_integer_ops_preserve_width_signedness_and_trap_sites() {
         (0x8000_00ffu32, 0x0f0fu32, 4u8),
         0xffff_0000u32,
     );
-    backends.returns("signed_shift", (i8::MIN, 7i16), -1i8);
-    for count in [-1i16, 8, 256] {
-        backends.traps::<_, i8>("signed_shift", (i8::MIN, count), SHIFT_OUT_OF_RANGE);
-    }
-    backends.returns("unsigned_shift", (1u64 << 63, 63u64), 1u64);
-    backends.traps::<_, u64>(
-        "unsigned_shift",
-        (1u64 << 63, 1u64 << 32),
-        SHIFT_OUT_OF_RANGE,
-    );
+    backends.shifts();
 
     backends.returns("narrow", (0x8000_0000_0000_00ffu64,), -1i8);
     backends.returns("widen_signed", (-2i16,), u64::MAX - 1);

@@ -130,7 +130,10 @@ the instruction PC and leaves the destination untouched. Wrapping commits
 the low 64 bits. The
 [integer evaluator](../../../crates/kagari-exec/src/numeric_exec/payload/integer.rs)
 checks canonical operands before arithmetic, including both domains of a
-shift. It checks the full count before narrowing. Floating arithmetic uses
+shift. It decodes the count with its own signedness before using the
+[shared mask](../../../crates/kagari-types/src/integer.rs) for the left
+operand width. Cranelift checks a signed count for negativity before
+narrowing and shifts the exact-width left operand. Floating arithmetic uses
 the declared precision and keeps multiply and add separate.
 
 [MIR constant propagation](../../../crates/kagari-mir/src/passes/scalar.rs)
@@ -140,7 +143,7 @@ operation stays executable with its original origin. The release
 [dead code pass](../../../crates/kagari-mir/src/passes/dead.rs) can discard
 an unused full-width wrapping add, subtract, multiply or negation.
 The proof only permits deletion. Operand effects remain live, and narrow
-carrier checks, shifts, division and remainder can still fail.
+carrier checks, negative shift counts, division and remainder can still fail.
 [Copy simplification](../../../crates/kagari-mir/src/passes/copies.rs)
 can forward an identity cast on an already canonical, singly defined numeric
 result with the same semantic type and representation. The ordinary copy
