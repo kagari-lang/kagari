@@ -231,7 +231,11 @@ flowchart LR
     W --> A{Depth, machine stack and both bank ends fit}
     A -->|No| B[Original call and PC]
     A -->|Yes| F[Initialize child locals and pass scalar arguments]
-    F --> P[Append parent PC to spare frame storage]
+    F -->|Can expose state| P[Append parent PC to spare frame storage]
+    F -->|Only on failure| L[Private scalar entry]
+    L -->|Success| R
+    L -->|Fault| X[Append parent PC after pending ancestors]
+    X --> M
     P --> C[Private entry with remaining credit]
     C -->|Unpublished success| R[Protect result and retire outgoing roots]
     C -->|Stateful transition or failure| M[Publish frames oldest first]
@@ -367,6 +371,16 @@ prefix, including arguments outside the selected range. Short clears
 use individual stores. Larger ones use a bounded loop with no transfer
 point. The expansion limit controls just the local machine sequence.
 
+The [frame exposure proof](../../../crates/kagari-codegen/src/compact.rs)
+belongs to the selected compiled body. Consider a checked add reached
+through two private calls. The middle frame can transfer to Runtime.
+Its PC is already pending. The arithmetic child accepts only scalar
+inputs and returns a value or a terminal status. On success the parent
+retains its existing depth and banks. On overflow the caller appends
+the child's call site before reporting the child's exact failing PC.
+The original admission reserved that word. An enabled loop poll or a
+call with a stateful miss requires exposure from entry.
+
 The first observable Runtime transition
 [publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
 oldest first. Runtime reserves one word PC per spare frame at the high
@@ -397,11 +411,12 @@ target in the current image.
 At a dynamic call, candidates share the original PC, user argument
 window and result destination. Each arm loads its own captures and
 checks its target's capacity and constant table. All pre-call misses
-share the same ordinary call. Machine arms share a separate completion
-block. An expanded arm has already handled its own result and bypasses
-that block. No return or failure of an actual child can retry the call.
+share the same ordinary call. Machine arms that entered with a pending
+frame share a completion block. Expanded arms and scalar arms with
+exposure only on failure handle their own results. No return or failure
+of an actual child can retry the call.
 
-When the pending count is still nonzero on success, no collecting
+When that shared block sees nonzero pending depth on success, no collecting
 or reentrant operation intervened. Restore the parent root base and
 depth and protect the returned word at its destination. A standalone
 entry or polling build clears its outgoing roots. A private core

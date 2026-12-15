@@ -37,7 +37,7 @@ impl BodyLowering<'_> {
                     }
                 };
                 self.store_root(dst, word)?;
-                self.retire_inline()?;
+                self.retire_staged()?;
                 return Ok(());
             }
             EnumOp::Tag {

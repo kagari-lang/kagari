@@ -1295,6 +1295,65 @@ array graph or backend pattern matcher would duplicate value identity.
 Executable scalar and reference SSA and effects on surviving calls are
 still open in NA01.
 
+### NA01 frame exposure
+
+A checked add can fail without ever accessing the managed stack. A caller
+of such an add can still transfer on its own capacity miss. The earlier
+[193-site comparison](#na01-ordinary-calls) charged each successful
+addition for recording a pending call and restoring its parent.
+
+The [HotSpot 17.0.7+7 study](jit-v2-architecture-design.md#hotspot)
+explains why C2 [omits maps for leaf calls](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp#L109-L117).
+A leaf cannot safepoint. Other transfers have physical maps and logical
+scopes. Kagari still recovers a script fault through an explicit
+status and the Runtime chain. The [shared effect](../crates/kagari-codegen/src/compact.rs)
+distinguishes exposure during the call from exposure only on failure.
+Join all reachable operations including cold paths and enabled polls
+in the existing scan. Bind the result to one compiled target, including
+each selected closure arm. No proof survives a change of installed code.
+An opaque call, a possible stateful miss, root storage or shared staging
+still requires the original handoff. A private scalar failure appends
+its parent PC to the already admitted chain before Runtime inspection.
+Success consumes only the staged prefix. No argument or effect is replayed.
+
+Repeat the same checked 193-site control on the NA00 Mac, workspace
+Release, default parallel build, single worker, warm code, fresh processes
+in four alternating orders (fd9f7099d, candidate, fixed hand CLIF and
+reverse). Separate observation still sees 15,002 JIT entries. Warm
+diagnostics show one outer and 15,001 direct entries, zero published
+chains and zero finishes. The normal worker medians are 22.198, 20.411
+and 14.265 µs respectively. Paired candidate/control 0.920 (0.687–0.930,
+including a slow 29.475 µs first control). Candidate/hand CLIF remains
+**1.431 (1.425–1.445)**, above the 1.25 gate.
+
+The JIT caller shrank from 19,604 to 19,592 bytes. In CLIF the pending
+operations now occur only on the cold status edge. Arm64 calls at +0x247c
+and writes PC 1543 at +0x4c34 only on failure. The successful latch
+executes 20 instructions from +0x2464 through +0x24b0 versus six in
+the raw loop. Kagari still passes context, credit and extended words,
+increments a shared count and tests a packed status. The 48-byte
+addition child uses neither context nor credit. Exact failure is
+required. The uniform physical signature, successful counter store
+and register shuffles have different owners. This comparison does
+not assign their individual costs.
+
+**From scratch** keep frame exposure on each binding and construct
+fault state only when needed. The current classifier is transitional.
+Derive it from explicit SSA transfer edges as they replace the projected
+operations. Do not add more leaf recognizers. NA01 must preserve the
+actual typed arguments and continuations. NA02 owns removing the common
+physical signature and separating diagnostics. The remaining gap needs
+controls for failure delivery, argument placement and counting.
+
+The [two-level machine test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+overwrites each argument after staging, checks untouched spare PC storage
+on success and both pending PCs plus the exact overflow on failure.
+It passed with and without cancellation. Three further Cranelift cases
+and eight SDK cases passed, including collection, retained selection,
+mixed closure targets, recursion and actor reuse. Three SDK cases ran
+with cancellation too. Structure, workspace fmt and all-target Clippy
+passed. The full backend and target matrix remains in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

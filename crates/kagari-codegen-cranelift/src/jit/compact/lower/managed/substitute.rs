@@ -95,7 +95,7 @@ impl BodyLowering<'_> {
                 .ok_or_else(|| internal_error("missing banked result"))?;
             self.write(result, ty, value)?;
         }
-        self.retire_inline()
+        self.retire_staged()
     }
 
     // Stores request the packed U64 carrier. Inline arithmetic requests

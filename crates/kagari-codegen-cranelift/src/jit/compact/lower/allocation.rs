@@ -53,7 +53,7 @@ impl BodyLowering<'_> {
         }
         // The result may alias any argument. Commit after the last read.
         self.store_root(plan.dst, slot)?;
-        self.retire_inline()?;
+        self.retire_staged()?;
         self.recover(miss, |this| {
             this.stage_sources(inputs.sources(), inputs.refs.into(), plan.bases, None)?;
             this.effect(plan.pc, [None, None], None)

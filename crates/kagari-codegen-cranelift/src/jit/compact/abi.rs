@@ -9,7 +9,7 @@ use cranelift_codegen::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
-use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
+use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
     jit::{JitBanks, JitBody, JitSlot, JitVmCtx, ScalarTerminator},
@@ -22,6 +22,7 @@ use std::{iter::repeat_n, mem::offset_of};
 #[derive(Clone, Copy)]
 pub(super) struct Target {
     pub(super) id: FuncId,
+    pub(super) exposure: FrameExposure,
     pub(super) literals: Option<u32>,
     pub(super) words: Option<u8>,
 }
@@ -49,6 +50,7 @@ pub(super) fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
     literals: Option<u32>,
+    exposure: FrameExposure,
 ) -> Result<Target, BackendCompileError> {
     // A long-lived precolored argument can force moves on every back edge.
     let mut sig = module.make_signature();
@@ -72,6 +74,7 @@ pub(super) fn declare_core(
         .map_err(|e| internal_error(e.to_string()))?;
     Ok(Target {
         id,
+        exposure,
         words,
         literals,
     })

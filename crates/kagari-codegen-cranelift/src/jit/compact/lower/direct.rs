@@ -12,7 +12,7 @@ use crate::{
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
@@ -50,9 +50,10 @@ impl<'a> DirectCalls<'a> {
     }
 }
 
-/// The root addresses are usable on return only if the child is still pending.
+/// A child that can publish may invalidate both root addresses.
 struct Child {
     roots: ir::Value,
+    top: ir::Value,
     inputs: Vec<ir::Value>,
 }
 
@@ -198,7 +199,8 @@ impl BodyLowering<'_> {
     }
 
     /// No failure after a machine call can replay the original call.
-    /// Successful private expansions have already committed their result.
+    /// Only calls with a pending frame need the shared return path.
+    /// Expansions and unexposed children commit in their own arm.
     fn route(
         &mut self,
         site: &DirectCall,
@@ -238,10 +240,38 @@ impl BodyLowering<'_> {
         }
         self.require(ready, miss);
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
-        let frame = self.enter_child(site, credit, target)?;
+        let frame = self.child_inputs(site, credit, target)?;
+        if target.exposure == FrameExposure::DuringCall {
+            self.push_child(site, frame.top);
+        }
         let call = self.builder.ins().call(function, &frame.inputs);
-        let results = self.builder.inst_results(call);
-        Ok(Some([results[0], results[1], frame.roots]))
+        let [bits, terminal] = *self
+            .builder
+            .inst_results(call)
+            .first_chunk()
+            .expect("private results");
+        self.count_child();
+        if target.exposure == FrameExposure::DuringCall {
+            return Ok(Some([bits, terminal, frame.roots]));
+        }
+
+        // The child cannot observe or change the pending chain. On a
+        // terminal fault its admitted PC word is still free. Materialize
+        // it before Runtime inspects this arm's exact child and origin.
+        let failed = abi::status(&mut self.builder, terminal);
+        let fault = self.miss_block();
+        let done = self.builder.create_block();
+        self.builder.ins().brif(failed, fault, &[], done, &[]);
+        self.builder.switch_to_block(fault);
+        self.push_child(site, frame.top);
+        self.finish_child(terminal, bits)?;
+        self.builder.ins().jump(done, &[]);
+        self.builder.switch_to_block(done);
+        if let JitSlot::Scalar(dst) = site.result {
+            self.write_bits(dst, bits)?;
+        }
+        self.retire_staged()?;
+        Ok(None)
     }
 
     /// The third word remains opaque until the pending and status checks
@@ -251,14 +281,6 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         [bits, terminal, roots]: [ir::Value; 3],
     ) -> Result<(), BackendCompileError> {
-        let flags = MemFlagsData::trusted();
-        let offset = offset_of!(JitVmCtx, direct_entries) as i32;
-        let count = self
-            .builder
-            .ins()
-            .load(types::I64, flags, self.vmctx, offset);
-        let count = self.builder.ins().iadd_imm_u(count, 1);
-        self.builder.ins().store(flags, count, self.vmctx, offset);
         let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
         // Every pending entry consumed one logical credit (at most 15 bits).
         // A stateful transfer consumed the chain, so only publication makes
@@ -301,15 +323,25 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn enter_child(
+    fn count_child(&mut self) {
+        let flags = MemFlagsData::trusted();
+        let offset = offset_of!(JitVmCtx, direct_entries) as i32;
+        let count = self
+            .builder
+            .ins()
+            .load(types::I64, flags, self.vmctx, offset);
+        let count = self.builder.ins().iadd_imm_u(count, 1);
+        self.builder.ins().store(flags, count, self.vmctx, offset);
+    }
+
+    fn child_inputs(
         &mut self,
         site: &DirectCall,
         credit: ir::Value,
         target: abi::Target,
     ) -> Result<Child, BackendCompileError> {
-        // A child can publish this caller before returning.
+        // Keep the caller's rooted receiver current for fault recovery.
         self.publish_copies()?;
-        let flags = MemFlagsData::trusted();
         let roots = self.roots();
         // Both complete ends were admitted. Each empty user window
         // starts at its caller's outgoing base, even with captures.
@@ -345,6 +377,11 @@ impl BodyLowering<'_> {
             [top, args],
             [&captured_refs, &captured_scalars],
         )?;
+        Ok(Child { roots, top, inputs })
+    }
+
+    fn push_child(&mut self, site: &DirectCall, top: ir::Value) {
+        let flags = MemFlagsData::trusted();
         let previous = self.header_word(self.runtime, offset_of!(JitBanks, pending));
         let sites = self.header_word(self.runtime, offset_of!(JitBanks, sites));
         // Depth admission guarantees a free PC word. A verified word
@@ -355,7 +392,6 @@ impl BodyLowering<'_> {
         self.builder.ins().store(flags, pc, address, 0);
         let pending = self.builder.ins().iadd_imm_u(previous, 1);
         self.set_banks(site, pending, top);
-        Ok(Child { roots, inputs })
     }
 
     fn populate(

@@ -1,7 +1,10 @@
 //! Native compilation boundary for independently checked Compact facts.
 use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{JitBody, JitImage};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    jit::{JitBody, JitImage, JitInstruction, JitSlot, ScalarTerminator},
+};
 
 /// Compiles an image of verified Compact bodies for in-process execution.
 ///
@@ -36,4 +39,73 @@ pub unsafe trait CompactJitCompiler {
         bodies: &[Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<JitImage, BackendCompileError>;
+}
+
+/// Earliest point at which an installed body can expose its logical frame.
+/// Accumulate over every reachable operation, including cold continuations,
+/// before choosing expansions. Valid only for this compilation and binding.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum FrameExposure {
+    /// Only a terminal failure needs the caller's origin. No roots,
+    /// shared staging or stateful transfers occur during execution.
+    OnFailure,
+    /// The frame must be recoverable throughout the call.
+    #[default]
+    DuringCall,
+}
+
+impl FrameExposure {
+    /// Start with the body's required root storage, including unused slots.
+    pub fn for_layout(body: &JitBody) -> Self {
+        if body.local_refs == 0 && body.outgoing_refs == 0 {
+            Self::OnFailure
+        } else {
+            Self::DuringCall
+        }
+    }
+
+    /// Include slow paths even for an expanded call or installed primitive.
+    /// Floating remainder and scalar hashing use stateless scalar helpers.
+    pub fn instruction(&mut self, op: &JitInstruction) {
+        match op {
+            JitInstruction::Constant { .. }
+            | JitInstruction::Copy { .. }
+            | JitInstruction::Numeric { .. }
+            | JitInstruction::Hash { .. } => {}
+            JitInstruction::Enum { .. }
+            | JitInstruction::Equal { .. }
+            | JitInstruction::Literal { .. }
+            | JitInstruction::StaticRoot { .. }
+            | JitInstruction::BindArrayLength { .. }
+            | JitInstruction::Array { .. }
+            | JitInstruction::Field { .. }
+            | JitInstruction::CopyRoot { .. }
+            | JitInstruction::StageBank { .. }
+            | JitInstruction::Stage { .. }
+            | JitInstruction::Call(_)
+            | JitInstruction::Direct(_)
+            | JitInstruction::Dispatch(_)
+            | JitInstruction::Inline(_)
+            | JitInstruction::Primitive { .. }
+            | JitInstruction::Construct { .. }
+            | JitInstruction::Allocate(_)
+            | JitInstruction::Effect { .. } => *self = Self::DuringCall,
+        }
+    }
+
+    /// A poll may observe the full chain, even on an arithmetic-only loop.
+    pub fn terminator(&mut self, end: &ScalarTerminator) {
+        let exposed = match end {
+            ScalarTerminator::Jump { poll, .. } => EXECUTION_CANCELLATION && poll.is_some(),
+            ScalarTerminator::ForLoop { .. } => EXECUTION_CANCELLATION,
+            ScalarTerminator::Return { value, .. } => matches!(value, JitSlot::Root(_)),
+            ScalarTerminator::Branch { .. }
+            | ScalarTerminator::Switch { .. }
+            | ScalarTerminator::Select(_)
+            | ScalarTerminator::Trap { .. } => false,
+        };
+        if exposed {
+            *self = Self::DuringCall;
+        }
+    }
 }

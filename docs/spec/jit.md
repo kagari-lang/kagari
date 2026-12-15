@@ -188,6 +188,14 @@ Neither path exposes a reference through the C scalar output.
 Count each actual native entry, including faulted children.
 Backend observation selects the ordinary route.
 
+An installed child without roots, shared staging, polls or stateful
+transfers can expose its frame only on terminal failure. Admission still
+reserves its resources. Keep the parent PC available at the call site.
+Successful execution leaves the pending chain and root base untouched.
+On failure append that PC after all pending ancestors before entering
+Runtime. Check this obligation for each selected dispatch arm. A
+stateless scalar helper can satisfy it even if arithmetic can trap.
+
 A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/calls.md#same-image-machine-calls)
 when every operation and return is proved total. Check the input,
 logical depth, native stack and bank requirements before entering it.

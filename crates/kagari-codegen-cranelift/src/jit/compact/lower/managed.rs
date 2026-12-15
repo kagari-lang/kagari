@@ -648,7 +648,7 @@ impl BodyLowering<'_> {
                 }
             }
         };
-        self.retire_inline()?;
+        self.retire_staged()?;
         self.recover(miss, |this| {
             this.stage_sources(
                 inputs.sources(),
