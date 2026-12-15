@@ -1,5 +1,5 @@
 //! Initialize verified small tails only after a non-collecting reservation.
-use super::{BodyLowering, import_callback};
+use super::{BodyLowering, abi};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
@@ -29,7 +29,12 @@ impl BodyLowering<'_> {
             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
             self.require(valid, miss);
         }
-        let sig = import_callback(&mut self.builder, [self.pointer; 2], self.pointer);
+        let sig = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer; 2],
+            self.pointer,
+        );
         let request = self
             .builder
             .ins()

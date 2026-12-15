@@ -1,7 +1,7 @@
 //! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
 use super::{
-    BodyLowering, Ingress, import_callback,
+    BodyLowering, Ingress, abi,
     numeric::{Exit, Operand},
 };
 use crate::{
@@ -31,7 +31,7 @@ pub(super) struct CallLowering {
     pub(super) credit: ir::Value,
     banked: bool,
     restarted: Variable,
-    signature: ir::SigRef,
+    signature: Option<ir::SigRef>,
     param_count: usize,
     outgoing_scalars: usize,
     stack: Option<ir::StackSlot>,
@@ -41,7 +41,6 @@ pub(super) struct CallLowering {
 impl CallLowering {
     pub(super) fn new(
         builder: &mut FunctionBuilder<'_>,
-        pointer: ir::Type,
         credit: ir::Value,
         body: &JitBody,
     ) -> Result<Self, BackendCompileError> {
@@ -58,8 +57,7 @@ impl CallLowering {
             banked: body.banked(),
             restarted,
             credit,
-            // Runtime, Compact word PC, staged scalars and output.
-            signature: import_callback(builder, [pointer; 4], types::I32),
+            signature: None,
             param_count: body.param_count,
             outgoing_scalars: body.outgoing_scalars,
             stack: None,
@@ -426,11 +424,16 @@ impl BodyLowering<'_> {
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
         // The callback owns call safepoints and can grow Scratch. Non-null
         // scalar pointers address this native frame, not the ABI ingress window.
-        self.invoke(
-            self.calls.signature,
-            function,
-            &[self.runtime, pc, args, out],
-        )
+        // Runtime, Compact word PC, staged scalars and output.
+        let signature = *self.calls.signature.get_or_insert_with(|| {
+            abi::import_callback(
+                self.module,
+                &mut self.builder,
+                [self.pointer; 4],
+                types::I32,
+            )
+        });
+        self.invoke(signature, function, &[self.runtime, pc, args, out])
     }
 
     // The first restart selects the current body, publishes pending callers

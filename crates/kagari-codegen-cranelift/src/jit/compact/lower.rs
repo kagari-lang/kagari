@@ -28,7 +28,7 @@ use crate::internal_error;
 use cranelift_codegen::{
     CodegenResult, Context,
     control::ControlPlane,
-    ir::{self, AbiParam, InstBuilder, MemFlagsData, Opcode, Signature, condcodes::IntCC, types},
+    ir::{self, InstBuilder, MemFlagsData, Opcode, condcodes::IntCC, types},
     isa::TargetIsa,
     settings::OptLevel,
 };
@@ -122,7 +122,7 @@ pub(super) fn define_linked(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, pointer, credit, body)?;
+    let calls = CallLowering::new(&mut builder, credit, body)?;
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
@@ -140,14 +140,14 @@ pub(super) fn define_linked(
         pointer,
         runtime,
         calls,
-        effects: None,
+        site_signature: None,
         direct_calls,
         copies: &[],
         region: None,
         array_lengths: BTreeMap::new(),
         bodies,
-        tables: (module, tables),
-
+        module,
+        tables,
         out,
         error,
     };
@@ -256,28 +256,16 @@ struct BodyLowering<'a> {
     pointer: ir::Type,
     runtime: ir::Value,
     calls: CallLowering,
-    effects: Option<ir::SigRef>,
+    site_signature: Option<ir::SigRef>,
     direct_calls: DirectCalls<'a>,
     copies: &'a [u32],
     region: Option<Region<'a>>,
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
-    tables: (&'a dyn Module, &'a Tables),
+    module: &'a dyn Module,
+    tables: &'a Tables,
     out: Option<ir::Value>,
     error: ir::Block,
-}
-
-// Both C entries and private bodies use the module's platform convention.
-// Keep callback parameters explicit so the CLIF verifier checks each call.
-fn import_callback<const N: usize>(
-    builder: &mut FunctionBuilder<'_>,
-    params: [ir::Type; N],
-    result: ir::Type,
-) -> ir::SigRef {
-    let mut sig = Signature::new(builder.func.signature.call_conv);
-    sig.params.extend(params.map(AbiParam::new));
-    sig.returns.push(AbiParam::new(result));
-    builder.import_signature(sig)
 }
 
 impl<'a> BodyLowering<'a> {
@@ -515,8 +503,14 @@ impl<'a> BodyLowering<'a> {
                 let key = self.read_as(select.slot, ValueType::I32)?;
                 let mut edges = SwitchEdges::default();
                 let default = edges.target(self, from, select.default)?;
-                let (module, tables) = self.tables;
-                let value = tables.read(module, &mut self.builder, select, key, default, cancel)?;
+                let value = self.tables.read(
+                    self.module,
+                    &mut self.builder,
+                    select,
+                    key,
+                    default,
+                    cancel,
+                )?;
                 let [first, second] = select.dst;
                 self.write(first, ValueType::I32, value)?;
                 if first != second {
@@ -716,8 +710,21 @@ impl<'a> BodyLowering<'a> {
         self.builder.inst_results(call)[0]
     }
 
+    // Effect and poll callbacks both receive the Runtime state and one
+    // pointer-sized site. A signature belongs to this CLIF function only.
+    fn site_callback(&mut self) -> ir::SigRef {
+        *self.site_signature.get_or_insert_with(|| {
+            abi::import_callback(
+                self.module,
+                &mut self.builder,
+                [self.pointer; 2],
+                types::I32,
+            )
+        })
+    }
+
     fn poll(&mut self, site: PollSite) {
-        let signature = import_callback(&mut self.builder, [self.pointer; 2], types::I32);
+        let signature = self.site_callback();
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, poll));
         let site = self
             .builder

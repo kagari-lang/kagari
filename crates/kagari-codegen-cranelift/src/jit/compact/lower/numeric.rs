@@ -1,5 +1,5 @@
 //! Lower admitted Compact scalar operations without reselecting their semantics.
-use super::{BodyLowering, import_callback, scalar_type};
+use super::{BodyLowering, abi, scalar_type};
 use crate::internal_error;
 use cranelift_codegen::ir::{
     self, InstBuilder, Type,
@@ -399,7 +399,7 @@ impl BodyLowering<'_> {
         rhs: ir::Value,
     ) -> ir::Value {
         let callee = self.header_word(self.vmctx, offset);
-        let signature = import_callback(&mut self.builder, [ty; 2], ty);
+        let signature = abi::import_callback(self.module, &mut self.builder, [ty; 2], ty);
         self.invoke(signature, callee, &[lhs, rhs])
     }
 
