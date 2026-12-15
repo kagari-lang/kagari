@@ -4000,3 +4000,50 @@ the test names. All selected tests ran after correcting the command.
 Local gates passed. Production +14 effective lines, no new stored
 state. Next separate JVM reporting from measurement and examine
 the per-object trace and remaining machine call costs.
+
+### JV82 Defer Java reporting until after measurement
+
+The JV80 Java comparison is sensitive to the harness itself. On
+Zulu 17.0.7+7, add `-XX:+UnlockDiagnosticVMOptions -XX:+LogCompilation`,
+a separate log file per JVM, `-XX:+PrintCompilation` and
+`-Xlog:class+load=info` to the full worker command for Storage.
+C2 compiled buildTreeDepth at 24 ms. At 1353 ms loading
+AsVarargsCollector broke the
+[unique concrete subtype assumption](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/code/dependencies.cpp#L160-L165)
+on MethodHandle. The log invalidates that compilation, setAll and
+benchmark immediately before BATCH. The next buildTreeDepth compilation
+follows BATCH. Three independent 30+11 diagnostics showed the same
+transition. Havlak also recompiled findLoops. GC pause totals of
+2.9–3.6 ms across eleven Storage samples cannot explain the variation.
+
+Keep the same benchmark, oracles, invocations, settings and timers.
+Allocate an array of durations before warmup and format all lines
+[after the last invocation](../benchmarks/tools/AwfyRunner.java).
+The report can still trigger class loading at that point. The JVM
+cannot lose its warmed code to this output during measurement.
+The existing runner source digest separates the products.
+
+Alternate the old and new workers in separate processes using
+identical upstream classes and the JV80 settings, without logging.
+Medians of process medians in ms.
+
+| Warmups + samples | Pairs | Storage before / after | Havlak before / after |
+|---|---:|---:|---:|
+| 30 + 11 | 4 | 28.15 / 19.62 | 30.23 / 31.36 |
+| 90 + 21 | 3 | 82.07 / 79.67 | 31.97 / 33.69 |
+| 150 + 21 | 3 | 34.81 / 18.62 | |
+
+Do not infer a speedup. In two 30+121 pairs both workers slowed
+near invocation 60 and recovered around 110. The new worker's first
+eleven Storage medians were 32.34 and 18.79, samples 60–70 gave
+81.12 and 84.81 and the last eleven gave 33.00 and 18.59. In a
+separate 90+21 diagnostic, Benchmark.innerBenchmarkLoop reached
+level 4 during measurement. Neither warmup count nor that tier
+guarantees convergence. Keep the 30+11 full comparison and report
+sensitivity to the faster results. Do not substitute the 90+21
+slow interval for the reference.
+
+Twelve driver checks, both Java modes for Storage and Havlak,
+calibrated Sieve, two full 30+11 default JVM rounds on Storage
+and Havlak and the local gates passed. Next compare the collector's
+edge walk on the same generated programs.

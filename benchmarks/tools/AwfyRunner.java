@@ -52,6 +52,7 @@ public final class AwfyRunner {
     if (warmups == 0 && samples == 0) {
       invoke(benchmark, size, passes);
     }
+    long[] elapsed = new long[samples];
     int batch = 1;
     for (int i = 0; i < warmups; i++) {
       if (calibrate && i == warmups - 1) {
@@ -60,12 +61,16 @@ public final class AwfyRunner {
         invoke(benchmark, size, passes);
       }
     }
+    // Linking protocol string concatenation can retire warmed C2 code.
+    // Defer all output until the last verified sample has completed.
+    for (int i = 0; i < samples; i++) {
+      elapsed[i] = timedBatch(benchmark, size, passes, batch);
+    }
     if (samples > 0) {
       protocol.println("BATCH," + batch);
     }
     for (int i = 0; i < samples; i++) {
-      long elapsed = timedBatch(benchmark, size, passes, batch);
-      protocol.println("SAMPLE," + i + "," + elapsed + ",1");
+      protocol.println("SAMPLE," + i + "," + elapsed[i] + ",1");
     }
     protocol.println("OK");
   }

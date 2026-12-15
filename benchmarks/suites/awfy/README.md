@@ -143,6 +143,14 @@ fresh JVM per case. Timers are `Instant` or `System.nanoTime`; normal GC stays
 on. The Rust worker stack is 64 MiB; Compact permits 16,384 frames and 32 MiB
 of execution storage for Havlak DFS.
 
+The [Java worker](../../tools/AwfyRunner.java) allocates one duration per
+sample before warmup. It formats batch and sample lines only after all
+verified invocations have finished. Linking a reporting expression can
+invalidate a class hierarchy assumption in already compiled benchmark
+code. Check compilation and GC in separate fresh processes. Keep these
+diagnostic samples out of comparisons. See the
+[investigation](../../../docs/jit-v2-architecture-design.md#jv82-defer-java-reporting-until-after-measurement).
+
 VM-only development timing has no frame probe. Correctness checks and the first
 full VM round verify execution frames. Native requests always probe the selected
 input on a separate actor, never during timing. This proves frame routing, not
