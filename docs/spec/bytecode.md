@@ -96,9 +96,11 @@ initializer admission grants entry authority.
 
 Static accesses are effectful: a load may initialize, call, allocate, mutate,
 reenter or trap. Optimizers must preserve unused loads, branch reachability and
-evaluation order. Assignment lowering emits the static-root load before the RHS
-and an ordinary checked store at commit; [value semantics](value-semantics.md#static-roots)
-defines direct compound and projected assignment ordering.
+evaluation order. Assignment lowering accesses the static root before the RHS
+to ensure initialization. For a direct compound update it loads the same cell
+again after the RHS for the arithmetic operand. A projected update retains
+the original object and resolves its projections after the RHS. Only a successful
+computation reaches the checked store. See [static roots](value-semantics.md#static-roots).
 
 The interpreter admits the fixed recipe's loaded module on its existing frame
 stack, validates and roots the return through Ready commit, then retries the same

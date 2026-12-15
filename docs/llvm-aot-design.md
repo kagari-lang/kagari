@@ -258,7 +258,7 @@ Guard invalid shift counts under the current specification.
 When [D07](native-execution-architecture-design.md#product-decisions) lands,
 reject negative signed counts before narrowing and mask nonnegative counts
 to the left operand width before emitting a shift.
-Follow the verified operation order. After [D14](native-execution-architecture-design.md#d14-compound-assignment),
+Follow the verified operation order. For [compound updates](spec/value-semantics.md#static-roots),
 keep static initialization before the RHS and read the current destination
 after it completes. Reuse an earlier load only with proof that the value,
 effects and fault order are unchanged.

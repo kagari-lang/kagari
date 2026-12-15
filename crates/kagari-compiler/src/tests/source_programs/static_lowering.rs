@@ -352,15 +352,10 @@ fn unused_initializers_retain_closures_generics_coercions_and_static_body_captur
 }
 
 #[test]
-fn static_assignment_loads_precede_rhs_and_preserve_the_compound_left_operand() {
+fn static_assignment_initializes_first_and_reads_the_compound_operand_after_rhs() {
     let mir = lower(&[(
         "root",
-        r#"
-        static var COUNT: i32 = 0;
-        fn rhs() -> i32 { COUNT = 10; 2 }
-        fn plain() { COUNT = rhs(); }
-        fn compound() { COUNT += rhs(); }
-    "#,
+        include_str!("../../../tests/fixtures/compact-statics.kgr"),
     )]);
     let root = module(&mir, &["root"]);
     for name in ["plain", "compound"] {
@@ -374,32 +369,40 @@ fn static_assignment_loads_precede_rhs_and_preserve_the_compound_left_operand() 
             .iter()
             .flat_map(|block| &block.instructions)
             .collect();
-        let (load_index, loaded) = instructions
+        let store = instructions
+            .iter()
+            .position(|op| matches!(op, Instruction::StoreModule { .. }))
+            .unwrap();
+        let before_store = &instructions[..store];
+        let call = before_store
+            .iter()
+            .position(|op| matches!(op, Instruction::Call { .. }))
+            .unwrap();
+        let loads = before_store
             .iter()
             .enumerate()
-            .find_map(|(index, instruction)| match instruction {
-                Instruction::LoadModule { dst, .. } => Some((index, *dst)),
+            .filter_map(|(index, op)| match op {
+                Instruction::LoadModule { dst, slot } => Some((index, *slot, *dst)),
                 _ => None,
             })
-            .unwrap();
-        let call_index = instructions
-            .iter()
-            .position(|instruction| matches!(instruction, Instruction::Call { .. }))
-            .unwrap();
-        let store_index = instructions
-            .iter()
-            .position(|instruction| matches!(instruction, Instruction::StoreModule { .. }))
-            .unwrap();
-        assert!(load_index < call_index && call_index < store_index);
-        assert_eq!(
-            instructions
-                .iter()
-                .filter(|instruction| matches!(instruction, Instruction::LoadModule { .. }))
-                .count(),
-            1
+            .collect::<Vec<_>>();
+        let (init, slot, _) = loads[0];
+        assert!(init < call);
+        assert!(
+            matches!(instructions[store], Instruction::StoreModule { slot: target, .. } if *target == slot)
         );
         if name == "compound" {
-            assert!(instructions.iter().any(|instruction| matches!(instruction, Instruction::Binary { lhs, .. } if *lhs == loaded)));
+            assert_eq!(loads.len(), 2);
+            let (read, current_slot, value) = loads[1];
+            assert_eq!(current_slot, slot);
+            assert!(call < read);
+            assert!(
+                before_store[read + 1..]
+                    .iter()
+                    .any(|op| matches!(op, Instruction::Binary { lhs, .. } if *lhs == value))
+            );
+        } else {
+            assert_eq!(loads.len(), 1);
         }
         assert!(
             function

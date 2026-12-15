@@ -328,37 +328,44 @@ location and completed effects for dynamic inputs.
 
 ### D14 Compound assignment
 
-**Decision.** Every arithmetic, bitwise and shift compound assignment reads
-the destination's current value after the right-hand side (RHS) completes.
-This removes the [direct static exception](spec/value-semantics.md#static-roots)
-at migration. Plain assignment and Host field restrictions stay unchanged.
+The [assignment contract](spec/value-semantics.md#evaluation-and-assignment)
+and [Compact ordering](spec/bytecode.md) now specify the D14 decision.
+[Place lowering](../crates/kagari-compiler/src/source/lower/place.rs)
+previously reused an initialization read as the arithmetic operand.
+With S initially 1, `S += rhs()` stored 3 even when the RHS wrote 10 and
+returned 2. The first load still ensures initialization. A direct compound
+update now reads the same slot after the RHS and stores 12. A projected
+update continues to traverse the captured object using the original
+indexes. The [SDK case](../crates/kagari/tests/fixtures/sdk/static-update.kgr)
+also checks once-only initialization and a trapping RHS that leaves 10.
 
-1. Evaluate the target root and indices once, left to right. Initialize a
-   static when evaluating its root, before any index or RHS effects.
-   Initialization failure skips the RHS.
-2. Evaluate the RHS once. Keep the captured root object and index values
-   alive without holding a mutable loan across calls.
-3. Resolve intermediate projections on the captured root, validate the
-   location and read its current value. For direct `S += rhs()`, read the
-   current static cell. For `S.items[i] += rhs()`, rebinding `S` cannot
-   retarget the captured object, but replacing its `items` field is visible.
-4. Compute and check the result, then commit once. A trap prevents the
-   final write and preserves completed RHS effects.
+From scratch we would keep the ordering in source lowering. Only this
+layer knows whether a root names a cell or an already captured object.
+The interpreter and native producers consume the same ordered operations.
+A second read is required when the RHS can mutate the cell. Eliminate it
+only with proof of unchanged value, effects and failure order.
 
-If `S` starts at 1 and `rhs()` writes 10 to `S` and returns 2, the current
-implementation stores 3. After migration it stores **12**. If the RHS
-traps after writing 10, the cell keeps 10. An optimizer may reuse an
-earlier read only if it proves the same value, effects and fault order.
+Rebuild pre-D14 scripts with direct static compound updates and regenerate
+their KBC, application images and native products. An old instruction stream
+cannot identify this source construct. CLI build keys already hash the
+[compiler executable](../crates/kagari-cli/src/toolchain.rs) and incremental
+MIR generations require the [exact toolchain](../crates/kagari/src/engine/source/driver/incremental.rs).
+No shipped Core or Std source declares a static. Format and ABI identifiers
+are unchanged.
 
-Implement this in [place lowering](../crates/kagari-compiler/src/source/lower/place.rs).
-Separate the initial static access from the value used by a direct update.
-Update the [language](spec/value-semantics.md#evaluation-and-assignment)
-and [bytecode](spec/bytecode.md) contracts together with the
-[lowering tests](../crates/kagari-compiler/src/tests/source_programs/static_lowering.rs)
-and [Compact assertions](../crates/kagari-compiler/src/bytecode/compact_emit/tests/statics.rs).
-Invalidate affected products and verify the result from source and stripped
-KBC across available backends. Keep the existing [nested replacement case](../crates/kagari/tests/fixtures/language/language_contract/evaluation/nested-location-evaluated-once.kgr)
-as a control for projected writes.
+**NA01 semantic checkpoint.** With NA00 timing isolated on saved workers,
+the D14 regression reproduced 3 instead of 12 before the change. Five
+compiler tests passed across MIR, Compact emission, decoded optimized and
+unoptimized code, descriptors and negative admission. Three SDK tests
+passed across source interpretation, stripped JIT, division failure,
+overflow and initialization poisoning. Separate CLI source and KBC runs
+checked 12 and the [nested location](../crates/kagari/tests/fixtures/language/language_contract/evaluation/nested-location-evaluated-once.kgr)
+result 22 with `index` then `rhs` under both engines. Adding interpolated
+printing to the CLI probe made the required JIT entry ineligible. The JIT
+control used a checked result branch instead. Keep that independent
+coverage gap for native lowering. Structure, fixture formatting, workspace
+fmt, all-target Clippy and diff checks passed. Windows AOT and the full
+matrix remain CI gates. D07 and the executable SSA work remain open.
 
 ## Optimization rules
 

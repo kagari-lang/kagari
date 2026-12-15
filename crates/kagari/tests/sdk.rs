@@ -91,6 +91,39 @@ fn sdk_jit_enters_native_code() -> kagari::Result<()> {
 }
 
 #[test]
+fn static_compound_update_reads_after_rhs_and_keeps_its_effects_on_failure() -> kagari::Result<()> {
+    let source = include_str!("fixtures/sdk/static-update.kgr");
+    let engine = Engine::builder().build()?;
+    let check = |program: Program, native: bool| -> kagari::Result<()> {
+        let update = program.bind::<(i32,), i32>("update")?;
+        let trace = program.bind::<(), i32>("trace")?;
+        let total = program.bind::<(), i32>("total")?;
+        let mut actor = program.actor();
+        assert_eq!(actor.call(update, (1,))?, 12);
+        assert_eq!(actor.jit_entries() > 0, native);
+        assert_eq!(actor.call(trace, ())?, 12);
+        actor.start_backend_observation();
+        let error = actor.call(update, (0,)).unwrap_err();
+        let counts = actor.take_backend_observation().unwrap();
+        let expected = if native { (2, 0) } else { (0, 2) };
+        assert_eq!((counts.jit, counts.interpreted), expected);
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.to_string(), "integer division by zero");
+        assert_eq!(actor.call(total, ())?, 10);
+        assert_eq!(actor.call(trace, ())?, 122);
+        Ok(())
+    };
+    check(engine.compile(source)?, false)?;
+    let bytes = engine.export_bytes(source)?;
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    let engine = Engine::builder().with_jit().build()?;
+    check(
+        engine.load_bytes(&bytes)?,
+        cfg!(all(feature = "jit", not(target_family = "wasm"))),
+    )
+}
+
+#[test]
 fn script_overflow_is_fixed_by_the_producer_and_survives_replay() -> kagari::Result<()> {
     let source = include_str!("fixtures/sdk/overflow.kgr");
     let checked = Engine::builder().build()?;

@@ -1,0 +1,27 @@
+static var TRACE: i32 = 0;
+
+static var TOTAL: i32 = initialize();
+
+fn initialize() -> i32 {
+    TRACE = TRACE * 10 + 1;
+    1
+}
+
+fn rhs(divisor: i32) -> i32 {
+    TRACE = TRACE * 10 + 2;
+    TOTAL = 10;
+    2 / divisor
+}
+
+pub fn update(divisor: i32) -> i32 {
+    TOTAL += rhs(divisor);
+    TOTAL
+}
+
+pub fn total() -> i32 {
+    TOTAL
+}
+
+pub fn trace() -> i32 {
+    TRACE
+}
