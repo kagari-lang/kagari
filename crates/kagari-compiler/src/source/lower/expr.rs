@@ -299,26 +299,16 @@ impl FunctionLowerer<'_, '_> {
                 let Normal(operand) = self.lower_expr(operand)? else {
                     return Ok(Diverged);
                 };
-                let dst = self.alloc_temp(self.semantic_type(ty)?);
-                self.emit(Instruction::Unary {
-                    dst,
-                    op: Self::lower_unary_op(op),
-                    operand,
-                });
-                Ok(Normal(dst))
+                let result = self.semantic_type(ty)?;
+                self.emit_primitive_unary(op, operand, result).map(Normal)
             }
             CheckedExprKind::PrimitiveBinary { lhs, op, rhs } => {
                 let Normal(values) = self.lower_values(&[lhs, rhs])? else {
                     return Ok(Diverged);
                 };
-                let dst = self.alloc_temp(self.semantic_type(ty)?);
-                self.emit(Instruction::Binary {
-                    dst,
-                    op: Self::lower_binary_op(op),
-                    lhs: values[0],
-                    rhs: values[1],
-                });
-                Ok(Normal(dst))
+                let result = self.semantic_type(ty)?;
+                self.emit_primitive_binary(op, values[0], values[1], result)
+                    .map(Normal)
             }
             CheckedExprKind::Equality {
                 lhs,

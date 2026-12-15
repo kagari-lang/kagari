@@ -1,5 +1,5 @@
-use crate::source::elaborate::model::{CheckedPatternKind, CheckedStmtKind};
 use crate::source::{
+    elaborate::model::{CheckedPatternKind, CheckedStmtKind},
     lower::{
         MirLoweringError,
         completion::{
@@ -8,11 +8,10 @@ use crate::source::{
         },
         state::{FunctionLowerer, LoopExit, LoopScope},
     },
-    types,
 };
 use kagari_types::{
     language::{Protocol, binding},
-    ty::{NominalTy, Ty, TyKind},
+    ty::{NominalTy, Ty},
 };
 
 use kagari_hir::hir::{
@@ -122,22 +121,7 @@ impl FunctionLowerer<'_, '_> {
                 let Normal(src) = self.lower_expr(value)? else {
                     return Ok(());
                 };
-                let numeric = match (
-                    op,
-                    (self
-                        .source_body()
-                        .places
-                        .get(&target)
-                        .map(|place| place.ty.clone()))
-                    .map(Ty::into_kind),
-                    (self.expression_type(value)).map(Ty::into_kind),
-                ) {
-                    (Some(op), Some(TyKind::Builtin(input)), Some(TyKind::Builtin(rhs))) => {
-                        types::lower_numeric_operation(op, input, rhs)
-                    }
-                    _ => None,
-                };
-                self.commit_place(location, op, numeric, src)?;
+                self.commit_place(location, op, src)?;
                 Ok(())
             }
             CheckedStmtKind::EvaluatePlace(target) => {

@@ -1,7 +1,13 @@
-use crate::source::elaborate::model::{CheckedLocal, ValueBinding};
-use crate::source::lower::{MirLoweringError, state::FunctionLowerer};
+use crate::source::{
+    elaborate::model::{CheckedLocal, ValueBinding},
+    lower::{MirLoweringError, state::FunctionLowerer},
+    types,
+};
 use kagari_base::{identity::definition::DefinitionId, span::Span};
-use kagari_exec::operations::{BinaryOp, UnaryOp};
+use kagari_exec::{
+    numeric_exec::NumericOperation,
+    operations::{BinaryOp, UnaryOp},
+};
 use kagari_hir::hir::{
     expr::ops::{BinaryOp as HirBinaryOp, PrefixOp},
     ids::{ExprId, PlaceId},
@@ -13,6 +19,7 @@ use kagari_mir::{
 };
 use kagari_sema::{compile_input::body::bindings::BindingId, typeck::scalar::ScalarValue};
 use kagari_types::{
+    integer::IntegerOp,
     language::Protocol,
     scalar::{BuiltinType, IntegerType},
     ty::{NominalTy, Ty, TyKind},
@@ -275,35 +282,82 @@ impl FunctionLowerer<'_, '_> {
         self.read_local(local)
     }
 
-    pub(crate) fn lower_unary_op(op: PrefixOp) -> UnaryOp {
-        match op {
-            PrefixOp::Neg => UnaryOp::Neg,
-            PrefixOp::Not => UnaryOp::Not,
-        }
+    pub(super) fn emit_primitive_unary(
+        &mut self,
+        op: PrefixOp,
+        operand: MirValue,
+        result: Ty,
+    ) -> Result<MirValue, MirLoweringError> {
+        let dst = self.alloc_temp(result);
+        let instruction = match (op, self.register_type(operand)?.kind()) {
+            (PrefixOp::Not, TyKind::Builtin(input)) if input.integer_layout().is_some() => {
+                Instruction::Numeric {
+                    dst,
+                    operation: NumericOperation {
+                        op: IntegerOp::BitNot,
+                        input: *input,
+                        rhs: None,
+                    },
+                    lhs: operand,
+                    rhs: None,
+                }
+            }
+            _ => Instruction::Unary {
+                dst,
+                op: match op {
+                    PrefixOp::Neg => UnaryOp::Neg,
+                    PrefixOp::Not => UnaryOp::Not,
+                },
+                operand,
+            },
+        };
+        self.emit(instruction);
+        Ok(dst)
     }
 
-    pub(crate) fn lower_binary_op(op: HirBinaryOp) -> BinaryOp {
-        match op {
-            HirBinaryOp::Add => BinaryOp::Add,
-            HirBinaryOp::Sub => BinaryOp::Sub,
-            HirBinaryOp::Mul => BinaryOp::Mul,
-            HirBinaryOp::Div => BinaryOp::Div,
-            HirBinaryOp::Rem => BinaryOp::Rem,
-            HirBinaryOp::BitAnd
-            | HirBinaryOp::BitOr
-            | HirBinaryOp::BitXor
-            | HirBinaryOp::Shl
-            | HirBinaryOp::Shr => unreachable!("bit operations retain numeric contracts"),
-            HirBinaryOp::Eq => BinaryOp::Eq,
-            HirBinaryOp::NotEq => BinaryOp::NotEq,
-            HirBinaryOp::IdentityEq => BinaryOp::IdentityEq,
-            HirBinaryOp::IdentityNotEq => BinaryOp::IdentityNotEq,
-            HirBinaryOp::Lt => BinaryOp::Lt,
-            HirBinaryOp::Gt => BinaryOp::Gt,
-            HirBinaryOp::Le => BinaryOp::Le,
-            HirBinaryOp::Ge => BinaryOp::Ge,
-            HirBinaryOp::AndAnd => BinaryOp::AndAnd,
-            HirBinaryOp::OrOr => BinaryOp::OrOr,
-        }
+    pub(super) fn emit_primitive_binary(
+        &mut self,
+        op: HirBinaryOp,
+        lhs: MirValue,
+        rhs: MirValue,
+        result: Ty,
+    ) -> Result<MirValue, MirLoweringError> {
+        // Expressions and compound writes use the same semantic operand types.
+        // A shift count may have a different width and sign from the input.
+        let op = if let (TyKind::Builtin(left), TyKind::Builtin(right)) = (
+            self.register_type(lhs)?.kind(),
+            self.register_type(rhs)?.kind(),
+        ) && let Some(operation) = types::lower_numeric_operation(op, *left, *right)
+        {
+            BinaryOp::Numeric(operation)
+        } else {
+            match op {
+                HirBinaryOp::Add => BinaryOp::Add,
+                HirBinaryOp::Sub => BinaryOp::Sub,
+                HirBinaryOp::Mul => BinaryOp::Mul,
+                HirBinaryOp::Div => BinaryOp::Div,
+                HirBinaryOp::Rem => BinaryOp::Rem,
+                HirBinaryOp::BitAnd
+                | HirBinaryOp::BitOr
+                | HirBinaryOp::BitXor
+                | HirBinaryOp::Shl
+                | HirBinaryOp::Shr => {
+                    return Err(MirLoweringError::MissingBinding("integer binary operands"));
+                }
+                HirBinaryOp::Eq => BinaryOp::Eq,
+                HirBinaryOp::NotEq => BinaryOp::NotEq,
+                HirBinaryOp::IdentityEq => BinaryOp::IdentityEq,
+                HirBinaryOp::IdentityNotEq => BinaryOp::IdentityNotEq,
+                HirBinaryOp::Lt => BinaryOp::Lt,
+                HirBinaryOp::Gt => BinaryOp::Gt,
+                HirBinaryOp::Le => BinaryOp::Le,
+                HirBinaryOp::Ge => BinaryOp::Ge,
+                HirBinaryOp::AndAnd => BinaryOp::AndAnd,
+                HirBinaryOp::OrOr => BinaryOp::OrOr,
+            }
+        };
+        let dst = self.alloc_temp(result);
+        self.emit(Instruction::Binary { dst, op, lhs, rhs });
+        Ok(dst)
     }
 }

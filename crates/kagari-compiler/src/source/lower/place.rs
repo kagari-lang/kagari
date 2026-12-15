@@ -10,9 +10,7 @@ use crate::source::lower::{
     state::FunctionLowerer,
 };
 use kagari_base::identity::definition::DefinitionId;
-use kagari_exec::{
-    declarations::host::HostFieldRef, numeric_exec::NumericOperation, operations::BinaryOp,
-};
+use kagari_exec::declarations::host::HostFieldRef;
 use kagari_hir::hir::{expr::ops::BinaryOp as HirBinaryOp, ids::PlaceId};
 use kagari_mir::{
     function::MirCarrier,
@@ -269,7 +267,6 @@ impl FunctionLowerer<'_, '_> {
         &mut self,
         place: PreparedPlace,
         op: Option<HirBinaryOp>,
-        numeric: Option<NumericOperation>,
         rhs: MirValue,
     ) -> Result<(), MirLoweringError> {
         if op.is_some()
@@ -330,16 +327,7 @@ impl FunctionLowerer<'_, '_> {
                 }
                 None => root,
             };
-            let dst = self.alloc_temp(self.register_type(current)?.clone());
-            self.emit(Instruction::Binary {
-                dst,
-                op: numeric
-                    .map(BinaryOp::Numeric)
-                    .unwrap_or_else(|| Self::lower_binary_op(op)),
-                lhs: current,
-                rhs,
-            });
-            dst
+            self.emit_primitive_binary(op, current, rhs, self.register_type(current)?.clone())?
         } else {
             rhs
         };

@@ -293,6 +293,43 @@ fn fixed_slot_arithmetic_preserves_source_width_and_checks_callable_evidence() {
 }
 
 #[test]
+fn intrinsic_bits_without_operator_declarations_retain_both_widths() {
+    let checked = common::bare_program(include_str!("../../tests/fixtures/intrinsic-bits.kgr"));
+    let mir = lower_program_with_demands(
+        &common::bare_compilation(&checked),
+        &Default::default(),
+        None,
+    )
+    .unwrap();
+    let product = common::source_free_compact(&mir, &Default::default());
+    let ops: Vec<_> = product
+        .instructions(FunctionRef::new(0))
+        .unwrap()
+        .iter()
+        .filter_map(|inst| match inst.operands {
+            Operands::Numeric { op, .. } => Some(op),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            NumericOp::BitNot(BuiltinType::U16),
+            NumericOp::Binary {
+                op: NumericBinaryOp::BitXor,
+                input: BuiltinType::U16,
+                rhs: BuiltinType::U16,
+            },
+            NumericOp::Binary {
+                op: NumericBinaryOp::Shr,
+                input: BuiltinType::U16,
+                rhs: BuiltinType::I8,
+            },
+        ]
+    );
+}
+
+#[test]
 fn narrow_arithmetic_retains_source_width_without_assert_expansion() {
     for (name, input) in [
         ("i8", BuiltinType::I8),

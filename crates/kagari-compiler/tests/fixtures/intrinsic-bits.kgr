@@ -1,0 +1,5 @@
+pub fn bits(value: u16, mask: u16, count: i8) -> u16 {
+    var result = value ^ !mask;
+    result >>= count;
+    result
+}

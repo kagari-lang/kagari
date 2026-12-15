@@ -82,12 +82,13 @@ impl BodyChecker<'_> {
                 }
                 if completes { inner } else { Ty::unknown() }
             }
+            PrefixOp::Not if completes && inner.is_integer() => inner,
             PrefixOp::Not => {
                 if completes && inner.conflicts_with(&Ty::builtin(BuiltinType::Bool)) {
                     self.diagnostics.push(
                         Diagnostic::error(DiagnosticKind::UnaryOperandTypeMismatch {
                             operator: "!",
-                            expected: "bool".to_owned(),
+                            expected: "bool or integer".to_owned(),
                             found: self.declarations.display_type(&inner),
                         })
                         .with_span(self.lowered.module.expr_span(*expr)),

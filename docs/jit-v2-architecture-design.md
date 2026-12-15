@@ -5265,3 +5265,29 @@ threshold bounds, finite quota scheduling, weak processing, reservation
 rollback, publication, reentry and cleanup. Only the heap owner and
 its local tests changed. Net +2 production and +16 test lines. Local
 gates passed. Other platforms and full combinations remain CI scope.
+
+### JV104 Keep intrinsic operator types without library declarations
+
+The selection experiment exposed a compiler error before JIT preparation.
+At JV103, compile `x ^ y` for two i32 parameters in a core session
+without imports. Type checking admits the intrinsic but binary lowering
+assumed a selected method and panicked. Compound writes already carried
+both operand types. Integer `!x` failed even earlier in the bool fallback,
+despite the [width rule](spec/value-semantics.md#fixed-width-bitwise-operations)
+and const support. Selecting a declared operator masked both issues.
+
+Keep method selection first. Share primitive binary emission between
+ordinary expressions and the commit step, using semantic register types
+after operand evaluation. No second lookup of checked places or changes
+to evaluation, trap order or commit. Intrinsic integer complement uses
+the existing typed numeric operation. A no-import fixture verifies
+`value ^ !mask` followed by `>>= count` in reloaded Compact, preserving
+u16 values and the separate i8 shift count.
+
+All 18 temporary core compilation probes passed, including selected
+methods and bare value, call and write variants. Eleven semantic, nine
+compiler and three SDK cases covered recovery, user-defined outputs,
+typed operands, compound order, checked and wrapping execution. Fixture
+format and local gates passed. Eight-crate change +14 production, +36
+test lines, plus one semantic guard outside that count. No ABI or
+visibility expansion. Broader platform and feature coverage stays in CI.
