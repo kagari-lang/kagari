@@ -113,6 +113,89 @@ JDK versions gave 1.98 / 3.01 / 2.30 and Storage 4.80. The reported
 earlier `6bac58dae` overall was 3.11. Three same-host pairs reported
 21.9% less elapsed time. These are historical controls only.
 
+### Go controls at the nine official micro sizes
+
+The [upstream status](https://github.com/smarr/are-we-fast-yet#current-status)
+does not list Go. No matching implementation was identified in the
+pinned suite. The [local controls](../benchmarks/suites/awfy/go/README.md)
+follow the [pinned Java files](../benchmarks/upstream/awfy/java/) and
+[porting guidelines](https://github.com/smarr/are-we-fast-yet/blob/6ef79b27efc13f34bcccc9615035e29fdcf328b7/docs/guidelines.md)
+with the original notices. Every invocation checks the exact oracle,
+including both List results and the binary64 energy of NBody. Products
+are explicitly rounded before addition as permitted by the
+[Go floating-point rules](https://go.dev/ref/spec#Floating-point_operators).
+The independent Storage check rejected a deliberately shifted RNG range
+even though the official node count still passed.
+
+Use the [full checked environment](#full-checked-controls), the saved
+`f7ddc26a2` normal Kagari worker and Go 1.27.3 darwin/arm64, standard
+optimizations and default GC, no GOMAXPROCS or memory-limit override.
+Build outside measurement with default parallelism. The driver uses
+warm Go and KBC caches for timing, fresh serial processes alternating
+AB/BA by round and case, four pairs, two warmups and three samples.
+Go has one benchmark goroutine and may run concurrent GC. JIT verifies
+each case on a separate observed actor. Go and Java arithmetic do not
+trap integer overflow. The paired Kagari samples keep integer checks on.
+Use the nine-case result for local diagnosis only. Do not combine with
+the AWFY Java or Lua score.
+
+```sh
+cargo build --locked --release -p kagari-bench --bin kagari-bench
+W=target/release/kagari-bench
+uv run python benchmarks/tools/go_awfy.py --check "$W"
+uv run python benchmarks/tools/go_awfy.py --check --refs "$W"
+uv run python benchmarks/tools/go_awfy.py --check --windows
+uv run python benchmarks/tools/go_awfy.py "$W"
+uv run python benchmarks/tools/go_awfy.py --refs "$W"
+uv run python benchmarks/tools/go_awfy.py --windows
+```
+
+Median of process medians in ms, and median and range of JIT/Go
+ratios within pairs. All nine checks passed on both `911b55711` and
+`f7ddc26a2`. Only the latter was timed with Go. All 36 timed pairs
+had full-native JIT probes. These ratios do not estimate the delta
+between Kagari revisions.
+
+| Case | Go | JIT | JIT/Go | Pair range |
+|---|---:|---:|---:|---:|
+| sieve | 27.320 | 33.760 | 1.235 | 1.221–1.248 |
+| mandelbrot | 36.434 | 38.522 | 1.057 | 1.056–1.064 |
+| nbody | 41.404 | 26.972 | 0.651 | 0.649–0.655 |
+| queens | 10.204 | 22.226 | 2.179 | 2.176–2.184 |
+| permute | 18.737 | 26.953 | 1.436 | 1.427–1.450 |
+| list | 17.349 | 31.500 | 1.813 | 1.788–1.827 |
+| towers | 13.479 | 45.265 | 3.358 | 3.355–3.462 |
+| bounce | 25.197 | 24.912 | 0.984 | 0.950–1.006 |
+| storage | 216.031 | 154.211 | 0.713 | 0.709–0.722 |
+
+The local nine-case geometric mean of paired ratios was **1.310**.
+Towers, Queens and List remain the largest gaps. NBody and Storage
+favor Kagari in this pairing despite large deficits against HotSpot
+on the same machine. Use both comparators. On the separate one-pointer
+Storage layout, Go took 171.566 ms and JIT 155.011 ms for a paired ratio
+of 0.904 (0.860–0.925). Keep this layout out of the nine-case mean.
+
+For the [cold arm](../benchmarks/suites/awfy/go/README.md#differences-that-affect-attribution)
+use 200 trees, two warmups and five samples. Across four fresh
+pairs the 16 and 17 pointer cases took 33.604 and 33.474 ms,
+paired ratio 0.993 (0.972–1.004). The recursive edge and write
+barrier survived in both binaries. The two layouts also illustrate
+why time per tree cannot rank collectors. In independent untimed
+checks the ordinary Go version allocated about 682 MB across 5.46
+million allocations per full invocation. The pointer version used
+about 364 MB across 10.92 million. Kagari charged 346 MB across
+5.46 million objects under [its own accounting](#actual-transfers-and-allocation).
+
+For a call control, Go List passes the receiver and three list
+references in registers, preserving live inputs across four recursive
+calls in an 80-byte frame. In Towers the recursive call survives
+but the top move is inlined. Count both the surviving calls and the
+work inside the callee before comparing stack protocols. See the
+[compiler audit commands](../benchmarks/suites/awfy/go/README.md#audit-the-compiler-separately).
+The five macro cases remain outside this control. A different input
+tree, an index graph in place of linked tasks or a different number
+of loop searches would change the work under measurement.
+
 ### Checked scalar and managed controls
 
 Use the same Release configuration as the AWFY baseline, prebuilt
@@ -1348,6 +1431,33 @@ Host inputs at their original array and struct PCs, retained caller
 values, vacancy, post-commit recovery, reentry, pending roots and
 cancellation. These selected tests, structure, formatting, workspace
 Clippy and diff checks passed. Full CI and platform matrices remain open.
+
+### Scalar staging remains open
+
+Repeat the [window diagnostic](../benchmarks/tools/storage_windows.py)
+with `--scalars --widths 26 27`. The extra call is unreachable for this
+RNG. Six locals plus the cold call's arguments cross the 32-word private
+stage. On `f7ddc26a2` the **other**, recursive call lost its machine
+route. Direct sites dropped from three to two. At the same checked
+Release settings as the [root experiment](#outgoing-capacity-and-site-admission),
+four alternating pairs with two warmups and five samples per process
+gave 30.61 and 141.73 ms, ratio 4.634 (4.519–4.668). One confirmation
+pair on `e80e98efb` gave 4.619. Add `--rare --widths 25 26 64` to take
+the extra arm once per tree. These shapes have eight locals. The tree
+oracle checks the node count and the probe checks frames. Neither
+proves preservation of partially staged values.
+
+An isolated trial lent already admitted Scratch capacity after the
+last published scalar locals to the youngest pending child. It moved
+the live stage before zeroing any gap at publication. The same four
+pairs gave 30.85 and 31.04 ms, ratio 1.002 (1.000–1.009). With
+`awfy_pair.py BASE TRIAL --full --engines vm --only permute,towers,queens,bounce --runs 3 --warmups 1 --samples 3`
+the median ratios were 1.016, 1.052, 1.024 and 1.000 respectively.
+Towers ranged from 1.048 to 1.092. The trial changed the interpreter's
+bank length and initialization path. The contribution of each change
+is unresolved. Discard the implementation. Keep the reproducer and
+require a comparison with unchanged interpreter storage before revisiting
+the private calling convention.
 
 ## Current design boundaries
 

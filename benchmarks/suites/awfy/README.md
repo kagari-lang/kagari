@@ -162,6 +162,13 @@ Each run writes metadata and worker logs under `target/bench/runs/`. Timing adds
 For multiple `run` rounds, `checkpoint-N/` contains completed rounds through N,
 not a final report. No checkpoint publishes a freeze or refreshes a reference.
 
+## Local Go comparison
+
+The [Go controls](go/README.md) cover the nine micro cases at their
+official sizes and check the same results in fresh processes. Report
+them separately from the 14-case suite. The pointer-slot Storage layout
+and its untaken branch experiment have separate invocations and scores.
+
 ## Native transfers and managed storage
 
 Locate a checked KBC in the normal worker's cache metadata. Build a
@@ -201,7 +208,10 @@ timing columns from this worker.
   Counting affects durations, especially on small collections.
 
 The [window diagnostic](../../tools/storage_windows.py) runs a checked
-`run(200)` perturbation separately. Keep its cases out of the full score.
+`run(200)` perturbation separately. By default it changes the size of
+an untaken array arm. Pass `--scalars` to change the number of arguments
+of a cold call, or `--rare` to take the extra arm once per tree. Compare
+logical frames only within one variant. Keep these cases out of the full score.
 
 ## What is comparable
 
