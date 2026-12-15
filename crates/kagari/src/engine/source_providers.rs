@@ -4,20 +4,16 @@ use crate::{
     CompileResult,
     engine::{source::analysis_error, source_bindings::BindingError},
     error::EmbeddingError,
+    module::fingerprint::write_module,
 };
 use bincode::serialize_into;
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity, PackageId, references::DefinitionReferences, wire::PortableDefinitionTable,
-    },
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
-use kagari_exec::declarations::{
-    executable::ExecutableModule,
-    wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
-};
+use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError,
     program::CheckedProgram,
@@ -463,52 +459,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
         }
     }
     for module in providers.evidence.iter() {
-        let mut ids = BTreeSet::new();
-        module
-            .visit_definition_ids(
-                &mut |id| {
-                    ids.insert(id.clone());
-                    Ok(())
-                },
-                cancel,
-            )
-            .map_err(|e| error(&e))?;
-        let encoding = PortableDefinitionTable::encode(&ids).map_err(|e| error(&e))?;
-        let natives = module
-            .native_declarations
-            .iter()
-            .map(|item| NativeDeclarationRecord::encode(item, &encoding, cancel))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| error(&e))?;
-        let storage = module
-            .native_storage
-            .iter()
-            .map(|item| TypeDeclarationRecord::encode(item, &encoding, cancel))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| error(&e))?;
-        let schemas = module
-            .host_schemas
-            .iter()
-            .map(|item| TypeDeclarationRecord::encode(item, &encoding, cancel))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| error(&e))?;
-        let mut fields = Vec::with_capacity(module.host_fields.len());
-        for field in &module.host_fields {
-            check()?;
-            fields.push(encoding.reference(field.field()).map_err(|e| error(&e))?);
-        }
-        serialize_into(
-            &mut hasher,
-            &(
-                &module.identity,
-                &encoding.table,
-                natives,
-                storage,
-                schemas,
-                fields,
-            ),
-        )
-        .map_err(|e| error(&e))?;
+        write_module(&mut hasher, module, None, cancel)?;
     }
     check()?;
     Ok(*hasher.finalize().as_bytes())

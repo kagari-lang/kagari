@@ -1,6 +1,6 @@
 use crate::{
-    Engine, Error, Executable, HostType, KagariType, KagariValue, NativeCtx, NativeData,
-    NativeFault, NativeModule, NativeRef, Result,
+    Engine, Error, Executable, HostType, KagariType, KagariValue, ModuleBuilder, NativeCtx,
+    NativeData, NativeFault, NativeModule, NativeRef, Result,
     advanced::{
         CancellationToken, DefinitionId, DefinitionKind, HostCtx, HostDeclaration, HostFn,
         ModuleIdentity, SharedHost,
@@ -44,6 +44,12 @@ struct Config {
     multiplier: i32,
 }
 
+#[derive(Clone, Copy, Debug, NativeData, KagariType)]
+#[kagari(path = "game::combat::Bonus")]
+struct Bonus {
+    multiplier: i32,
+}
+
 #[derive(KagariValue)]
 struct Stats {
     points: i32,
@@ -54,12 +60,14 @@ struct Score {
     stats: Stats,
 }
 
-fn combat() -> Result<NativeModule> {
-    let mut module = NativeModule::builder("game::combat");
-    module.host_type::<Player>("Player")?;
-    module.dto::<Score>()?;
+fn config(module: &mut ModuleBuilder) -> Result<()> {
     module.native_type::<Config>("Config")?;
-    module.method("Config", "multiplier", |config: &Config| config.multiplier)?;
+    module.func_with_ctx("config", |cx: &mut NativeCtx<'_, '_>, seed: i32| {
+        cx.alloc_payload(Config { multiplier: seed })
+    })
+}
+
+fn boost(module: &mut ModuleBuilder) -> Result<()> {
     module.method(
         "Config",
         "boost",
@@ -67,10 +75,42 @@ fn combat() -> Result<NativeModule> {
             assert!(cancel.check().is_ok());
             config.multiplier += value;
         },
-    )?;
-    module.func_with_ctx("config", |cx: &mut NativeCtx<'_, '_>, seed: i32| {
-        cx.alloc_payload(Config { multiplier: seed })
-    })?;
+    )
+}
+
+fn multiplier(module: &mut ModuleBuilder) -> Result<()> {
+    module.method("Config", "multiplier", |c: &Config| c.multiplier)
+}
+
+fn exclusive_multiplier(module: &mut ModuleBuilder) -> Result<()> {
+    module.method("Config", "multiplier", |c: &mut Config| c.multiplier)
+}
+
+fn bonus(module: &mut ModuleBuilder) -> Result<()> {
+    module.native_type::<Bonus>("Bonus")?;
+    module.method("Bonus", "multiplier", |bonus: &Bonus| bonus.multiplier)?;
+    module.func_with_ctx("bonus", |cx: &mut NativeCtx<'_, '_>| {
+        cx.alloc_payload(Bonus { multiplier: 1 })
+    })
+}
+
+type Register = fn(&mut ModuleBuilder) -> Result<()>;
+
+const COMBAT: [Register; 6] = [
+    config,
+    boost,
+    multiplier,
+    bonus,
+    ModuleBuilder::value_type::<Score>,
+    ModuleBuilder::value_type::<Stats>,
+];
+
+fn combat(registrations: [Register; 6]) -> Result<NativeModule> {
+    let mut module = NativeModule::builder("game::combat");
+    module.host_type::<Player>("Player")?;
+    for register in registrations {
+        module.extend(register)?;
+    }
     module.build()
 }
 
@@ -102,7 +142,7 @@ fn inventory(multiplier: i32) -> Result<NativeModule> {
 #[test]
 fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -> Result<()> {
     let engine = Engine::builder()
-        .add_modules([inventory(2)?, combat()?])?
+        .add_modules([inventory(2)?, combat(COMBAT)?])?
         .build()?;
     let source = include_str!("../../tests/fixtures/sdk_modules.kgr");
     let live = engine.compile(source)?.into_shared();
@@ -118,9 +158,22 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
     let (_, attachment) =
         CompactArtifact::from_bytes(&bytes, &CancellationToken::default())?.into_parts();
     assert!(attachment.is_none());
+    let mut reversed = COMBAT;
+    reversed.reverse();
     let other = Engine::builder()
-        .add_modules([combat()?, inventory(3)?])?
+        .add_modules([combat(reversed)?, inventory(3)?])?
         .build()?;
+    let contract = engine.registered_modules_fingerprint().unwrap();
+    assert_eq!(other.registered_modules_fingerprint(), Some(contract));
+    let mut changed = COMBAT;
+    changed[2] = exclusive_multiplier;
+    let exclusive = Engine::builder()
+        .add_modules([inventory(2)?, combat(changed)?])?
+        .build()?;
+    assert_ne!(
+        exclusive.registered_modules_fingerprint().unwrap(),
+        contract
+    );
     for (installation, expected) in [(engine, 82), (other, 74)] {
         let program = installation.load_bytes(&bytes)?;
         let run = program.bind_scoped::<Player, (), i32>("hit")?;
@@ -129,6 +182,36 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
         assert_eq!(actor.scope_host(&run, &mut player, ())?, expected);
         assert_eq!(player.hp, expected);
     }
+    Ok(())
+}
+
+#[test]
+fn value_only_contracts_preserve_schema_but_ignore_rust_carrier_identity() -> Result<()> {
+    #[derive(KagariValue)]
+    #[kagari(name = "Stats")]
+    struct OtherStats {
+        points: i32,
+    }
+
+    #[derive(KagariValue)]
+    #[kagari(name = "Stats")]
+    struct WideStats {
+        points: i64,
+    }
+
+    let fingerprint = |register: Register| -> Result<_> {
+        let engine = Engine::builder().module("game", register)?.build()?;
+        Ok(engine.registered_modules_fingerprint().unwrap())
+    };
+    let original = fingerprint(ModuleBuilder::value_type::<Stats>)?;
+    assert_eq!(
+        original,
+        fingerprint(ModuleBuilder::value_type::<OtherStats>)?
+    );
+    assert_ne!(
+        original,
+        fingerprint(ModuleBuilder::value_type::<WideStats>)?
+    );
     Ok(())
 }
 
@@ -142,12 +225,17 @@ fn unresolved_types_and_wrong_storage_targets_reject_during_registration() -> Re
         Err(Error::Configuration(message)) if message.contains("missing DTO")
     ));
     let mut wrong = NativeModule::builder("game::inventory");
+    wrong.value_type::<Score>()?;
+    wrong.value_type::<Stats>()?;
+    assert!(
+        matches!(wrong.value_type::<Stats>(), Err(Error::Configuration(message)) if message.contains("conflicting DTO declaration Stats"))
+    );
     assert!(matches!(wrong.native_type::<Config>("Config"),
         Err(Error::Configuration(message)) if message.contains("Native target")));
     assert!(matches!(
         Engine::builder()
             .module("game", |module| module.func("combat", || 0_i32))?
-            .add_module(combat()?)?
+            .add_module(combat(COMBAT)?)?
             .build(),
         Err(Error::Configuration(message)) if message.contains("module conflicts")
     ));

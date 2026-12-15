@@ -39,6 +39,8 @@ pub(crate) struct Installation {
     pub(super) providers: Arc<SourceProviders>,
     #[cfg(feature = "source")]
     pub(super) overflow: OverflowPolicy,
+    #[cfg(feature = "source")]
+    registered_modules: Option<[u8; 32]>,
 }
 
 /// Configure one engine. Core and Alloc are always present.
@@ -59,6 +61,17 @@ pub struct EngineBuilder {
 }
 
 impl Engine {
+    /// Fingerprint the script-visible contracts of explicitly registered modules.
+    ///
+    /// Returns `None` without custom modules. The digest excludes Core, Std,
+    /// script DTO authorizations, callback bodies and captured state. Compare
+    /// within one SDK build only. A match does not authorize an installation
+    /// or establish that a live program can reload.
+    #[cfg(feature = "source")]
+    pub fn registered_modules_fingerprint(&self) -> Option<[u8; 32]> {
+        self.0.registered_modules
+    }
+
     /// Publish selected Std and authored Rust provider documents for source tooling.
     #[cfg(feature = "source")]
     pub fn export_declarations(&self, dir: impl AsRef<Path>) -> Result<()> {
@@ -215,10 +228,13 @@ impl EngineBuilder {
             SourceProviders::load_core(cancel)
         }?;
         #[cfg(feature = "source")]
-        let providers = if let Some((snapshot, evidence)) = installed.source {
-            providers.install(snapshot, evidence, cancel)?
+        let (providers, registered_modules) = if let Some(source) = installed.source {
+            (
+                providers.install(source.snapshot, source.evidence, cancel)?,
+                Some(source.fingerprint),
+            )
         } else {
-            providers
+            (providers, None)
         };
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         let engine = if self.jit {
@@ -234,6 +250,8 @@ impl EngineBuilder {
             providers,
             #[cfg(feature = "source")]
             overflow: self.overflow,
+            #[cfg(feature = "source")]
+            registered_modules,
         })))
     }
 }

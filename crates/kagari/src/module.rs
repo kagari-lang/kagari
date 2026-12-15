@@ -1,4 +1,6 @@
 //! Host-defined modules. Keep declaration evidence independent of Rust callbacks.
+#[cfg(feature = "source")]
+pub(crate) mod fingerprint;
 mod resolve;
 #[cfg(feature = "source")]
 mod source;
@@ -50,7 +52,7 @@ impl NativeModule {
     pub fn builder(path: impl Into<String>) -> ModuleBuilder {
         ModuleBuilder {
             path: path.into(),
-            names: BTreeSet::new(),
+            names: BTreeMap::new(),
             methods: BTreeSet::new(),
             declarations: Vec::new(),
             callbacks: Vec::new(),
@@ -64,11 +66,17 @@ type Binding =
     Box<dyn FnOnce(&mut HostPackage<'_>) -> result::Result<(), InstallError> + Send + Sync>;
 type Prepare = Box<dyn FnOnce(&TypeIndex) -> Option<Callback> + Send + Sync>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeclarationOrigin {
+    Explicit,
+    NestedValue,
+}
+
 /// Builds a single provider. All registration methods reject invalid or
 /// conflicting local declarations before adding them.
 pub struct ModuleBuilder {
     path: String,
-    names: BTreeSet<String>,
+    names: BTreeMap<String, DeclarationOrigin>,
     methods: BTreeSet<(String, String)>,
     declarations: Vec<TypeDeclaration>,
     callbacks: Vec<Callable>,
@@ -77,13 +85,13 @@ pub struct ModuleBuilder {
 }
 
 impl ModuleBuilder {
-    /// Register a reusable closure. Owned arguments are converted before
+    /// Register a closure with up to eight arguments. Owned arguments are converted before
     /// lending call-local strings; neither borrowed data nor VM access escapes.
     pub fn func<A>(&mut self, name: &str, callback: impl IntoCallback<Plain, A>) -> Result<()> {
         self.callback(None, name, callback)
     }
 
-    /// Register a closure with a checked Native context and branded references.
+    /// Register a checked Native context closure with up to eight other arguments.
     pub fn func_with_ctx<A>(
         &mut self,
         name: &str,
@@ -93,7 +101,8 @@ impl ModuleBuilder {
     }
 
     /// Bind a method borrowing an installed opaque Native payload. Accept a
-    /// shared or exclusive receiver, optionally preceded by a cancellation token.
+    /// shared or exclusive receiver, an optional leading cancellation token and
+    /// up to six user arguments.
     pub fn method<A>(
         &mut self,
         receiver: &str,
@@ -205,20 +214,22 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Declare and authorize a derived DTO and its nested contracts.
-    pub fn dto<T: DtoDefinition>(&mut self) -> Result<()> {
+    /// Declare a provider value type and authorize conversions for its nested DTOs.
+    /// A nested type may also be declared explicitly once, in either order.
+    /// Reject conflicting schemas or carriers before changing the builder.
+    pub fn value_type<T: DtoDefinition>(&mut self) -> Result<()> {
         let contract = DtoContract::prepare::<T>(&owner(&self.path)?)?;
         let mut additions = BTreeMap::new();
         for (id, key, value) in contract.declarations() {
             let name = value.name.as_str();
             check_name(name)?;
-            if self.names.contains(name) {
+            if self.names.contains_key(name) {
                 let existing = self.dtos.iter().flat_map(DtoContract::declarations).any(
                     |(registered, rust_type, definition)| {
                         registered == id && rust_type == key && definition == value
                     },
                 );
-                if name == T::NAME || !existing {
+                if !existing {
                     return Err(Error::Configuration(format!(
                         "conflicting DTO declaration {name}"
                     )));
@@ -252,7 +263,26 @@ impl ModuleBuilder {
                 return Err(Error::Configuration(format!("duplicate DTO type {name}")));
             }
         }
-        self.names.extend(additions.keys().cloned());
+        // An earlier root may have installed this entire graph already.
+        // Promote its nested declaration once, without binding the root twice.
+        if let Some(origin) = self.names.get_mut(T::NAME) {
+            if !additions.is_empty() || *origin != DeclarationOrigin::NestedValue {
+                return Err(Error::Configuration(format!(
+                    "conflicting DTO declaration {}",
+                    T::NAME
+                )));
+            }
+            *origin = DeclarationOrigin::Explicit;
+            return Ok(());
+        }
+        self.names.extend(additions.keys().map(|name| {
+            let origin = if name == T::NAME {
+                DeclarationOrigin::Explicit
+            } else {
+                DeclarationOrigin::NestedValue
+            };
+            (name.clone(), origin)
+        }));
         self.declarations.extend(additions.into_values());
         self.dtos.push(contract);
         Ok(())
@@ -260,12 +290,13 @@ impl ModuleBuilder {
 
     fn reserve(&mut self, name: &str) -> Result<()> {
         check_name(name)?;
-        if !self.names.insert(name.into()) {
+        if self.names.contains_key(name) {
             return Err(Error::Configuration(format!(
                 "duplicate declaration {}::{name}",
                 self.path
             )));
         }
+        self.names.insert(name.into(), DeclarationOrigin::Explicit);
         Ok(())
     }
 
@@ -348,6 +379,7 @@ pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
     Ok(DtoAuthorization(DtoContract::prepare::<T>(&owner(path)?)?))
 }
 
+/// Callback-free facts for one resolved module. Rust bindings remain separate.
 struct ProviderSpec {
     executable: ExecutableModule,
     dtos: Vec<TypeDeclaration>,
@@ -356,7 +388,14 @@ struct ProviderSpec {
 pub(crate) struct Installation {
     pub(crate) engine: compact::Engine,
     #[cfg(feature = "source")]
-    pub(crate) source: Option<(SourceSnapshot, Vec<ExecutableModule>)>,
+    pub(crate) source: Option<RegisteredSource>,
+}
+
+#[cfg(feature = "source")]
+pub(crate) struct RegisteredSource {
+    pub(crate) snapshot: SourceSnapshot,
+    pub(crate) evidence: Vec<ExecutableModule>,
+    pub(crate) fingerprint: [u8; 32],
 }
 
 pub(crate) fn install(
@@ -376,9 +415,14 @@ pub(crate) fn install(
         specs.push(module.resolve(&index, &mut bindings, &mut callbacks, cancel)?);
     }
     #[cfg(feature = "source")]
-    let snapshot = (!specs.is_empty())
-        .then(|| source::render(&specs, cancel))
-        .transpose()?;
+    let source = if specs.is_empty() {
+        None
+    } else {
+        Some((
+            source::render(&specs, cancel)?,
+            fingerprint::registered(&specs, cancel)?,
+        ))
+    };
     let evidence = specs
         .into_iter()
         .map(|spec| spec.executable)
@@ -399,7 +443,11 @@ pub(crate) fn install(
     Ok(Installation {
         engine,
         #[cfg(feature = "source")]
-        source: snapshot.map(|source| (source, evidence)),
+        source: source.map(|(snapshot, fingerprint)| RegisteredSource {
+            snapshot,
+            evidence,
+            fingerprint,
+        }),
     })
 }
 

@@ -1935,7 +1935,7 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-Proposed order, pending activation. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
+Active rollout. NI01 is in progress. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
 [diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan) and
 [incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
 designs own their individual phases. The sequence below coordinates their

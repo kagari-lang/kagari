@@ -18,8 +18,8 @@ enum DamageResult {
 fn main() -> kagari::Result<()> {
     let engine = Engine::builder()
         .module("game::serde", |m| {
-            m.dto::<Request>()?;
-            m.dto::<DamageResult>()?;
+            m.value_type::<Request>()?;
+            m.value_type::<DamageResult>()?;
             m.func("process", |request: Request| {
                 if request.damage < 0 {
                     DamageResult::Rejected("negative damage".into())

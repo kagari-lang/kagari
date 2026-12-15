@@ -127,12 +127,19 @@ The analyzer can use the exported Host tree for navigation. Standalone
 an actual Host input supplied by the embedder. The editor tree alone grants
 no implementation. See [borrowed strings and owned results](../../crates/kagari/examples/typed_native.rs).
 
-Register a provider DTO with `module.dto::<T>()`. For a script-owned DTO, give
+Register a provider DTO with `module.value_type::<T>()`. A nested DTO may
+also be registered explicitly once, before or after its containing type.
+Repeated explicit registration or conflicting Rust carriers and schemas fail.
+For a script-owned DTO, give
 the derive an exact `#[kagari(path = "game::players::Score")]` and opt in
 with `authorize_dto::<Score>()?`. Use `compile_module("game::players", text)`
 for a loose document with that identity. Matching field names alone never
 grant access. See [value interop](../../crates/kagari/examples/value_interop.rs)
 and [Serde](../../crates/kagari/examples/serde_interop.rs).
+
+Module callbacks registered with `func` or `func_with_ctx` accept up to
+eight user arguments. A Native `method` accepts up to six. The injected
+context, cancellation token and receiver do not count toward these limits.
 
 A context callback using a `NativeRef` can name the shared call lifetime
 explicitly, as in the [module tests](../../crates/kagari/src/module/tests.rs).
@@ -148,6 +155,20 @@ failure during output decoding preserves completed script mutations. Inspect
 `with_conversion_limits` separately from `with_runtime_limits`. Both
 `actor()` and `actor_with_limits(limits)` inherit the conversion budget. An
 explicit actor override affects execution resources only.
+
+### Registered module identity
+
+With the `source` feature, `engine.registered_modules_fingerprint()` returns
+a 32-byte digest of the custom modules registered with the builder, or
+`None` if there are none. Within one SDK build, the same modules registered
+in different orders produce the same digest. Changing a field type or
+receiver loan changes it. Changing the Rust type behind an identical Value
+schema or the state captured by a callback leaves it unchanged.
+
+The digest excludes built-in providers, importer aliases, source documents
+and script-owned DTO authorizations. A build must also account for those
+inputs where applicable. Each installation still validates its own bindings.
+A matching digest grants no access and cannot approve a reload.
 
 ## Source packages
 

@@ -1,8 +1,8 @@
 # Native Interop Ergonomics Design
 
-> **Status** — Proposal, not activated. Examples below sketch the target API.
+> **Status** — NI01 in progress. NI02–NI04 are queued. Examples sketch the target API.
 > The [embedding API](spec/embedding-api.md) and [Host interop specification](spec/host-interop.md)
-> describe the existing workspace interfaces at baseline `bd3476406`.
+> describe the current workspace interfaces.
 > See [async execution](async-execution-design.md), [module activation](spec/module-activation.md)
 > and the [joint rollout](implementation-roadmap.md#interop-diagnostics-and-incremental-builds).
 
@@ -669,12 +669,43 @@ or borrowed slice API.
 
 ## 5. Implementation plan
 
-These phases remain proposals. Replace superseded SDK entrypoints directly
+Replace superseded SDK entrypoints directly
 in their owning phase. Migrate call sites, examples, exported declarations,
 tests and the embedding guide together. Keep the current usage guide accurate
 until the corresponding implementation lands.
 
 ### NI01 — Registration, Value collections and synchronous methods
+
+**In progress.** The SDK resolves custom modules in canonical order and
+derives a [registration fingerprint](spec/embedding-api.md#registered-module-identity)
+from their callback-free declarations. The source capture separately
+retains document and environment identity. Keep field, parameter and variant
+order semantic. Assign method owners after sorting by receiver and name.
+For instance, reversing the registration of `Config` and `Bonus` must still
+bind both `multiplier` methods in a previously stripped program.
+
+[Rust 1.89 definition paths](https://github.com/rust-lang/rust/blob/1.89.0/compiler/rustc_hir/src/definitions.rs)
+combine a parent and disambiguated component. Kagari controls the order of
+its generated provider documents, so it can assign deterministic impl
+occurrences before constructing exact paths. Use the existing portable
+definition table and checked declaration records for both fingerprints.
+Registration also needs the standalone Value schemas absent from executable
+evidence. IB04 owns the external representation.
+
+`value_type` replaces `dto`. Explicit and nested registration can occur in
+either order. Synchronous functions accept eight arguments and Native
+methods six, excluding injected parameters. Next resolve short and explicit
+Native and Host names across registration, callback preparation, roots and
+linking. A DTO containing a Native root must also work when its target is
+registered later. Collection adapters, Host methods and their coordinated
+acceptance remain open.
+
+Local checks covered the module and SDK value cases, including the
+previously failing nested-first registration order, mixed argument banks
+at the new limits, two stripped installations and a Value-only schema
+change. Both interop examples ran. The source-free SDK library check,
+structure check, formatting, workspace Clippy and diff checks passed.
+Broader feature and backend coverage remains with CI.
 
 - Define the [provider contract](#provider-contract). Check equivalent exports
   across independent installations and registration orders. A change to a

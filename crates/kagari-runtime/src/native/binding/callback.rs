@@ -287,10 +287,10 @@ trait ContextWitness<A, R> {}
 
 macro_rules! infer {
     ($($param:ident $kind:ident $arg:ident),*) => {
-        impl<F,R,K,$($param,$kind,)*> IntoCallback<Plain, (K, $(($param,$kind),)*)> for F
+        impl<Func,R,K,$($param,$kind,)*> IntoCallback<Plain, (K, $(($param,$kind),)*)> for Func
         where
-            F: Fn($($param),*) -> R + Send + Sync + 'static,
-            F: for<'a> Fn($($param::View<'a>),*) -> R,
+            Func: Fn($($param),*) -> R + Send + Sync + 'static,
+            Func: for<'a> Fn($($param::View<'a>),*) -> R,
             R: Return<K>,
             $($param: Input<$kind>,)*
         {
@@ -309,15 +309,15 @@ macro_rules! infer {
             }
         }
 
-        impl<F,R,$($param,)*> ContextWitness<($($param,)*),R> for F
+        impl<Func,R,$($param,)*> ContextWitness<($($param,)*),R> for Func
         where
-            F: Fn(&mut NativeCtx<'static, 'static>, $($param),*) -> R,
+            Func: Fn(&mut NativeCtx<'static, 'static>, $($param),*) -> R,
         {}
 
-        impl<F,R,K,$($param,$kind,)*> IntoCallback<Context, (K, $(($param,$kind),)*)> for F
+        impl<Func,R,K,$($param,$kind,)*> IntoCallback<Context, (K, $(($param,$kind),)*)> for Func
         where
-            F: ContextWitness<($($param,)*),R> + Send + Sync + 'static,
-            F: for<'call> Fn(&mut NativeCtx<'call, '_>, $(<$param::Slot as Parameter>::Decoded<'call>),*) -> R,
+            Func: ContextWitness<($($param,)*),R> + Send + Sync + 'static,
+            Func: for<'call> Fn(&mut NativeCtx<'call, '_>, $(<$param::Slot as Parameter>::Decoded<'call>),*) -> R,
             R: Return<K>,
             $($param: ContextArg<$kind>,)*
         {
@@ -345,13 +345,17 @@ infer!(A I a);
 infer!(A I a, B J b);
 infer!(A I a, B J b, C L c);
 infer!(A I a, B J b, C L c, D M d);
+infer!(A I a, B J b, C L c, D M d, E N e);
+infer!(A I a, B J b, C L c, D M d, E N e, F O f);
+infer!(A I a, B J b, C L c, D M d, E N e, F O f, G P g);
+infer!(A I a, B J b, C L c, D M d, E N e, F O f, G P g, H Q h);
 
 macro_rules! method {
     ($access:ident $loan:ident $borrow:ident [$($mut:tt)*] [$($cancel:ident: $token:ty)?], $($param:ident $arg:ident),*) => {
-        impl<F,R,K,T,$($param,)*> IntoCallback<Method, ($loan,T,K,$($param,)*)> for F
+        impl<Func,R,K,T,$($param,)*> IntoCallback<Method, ($loan,T,K,$($param,)*)> for Func
         where
             T: NativeData + ManagedType,
-            F: Fn($($token,)? &$($mut)* T, $($param),*) -> R + Send + Sync + 'static,
+            Func: Fn($($token,)? &$($mut)* T, $($param),*) -> R + Send + Sync + 'static,
             R: Return<K>,
             $($param: Scalar,)*
         {
@@ -387,3 +391,6 @@ methods!();
 methods!(A a);
 methods!(A a, B b);
 methods!(A a, B b, C c);
+methods!(A a, B b, C c, D d);
+methods!(A a, B b, C c, D d, E e);
+methods!(A a, B b, C c, D d, E e, F f);

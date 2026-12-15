@@ -77,7 +77,7 @@ impl TypeIndex {
                 let parent = owner.prefix(index).expect("proper module prefix");
                 if owners
                     .get(&parent)
-                    .is_some_and(|symbols| symbols.contains(segment))
+                    .is_some_and(|symbols| symbols.contains_key(segment))
                 {
                     return Err(Error::Configuration(format!(
                         "provider module conflicts with declaration {owner}"
@@ -151,6 +151,9 @@ impl NativeModule {
     ) -> Result<ProviderSpec> {
         let mut spec = ProviderSpec::new(self.root.module().clone());
         let mut builder = self.builder;
+        builder
+            .declarations
+            .sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
         for item in builder.declarations {
             cancel.check()?;
             for ty in item
@@ -168,6 +171,11 @@ impl NativeModule {
         for graph in builder.dtos {
             bindings.push(Box::new(move |package| package.bind_dto_contract(graph)));
         }
+        // Source assigns impl occurrences in document order. Fix that order
+        // before deriving method IDs so each binder keeps the same target.
+        builder
+            .callbacks
+            .sort_unstable_by(|a, b| (&a.receiver, &a.name).cmp(&(&b.receiver, &b.name)));
         let mut impls = BTreeMap::new();
         for function in builder.callbacks {
             cancel.check()?;

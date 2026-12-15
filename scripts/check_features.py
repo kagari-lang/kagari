@@ -390,7 +390,7 @@ pub fn install() -> kg::Result<Engine> {
         module.host_type::<Player>("Player")?;
         module.native_type::<Config>("Config")?;
         module.method("Config", "multiplier", |config: &Config| config.multiplier)?;
-        module.dto::<shadowed::Pick>()?;
+        module.value_type::<shadowed::Pick>()?;
         module.func("pick", |number: i32| shadowed::Pick::Left(number))
     })?.build()
 }

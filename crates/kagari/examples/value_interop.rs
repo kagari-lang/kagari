@@ -33,8 +33,8 @@ fn main() -> kagari::Result<()> {
         .module("game::damage", |m| {
             m.native_type::<Config>("Config")?;
             m.method("Config", "multiplier", |config: &Config| config.multiplier)?;
-            m.dto::<Request>()?;
-            m.dto::<Outcome>()?;
+            m.value_type::<Request>()?;
+            m.value_type::<Outcome>()?;
             m.func("process", |damage: i32, multiplier: i32| {
                 if damage == 0 {
                     Outcome::Empty

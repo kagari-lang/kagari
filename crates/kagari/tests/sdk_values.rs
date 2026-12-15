@@ -20,7 +20,7 @@ struct Score {
 #[test]
 fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kagari::Result<()> {
     let engine = Engine::builder()
-        .module("game", |m| m.dto::<Score>())?
+        .module("game", |m| m.value_type::<Score>())?
         .build()?;
     let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/provider.kgr"))?;
     let program = engine.load_bytes(&bytes)?;
@@ -93,6 +93,70 @@ fn borrowed_callback_returns_a_structural_result() -> kagari::Result<()> {
         program.actor().call(run, ())?,
         Some(("a".into(), "b".into()))
     );
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()> {
+    #[derive(Clone, Copy, Debug, NativeData, KagariType)]
+    #[kagari(path = "game::Counter")]
+    struct Counter {
+        total: i32,
+    }
+
+    let engine = Engine::builder()
+        .module("game", |m| {
+            m.native_type::<Counter>("Counter")?;
+            m.func(
+                "seed",
+                |a: i32, b: &str, c: i32, d: String, e: i32, f: &str, g: i32, h: String| {
+                    assert_eq!([a, c, e, g], [1, 3, 5, 7]);
+                    assert_eq!(
+                        [b, d.as_str(), f, h.as_str()],
+                        ["two", "four", "six", "eight"]
+                    );
+                    a + c + e + g
+                },
+            )?;
+            m.func_with_ctx(
+                "counter",
+                |cx: &mut NativeCtx<'_, '_>,
+                 seed: i32,
+                 a: i32,
+                 b: i32,
+                 c: i32,
+                 d: i32,
+                 e: i32,
+                 f: i32,
+                 g: i32| {
+                    assert_eq!([a, b, c, d, e, f, g], [2, 3, 4, 5, 6, 7, 8]);
+                    cx.alloc_payload(Counter { total: seed + g })
+                },
+            )?;
+            m.method(
+                "Counter",
+                "add",
+                |cancel: &CancellationToken,
+                 counter: &mut Counter,
+                 a: i32,
+                 b: i32,
+                 c: i32,
+                 d: i32,
+                 e: i32,
+                 f: i32| {
+                    assert!(cancel.check().is_ok());
+                    assert_eq!([a, b, c, d, e, f], [1, 2, 3, 4, 5, 6]);
+                    counter.total += f;
+                    counter.total
+                },
+            )
+        })?
+        .build()?;
+    let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/wide-callbacks.kgr"))?;
+    let program = engine.load_bytes(&bytes)?;
+    let run = program.bind::<(), i32>("run")?;
+    assert_eq!(program.actor().call(run, ())?, 30);
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Proposal, pending activation.** IB01–IB06 describe one sequence. The
+> **Queued in the joint rollout.** IB01 follows NI04. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and

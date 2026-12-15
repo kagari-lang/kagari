@@ -1,6 +1,6 @@
 # Compiler diagnostics, error codes and build progress
 
-> **Status** — Proposed design at `bd3476406`. DX01–DX04 are not activated.
+> **Status** — Queued in the joint rollout. DX01 follows NI01.
 > The [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > coordinates the interop and incremental build phases.
 > Examples show the target behavior. The current contracts live in

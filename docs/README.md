@@ -235,23 +235,23 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
   embeddable host console sharing `SnippetCompiler` with debugger Tier 2
   evaluation; not implemented.
-- [Native interop ergonomics](native-interop-ergonomics-design.md) proposes
+- [Native interop ergonomics](native-interop-ergonomics-design.md) covers
   Value, Native and Host models, checked Host methods, DTO collection codecs,
   shared Native snapshots via `Shared<T>` and typed async calls for long-running
   actors. The [application scenarios](native-interop-ergonomics-design.md#application-scenarios)
-  cover game servers, UI events and Rust automation. NI01–NI04 remain proposals.
+  cover game servers, UI events and Rust automation. NI01 is in progress. NI02–NI04 are queued.
 - [Compiler diagnostics and build progress](compiler-diagnostics-ux-design.md)
   proposes short compiler codes and `kg explain`, revision-bound reports for
   the SDK, CLI and LSP, checked suggestions, deterministic machine output
-  and separate workspace and compiler progress observers. DX01–DX04 remain
-  proposals.
+  and separate workspace and compiler progress observers. DX01–DX04 are
+  queued after the first interop handoff.
 - [Incremental builds, target layout and the kgc compiler](incremental-build-and-target-layout-design.md)
   proposes a shared driver, atomic publication under `target/kagari/` and
   cross-process reuse of complete roots. Later phases cover independent library
   units, explicit Host contracts, package scheduling and reuse of checked bodies
-  and MIR. IB01–IB06 remain proposals. See the [shared sequence and acceptance
+  and MIR. IB01–IB06 are queued. See the [shared sequence and acceptance
   scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
-  for the interop, diagnostics and build proposals.
+  for the interop, diagnostics and build plans.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
   CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
   bounded memory forwarding, physical layout, typed slot reuse and dense interpreter
