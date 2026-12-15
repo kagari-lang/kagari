@@ -138,6 +138,18 @@ targets can make different choices at the same PC. A nested expansion
 uses the outer proof and recovery edge. A missing target retains the
 original Runtime call. Drop each plan after lowering that caller.
 
+For ordinary calls with scalar arguments only, the image planner owns
+expansion in builds without execution cancellation. Projection keeps
+the exact target instead of substituting a flattened expression first.
+The poll-aware leaf summary and managed receiver proofs still apply
+at their existing boundaries.
+
+Bound growth in projected operations. A complete outer expansion
+replaces one call. The first return binds its result at the join.
+Charge additional returns, nested operations and control flow.
+Shrinking one site cannot increase the budget available to later ones.
+A partial expansion keeps its original call.
+
 Expansion follows verified successors. Charge a multiway switch for
 its keys as well as the dispatch. A fused counted step has the same
 loop and arithmetic obligations as separate add, comparison and jump.

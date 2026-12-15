@@ -104,7 +104,11 @@ definitions, arguments and transfers against its existing work budget.
 
 Canonical and optimizing projections preserve surviving synchronous
 current calls as direct candidates, including their original recovery
-PC, inputs, result and complete window demands. A known closure can
+PC, inputs, result and complete window demands. With execution
+cancellation disabled, pass ordinary calls with no reference arguments
+directly to the image planner even when the caller has local roots.
+Keep the callee's own numeric operations and word PCs available until
+the planner chooses an expansion or machine entry. A known closure can
 carry the receiver and capture prefix when all user inputs can be
 replayed. Certified scalar restarts keep their own call operand.
 Candidate identity is independent of the build host, expansion credit,

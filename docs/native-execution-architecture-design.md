@@ -2881,6 +2881,38 @@ were unchanged. Its inline checked operations can replay a Runtime
 call. The verified expression discarded the inner fault location
 before native planning. Address that loss and current binding next.
 
+### NA02 scalar expansion ownership
+
+From scratch keep the checked add in its callee until the image
+planner selects that call. A preceding expression substitution lost
+the fault PC and obscured the call from growth accounting. Ordinary
+scalar edges now carry the target even in a caller with roots. Keep
+the distinct receiver and poll-aware proofs. This makes exact cold
+faults possible. The emitter still replays those calls today.
+
+Removing just the first pass counted both an add and its return
+against 128 operations, even when replacing a call. The hot-last
+128/129 cases went from one private entry to 15,001 and ~9.47 to
+~14.13 µs. LLVM 20.1.8 credits [call site work](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/InlineCost.cpp#L1099-L1103)
+and folds the [first return](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/InlineCost.cpp#L2388-L2394).
+Kagari bounds projected growth, without a target instruction price.
+Credit one replaced outer call and bind one return, cap unused
+credit at its previous value and charge other transfers. A partial
+path still needs the call. No change to the limit.
+
+Same six pairs against `81104aa78`. Hot-last restored one entry
+at 9.47/9.48 µs. Site 193 now also expands, 14.15 → 9.50 µs.
+This does not measure surviving call speed. 26/27 retained their
+counts at 29.90/30.38 ms. Hot-first retained 15,001 entries,
+55.50/63.29 → 63.06/64.23 µs. The 128 regression is reproducible
+(1.118–1.138×) despite smaller text. Investigate current selection,
+replay and the resulting frame exposure against typed hand CLIF.
+All seven VM and Full JIT oracles passed, with separate private
+counts. Projection including the cancellation variant, Cranelift
+calls and substitution, SDK scalar, retained, dispatch, pending,
+reference and field tests passed. Structure, format, workspace
+Clippy, diff and links passed. Full matrix remains CI-only.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

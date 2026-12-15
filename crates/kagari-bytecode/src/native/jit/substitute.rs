@@ -201,6 +201,16 @@ impl Projection<'_> {
             block,
             deferred,
         } = site;
+        // The image planner sees the complete scalar callee with its
+        // original PCs. Preserve that edge even in a caller with roots.
+        // The poll-aware leaf and managed receiver summaries still carry
+        // facts the ordinary expansion cannot use.
+        if !EXECUTION_CANCELLATION
+            && call.args.roots == 0
+            && matches!(call.target, CallTarget::Current(_))
+        {
+            return None;
+        }
         if *budget == 0 {
             return None;
         }

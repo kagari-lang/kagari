@@ -21,7 +21,10 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
-    abi::representation::{SlotType, ValueType},
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{SlotType, ValueType},
+    },
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
@@ -80,8 +83,8 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
     let mut large = body("large");
     large.max_out_scalars = 32768;
     caller.max_out_scalars = 2;
-    // Exhaust substitution on the same leaf, then call a body whose cold
-    // outgoing window exceeds both staging and packed admission capacity.
+    // Repeat a leaf beyond the poll-aware substitution budget, then call
+    // a body whose cold outgoing window exceeds packed admission capacity.
     for target in (0..256).map(|_| 1).chain([2]) {
         // Both planners must use declaration order, not move order.
         caller.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
@@ -157,9 +160,10 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
         replaced.dedup();
         assert_eq!(replaced.len(), 257);
         assert_eq!(args.homes.len(), 259);
-        match policy {
-            CallPolicy::Canonical => assert_eq!(expanded, 0),
-            CallPolicy::Inline => assert!(expanded > 0 && expanded < 256),
+        if EXECUTION_CANCELLATION && policy == CallPolicy::Inline {
+            assert!(expanded > 0 && expanded < 256);
+        } else {
+            assert_eq!(expanded, 0);
         }
         assert_eq!(expanded + private, 257);
     }
