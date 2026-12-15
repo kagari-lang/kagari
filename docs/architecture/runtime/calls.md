@@ -337,7 +337,7 @@ parent's physical locals. A successful expansion can omit outgoing root
 clears only when the window is known empty or private. Consuming calls
 always retire the full window logically.
 
-Scalar locals are SSA values. In a scalar-only body, an argument can
+Scalar locals are SSA values. In any body, a scalar argument can
 outlive the local value it captured. A move of 7 followed by a write
 of 9 to the source still passes 7. Each predecessor supplies its own
 evaluated value at a join. Materialize the selected inputs on the
@@ -346,19 +346,23 @@ pointer or Runtime edge, including a private capacity miss.
 An acyclic entry accepts up to three
 scalar words in registers, or two with Windows fastcall. Wider entries
 and loops read the full prefix from the supplied snapshot or bank
-before writing any stage. Each [invocation](../../../crates/kagari-exec/src/jit.rs)
-owns one 32-word scalar stage, the maximum direct scalar extent. While
-any child is pending only the youngest can stage operands. Each
-[consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
+before reusing storage. Each [consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
 retires the whole outgoing window, including arguments outside the call's
 actual range. A non-consuming effect can intervene. For example, a
-caller may stage its second argument, allocate an array, then stage
-the first argument. Publication must restore the second argument too.
-Scalar slots still count against the original limits. Private staging
-cannot increase logical call depth or replace a GC root. In an
-expanded region the scalar window has a typed SSA prefix and a suffix
-of raw argument words. Neither part occupies the caller's physical
-stage. A successful scalar return defines the caller's typed SSA
+caller can stage its second argument, allocate an array, then stage
+the first argument. The second scalar stays in SSA across collection.
+A reference in the same position must remain rooted throughout.
+
+A [private child](../../../crates/kagari-exec/src/jit.rs) borrows raw
+scalar storage from the published caller's outgoing start through the
+admitted capacity. Only the youngest needs to spill operands there.
+Every child begins at or above that start, so admission of its full
+extent covers all its offsets. A published frame spills in place.
+[Argument moves](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
+define raw words on demand, separate from typed locals. An expanded
+region owns its own values. Scalar slots still count against the
+original limits. No scalar spill can replace a GC root.
+A successful scalar return defines the caller's typed SSA
 variable at that exit. A reference first merges in a private pointer
 variable. Restore the parent root window before assigning the result.
 A miss cannot reach the success join. Unit carries no result word.
@@ -400,10 +404,13 @@ increments the pending count. Publication consumes PCs in order and
 writes full frames from the low end. Each remaining frame has room for
 at least one word, so this cannot overwrite an unread PC.
 Each step clears skipped parent roots and records the exact logical
-frame. Only after the final child, initialize any new parent scalar
-storage and copy the youngest frame's complete stage into Scratch.
-The youngest can be wider than an intermediate frame. Older scalar
-locals resume from SSA. Commit the root and frame lengths before any
+frame. The transfer identifies one contiguous scalar argument range or
+up to two distinct scalar reads. Move these initialized words to the
+youngest frame in descending order before initializing new gaps. For
+example, moving slots 1 and 3 up two words must save slot 3 before
+slot 1 overwrites it. Never rely on spare words after a change of
+vector length. Older scalar locals resume from SSA.
+Commit the root and frame lengths before any
 operation can collect.
 An effect, interpreter or Host call can now use the existing precise
 scanner, type environments, guard ownership and error handling.

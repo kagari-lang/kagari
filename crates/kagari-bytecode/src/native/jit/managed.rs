@@ -12,10 +12,13 @@ use kagari_exec::{
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
 
-use super::ProjectionError;
+use super::{ProjectionError, scalar_window};
 use crate::{
     program::{CompactFunction, SlotBank},
-    verify::layout::{EnumStorage, ModuleLayout, TailPlan, inline_variant},
+    verify::{
+        layout::{EnumStorage, ModuleLayout, TailPlan, inline_variant},
+        operands::Operation,
+    },
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
 };
 
@@ -39,7 +42,11 @@ impl<'a> Layouts<'a> {
     /// Called after immediate and direct enum representations have been
     /// selected. Consume the exact types verified for this window before
     /// relocation replaces the layout with an offset or a pair of counts.
-    pub(super) fn constructor(&self, op: DecodedInstruction) -> Option<JitInstruction> {
+    pub(super) fn constructor(
+        &self,
+        op: DecodedInstruction,
+        operation: &Operation,
+    ) -> Option<JitInstruction> {
         let requires_host_check = match (op.opcode, op.operands) {
             (Opcode::MakeStruct, Operands::Construct { layout, .. }) => {
                 !self.module.structures[layout as usize].opaque_inputs
@@ -61,11 +68,16 @@ impl<'a> Layouts<'a> {
             // A capture requires *transitive* retention checks even if
             // the outer carrier is opaque to ordinary storage checks.
             (Opcode::MakeClosure, Operands::MakeClosure { .. }) => true,
+            // Both consume a window and publish only a root. Runtime owns
+            // their full construction, including any storage checks.
+            (Opcode::MakeArrayScalar, Operands::MakeArray { .. })
+            | (Opcode::MakeTuple, Operands::MakeTuple { .. }) => true,
             _ => return None,
         };
         Some(JitInstruction::Construct {
             pc: op.start_pc,
             requires_host_check,
+            scalars: scalar_window(operation),
         })
     }
 

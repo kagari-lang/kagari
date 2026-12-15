@@ -11,9 +11,9 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{DirectCall, ScalarTrap},
+    jit::{ScalarTrap, ScalarWindow},
 };
-use std::ffi::c_void;
+use std::{ffi::c_void, mem::MaybeUninit};
 
 const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 
@@ -24,12 +24,14 @@ const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 /// call in entry order. Every child's root locals and the youngest
 /// outgoing window are initialized. Skipped ancestor suffixes become
 /// null below before any root length can grow. The executing instruction
-/// has staged its scalar operands. No bank or frame allocation may move
-/// until commit.
+/// has initialized precisely the nonempty `inputs` at `staged`, the
+/// published frame's outgoing base. They are sorted, disjoint and in
+/// bounds for the youngest frame. No allocation may move until commit.
 pub(super) unsafe fn publish(
     sites: *const u32,
     count: usize,
-    staged: &[u64; DirectCall::SCALAR_STAGE],
+    staged: *const u64,
+    inputs: [ScalarWindow; 2],
     e: &mut Execution<'_>,
 ) -> Result<(), Fault> {
     let scratch = &mut *e.scratch;
@@ -80,11 +82,6 @@ pub(super) unsafe fn publish(
         let index = index.ok_or(Fault::InvalidEntry)?;
         let result = result.ok_or(Fault::InvalidEntry)?;
         let body = owner.body(index).ok_or(Fault::InvalidEntry)?;
-        // The following handoff validates both complete extents against
-        // Scratch. Only the independent scalar stage needs a second bound.
-        if body.bank_extents[1] > DirectCall::SCALAR_STAGE {
-            return Err(Fault::InvalidEntry);
-        }
         let handoff = CallHandoff::new(from, caller, bases);
         let (frame, next, skipped) = handoff
             .direct_frame(scratch, index, body, result, e.limits)
@@ -101,12 +98,19 @@ pub(super) unsafe fn publish(
         caller = frame;
         ends = next;
     }
-    // The parents resume from SSA. A call consumes their entire outgoing
-    // windows, including any slots outside the selected argument range.
-    // Preserve the deepest full stage across non-consuming effects.
-    let base = caller.scalar_base as usize;
-    scratch.set_scalar_end(base);
-    scratch.scalars.extend_from_slice(&staged[..ends[1] - base]);
+    // Only this operation's inputs need physical storage. Any partial
+    // outgoing arguments survive a non-consuming effect in native SSA.
+    // SAFETY: direct_frame admitted the youngest extent. The original
+    // outgoing base never exceeds the youngest scalar base.
+    unsafe {
+        publish_scalars(
+            &mut scratch.scalars,
+            staged,
+            inputs,
+            caller.scalar_base as usize,
+            ends[1],
+        );
+    }
     // SAFETY: every local prefix, intervening gap and the youngest
     // outgoing suffix are initialized. A wider descendant can extend
     // beyond the ends of all its ancestors.
@@ -117,6 +121,44 @@ pub(super) unsafe fn publish(
     }
     e.publish_guards(depth);
     Ok(())
+}
+
+/// # Safety
+/// `base..end` is admitted in this allocation. The stage starts no later
+/// than `base`. Its nonempty input ranges are initialized, ordered,
+/// disjoint and fit the admitted extent at both origins.
+unsafe fn publish_scalars(
+    scalars: &mut Vec<u64>,
+    staged: *const u64,
+    inputs: [ScalarWindow; 2],
+    base: usize,
+    end: usize,
+) {
+    let ranges = inputs.into_iter().filter(|input| input.count != 0);
+    let words = scalars.as_mut_ptr();
+    // Moving a lower range first could overwrite the higher source.
+    // Even the gap preceding the child may still contain an input.
+    for input in ranges.clone().rev() {
+        let offset = usize::from(input.base);
+        // SAFETY: both ranges are admitted. copy permits overlap.
+        unsafe {
+            words
+                .add(base + offset)
+                .copy_from(staged.add(offset), usize::from(input.count));
+        }
+    }
+    let len = scalars.len();
+    let added = &mut scalars.spare_capacity_mut()[..end.saturating_sub(len)];
+    let mut cursor = 0;
+    for input in ranges {
+        let start = base + usize::from(input.base);
+        added[cursor..start.saturating_sub(len)].fill(MaybeUninit::new(0));
+        cursor = (start + usize::from(input.count)).saturating_sub(len);
+    }
+    added[cursor..].fill(MaybeUninit::new(0));
+    // SAFETY: the retained prefix was initialized. Every new word was
+    // either copied from a live operand or initialized in a gap above.
+    unsafe { scalars.set_len(end) };
 }
 
 /// Complete a previously materialized child or record an exact trap.
@@ -148,4 +190,37 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
         e.return_to_caller(child, value)?;
         Ok(JIT_STATUS_OK)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScalarWindow, publish_scalars};
+
+    #[test]
+    fn publication_moves_overlapping_inputs_before_initializing_gaps() {
+        let mut scalars = Vec::with_capacity(46);
+        scalars.extend([71, 73]);
+        let stage = scalars.as_mut_ptr().wrapping_add(1);
+        // The first destination is the second source. Neither the high
+        // local inputs nor holes around them are in the visible prefix.
+        let inputs = [37, 39].map(|base| ScalarWindow { base, count: 1 });
+        // SAFETY: both initialized inputs fit at origins 1 and 3.
+        unsafe {
+            stage.add(37).write(101);
+            stage.add(39).write(103);
+            publish_scalars(&mut scalars, stage, inputs, 3, 46);
+        }
+        assert_eq!(&scalars[..2], [71, 73]);
+        assert_eq!(&scalars[2..40], [0; 38]);
+        assert_eq!(&scalars[40..], [101, 0, 103, 0, 0, 0]);
+
+        // A single consuming window can also overlap itself and shrink
+        // the visible bank. The original caller's locals stay untouched.
+        scalars[1..5].copy_from_slice(&[11, 13, 17, 19]);
+        let stage = scalars.as_mut_ptr().wrapping_add(1);
+        let inputs = [ScalarWindow::default(), ScalarWindow { base: 0, count: 4 }];
+        // SAFETY: all four input words are initialized and admitted.
+        unsafe { publish_scalars(&mut scalars, stage, inputs, 3, 7) };
+        assert_eq!(scalars, [71, 11, 13, 11, 13, 17, 19]);
+    }
 }

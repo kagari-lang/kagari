@@ -41,7 +41,12 @@ impl Slot {
 pub(crate) enum Outgoing {
     Unchanged,
     Move(Slot),
-    Consume { start: u32, counts: [u16; 2] },
+    Consume {
+        start: u32,
+        counts: [u16; 2],
+        /// Absolute start of the contiguous scalar operands in the local frame.
+        scalar_base: u16,
+    },
     LocalRefs(Range<u16>),
     Clean,
 }
@@ -91,6 +96,7 @@ impl Operands {
                     Outgoing::Consume {
                         start,
                         counts: inputs.counts,
+                        scalar_base: inputs.scalar_base,
                     }
                 }
             };
@@ -112,6 +118,7 @@ impl Operands {
         let Outgoing::Consume {
             start,
             counts: [roots, scalars],
+            ..
         } = self.operations[index].outgoing
         else {
             return None;

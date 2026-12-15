@@ -4,6 +4,7 @@ mod call;
 mod direct;
 mod managed;
 mod numeric;
+mod operands;
 mod ranges;
 mod recursion;
 mod region;
@@ -126,6 +127,9 @@ pub(super) fn define_linked(
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
+        cancel,
+        scalar_end: body.slots.len() + body.outgoing_scalars,
+        outgoing_words: BTreeMap::new(),
         root_base,
         root_vars: BTreeMap::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
@@ -242,6 +246,9 @@ enum Ingress {
 }
 
 struct BodyLowering<'a> {
+    cancel: &'a CancellationToken,
+    scalar_end: usize,
+    outgoing_words: BTreeMap<u32, Variable>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     slots: Vec<(ValueType, Variable)>,
@@ -475,7 +482,8 @@ impl<'a> BodyLowering<'a> {
                             cancel,
                         )?;
                     }
-                    CallArgs::Banks { .. } => {
+                    CallArgs::Banks { bases, counts } => {
+                        self.consumer_inputs(bases[1].into(), counts[1])?;
                         self.call_with_banks(site.pc, site.scalar_result())?
                     }
                 }
@@ -490,11 +498,12 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::Primitive {
                 pc,
                 kind,
-                receiver,
-                scalar_base,
-            } => self.primitive(pc, kind, [receiver, scalar_base], inputs)?,
-            JitInstruction::Construct { pc, .. } => {
+                bases,
+                counts,
+            } => self.primitive(pc, kind, bases.map(u32::from), counts[1], inputs)?,
+            JitInstruction::Construct { pc, scalars, .. } => {
                 self.prepare_outgoing()?;
+                self.consumer_inputs(scalars.base.into(), scalars.count)?;
                 self.effect(pc, [None, None], None)?;
             }
             JitInstruction::Effect { pc, inputs, output } => {

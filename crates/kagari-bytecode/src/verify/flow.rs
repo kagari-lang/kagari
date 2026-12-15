@@ -20,6 +20,7 @@ pub(super) struct Effect {
 
 pub(super) struct WindowInputs {
     pub counts: [u16; 2],
+    pub scalar_base: u16,
     pub slots: Box<[(u32, u32)]>,
 }
 

@@ -17,7 +17,7 @@ use crate::{
     verify::{
         ReferenceFact, SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
-        operands::{Operation, Slot},
+        operands::{Operation, Outgoing, Slot},
     },
     word::{
         DecodedInstruction, Opcode, Operands,
@@ -34,7 +34,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         ArrayBounds, CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction,
-        JitSlot, ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, Selection,
+        JitSlot, ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, ScalarWindow,
+        Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -109,8 +110,8 @@ pub fn project_image(
 
 /// Project a synchronous body. The scalar ingress prefix keeps Compact order:
 /// captures first, then materialized scalar parameters in signature order.
-/// References stay in Runtime, which also owns outgoing staging for bodies
-/// with reference locals or an outgoing reference window.
+/// References stay in Runtime. Scalar inputs retain their checked window
+/// independently of when a backend materializes their carriers.
 ///
 /// Only blocks reachable from entry are lowered. Reachable unsupported
 /// instructions yield `Ok(None)`; dead code does not disqualify a body.
@@ -630,10 +631,7 @@ impl Projection<'_> {
             (
                 opcode @ (Opcode::CallDirect | Opcode::CallHelper),
                 Operands::CallDirect {
-                    ref_base,
-                    scalar_base,
-                    target,
-                    ..
+                    ref_base, target, ..
                 },
             ) => {
                 let binding = if opcode == Opcode::CallDirect {
@@ -641,40 +639,32 @@ impl Projection<'_> {
                 } else {
                     CallTarget::Helper(target)
                 };
-                self.call(index, binding, ref_base, scalar_base)?
+                self.call(index, binding, ref_base)?
             }
             (
                 Opcode::CallNative,
                 Operands::CallNative {
-                    ref_base,
-                    scalar_base,
-                    import,
-                    ..
+                    ref_base, import, ..
                 },
-            ) => self.call(index, CallTarget::Native(import), ref_base, scalar_base)?,
+            ) => self.call(index, CallTarget::Native(import), ref_base)?,
             (
                 Opcode::CallClosure,
                 Operands::CallClosure {
-                    receiver,
-                    ref_base,
-                    scalar_base,
-                    ..
+                    receiver, ref_base, ..
                 },
-            ) => self.call(index, CallTarget::Closure(receiver), ref_base, scalar_base)?,
+            ) => self.call(index, CallTarget::Closure(receiver), ref_base)?,
             (
                 Opcode::CallInterface,
                 Operands::CallInterface {
                     receiver,
                     contract,
                     ref_base,
-                    scalar_base,
                     ..
                 },
             ) => self.call(
                 index,
                 CallTarget::Interface { receiver, contract },
                 ref_base,
-                scalar_base,
             )?,
             _ => {
                 if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
@@ -684,7 +674,7 @@ impl Projection<'_> {
                         *bounds = self.extents[i].1;
                     }
                     access
-                } else if let Some(constructor) = self.managed.constructor(instruction) {
+                } else if let Some(constructor) = self.managed.constructor(instruction, operation) {
                     constructor
                 } else if frame_effect(instruction.opcode) {
                     effect(pc, operation)
@@ -700,12 +690,23 @@ impl Projection<'_> {
         index: usize,
         target: CallTarget,
         refs: u32,
-        scalars: u32,
     ) -> Result<JitInstruction, ProjectionError> {
         let pc = self.code[index].start_pc;
         let operands = &self.flow.operands;
         let args = if self.managed_staging {
-            CallArgs::Banks { refs, scalars }
+            let Outgoing::Consume {
+                scalar_base,
+                counts,
+                ..
+            } = operands.operations[index].outgoing
+            else {
+                return Err(ProjectionError::Function(self.id));
+            };
+            // Both absolute starts passed the verifier's bank bounds.
+            CallArgs::Banks {
+                bases: [refs as u16, scalar_base],
+                counts,
+            }
         } else {
             // The verified call has no roots. Its ordered inputs form a
             // contiguous scalar range relative to the outgoing base.
@@ -737,6 +738,21 @@ impl Projection<'_> {
             args,
             result,
         }))
+    }
+}
+
+fn scalar_window(op: &Operation) -> ScalarWindow {
+    match op.outgoing {
+        Outgoing::Consume {
+            scalar_base,
+            counts,
+            ..
+        } => ScalarWindow {
+            base: scalar_base,
+            count: counts[1],
+        },
+        Outgoing::LocalRefs(_) => ScalarWindow::default(),
+        _ => unreachable!("verified call or constructor"),
     }
 }
 
@@ -793,8 +809,6 @@ fn frame_effect(opcode: Opcode) -> bool {
             | Opcode::HostSetFieldRef
             | Opcode::StrConcatN
             | Opcode::StringPartsJoin
-            | Opcode::MakeArrayScalar
-            | Opcode::MakeTuple
             | Opcode::GetTupleFieldRef
             | Opcode::GetStructFieldRef
             | Opcode::GetEnumPayloadRef

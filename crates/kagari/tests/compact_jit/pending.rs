@@ -1,7 +1,11 @@
 //! Physical handoff and cleanup when an unobserved caller has pending children.
 use super::{MIXED, MIXED_URI, compile, function_ref, instructions, link_jit, opcode_pc};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{evidence::project_evidence, verify::VerifiedCompactProgram, word::Opcode};
+use kagari_bytecode::{
+    evidence::project_evidence,
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands, encode},
+};
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{ArrayRoot, RuntimeLimits},
@@ -146,11 +150,24 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
         arg.start_pc
     });
     assert!(effect < spare && spare < bump);
+    let code = instructions(&product, name).to_vec();
     let mut draft = product.into_parts().program;
     let body = &mut draft.functions[child.index()];
     // The pending child has room for many more roots than these two.
     // Publication must preserve the earlier argument and initialize the rest.
     body.max_out_refs = 41;
+    // Move the scalar window above the local inputs to the collecting
+    // effect. Its second value must survive without occupying a root.
+    body.max_out_scalars += 39;
+    for mut op in code {
+        match (op.opcode, &mut op.operands) {
+            (Opcode::MoveToOutScalar, Operands::Ab { a, .. }) => *a += 39,
+            (Opcode::CallDirect, Operands::CallDirect { scalar_base, .. }) => *scalar_base += 39,
+            _ => continue,
+        }
+        let moved = encode(op.opcode, op.operands).unwrap();
+        body.words[op.start_pc..op.next_pc].copy_from_slice(moved.as_words());
+    }
     for (first, last) in [(effect, spare), (effect + 1, bump)] {
         body.words[first..=last].rotate_right(1);
         for origin in &mut body.debug.origins {

@@ -22,6 +22,8 @@ use std::{
 };
 
 use kagari_bytecode::{program::SlotBank, word::Opcode};
+#[cfg(test)]
+use kagari_exec::jit::ScalarWindow;
 use kagari_exec::{
     abi::native_call::{
         EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK,
@@ -167,7 +169,7 @@ impl Execution<'_> {
         }
     }
 
-    // The native invocation owns a fixed operand stage. Keep it off
+    // Keep the native invocation and its callback context off
     // the interpreter stack until the driver actually tries native code.
     #[inline(never)]
     pub(super) fn try_run_native(
@@ -449,8 +451,9 @@ impl Execution<'_> {
     fn refresh_jit_banks(&mut self, banks: &mut JitBanks) {
         debug_assert_eq!(banks.pending, 0);
         banks.static_roots = self.heap.static_root_bank().cast();
+        let frame = *self.scratch.frames.last().expect("admitted native frame");
+        let outgoing = frame.scalar_base as usize + self.body(frame).local_scalars;
         let scratch = &mut *self.scratch;
-        let frame = *scratch.frames.last().expect("admitted native frame");
         // Keep one PC per spare frame at the high end of the allocation.
         // Only Runtime needs to know the size or layout of CallFrame.
         let spare = scratch.frames.capacity() - scratch.frames.len();
@@ -465,6 +468,10 @@ impl Execution<'_> {
             .as_mut_ptr()
             .wrapping_add(frame.ref_base as usize)
             .cast();
+        // A pending child starts at or above this outgoing base. Its
+        // admitted extent bounds the raw stage, including spare storage.
+        // Only the child's current scalar inputs are initialized there.
+        banks.staged = scratch.scalars.as_mut_ptr().wrapping_add(outgoing);
         banks.scalars = scratch
             .scalars
             .as_mut_ptr()
@@ -497,6 +504,9 @@ impl Invocation<'_, '_> {
         let mut origin = FaultOrigin::Instruction;
         self.stopped = Some(
             match catch_unwind(AssertUnwindSafe(|| {
+                // An already published frame received its inputs in place.
+                // Neither kind of transition lends them to a later child.
+                let inputs = mem::take(&mut self.banks.inputs);
                 if self.banks.pending != 0 {
                     let count = mem::take(&mut self.banks.pending);
                     #[cfg(feature = "jit-dump")]
@@ -511,7 +521,8 @@ impl Invocation<'_, '_> {
                         direct::publish(
                             self.banks.sites,
                             count,
-                            &self.banks.staged,
+                            self.banks.staged,
+                            inputs,
                             self.execution,
                         )?;
                     }
@@ -566,7 +577,7 @@ unsafe extern "C" fn native_leaf(
         let scalars = if banks.pending == 0 {
             banks.scalars.cast_const()
         } else {
-            banks.staged.as_ptr()
+            banks.staged.cast_const()
         };
         let args = scalars.wrapping_add(scalar_base as usize);
         let linked = e.image.native_call(slot);
@@ -719,10 +730,11 @@ pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite
 pub(super) unsafe fn invoke_effect_for_test(
     execution: &mut Execution<'_>,
     pc: usize,
-    pending: Option<(&[u32], usize, &[u64])>,
+    pending: Option<(&[u32], usize)>,
+    input: (u16, u64),
 ) -> i32 {
     let mut banks = execution.jit_banks();
-    if let Some((sites, refs, scalars)) = pending {
+    let scalars = if let Some((sites, refs)) = pending {
         let frames = &execution.scratch.frames;
         assert!(sites.len() <= frames.capacity() - frames.len());
         // SAFETY: each spare frame holds one PC and the input slice is
@@ -734,15 +746,26 @@ pub(super) unsafe fn invoke_effect_for_test(
         };
         banks.pending = sites.len();
         banks.roots = banks.roots.wrapping_add(refs);
-        banks.staged[..scalars.len()].copy_from_slice(scalars);
-    }
+        banks.staged
+    } else {
+        banks.scalars
+    };
+    let (slot, value) = input;
+    banks.inputs[0] = ScalarWindow {
+        base: slot,
+        count: 1,
+    };
+    // SAFETY: the test admits the scalar input in the active frame.
+    unsafe { scalars.add(usize::from(slot)).write(value) };
     let mut state = Invocation {
         banks,
         execution,
         stopped: None,
     };
     // SAFETY: test inputs and any pending windows stay live until publication.
-    unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc) }
+    let status = unsafe { effect::native_effect(ptr::from_mut(&mut state).cast(), pc) };
+    assert_eq!(state.banks.inputs, [ScalarWindow::default(); 2]);
+    status
 }
 
 #[cfg(test)]

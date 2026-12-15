@@ -2,8 +2,8 @@
 use super::*;
 use kagari_exec::jit::{
     CallArgs, CallSite, DirectArgs, DirectCall,
-    JitInstruction::{Call, Direct},
-    ScalarValue,
+    JitInstruction::{Call, Construct, Direct},
+    ScalarValue, ScalarWindow,
 };
 
 #[repr(C)]
@@ -275,6 +275,12 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         }
     }
 
+    unsafe extern "C" fn consume(runtime: *mut c_void, pc: usize) -> i32 {
+        // SAFETY: the same trace stays live through the renewed bank borrow.
+        let trace = unsafe { &mut *runtime.cast::<BankTrace>() };
+        trace.trace.polls.record(instruction(pc))
+    }
+
     let body = |mut call: Vec<_>| JitBody {
         arguments: None,
         overflow: Default::default(),
@@ -318,6 +324,12 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                         CopyRoot { src: 1, dst: 2 },
                         CopyRoot { src: 0, dst: 3 },
                         StageBank { src: 2, dst: 3 },
+                        // Only an actual consumer exposes this word to Runtime.
+                        Construct {
+                            pc: 14,
+                            scalars: ScalarWindow { base: 3, count: 1 },
+                            requires_host_check: true,
+                        },
                     ]);
                     call
                 },
@@ -337,8 +349,8 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             pc: 12,
             target: CallTarget::Native(0),
             args: CallArgs::Banks {
-                refs: 3,
-                scalars: 3,
+                counts: [2, 1],
+                bases: [3, 3],
             },
             result: JitSlot::Scalar(2),
         }),
@@ -411,7 +423,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             ptr::from_mut(&mut trace).cast(),
             back,
             trace_banked_call,
-            unexpected_effect,
+            consume,
         );
         let mut out = UNWRITTEN;
         // SAFETY: the linked image, both complete bank sets and trace
@@ -434,7 +446,10 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     for index in [0, 1] {
         assert_eq!(
             run(index, CallReply::Scalar(result), true),
-            ((JIT_STATUS_OK, result), vec![instruction(12)])
+            (
+                (JIT_STATUS_OK, result),
+                vec![instruction(12), instruction(14)]
+            )
         );
         assert_eq!(
             run(index, CallReply::Tail, false),

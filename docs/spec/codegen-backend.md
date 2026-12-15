@@ -20,8 +20,11 @@ extents. Its [operand records](../../crates/kagari-bytecode/src/verify/operands.
 index decoded instructions before fusion or substitution. They identify
 local reads, temporary and final definitions, and outgoing moves and
 consumers. Call arguments follow declaration order. Projection uses the
-verified bank counts for user arguments, excluding capture and receiver
-prefixes. A local identifies the exact value or cell payload through
+verified scalar base and bank counts for constructor and user arguments,
+excluding capture and receiver prefixes. For mixed outgoing moves, a
+[bank consumer](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
+materializes the evaluated words only on its consuming edge. Replaying
+a removed constructor needs all its fields even if a getter reads one. A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
 Before call expansion or branch folding, [local definitions](../../crates/kagari-bytecode/src/native/ssa.rs)

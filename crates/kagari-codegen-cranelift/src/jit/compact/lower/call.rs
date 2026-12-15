@@ -333,8 +333,16 @@ impl BodyLowering<'_> {
                 cancel,
             ),
             InlineArgs::Banks(args) => {
-                if let InlineBody::Fresh { pc, stage, src, .. } = site.body {
+                if let InlineBody::Fresh {
+                    pc,
+                    scalars,
+                    stage,
+                    src,
+                    ..
+                } = site.body
+                {
                     self.stage_bank(stage, src)?;
+                    self.consumer_inputs(scalars.base.into(), scalars.count)?;
                     self.effect(pc as usize, [None, None], None)?;
                 }
                 self.stage_sources(
@@ -342,6 +350,7 @@ impl BodyLowering<'_> {
                     args.root_sources.into(),
                     [args.ref_base, args.scalar_base],
                 )?;
+                self.consumer_inputs(args.scalar_base, args.count)?;
                 self.call_with_banks(site.pc as usize, site.result())
             }
         }

@@ -52,9 +52,7 @@ impl BodyLowering<'_> {
         output: Option<u32>,
     ) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
-        for slot in inputs.into_iter().flatten() {
-            self.stage_bank(slot, slot)?;
-        }
+        self.effect_inputs(inputs)?;
         let signature = *self.effects.get_or_insert_with(|| {
             import_callback(&mut self.builder, [self.pointer; 2], types::I32)
         });
@@ -72,29 +70,6 @@ impl BodyLowering<'_> {
             self.write_bits(dst, bits)?;
         }
         Ok(())
-    }
-
-    pub(super) fn scalar_stage(&mut self) -> ir::Value {
-        self.builder
-            .ins()
-            .iadd_imm_s(self.runtime, offset_of!(JitBanks, staged) as i64)
-    }
-
-    fn physical_scalars(&mut self) -> ir::Value {
-        self.header_word(self.runtime, offset_of!(JitBanks, scalars))
-    }
-
-    pub(super) fn scalar_bank(&mut self) -> ir::Value {
-        debug_assert!(self.region.is_none());
-        let physical = self.physical_scalars();
-        if self.out.is_some() {
-            return physical;
-        }
-        // A private body may have entered from its external C adapter,
-        // or published its chain during an earlier stateful transfer.
-        let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
-        let staged = self.scalar_stage();
-        self.builder.ins().select(pending, staged, physical)
     }
 
     fn physical_roots(&mut self) -> ir::Value {
@@ -134,24 +109,9 @@ impl BodyLowering<'_> {
         bank_word(&mut self.builder, roots, src)
     }
 
-    /// Region outputs follow the typed locals as packed words. A
-    /// physical operation can share one bank address across all inputs.
-    fn load_staged(
-        &mut self,
-        bank: &mut Option<ir::Value>,
-        slot: u32,
-    ) -> Result<ir::Value, BackendCompileError> {
-        if self.region.is_some() {
-            return self.read_as(slot, ValueType::U64);
-        }
-        let base = *bank.get_or_insert_with(|| self.scalar_bank());
-        bank_word(&mut self.builder, base, slot)
-    }
-
     pub(super) fn input_scalar(
         &mut self,
         inputs: &Inputs,
-        bank: &mut Option<ir::Value>,
         base: u32,
         i: u8,
     ) -> Result<ir::Value, BackendCompileError> {
@@ -161,7 +121,7 @@ impl BodyLowering<'_> {
         {
             return self.read_bits(src);
         }
-        self.load_staged(bank, base + u32::from(i))
+        self.load_staged(base + u32::from(i))
     }
 
     pub(super) fn store_root(
@@ -253,19 +213,6 @@ impl BodyLowering<'_> {
             let value = self.load_root(dst)?;
             self.store_word(base, dst, value)?;
         }
-        Ok(())
-    }
-
-    pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
-        let (ty, value) = self.read(src)?;
-        let bits = self.pack_scalar(ty, value);
-        if self.region.is_some() {
-            return self.write(dst, ValueType::U64, bits);
-        }
-        let base = self.scalar_bank();
-        self.builder
-            .ins()
-            .store(MemFlagsData::trusted(), bits, base, offset(dst, 8)?);
         Ok(())
     }
 }
@@ -583,6 +530,7 @@ impl BodyLowering<'_> {
         pc: usize,
         kind: InstalledOp,
         [receiver, index]: [u32; 2],
+        count: u16,
         inputs: &Inputs,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
@@ -593,15 +541,14 @@ impl BodyLowering<'_> {
             offset_of!(JitVmCtx, installed_primitives) as i32,
         );
         self.require(active, miss);
-        let mut bank = None;
         let scalar = match kind {
             InstalledOp::NativeLeaf { slot, dst } => {
-                // Inputs already occupy the ordinary call windows. A miss
-                // retains both, including the receiver and full-width offsets.
+                // This noncollecting borrow keeps all SSA inputs live on a miss.
                 debug_assert!(self.region.is_none());
                 let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
                 let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
                 self.require(enabled, miss);
+                self.spill_window(index, count)?;
                 let sig = import_callback(
                     &mut self.builder,
                     [self.pointer, types::I32, types::I32, types::I32],
@@ -622,7 +569,7 @@ impl BodyLowering<'_> {
                     FloatType::F32 => ValueType::F32,
                     FloatType::F64 => ValueType::F64,
                 };
-                let bits = self.input_scalar(inputs, &mut bank, index, 0)?;
+                let bits = self.input_scalar(inputs, index, 0)?;
                 let value = self.unpack_scalar(ty, bits)?;
                 let result = self.builder.ins().sqrt(value);
                 self.write(dst, ty, result)?;
@@ -640,7 +587,7 @@ impl BodyLowering<'_> {
             kind => {
                 let ptr = self.load_root(inputs.root(receiver, 0))?;
                 let length = self.physical_length(ptr);
-                let position = self.input_scalar(inputs, &mut bank, index, 0)?;
+                let position = self.input_scalar(inputs, index, 0)?;
                 match kind {
                     InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
                         if !matches!(
@@ -669,7 +616,7 @@ impl BodyLowering<'_> {
                             self.require_no_host_handles(miss);
                             self.store_edge(inputs.root(receiver, 1), base, 0, miss)?;
                         } else {
-                            let bits = self.input_scalar(inputs, &mut bank, index, 1)?;
+                            let bits = self.input_scalar(inputs, index, 1)?;
                             self.store_element(element, base, bits, &mut Some(miss))?;
                         }
                         None
@@ -681,6 +628,7 @@ impl BodyLowering<'_> {
         self.retire_staged()?;
         self.recover(miss, |this| {
             this.stage_sources(inputs.sources(), inputs.refs.into(), [receiver, index])?;
+            this.consumer_inputs(index, count)?;
             this.call_with_banks(pc, scalar)
         })
     }

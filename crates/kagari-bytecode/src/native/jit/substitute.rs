@@ -126,7 +126,7 @@ impl Projection<'_> {
             index, call, block, ..
         } = site;
         let (ref_base, scalar_base, snapshot) = match call.args {
-            CallArgs::Banks { refs, scalars } => (refs, scalars, None),
+            CallArgs::Banks { bases, .. } => (bases[0].into(), bases[1].into(), None),
             CallArgs::Snapshot {
                 inputs,
                 self_tail: false,
@@ -241,8 +241,8 @@ impl Projection<'_> {
                     let args = InlineArgs::Snapshot { inputs, count };
                     (args, inputs.base.checked_add(ends[1])?)
                 }
-                CallArgs::Banks { refs, scalars } => {
-                    self.bank_args(index, [refs, scalars], target, ends, block)?
+                CallArgs::Banks { bases, .. } => {
+                    self.bank_args(index, bases.map(u32::from), target, ends, block)?
                 }
             };
             let body = self
@@ -307,22 +307,20 @@ impl Projection<'_> {
             JitInstruction::Construct {
                 pc,
                 requires_host_check: false,
+                scalars,
             },
         ] = before
         else {
             return None;
         };
         let op = self.code[index.checked_sub(2)?];
-        let Operands::Construct {
-            scalar_base, dst, ..
-        } = op.operands
-        else {
+        let Operands::Construct { dst, .. } = op.operands else {
             return None;
         };
         if op.opcode != Opcode::MakeStruct
             || op.start_pc != *pc
             || dst != root
-            || *stage != scalar_base + u32::from(layout.ordinal)
+            || *stage != u32::from(scalars.base) + u32::from(layout.ordinal)
             || self.program.reference_fact(self.id, *pc as u32) != Some(ReferenceFact::Outgoing)
         {
             return None;
@@ -330,6 +328,7 @@ impl Projection<'_> {
         Some(InlineBody::Fresh {
             pc: *pc as u32,
             stage: *stage,
+            scalars: *scalars,
             src: *src,
             root,
             result,
@@ -519,6 +518,7 @@ impl Projection<'_> {
             types,
             refs: ref_end.try_into().ok()?,
             scalar_base,
+            count: scalars as u16,
             ref_base,
         };
         Some((InlineArgs::Banks(Box::new(args)), slots))

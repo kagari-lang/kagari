@@ -32,7 +32,7 @@ use kagari_exec::{
     jit::{
         ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, DirectArgs, DirectCall,
         InlineArgs, JitInstruction, JitSlot, ScalarOperand, ScalarSnapshot, ScalarTerminator,
-        ScalarValue,
+        ScalarValue, ScalarWindow,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -340,8 +340,8 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 pc: 1,
                 target: CallTarget::Native(0),
                 args: CallArgs::Banks {
-                    refs: 0,
-                    scalars: 2
+                    bases: [0, 2],
+                    counts: [0, 1],
                 },
                 result: JitSlot::Scalar(0)
             }),
@@ -352,6 +352,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             JitInstruction::Construct {
                 pc: 5,
                 requires_host_check: true,
+                scalars: ScalarWindow { base: 2, count: 1 },
             },
             JitInstruction::Direct(Box::new(DirectCall {
                 pc: 8,
@@ -577,7 +578,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
             block.instructions.first(),
             Some(JitInstruction::Call(CallSite {
                 pc: 2,
-                args: CallArgs::Banks { .. },
+                args: CallArgs::Banks { counts: [0, 0], .. },
                 ..
             }))
         ) {
@@ -678,6 +679,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         Some(JitInstruction::Construct {
             pc: 0,
             requires_host_check: false,
+            scalars: ScalarWindow { base: 0, count: 0 },
         })
     ));
     let concat = code[ordinal].start_pc;

@@ -233,6 +233,7 @@ impl NativeDispatch {
                         JitInstruction::Construct {
                             pc,
                             requires_host_check,
+                            ..
                         } => {
                             if let Some(plan) =
                                 allocation(bodies, prepared, pc, requires_host_check)
@@ -251,7 +252,7 @@ impl NativeDispatch {
                         JitInstruction::Call(CallSite {
                             pc,
                             target: CallTarget::Native(_),
-                            args: CallArgs::Banks { refs, scalars },
+                            args: CallArgs::Banks { bases, counts },
                             result,
                         }) if !EXECUTION_CANCELLATION => {
                             // Linking remaps the module import to its installed slot.
@@ -260,8 +261,8 @@ impl NativeDispatch {
                                 *op = JitInstruction::Primitive {
                                     pc,
                                     kind,
-                                    receiver: refs,
-                                    scalar_base: scalars,
+                                    bases,
+                                    counts,
                                 };
                             }
                         }

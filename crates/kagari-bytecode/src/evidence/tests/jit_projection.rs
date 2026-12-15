@@ -427,8 +427,8 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
                 pc: 3,
                 target: CallTarget::Helper(2),
                 args: CallArgs::Banks {
-                    refs: 0,
-                    scalars: 2
+                    bases: [0, 2],
+                    counts: [0, 1],
                 },
                 result: JitSlot::Scalar(1)
             }),
