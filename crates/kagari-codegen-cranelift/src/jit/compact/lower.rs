@@ -2,6 +2,7 @@
 mod allocation;
 mod call;
 mod direct;
+mod flow;
 mod managed;
 mod numeric;
 mod operands;
@@ -11,7 +12,12 @@ mod region;
 mod roots;
 
 use self::{
-    call::CallLowering, direct::DirectCalls, numeric::Exit, recursion::Kernel, region::Region,
+    call::CallLowering,
+    direct::DirectCalls,
+    flow::{Edge, Flow, SwitchEdges},
+    numeric::Exit,
+    recursion::Kernel,
+    region::Region,
 };
 use super::{
     abi, banks, check_cancel,
@@ -36,8 +42,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarArguments, ScalarCondition,
-        ScalarOperand, ScalarTerminator, ScalarTrap,
+        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
+        ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
 };
@@ -122,7 +128,7 @@ pub(super) fn define_linked(
     let mut lower = BodyLowering {
         direct_heap: plan.direct_heap,
         cancel,
-        captured: BTreeMap::new(),
+        flow: Flow::new(&mut builder, body, cancel)?,
         root_base,
         root_vars: BTreeMap::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
@@ -131,12 +137,10 @@ pub(super) fn define_linked(
         builder,
         overflow: body.overflow,
         slots: Vec::with_capacity(body.slots.len()),
-        blocks: Vec::with_capacity(body.blocks.len()),
         vmctx,
         pointer,
         runtime,
         calls,
-        arguments: body.arguments.as_deref(),
         effects: None,
         direct_calls,
         copies: &[],
@@ -241,7 +245,7 @@ enum Ingress {
 struct BodyLowering<'a> {
     direct_heap: bool,
     cancel: &'a CancellationToken,
-    captured: BTreeMap<usize, (ValueType, Variable)>,
+    flow: Flow<'a>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     slots: Vec<(ValueType, Variable)>,
@@ -250,12 +254,10 @@ struct BodyLowering<'a> {
     outgoing_refs: Range<u32>,
     private_outgoing: bool,
     staged_end: u32,
-    blocks: Vec<ir::Block>,
     vmctx: ir::Value,
     pointer: ir::Type,
     runtime: ir::Value,
     calls: CallLowering,
-    arguments: Option<&'a ScalarArguments>,
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls<'a>,
     copies: &'a [u32],
@@ -306,19 +308,15 @@ impl<'a> BodyLowering<'a> {
         if let Some(kernel) = kernel {
             self.enter_tree(kernel)?;
         }
-        for _ in &body.blocks {
-            check_cancel(cancel)?;
-            self.blocks.push(self.builder.create_block());
-        }
         // The ABI arguments may point into Scratch, which helpers can grow.
         // Back edges and self-tail restarts bypass these ingress loads.
-        let entry = self.block(0)?;
+        let entry = self.flow.block(0)?;
         self.builder.ins().jump(entry, &[]);
         let mut recovery_budget = plan::REGION_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
             self.copies = plan.delayed_copies(index);
-            self.builder.switch_to_block(self.blocks[index]);
+            self.builder.switch_to_block(self.flow.blocks[index]);
             self.staged_end = self.staged_limit(block.staged_entry)?;
             let outgoing = self.successor_limit(body, &block.terminator, cancel)?;
             if self.direct_heap
@@ -331,8 +329,7 @@ impl<'a> BodyLowering<'a> {
             }
             self.instructions(&block.instructions, body.local_refs, cancel)?;
             self.initialize_to(outgoing)?;
-            self.transfer(index, cancel)?;
-            self.terminator(&block.terminator, cancel)?;
+            self.terminator(index, &block.terminator, cancel)?;
         }
         self.builder.switch_to_block(self.error);
         let status = self.builder.block_params(self.error)[0];
@@ -493,37 +490,38 @@ impl<'a> BodyLowering<'a> {
 
     fn terminator(
         &mut self,
+        from: usize,
         terminator: &ScalarTerminator,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *terminator {
             ScalarTerminator::Jump { target, poll } => {
-                let target = self.block(target)?;
                 if EXECUTION_CANCELLATION && let Some(pc) = poll {
                     self.poll(PollSite::Instruction(pc));
                 }
-                self.builder.ins().jump(target, &[]);
+                self.edge(from, target)?.jump(&mut self.builder);
             }
             ScalarTerminator::Branch { condition, yes, no } => {
-                let (yes, no) = (self.block(yes)?, self.block(no)?);
+                let (yes, no) = (self.edge(from, yes)?, self.edge(from, no)?);
                 let condition = self.condition(condition)?;
-                self.builder.ins().brif(condition, yes, &[], no, &[]);
+                Edge::branch(&mut self.builder, condition, &yes, &no);
             }
             ScalarTerminator::Switch {
                 slot,
                 ref cases,
                 default,
-            } => self.switch(slot, cases, default, cancel)?,
+            } => self.switch(from, slot, cases, default, cancel)?,
             ScalarTerminator::Select(ref select) => {
                 let key = self.read_as(select.slot, ValueType::I32)?;
-                let default = self.block(select.default)?;
+                let mut edges = SwitchEdges::default();
+                let default = edges.target(self, from, select.default)?;
                 let (module, tables) = self.tables;
                 let value = tables.read(module, &mut self.builder, select, key, default, cancel)?;
                 for slot in select.dst {
                     self.write(slot, ValueType::I32, value)?;
                 }
-                let join = self.block(select.target)?;
-                self.builder.ins().jump(join, &[]);
+                self.edge(from, select.target)?.jump(&mut self.builder);
+                edges.finish(self)?;
             }
             ScalarTerminator::ForLoop {
                 predicate,
@@ -534,8 +532,20 @@ impl<'a> BodyLowering<'a> {
                 back,
                 exit,
             } => {
-                let (back, exit) = (self.block(back)?, self.block(exit)?);
-                self.for_loop(pc, index, limit, step, predicate, [back, exit])?;
+                let again = self.loop_step(pc, index, limit, step, predicate)?;
+                // Both edges observe the committed increment. Only the
+                // taken backedge has a cancellation site.
+                let back = self.edge(from, back)?;
+                let exit = self.edge(from, exit)?;
+                if EXECUTION_CANCELLATION {
+                    let taken = Edge::plain(self.builder.create_block());
+                    Edge::branch(&mut self.builder, again, &taken, &exit);
+                    self.builder.switch_to_block(taken.block);
+                    self.poll(PollSite::ForLoopBackEdge(pc));
+                    back.jump(&mut self.builder);
+                } else {
+                    Edge::branch(&mut self.builder, again, &back, &exit);
+                }
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::Trap { pc } => {
@@ -575,12 +585,14 @@ impl<'a> BodyLowering<'a> {
 
     fn switch(
         &mut self,
+        from: usize,
         slot: u32,
         cases: &[(u64, usize)],
         default: usize,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let default = self.block(default)?;
+        let mut edges = SwitchEdges::default();
+        let default = edges.target(self, from, default)?;
         let (ty, value) = self.read(slot)?;
         // A verified signed i8/i16/i32 key has the same low word as its
         // I32 register. Keep that width through Cranelift's switch builder.
@@ -603,10 +615,10 @@ impl<'a> BodyLowering<'a> {
             if switch.entries().contains_key(&key) {
                 return Err(internal_error("duplicate Compact JIT switch key"));
             }
-            switch.set_entry(key, self.block(target)?);
+            switch.set_entry(key, edges.target(self, from, target)?);
         }
         switch.emit(&mut self.builder, bits, default);
-        Ok(())
+        edges.finish(self)
     }
 
     // A private expansion can only recover at its original caller.
@@ -616,15 +628,14 @@ impl<'a> BodyLowering<'a> {
             .map_or(Exit::Trap(pc), |r| Exit::Miss(r.miss))
     }
 
-    fn for_loop(
+    fn loop_step(
         &mut self,
         pc: usize,
         index: u32,
         limit: u32,
         step: i32,
         predicate: LoopPredicate,
-        [back, exit]: [ir::Block; 2],
-    ) -> Result<(), BackendCompileError> {
+    ) -> Result<ir::Value, BackendCompileError> {
         let (ty, value) = self.read(index)?;
         if !matches!(ty, ValueType::I32 | ValueType::I64) {
             return Err(internal_error("Compact JIT loop index requires I32 or I64"));
@@ -638,23 +649,12 @@ impl<'a> BodyLowering<'a> {
             step,
         )?;
         self.write(index, ty, next)?;
-        // The comparison sees the updated index even when the limit aliases it.
         let limit = self.read_as(limit, ty)?;
         let condition = match predicate {
             LoopPredicate::Less => IntCC::SignedLessThan,
             LoopPredicate::NotEqual => IntCC::NotEqual,
         };
-        let again = self.builder.ins().icmp(condition, next, limit);
-        if EXECUTION_CANCELLATION {
-            let taken = self.builder.create_block();
-            self.builder.ins().brif(again, taken, &[], exit, &[]);
-            self.builder.switch_to_block(taken);
-            self.poll(PollSite::ForLoopBackEdge(pc));
-            self.builder.ins().jump(back, &[]);
-        } else {
-            self.builder.ins().brif(again, back, &[], exit, &[]);
-        }
-        Ok(())
+        Ok(self.builder.ins().icmp(condition, next, limit))
     }
 
     fn trap_status(
@@ -777,13 +777,6 @@ impl<'a> BodyLowering<'a> {
             self.builder.ins().return_(&[bits, code]);
         }
         Ok(())
-    }
-
-    fn block(&self, index: usize) -> Result<ir::Block, BackendCompileError> {
-        self.blocks
-            .get(index)
-            .copied()
-            .ok_or_else(|| internal_error("unknown Compact JIT block target"))
     }
 
     fn slot(&self, index: u32) -> Result<(ValueType, Variable), BackendCompileError> {

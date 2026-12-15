@@ -274,7 +274,7 @@ impl BodyLowering<'_> {
         self.instructions(before, locals, cancel)?;
         let miss = self.try_inline(site)?;
         self.instructions(after, locals, cancel)?;
-        self.terminator(&block.terminator, cancel)?;
+        self.terminator(head, &block.terminator, cancel)?;
 
         // Enter at the call, not at the start of its iteration. Prepare
         // before staging. The callback owns its original poll and PC.
@@ -290,14 +290,20 @@ impl BodyLowering<'_> {
         let end = if let Some(index) = latch {
             let end = &body.blocks[index];
             let taken = self.miss_block();
-            self.redirect(&block.terminator, index, taken, cancel)?;
+            self.redirect(head, &block.terminator, index, taken, cancel)?;
             self.builder.switch_to_block(taken);
             self.instructions(&end.instructions, locals, cancel)?;
             end
         } else {
             block
         };
-        self.redirect(&end.terminator, head, restart, cancel)?;
+        self.redirect(
+            latch.unwrap_or(head),
+            &end.terminator,
+            head,
+            restart,
+            cancel,
+        )?;
         if restart != miss {
             self.builder.switch_to_block(restart);
             self.instructions(before, locals, cancel)?;
@@ -310,15 +316,16 @@ impl BodyLowering<'_> {
     // the exact back-edge cancellation site. Only its successor changes.
     fn redirect(
         &mut self,
+        from: usize,
         end: &ScalarTerminator,
         index: usize,
         to: ir::Block,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let original = self.blocks[index];
-        self.blocks[index] = to;
-        let result = self.terminator(end, cancel);
-        self.blocks[index] = original;
+        let original = self.flow.blocks[index];
+        self.flow.blocks[index] = to;
+        let result = self.terminator(from, end, cancel);
+        self.flow.blocks[index] = original;
         result
     }
 
@@ -486,7 +493,7 @@ impl BodyLowering<'_> {
             let value = self.parameter(Ingress::Bank(args), index, ty)?;
             self.builder.def_var(var, value);
         }
-        let entry = self.block(0)?;
+        let entry = self.flow.block(0)?;
         self.builder.ins().jump(entry, &[]);
         self.builder.switch_to_block(ordinary);
         Ok(status)

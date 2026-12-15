@@ -12,7 +12,10 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{CallArgs, JitBlock, JitInstruction, ScalarArguments, ScalarSnapshot, ScalarValue},
+    jit::{
+        CallArgs, EdgeArgument, JitBlock, JitInstruction, ScalarArguments, ScalarSnapshot,
+        ScalarValue,
+    },
 };
 use std::collections::HashMap;
 
@@ -25,8 +28,16 @@ pub(in crate::native) struct Sites {
     first_local: u32,
     locals: Vec<u32>,
     consumers: Vec<(usize, usize)>,
-    redirected: HashMap<usize, Vec<u32>>,
+    redirected: HashMap<usize, Redirect>,
     pub(in crate::native) output: Option<Box<ScalarArguments>>,
+}
+
+/// The last successor is the folded hit. All preceding destinations
+/// receive the same window through the miss, possibly a synthetic block.
+struct Redirect {
+    targets: Vec<u32>,
+    residual: Option<usize>,
+    shared_join: bool,
 }
 
 impl Sites {
@@ -125,22 +136,24 @@ impl Sites {
         Ok((inputs, true))
     }
 
-    /// A selected row only writes locals. A residual switch has no
-    /// definitions, so its exits carry the selecting block's values.
+    /// Selected rows only write locals. The residual switch has no
+    /// definitions, but is a distinct predecessor for parameter passing.
     pub(in crate::native) fn select(
         &mut self,
-        default: usize,
         join: usize,
-        other: &[(u64, usize)],
-        cancel: &CancellationToken,
-    ) -> Result<(), ProjectionError> {
-        let mut edges = vec![default as u32, join as u32];
-        for &(_, target) in other {
-            check(cancel)?;
-            edges.push(target as u32);
-        }
-        self.redirected.insert(self.block, edges);
-        Ok(())
+        mut misses: Vec<u32>,
+        residual: Option<usize>,
+    ) {
+        let shared_join = residual.is_some() && misses.contains(&(join as u32));
+        misses.push(join as u32);
+        self.redirected.insert(
+            self.block,
+            Redirect {
+                targets: misses,
+                residual,
+                shared_join,
+            },
+        );
     }
 
     /// Assign dense IDs only to demanded moves. A discarded move
@@ -187,13 +200,14 @@ impl Sites {
             }
             self.redirected
                 .get(&block)
-                .map_or_else(|| flow.successors(block), Vec::as_slice)
+                .map_or_else(|| flow.successors(block), |redirect| &redirect.targets)
         };
         let graph = Graph::new(flow, Place::window, edges, cancel)?;
         let mut builder = Builder {
             graph,
             slots,
             starts,
+            redirected: &self.redirected,
             incoming: Vec::new(),
             captures: HashMap::new(),
             stack: Vec::new(),
@@ -295,6 +309,7 @@ struct Builder<'a> {
     graph: Graph<'a>,
     slots: &'a [ValueType],
     starts: &'a [Option<usize>],
+    redirected: &'a HashMap<usize, Redirect>,
     incoming: Vec<Option<(Slot, usize)>>,
     captures: HashMap<usize, usize>,
     stack: Vec<(usize, usize)>,
@@ -358,6 +373,25 @@ impl Builder<'_> {
         Ok(self.inputs.pop().expect("resolved input"))
     }
 
+    /// Each verified predecessor supplies one value. If a selected row
+    /// and an outlier reach the same join, two distinct edges carry it.
+    fn origins(&self, pred: usize, block: usize) -> [Option<usize>; 2] {
+        let direct = self.starts[pred].expect("projected predecessor");
+        let Some(Redirect {
+            targets,
+            residual: Some(residual),
+            shared_join,
+        }) = self.redirected.get(&pred)
+        else {
+            return [Some(direct), None];
+        };
+        if targets.last() == Some(&(block as u32)) {
+            [Some(direct), shared_join.then_some(*residual)]
+        } else {
+            [Some(*residual), None]
+        }
+    }
+
     fn join(
         &mut self,
         block: usize,
@@ -371,13 +405,17 @@ impl Builder<'_> {
             if input != first {
                 let parameter = self.output.values.len();
                 self.output.values.push(self.output.values[first]);
+                let to = self.starts[block].expect("projected successor") as u32;
                 for (&pred, &source) in self.graph.predecessors[block].iter().zip(inputs) {
                     check(cancel)?;
-                    self.output.transfers.push((
-                        self.starts[pred].expect("projected predecessor"),
-                        source,
-                        parameter,
-                    ));
+                    for from in self.origins(pred, block).into_iter().flatten() {
+                        self.output.transfers.push(EdgeArgument {
+                            from: from as u32,
+                            to,
+                            parameter: parameter as u32,
+                            value: source as u32,
+                        });
+                    }
                 }
                 return Ok(parameter);
             }

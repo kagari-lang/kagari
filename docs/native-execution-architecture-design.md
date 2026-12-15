@@ -2194,6 +2194,65 @@ Windows object generation and full matrices remain in CI.
 Next represent typed parameters on the actual incoming edges, including
 switch redirection and loop-carried local definitions.
 
+### NA01 explicit scalar edge arguments
+
+**Would we choose this from scratch?** Yes for the [edge contract](../crates/kagari-exec/src/jit.rs).
+A branch can now pass one input on its first edge and two in a different
+order on its second edge. Previously each predecessor assigned every
+successor's synthetic variables before executing its terminator. That
+worked for acyclic staged scalars. Applying it to mutable locals would
+send the old index through a checked loop increment, and could clobber
+a source during parallel assignment. Supply inputs after the step
+succeeds. Poll only the taken backedge. A folded hit can also share a
+destination with an outlying case. The latter predecessor is the
+residual switch itself, even when both supply the same value.
+
+[Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssagen/phi.go#L459-L552)
+uses reaching definitions at predecessor exits to fill phi inputs.
+Kagari already has verified edges, including the ones redirected by
+folding. Keep the actual projected edge and typed IDs through lowering.
+[Cranelift 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend.rs#L770-L780)
+requires explicit parameters before block instructions. Each [body instance](../crates/kagari-codegen-cranelift/src/jit/compact/lower/flow.rs)
+creates its own blocks, parameters and evaluated scalar values.
+The [switch builder](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/switch.rs#L48-L64)
+takes bare destinations. Share one forwarding jump per distinct target
+that takes parameters. Ordinary branches carry arguments directly.
+Keep sealing after the last generated predecessor, including cold
+recovery. A frame with mutable local or root homes still relies on
+frontend variables. Those definitions and their cyclic joins remain
+to be migrated.
+
+**Evidence.** Strengthened the folded projection and native callback
+tests. Replayed the former as a source-free, independently resealed
+artifact with an identity callee. Keys 0, 1, 100, 101, 102 and 11
+returned 0, 1, 23, 101, 102 and 11 after overwriting the selector with
+99 before the call. The interpreter and JIT each executed 13 observed
+frames. Warm JIT took twelve private entries. The residual CLIF table
+now shares two forwarding blocks for its parameterized destinations.
+Against 6fa75b050 the 316-byte arm64 function had identical branches,
+table words and hot code. Only registers at the cold error return
+changed. Four stripped overwrite and join controls retained seven
+observed frames each, with six warm private entries on the staged cases.
+
+Same warm Release setup and four-pair projection probe as [above](#na01-unified-scalar-consumers).
+The switch cost 3.51 to 3.57 us, the staged join 3.79 to 3.75 us and
+193 sites 46.58 to 46.00 us. Retained bytes changed from 5,424 to 5,456
+on the switch and 5,412 to 5,380 on the staged join. Four u32 fields
+replace three machine words but the switch now names both real edges.
+The 14 AWFY artifacts retained the same 970,769 bytes. A short isolated
+unequal-array control with no such transfers moved from 5.09 to 5.60 us.
+With 1,200 projections per sample, equal-length executable names and two
+measurements per process interleaved with equal and late array inputs,
+four alternating pairs gave 5.09 to 4.95 us. The direction did not
+replicate. No preparation or throughput win claimed.
+
+**Checks.** Passed 17 projection tests, nine Cranelift JIT tests, four
+cancellation JIT tests, tier accounting and 13 SDK cases. Structure,
+fmt, workspace Clippy, links and diff checks passed. Windows objects,
+full suites and platform matrices remain in CI. Next unify the local
+and window definition graph. Resolving joins across rewritten edges
+must not grow a list of special cases for each future transformation.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

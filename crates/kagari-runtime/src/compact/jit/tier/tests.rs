@@ -1,7 +1,10 @@
 use super::*;
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
-    jit::{JitBlock, JitEntry, JitSlot, JitVmCtx, ScalarArguments, ScalarValue, Selection},
+    jit::{
+        EdgeArgument, JitBlock, JitEntry, JitSlot, JitVmCtx, ScalarArguments, ScalarValue,
+        Selection,
+    },
 };
 use std::sync::atomic::AtomicUsize;
 
@@ -134,7 +137,20 @@ fn variable_sized_switch_and_scalar_slots_consume_the_same_budget() {
     // Two captures supply one block parameter used by a call.
     body.arguments = Some(Box::new(ScalarArguments {
         values: vec![ScalarValue::Captured(ValueType::I32); 3],
-        transfers: vec![(1, 0, 2), (2, 1, 2)],
+        transfers: vec![
+            EdgeArgument {
+                from: 1,
+                to: 3,
+                parameter: 2,
+                value: 0,
+            },
+            EdgeArgument {
+                from: 2,
+                to: 3,
+                parameter: 2,
+                value: 1,
+            },
+        ],
         operands: vec![2],
     }));
     assert_eq!(charge(&body, WORK_LIMIT + 7), None);

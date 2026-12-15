@@ -31,8 +31,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
-        DirectCall, InlineArgs, JitInstruction, JitSlot, ScalarOperand, ScalarSnapshot,
-        ScalarTerminator, ScalarValue,
+        DirectCall, EdgeArgument, InlineArgs, JitInstruction, JitSlot, ScalarOperand,
+        ScalarSnapshot, ScalarTerminator, ScalarValue,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -467,8 +467,8 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     body.scalars = vec![SlotType::Value(ty)];
     body.max_out_scalars = 2;
     body.switches.push(SwitchTable {
-        default: 1,
-        cases: [(0, 1), (1, 3), (100, 5)]
+        default: 3,
+        cases: [(0, 3), (1, 5), (100, 1), (101, 7), (102, 7)]
             .into_iter()
             .map(|(key, offset)| SwitchCase {
                 choice: TypedConstant {
@@ -480,17 +480,18 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
             .collect(),
     });
     // The two selected rows overwrite the local but keep the first
-    // argument. Only the outlier replaces it. All paths overwrite the
-    // local again before the call, whose inputs must survive folding.
+    // argument. Only key 100 replaces it, then enters the shared default
+    // row. Keys 101 and 102 jump to the final join from the same residual
+    // switch. All paths overwrite the local again before the call.
     for (opcode, operands) in [
         (Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 }),
         (Opcode::Switch, Operands::Index { reg: 0, index: 0 }),
-        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 }),
-        (Opcode::Jump, Operands::Jump { offset: 5 }),
-        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 9 }),
-        (Opcode::Jump, Operands::Jump { offset: 3 }),
         (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 23 }),
         (Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 }),
+        (Opcode::Jump, Operands::Jump { offset: 3 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 9 }),
+        (Opcode::Jump, Operands::Jump { offset: 1 }),
         (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 99 }),
         // The non-argument position dies at the same call.
         (Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 }),
@@ -536,12 +537,12 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
             .find_map(|op| match *op {
                 JitInstruction::Stage {
                     pc: origin, value, ..
-                } if pc == origin => Some(value),
+                } if pc == origin => Some(value as u32),
                 _ => None,
             })
             .expect("original or replacement argument")
     };
-    let (first, other) = (capture(0), capture(7));
+    let (first, other) = (capture(0), capture(3));
     assert_ne!(first, other);
     assert!(matches!(
         body.blocks[select.target].instructions.as_slice(),
@@ -567,21 +568,43 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         panic!("expected the staged input followed by the local result")
     };
     assert_eq!(args.values[result as usize], ScalarValue::Local(0));
-    let input = input as usize;
-    assert_eq!(args.values[input], ScalarValue::Captured(ValueType::I32));
+    assert_eq!(
+        args.values[input as usize],
+        ScalarValue::Captured(ValueType::I32)
+    );
     let ScalarTerminator::Switch { cases, default, .. } = &body.blocks[select.default].terminator
     else {
         panic!("expected residual switch");
     };
-    let [(100, outlier)] = cases[..] else {
-        panic!("missing outlier")
+    let [(100, outlier), (101, a), (102, b)] = cases[..] else {
+        panic!("missing outliers")
+    };
+    assert_eq!((a, b), (select.target, select.target));
+    let merged = args
+        .transfers
+        .iter()
+        .find(|edge| edge.to == *default as u32)
+        .expect("the default merges two different arguments")
+        .parameter;
+    assert_ne!(merged, input);
+    assert_eq!(
+        args.values[merged as usize],
+        ScalarValue::Captured(ValueType::I32)
+    );
+    let edge = |from: usize, to: usize, parameter, value| EdgeArgument {
+        from: from as u32,
+        to: to as u32,
+        parameter,
+        value,
     };
     assert_eq!(
         args.transfers,
         [
-            (0, first, input),
-            (*default, first, input),
-            (outlier, other, input)
+            edge(0, select.target, input, first),
+            edge(*default, select.target, input, merged),
+            edge(outlier, *default, merged, other),
+            edge(select.default, *default, merged, first),
+            edge(select.default, select.target, input, first),
         ]
     );
 }
@@ -656,7 +679,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     );
     let mut joined = false;
     let mut seen = Vec::new();
-    for (index, block) in projected.blocks.into_iter().enumerate() {
+    for (index, block) in projected.blocks.iter().enumerate() {
         for op in &block.instructions {
             if let JitInstruction::Stage { pc, value, src } = *op {
                 seen.push((pc, src, index, value));
@@ -685,10 +708,17 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
         panic!("expected both scalar moves");
     };
     assert_ne!(a, b);
-    assert_eq!(
-        args.transfers,
-        [(left, a, input as usize), (right, b, input as usize)]
-    );
+    let ScalarTerminator::Branch { yes, no, .. } = projected.blocks[left].terminator else {
+        panic!("expected conditional replacement")
+    };
+    assert_eq!(no, right);
+    let edge = |from: usize, value: usize| EdgeArgument {
+        from: from as u32,
+        to: yes as u32,
+        parameter: input,
+        value: value as u32,
+    };
+    assert_eq!(args.transfers, [edge(left, a), edge(right, b)]);
 }
 
 #[test]
