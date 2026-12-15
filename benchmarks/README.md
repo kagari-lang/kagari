@@ -404,6 +404,9 @@ with `cargo build --locked --release -p kagari-cli --bin kg`. Run the
 a=target/bench/A
 uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --sites last
 uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --sites first
+uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --sites last --widths 192 193 256
+"$a/raw_cranelift" speed_and_size --latch --sites --check
+"$a/raw_cranelift" speed_and_size --latch --sites
 uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --widths 16 17
 uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --scalars --widths 26 27
 uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --scalars --rare --widths 23 24 25 26 64
@@ -421,6 +424,14 @@ first leaf in the rare case. Use `--check` for observation alone.
 For [diagnostic code](#inspect-jit-code), also set `KAGARI_JIT_METRICS=1`
 and run the diagnostic worker with `awfy jit full 2 1 0 false storage 0 PATH_TO_KBC`
 on the generated artifact. Compare first and warmed transfers separately.
+
+At 193 last-hot sites compare the surviving edge with `--sites` in
+the raw worker. Both take a marker and a delta. The raw CSV input is
+the delta, three. Both expand 192 cold additions. The raw driver checks
+the first and last rare branch and an unmatched marker before timing
+marker zero. Inspect the actual JIT route before choosing the inline
+or direct reference. Screen all three optimization levels with and
+without `--latch`, then pair the fastest matched one with JIT.
 
 Run four fresh reload processes, reversing actor or kernel order on even
 runs with `--reverse`. In the timed handler both versions add 10 after

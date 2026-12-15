@@ -537,8 +537,7 @@ impl Path {
                                     op,
                                     JitInstruction::Direct(_)
                                         | JitInstruction::Dispatch(_)
-                                        | JitInstruction::Call { .. }
-                                        | JitInstruction::CallWithBanks { .. }
+                                        | JitInstruction::Call(_)
                                 )
                             }) {
                                 bypass = true;

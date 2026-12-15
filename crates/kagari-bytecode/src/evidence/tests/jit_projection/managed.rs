@@ -126,6 +126,11 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             effect(7, [Some(0), Some(1)], None),
             effect(8, [Some(1), None], None),
+            // Only r3 has one constructor. Capture its count on success.
+            JitInstruction::BindArrayLength {
+                root: 3,
+                length: ScalarOperand::Slot(1)
+            },
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
                     pc: 9,
@@ -169,10 +174,15 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             JitInstruction::StageBank { dst: 4, src: 0 },
             JitInstruction::CopyRoot { dst: 6, src: 1 },
             JitInstruction::StageBank { dst: 5, src: 1 },
-            JitInstruction::CallWithBanks {
+            JitInstruction::Call(CallSite {
                 pc: 17,
-                scalar_result: None
-            },
+                target: CallTarget::Current(0),
+                args: CallArgs::Banks {
+                    refs: 5,
+                    scalars: 4
+                },
+                result: JitSlot::Root(4)
+            }),
         ]
     );
     assert_eq!(
@@ -190,20 +200,8 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         }
     );
 
-    // Only r3 has one constructor. Snapshot its dynamic count immediately
-    // after successful allocation. The later second writer rules out r2.
     let inline = project(&program, FunctionRef::new(0), Inline, &cancel)
         .unwrap()
         .unwrap();
-    let mut expected = entry.instructions.clone();
-    if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
-        expected.insert(
-            8,
-            JitInstruction::BindArrayLength {
-                root: 3,
-                length: ScalarOperand::Slot(1),
-            },
-        );
-    }
-    assert_eq!(inline.blocks[0].instructions, expected);
+    assert_eq!(inline.blocks[0].instructions, entry.instructions);
 }

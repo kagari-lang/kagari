@@ -75,8 +75,7 @@ impl BodyLowering<'_> {
         if self.region.is_none()
             && matches!(
                 op,
-                JitInstruction::Call { .. }
-                    | JitInstruction::CallWithBanks { .. }
+                JitInstruction::Call(_)
                     | JitInstruction::Direct(_)
                     | JitInstruction::Dispatch(_)
                     | JitInstruction::Inline(_)

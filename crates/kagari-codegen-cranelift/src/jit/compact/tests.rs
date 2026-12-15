@@ -16,10 +16,10 @@ use kagari_exec::{
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
+        CallArgs, CallSite, CallTarget, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity,
+        JitEntryFn,
         JitInstruction::{
-            Call, CallWithBanks, Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StageBank,
-            StaticRoot,
+            Call, Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StageBank, StaticRoot,
         },
         JitSlot, JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
@@ -861,13 +861,16 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                         outgoing: 3,
                         src: 2,
                     },
-                    Call {
+                    Call(CallSite {
                         pc: call_pc,
-                        arg_base: 1,
-                        arg_count: 3,
-                        result: Some(1),
-                        self_tail: false,
-                    },
+                        target: CallTarget::Native(0),
+                        args: CallArgs::Snapshot {
+                            base: 1,
+                            count: 3,
+                            self_tail: false,
+                        },
+                        result: JitSlot::Scalar(1),
+                    }),
                 ],
                 terminator: Return {
                     pc: return_pc,
@@ -1025,10 +1028,15 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                     CopyRoot { src: 2, dst: 4 },
                     Constant { dst: 2, bits: 31 },
                     StageBank { src: 2, dst: 3 },
-                    CallWithBanks {
+                    Call(CallSite {
                         pc: 12,
-                        scalar_result: Some(2),
-                    },
+                        target: CallTarget::Native(0),
+                        args: CallArgs::Banks {
+                            refs: 3,
+                            scalars: 3,
+                        },
+                        result: JitSlot::Scalar(2),
+                    }),
                     StaticRoot {
                         pc: 13,
                         slot: 1,
@@ -1177,13 +1185,16 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                             outgoing: 2,
                             src: 2,
                         },
-                        Call {
+                        Call(CallSite {
                             pc: call_pc,
-                            arg_base: 0,
-                            arg_count: 3,
-                            result: Some(0),
-                            self_tail: true,
-                        },
+                            target: CallTarget::Current(0),
+                            args: CallArgs::Snapshot {
+                                base: 0,
+                                count: 3,
+                                self_tail: true,
+                            },
+                            result: JitSlot::Scalar(0),
+                        }),
                     ],
                     terminator: Return {
                         pc: fallback_pc,

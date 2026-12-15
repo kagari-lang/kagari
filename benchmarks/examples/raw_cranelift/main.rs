@@ -134,6 +134,8 @@ const RELOAD: [(&str, i32, i32); 3] = [
     ("reload_direct", 5000, 12_507_510),
     ("reload_indirect", 5000, 12_507_510),
 ];
+// Input is the runtime delta. The hot loop has exactly 15,000 iterations.
+const SITES: [(&str, i32, i32); 2] = [("sites_inline", 3, 45_000), ("sites_direct", 3, 45_000)];
 const READERS: [&str; 3] = ["read_first", "read_second", "read_third"];
 static PALETTE: &[u8; 256] = b"\
     OAJDIBNGFLCKPEMHBFCIADOEMKJPGLNHLKCJBMIAHPGDFONEIMGFJDPHELOACNKB\
@@ -175,6 +177,7 @@ struct Method {
 fn compile<const LATCH: bool>(
     opt: &str,
     overflow_checks: bool,
+    sites: bool,
 ) -> (JITModule, HashMap<&'static str, FuncId>) {
     let mut flags = settings::builder();
     flags.set("opt_level", opt).unwrap();
@@ -213,6 +216,8 @@ fn compile<const LATCH: bool>(
     .chain(["vec_expanded_reserved", "map_expanded"])
     .chain(["reload_helper"])
     .chain(RELOAD.map(|case| case.0))
+    .chain(sites.then_some("sites_op"))
+    .chain(SITES.into_iter().filter(|_| sites).map(|case| case.0))
     {
         let name = label.strip_suffix("_bounded").unwrap_or(label);
         let mut ctx = module.make_context();
@@ -227,7 +232,10 @@ fn compile<const LATCH: bool>(
         ));
         if name == "delta_window_step" {
             sig.params.extend([AbiParam::new(I32); 3]);
-        } else if matches!(name, "switch_step" | "switch_step_table") {
+        } else if matches!(
+            name,
+            "switch_step" | "switch_step_table" | "sites_op" | "sites_inline" | "sites_direct"
+        ) {
             sig.params.push(AbiParam::new(I32));
         } else if matches!(name, "array_ref_rw" | "delta_pair" | "delta_pair_flat") {
             sig.params.extend([AbiParam::new(pointer); 2]);
@@ -270,6 +278,7 @@ fn compile<const LATCH: bool>(
             }
             "calls" => Some(ids["mix"]),
             "reload_direct" => Some(ids["reload_helper"]),
+            "sites_direct" => Some(ids["sites_op"]),
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
             "forms_helper" => Some(ids["step"]),
@@ -302,6 +311,7 @@ fn compile<const LATCH: bool>(
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
+        "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
         "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
             return (0..n)
@@ -471,6 +481,7 @@ fn main() {
     let mut collections = false;
     let mut recursion = false;
     let mut reload = false;
+    let mut sites = false;
     let mut reverse = false;
     let mut latch = false;
     for arg in args {
@@ -481,6 +492,7 @@ fn main() {
             "--collections" => collections = true,
             "--recursion" => recursion = true,
             "--reload" => reload = true,
+            "--sites" => sites = true,
             "--reverse" => reverse = true,
             "--latch" => latch = true,
             _ => panic!("unknown option {arg}"),
@@ -489,14 +501,16 @@ fn main() {
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
     assert!(
-        [collections, recursion, reload]
+        [collections, recursion, reload, sites]
             .into_iter()
             .filter(|&v| v)
             .count()
             <= 1,
         "select one kernel group"
     );
-    let mut cases = if reload {
+    let mut cases = if sites {
+        SITES.to_vec()
+    } else if reload {
         RELOAD.to_vec()
     } else if collections {
         COLLECTIONS.to_vec()
@@ -517,7 +531,7 @@ fn main() {
     } else {
         compile::<false>
     };
-    let (module, ids) = build(&opt, overflow_checks);
+    let (module, ids) = build(&opt, overflow_checks, sites);
     eprintln!("RAW_LOOP_LATCH,{latch}");
     eprintln!(
         "CLIF construction, verification and JIT setup (overflow checks {overflow_checks}): {:?}",
@@ -534,6 +548,14 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
+            "sites_inline" | "sites_direct" => {
+                let f: unsafe extern "C" fn(i32, i32) -> i32 = unsafe { mem::transmute(ptr) };
+                for marker in [-1, -192, -193] {
+                    let extra = i32::from(marker >= -192);
+                    assert_eq!(unsafe { f(marker, 3) }, 45_000 + 3 * extra);
+                }
+                measure(case, check, |delta| unsafe { f(0, delta) });
+            }
             "map_expanded" => {
                 let f: unsafe extern "C" fn(i32, i32, *mut i32, *mut i32) -> i32 =
                     unsafe { mem::transmute(ptr) };

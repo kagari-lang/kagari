@@ -14,6 +14,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let mut sources = [0; InlineCall::MAX_ARGS];
     sources[..3].copy_from_slice(&[0, 1, 2]);
     let site = InlineCall {
+        target: CallTarget::Current(0),
         pc: 42,
         args: InlineArgs::Snapshot { sources, count: 3 },
         depth: 1,

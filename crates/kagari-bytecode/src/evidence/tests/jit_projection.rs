@@ -27,7 +27,10 @@ use kagari_exec::{
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
-    jit::{JitInstruction, JitSlot, ScalarCondition, ScalarOperand, ScalarTerminator},
+    jit::{
+        CallArgs, CallSite, CallTarget, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
+        ScalarTerminator,
+    },
     numeric_exec::{
         NumericConversion,
         payload::operation::{FloatType, ScalarOperation, ShiftKind},
@@ -225,13 +228,16 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     };
     assert!(matches!(
         call.instructions.as_slice(),
-        [JitInstruction::Call {
+        [JitInstruction::Call(CallSite {
             pc: 0,
-            arg_base: 0,
-            arg_count: 0,
-            result: None,
-            self_tail: false,
-        }]
+            target: CallTarget::Current(2),
+            args: CallArgs::Snapshot {
+                base: 0,
+                count: 0,
+                self_tail: false
+            },
+            result: JitSlot::Empty
+        })]
     ));
     assert!(matches!(
         call.terminator,
@@ -380,24 +386,30 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
     assert!(matches!(
         block.instructions.as_slice(),
         [
-            JitInstruction::Call {
+            JitInstruction::Call(CallSite {
                 pc: 0,
-                arg_base: 0,
-                arg_count: 0,
-                result: Some(0),
-                self_tail: false,
-            },
+                target: CallTarget::Current(1),
+                args: CallArgs::Snapshot {
+                    base: 0,
+                    count: 0,
+                    self_tail: false
+                },
+                result: JitSlot::Scalar(0)
+            }),
             JitInstruction::Stage {
                 outgoing: 1,
                 src: 0
             },
-            JitInstruction::Call {
+            JitInstruction::Call(CallSite {
                 pc: 4,
-                arg_base: 1,
-                arg_count: 1,
-                result: Some(1),
-                self_tail: false,
-            },
+                target: CallTarget::Helper(2),
+                args: CallArgs::Snapshot {
+                    base: 1,
+                    count: 1,
+                    self_tail: false
+                },
+                result: JitSlot::Scalar(1)
+            }),
         ]
     ));
     assert!(matches!(
@@ -424,10 +436,15 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
             },
             JitInstruction::Constant { dst: 0, bits: 7 },
             JitInstruction::StageBank { dst: 2, src: 0 },
-            JitInstruction::CallWithBanks {
+            JitInstruction::Call(CallSite {
                 pc: 3,
-                scalar_result: Some(1)
-            },
+                target: CallTarget::Helper(2),
+                args: CallArgs::Banks {
+                    refs: 0,
+                    scalars: 2
+                },
+                result: JitSlot::Scalar(1)
+            }),
         ]
     );
     let hash = project(&program, FunctionRef::new(2), Canonical, &cancel)
@@ -519,13 +536,16 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
                 outgoing: 1,
                 src: 1
             },
-            JitInstruction::Call {
+            JitInstruction::Call(CallSite {
                 pc: 3,
-                arg_base: 0,
-                arg_count: 2,
-                result: Some(1),
-                self_tail: true,
-            },
+                target: CallTarget::Current(0),
+                args: CallArgs::Snapshot {
+                    base: 0,
+                    count: 2,
+                    self_tail: true
+                },
+                result: JitSlot::Scalar(1)
+            }),
         ]
     );
     assert!(matches!(
@@ -555,11 +575,15 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     };
     assert!(matches!(
         recursive.instructions.last(),
-        Some(JitInstruction::Call {
+        Some(JitInstruction::Call(CallSite {
             pc: 3,
-            self_tail: false,
+            target: CallTarget::Current(0),
+            args: CallArgs::Snapshot {
+                self_tail: false,
+                ..
+            },
             ..
-        })
+        }))
     ));
     assert!(matches!(
         recursive.terminator,
@@ -976,13 +1000,16 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     ));
     assert!(matches!(
         exit.instructions.as_slice(),
-        [JitInstruction::Call {
+        [JitInstruction::Call(CallSite {
             pc: 6,
-            arg_base: 0,
-            arg_count: 0,
-            result: None,
-            self_tail: false,
-        }]
+            target: CallTarget::Current(1),
+            args: CallArgs::Snapshot {
+                base: 0,
+                count: 0,
+                self_tail: false
+            },
+            result: JitSlot::Empty
+        })]
     ));
     assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 8 }));
 }

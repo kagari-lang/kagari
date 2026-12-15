@@ -661,6 +661,39 @@ fn references<const CHECKED: bool, const LATCH: bool>(
     add::<CHECKED>(b, total, z)
 }
 
+// Match storage_windows.py --sites last --widths 193. The cold sites
+// are expanded on both routes. Only the hot call changes shape.
+fn sites<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    marker: Value,
+    delta: Value,
+    target: Option<FuncRef>,
+) -> Value {
+    let mut value = b.ins().iconst(I32, 0);
+    for i in 1..=192 {
+        let take = b.create_block();
+        let join = b.create_block();
+        let result = b.append_block_param(join, I32);
+        let matches = b.ins().icmp_imm_s(IntCC::Equal, marker, -i);
+        b.ins().brif(matches, take, &[], join, &[value.into()]);
+        b.switch_to_block(take);
+        let next = add::<CHECKED>(b, value, delta);
+        b.ins().jump(join, &[next.into()]);
+        b.switch_to_block(join);
+        value = result;
+    }
+    let n = b.ins().iconst(I32, 15_000);
+    let [sum] = counted::<LATCH, _>(b, n, [value], |b, _, [sum]| {
+        [if let Some(helper) = target {
+            let call = b.ins().call(helper, &[sum, delta]);
+            b.inst_results(call)[0]
+        } else {
+            add::<CHECKED>(b, sum, delta)
+        }]
+    });
+    sum
+}
+
 pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
     b: &mut FunctionBuilder,
     name: &str,
@@ -669,6 +702,8 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
 ) -> Value {
     let n = args[0];
     match name {
+        "sites_op" => return add::<CHECKED>(b, n, args[1]),
+        "sites_inline" | "sites_direct" => return sites::<CHECKED, LATCH>(b, n, args[1], target),
         "reload_helper" => {
             let two = b.ins().iconst(I32, 2);
             return add::<CHECKED>(b, n, two);
