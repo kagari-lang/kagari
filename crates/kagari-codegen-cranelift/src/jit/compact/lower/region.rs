@@ -2,8 +2,12 @@
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
 use super::{BodyLowering, managed::root_window, scalar_type};
-use crate::jit::compact::plan::{Path, block_order};
+use crate::{
+    internal_error,
+    jit::compact::plan::{Path, block_order},
+};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
@@ -11,6 +15,15 @@ use kagari_exec::{
     jit::{DirectCall, JitBody, JitSlot, ScalarTerminator},
 };
 use std::mem;
+
+// Successful exits define the caller's typed variable directly. A root
+// stays private until the caller's root window has been restored.
+#[derive(Clone, Copy)]
+enum Destination {
+    Unit,
+    Scalar(ValueType, Variable),
+    Root(u32, Variable),
+}
 
 pub(super) struct Region<'a> {
     pub(super) miss: ir::Block,
@@ -135,21 +148,28 @@ impl<'a> BodyLowering<'a> {
             .iter()
             .map(|_| self.builder.create_block())
             .collect();
+        let destination = match site.result {
+            JitSlot::Empty => Destination::Unit,
+            JitSlot::Scalar(dst) => {
+                let (ty, var) = self.slot(dst)?;
+                Destination::Scalar(ty, var)
+            }
+            JitSlot::Root(dst) => Destination::Root(dst, self.builder.declare_var(self.pointer)),
+        };
         let parent = self.region.replace(region);
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
-        let bits = self.region_body(body, miss, order, cancel)?;
+        self.region_body(body, miss, order, destination, cancel)?;
         self.region = parent;
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
         self.slots = slots;
         self.blocks = blocks;
-        if let JitSlot::Scalar(dst) = site.result {
-            self.write_bits(dst, bits)?;
-        } else if let JitSlot::Root(dst) = site.result {
-            self.store_root(dst, bits)?;
+        if let Destination::Root(dst, var) = destination {
+            let word = self.builder.use_var(var);
+            self.store_root(dst, word)?;
         }
         self.retire_inline()
     }
@@ -159,10 +179,10 @@ impl<'a> BodyLowering<'a> {
         body: &JitBody,
         miss: ir::Block,
         order: Option<&[usize]>,
+        destination: Destination,
         cancel: &CancellationToken,
-    ) -> Result<ir::Value, BackendCompileError> {
+    ) -> Result<(), BackendCompileError> {
         let join = self.builder.create_block();
-        self.builder.append_block_param(join, types::I64);
         self.builder.ins().jump(self.blocks[0], &[]);
         for (index, successor) in block_order(body, order) {
             let block = &body.blocks[index];
@@ -192,23 +212,31 @@ impl<'a> BodyLowering<'a> {
                 }
                 continue;
             }
-            let value = match block.terminator {
-                ScalarTerminator::Return { value, .. } => Some(self.result_word(value)?),
-                _ => None,
-            };
             let region = self.region.as_mut().expect("active region");
             for (base, offset, bits) in region.writes.drain(..) {
                 self.builder
                     .ins()
                     .store(MemFlagsData::trusted(), bits, base, offset);
             }
-            if let Some(value) = value {
-                self.builder.ins().jump(join, &[value.into()]);
+            if let ScalarTerminator::Return { value, .. } = block.terminator {
+                match (destination, value) {
+                    (Destination::Unit, JitSlot::Empty) => {}
+                    (Destination::Scalar(ty, var), JitSlot::Scalar(src)) => {
+                        let value = self.read_as(src, ty)?;
+                        self.builder.def_var(var, value);
+                    }
+                    (Destination::Root(_, var), JitSlot::Root(src)) => {
+                        let value = self.load_root(src)?;
+                        self.builder.def_var(var, value);
+                    }
+                    _ => return Err(internal_error("mismatched expanded return slot")),
+                }
+                self.builder.ins().jump(join, &[]);
             } else {
                 self.terminator(&block.terminator, cancel)?;
             }
         }
         self.builder.switch_to_block(join);
-        Ok(self.builder.block_params(join)[0])
+        Ok(())
     }
 }

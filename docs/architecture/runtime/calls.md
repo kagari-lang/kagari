@@ -252,7 +252,10 @@ Scalar slots still count against the original limits. Private staging
 cannot increase logical call depth or replace a GC root. In an
 expanded region the scalar window has a typed SSA prefix and a suffix
 of raw argument words. Neither part occupies the caller's physical
-stage.
+stage. A successful scalar return defines the caller's typed SSA
+variable at that exit. A reference first merges in a private pointer
+variable. Restore the parent root window before assigning the result.
+A miss cannot reach the success join. Unit carries no result word.
 
 For a complete adjacent sequence of outgoing copies, the
 [argument proof](../../../crates/kagari-exec/src/jit.rs)

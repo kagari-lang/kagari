@@ -4,6 +4,19 @@ mod records {
     }
     pub static val SAVED: Counter = Counter { value: 17 };
     pub static val SPARE: Counter = Counter { value: 9 };
+    fn pick(left: Counter, right: Counter, second: bool) -> Counter {
+        if second {
+            return right;
+        }
+        left
+    }
+    pub fn signal(left: Counter, right: Counter, second: bool, divisor: i32, input: f32) -> f32 {
+        val selected = pick(left, right, second);
+        if selected.value / divisor == 9 {
+            return input;
+        }
+        0.0f32
+    }
     pub fn read(counter: Counter) -> i32 {
         counter.value
     }
@@ -39,6 +52,10 @@ mod records {
             50
         };
     }
+}
+
+pub fn nested_signal(second: bool, divisor: i32, input: f32) -> f32 {
+    records::signal(records::SAVED, records::SPARE, second, divisor, input)
 }
 
 pub fn inspect() -> i32 {

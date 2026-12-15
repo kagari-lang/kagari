@@ -148,6 +148,43 @@ fn record_pc(product: &VerifiedCompactProgram, name: &str, opcode: Opcode) -> us
 }
 
 #[test]
+fn expanded_root_return_selects_the_outer_float_exit_and_recovers_on_a_late_miss() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let divide = record_pc(&product, "signal", Opcode::NumericBinary);
+    let program = link_jit(product, &cancel);
+    let call = program
+        .bind::<(bool, i32, f32), f32>("nested_signal")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    // Initialize both statics outside observation. The selected Counter
+    // must reach the enclosing private frame before its field read.
+    let args = (true, 1, -0.0f32);
+    let negative = (-0.0f32).to_bits();
+    assert_eq!(actor.call(call, args).unwrap().to_bits(), negative);
+    actor.start_backend_observation();
+    assert_eq!(actor.call(call, args).unwrap().to_bits(), negative);
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted, seen.aot), (3, 0, 0));
+
+    for second in [false, true] {
+        let before = actor.jit_entries();
+        let result = actor.call(call, (second, 1, -0.0f32)).unwrap();
+        assert_eq!(result.to_bits(), if second { negative } else { 0 });
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION { 3 } else { 1 }
+        );
+    }
+    let error = actor.call(call, (false, 0, -0.0f32)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("signal"));
+    assert_eq!(at.word_pc(), divide);
+    assert_eq!(actor.call(call, args).unwrap().to_bits(), negative);
+}
+
+#[test]
 fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);

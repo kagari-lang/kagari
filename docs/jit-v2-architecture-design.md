@@ -3502,3 +3502,29 @@ wide keys and post-join overflow. Standalone JIT artifacts with and
 without cancellation, fixture formatting, dump Clippy and local gates
 passed. Production +93 effective lines. Revisit the remaining checked
 addition at the private return boundary. Cross-ISA results remain open.
+
+### JV71 Return typed values within one native function
+
+A checked addition followed by sign extension, a word join and
+truncation hid a loop recurrence. Reuse [Cranelift 0.137.1 SSA](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/ssa.rs#L195-L225).
+The parent scalar variable is distinct from all child locals. Define
+it at each successful exit and let sealing merge predecessors.
+[Root and fallback rules](architecture/runtime/calls.md#same-image-machine-calls)
+still apply, including when two children return different objects and
+a later divide fails. Physical calls retain the full carrier ABI.
+
+JV38, four pairs against JV70 on 12 controls and 11 checked forms.
+Extracted selection 32.60 → 29.31 µs checked, wrapping flat. The hot
+loop loses the overflow branch through the existing finite proof.
+Checked preparation 267.10 → 267.45 ms, text 487732 → 487696 B.
+Six additional checked pairs gave 0.893 (0.890–0.903). The initial
+1.128 field methods became 1.003 with byte-identical hot code.
+Forms ratios 0.966–1.011. Eight JV30 cases 0.992–1.051. Four further
+pairs (two warmups, four samples) put List at 1.000 and Bounce at
+1.024 (1.007–1.041), despite four fewer sign extensions in each of
+the two changed bodies. Keep this regression visible. Check whether
+the post-write restriction still requires all 7.5M calls.
+
+Four backend and ten SDK checks including cancellation, nested roots,
+signed zero, exact replay PCs and reload passed. Fixture format and
+local gates passed. Production +25 effective lines.
