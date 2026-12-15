@@ -1,7 +1,7 @@
 //! Immutable element counts on the success edge. The base, mutable
 //! contents and full-width index remain independent of a length proof.
 
-use super::{Graph, Value, check};
+use super::{Graph, Place, Value, check};
 use crate::{
     native::scalar::{ProjectionError, constant},
     program::TypedConstant,
@@ -157,7 +157,7 @@ pub(in crate::native) fn derive(
     if flow.indexed.is_empty() {
         return Ok(Vec::new());
     }
-    let graph = Graph::new(flow, cancel)?;
+    let graph = Graph::new(flow, Place::locals, |block| flow.successors(block), cancel)?;
     let mut solver = Solver::default();
     let mut queries = Vec::with_capacity(flow.indexed.len());
     for &at in &flow.indexed {

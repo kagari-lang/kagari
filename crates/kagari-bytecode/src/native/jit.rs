@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::extent,
+    ssa::{arguments::Sites as ArgumentSites, extent},
 };
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
@@ -166,6 +166,7 @@ fn project_with(
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
     let mut projection = Projection {
+        arguments: ArgumentSites::default(),
         flow,
         targets,
         calls,
@@ -186,6 +187,7 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
+        arguments: projection.arguments.output,
         overflow: program.program().overflow,
         slots,
         param_count,
@@ -228,6 +230,7 @@ impl BlockStarts {
 }
 
 struct Projection<'a> {
+    arguments: ArgumentSites,
     flow: &'a VerifiedFlow,
     extents: Vec<(usize, u16)>,
     targets: &'a Targets<'a>,
@@ -288,6 +291,7 @@ impl Projection<'_> {
             let range = self.flow.operations(block);
             let edges = self.flow.successors(block);
             let end = range.end - 1;
+            self.arguments.block = block;
             let explicit = self.terminator(self.code[end], edges, &mut starts)?;
             let limit = if explicit.is_some() { end } else { range.end };
             for index in range.start..limit {
@@ -296,11 +300,20 @@ impl Projection<'_> {
                 let Some(projected) = self.instruction(index)? else {
                     return Ok(None);
                 };
-                if let JitInstruction::Call(call) = projected
-                    && self.calls == CallPolicy::Inline
-                {
-                    self.plan_call(index, call, &mut instructions, &mut budget);
+                if let JitInstruction::Call(call) = projected {
+                    let (op, deferred) = match self.calls {
+                        CallPolicy::Canonical => (projected, 0),
+                        CallPolicy::Inline => {
+                            self.plan_call(index, call, &instructions, &mut budget)
+                        }
+                    };
+                    self.arguments.call(index, call.args, deferred);
+                    instructions.truncate(instructions.len() - deferred);
+                    instructions.push(op);
                 } else {
+                    if matches!(projected, JitInstruction::Stage { .. }) {
+                        self.arguments.stages += 1;
+                    }
                     instructions.push(projected);
                     if let Some(binding) = self.binding(instruction) {
                         instructions.push(binding);
@@ -317,11 +330,19 @@ impl Projection<'_> {
                 terminator,
             });
         }
+        self.arguments.resolve(
+            self.flow,
+            self.code,
+            self.slots,
+            &starts.starts,
+            self.cancel,
+        )?;
+        self.arguments.remove_unused(&mut blocks, self.cancel)?;
         Ok(Some(blocks))
     }
 
     fn terminator(
-        &self,
+        &mut self,
         instruction: DecodedInstruction,
         edges: &[u32],
         starts: &mut BlockStarts,
@@ -482,7 +503,7 @@ impl Projection<'_> {
     }
 
     fn select(
-        &self,
+        &mut self,
         pc: usize,
         slot: u32,
         (low, first): (i32, usize),
@@ -532,6 +553,9 @@ impl Projection<'_> {
         // switch keeps the same edge costs and fallback in every backend.
         // The residual switch observes the same window as the original
         // default. Other paths into that default can only widen this fact.
+        if !self.managed_staging {
+            self.arguments.select(default, join, &other, self.cancel)?;
+        }
         let staged_entry = self.flow.staged_entry(default);
         let mut default = starts.include(default);
         if !other.is_empty() {

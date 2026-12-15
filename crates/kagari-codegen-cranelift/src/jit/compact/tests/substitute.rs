@@ -42,6 +42,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![I32; 3],
             param_count: 3,
@@ -143,6 +144,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
+        arguments: None,
         overflow: Default::default(),
         slots: vec![Bool],
         param_count: 1,
@@ -204,6 +206,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 1 });
         }
         JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![Bool],
             param_count: 0,
@@ -333,6 +336,15 @@ unsafe extern "C" fn record_miss(
 fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
     let body = |instructions, outgoing_scalars, pc| {
         Some(JitBody {
+            arguments: (outgoing_scalars != 0).then(|| {
+                Box::new(ScalarArguments {
+                    types: vec![I32],
+                    captures: vec![(pc - 4, 0)],
+                    calls: vec![(pc - 2, 0..1)],
+                    operands: vec![0],
+                    transfers: vec![],
+                })
+            }),
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
@@ -475,6 +487,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
         Some(JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![],
             param_count: 0,
@@ -709,6 +722,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![U64, I32],
             param_count: 1,
@@ -781,6 +795,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,
@@ -857,6 +872,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             TagStorage::Immediate,
         ]
         .map(|storage| JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![I64],
             param_count: 0,

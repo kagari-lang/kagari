@@ -3,7 +3,7 @@ use crate::{
     evidence::project_evidence,
     program::{
         CompactFunction, CompactModule, CompactProgram, ConstantOperand, ModuleRef, Origin,
-        PcOrigin, SlotType, TypedConstant,
+        PcOrigin, SlotType, SwitchCase, SwitchTable, TypedConstant,
     },
     verify::{
         VerifiedCompactProgram,
@@ -381,6 +381,98 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             pc: 6,
             value: JitSlot::Scalar(1)
         }
+    );
+}
+
+#[test]
+fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
+    let mut fixture = Fixture::new();
+    let ty = Ty::builtin(I32);
+    fixture.native(0, "sink", vec![ty.clone()], ty.clone());
+    let mut body = fixture.script(0, "choose", vec![ty.clone()], ty.clone());
+    body.scalars = vec![SlotType::Value(ty)];
+    body.max_out_scalars = 2;
+    body.switches.push(SwitchTable {
+        default: 1,
+        cases: [(0, 1), (1, 3), (100, 5)]
+            .into_iter()
+            .map(|(key, offset)| SwitchCase {
+                choice: TypedConstant {
+                    ty: I32,
+                    value: ConstantOperand::I32(key),
+                },
+                offset,
+            })
+            .collect(),
+    });
+    // The two selected rows overwrite the local but keep the first
+    // argument. Only the outlier replaces it. All paths overwrite the
+    // local again before the call, whose inputs must survive folding.
+    for (opcode, operands) in [
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 }),
+        (Opcode::Switch, Operands::Index { reg: 0, index: 0 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 }),
+        (Opcode::Jump, Operands::Jump { offset: 5 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 9 }),
+        (Opcode::Jump, Operands::Jump { offset: 3 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 23 }),
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 99 }),
+        // The non-argument position dies at the same call.
+        (Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 }),
+        (
+            Opcode::CallNative,
+            Operands::CallNative {
+                ref_base: 0,
+                scalar_base: 1,
+                result: ResultSlot::Scalar(0),
+                import: 0,
+            },
+        ),
+        (Opcode::ReturnScalar, Operands::A { a: 0 }),
+    ] {
+        body.emit(opcode, operands);
+    }
+    fixture.body(body, vec![]);
+    let cancel = CancellationToken::default();
+    let sealed = fixture.seal(&cancel);
+    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
+        .unwrap()
+        .unwrap();
+    let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
+        panic!("expected folded switch");
+    };
+    let args = body.arguments.unwrap();
+    let [(0, first), (7, other)] = args.captures[..] else {
+        panic!("missing the original or replacement argument");
+    };
+    assert_ne!(first, other);
+    assert_eq!(args.calls, [(10, 0..1)]);
+    assert!(matches!(
+        body.blocks[select.target].instructions.as_slice(),
+        [
+            JitInstruction::Constant { bits: 99, .. },
+            JitInstruction::Call(_)
+        ]
+    ));
+    let [input] = args.operands[..] else {
+        panic!("one input")
+    };
+    assert_eq!(args.types[input], ValueType::I32);
+    let ScalarTerminator::Switch { cases, default, .. } = &body.blocks[select.default].terminator
+    else {
+        panic!("expected residual switch");
+    };
+    let [(100, outlier)] = cases[..] else {
+        panic!("missing outlier")
+    };
+    assert_eq!(
+        args.transfers,
+        [
+            (0, first, input),
+            (*default, first, input),
+            (outlier, other, input)
+        ]
     );
 }
 

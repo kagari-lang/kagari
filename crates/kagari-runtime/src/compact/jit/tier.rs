@@ -322,9 +322,16 @@ impl State {
 }
 
 /// Bound both CFG expansion and initialization of scalar SSA variables.
-/// Switch payloads carry additional work outside their instruction record.
+/// Count argument values, edge transfers and operands, like switch
+/// payloads, outside their instruction records.
 fn charge(body: &JitBody, budget: usize) -> Option<usize> {
-    let left = budget.checked_sub(body.slots.len())?;
+    let mut left = budget.checked_sub(body.slots.len())?;
+    if let Some(args) = &body.arguments {
+        left = left
+            .checked_sub(args.types.len())?
+            .checked_sub(args.transfers.len())?
+            .checked_sub(args.operands.len())?;
+    }
     body.blocks.iter().try_fold(left, |rest, b| {
         let left = rest.checked_sub(1)?.checked_sub(b.instructions.len())?;
         let left = b.instructions.iter().try_fold(left, |rest, op| match op {
