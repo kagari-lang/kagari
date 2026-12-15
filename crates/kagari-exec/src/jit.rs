@@ -636,8 +636,9 @@ pub struct JitBanks {
 
 /// Independent headroom for logical frames, machine frames and both
 /// outgoing banks. A caller can subtract four demands in one operation.
-/// Each lane starts with a guard bit. With at most 15 bits of demand no
-/// subtraction borrows from its neighbor. Require all guards to survive.
+/// Both inputs use only 15 bits per lane. The lowest insufficient lane
+/// sets its high bit. Higher lanes may borrow on this rejected path.
+/// Only a difference with all high bits clear is usable as child credit.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct JitCapacity(u64);
@@ -650,7 +651,7 @@ impl JitCapacity {
     /// admit larger calls at their actual sites.
     pub fn available(logical: u32, machine: u32, banks: [u32; 2]) -> Self {
         let lanes = [logical, machine, banks[0], banks[1]].map(|n| n.min(Self::LIMIT));
-        Self(Self::encode(lanes) | Self::GUARDS)
+        Self(Self::encode(lanes))
     }
 
     pub fn demand(logical: u32, machine: u32, banks: [u32; 2]) -> Option<u64> {

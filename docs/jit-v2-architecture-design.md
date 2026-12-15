@@ -374,9 +374,9 @@ Four independent counters took Option 114.15 → 14.02 ns and Vec
 iteration 453.84 → 164.20, but enum match rose 5.84 → 7.23 and module
 text 121,612 → 191,284 B. Packing four lanes took preparation 70.34 →
 66.36 ms, text 191,284 → 178,540 B and enum match 7.14 → 6.08 ns.
-Each 16-bit lane encodes 15 bits of available credit with a high bit.
-Demands fit 15 bits. Subtract without cross-lane borrow, test all four
-high bits and round availability down. Larger demands keep Runtime.
+JV05 set the high bit of each 16-bit lane before subtraction.
+[JV93](#jv93-test-the-first-deficient-resource) reverses that
+encoding and preserves the four independent 15-bit resource limits.
 
 ### JV06 Tiered preparation and publication
 
@@ -4504,3 +4504,54 @@ attempt needed the output directory created first. Fourteen selected
 driver tests, fixture format and local gates passed. No compiler
 change. Next isolate constant data representation and the obligations
 of an ordinary non-suspending caller independently.
+
+### JV93 Test the first deficient resource
+
+JV92's call path materialized a guard word even after masking a
+loop-invariant balance. Rust 1.100 [memchr](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/slice/memchr.rs#L11-L18)
+uses a wrapped subtraction to detect any zero byte. Here both
+operands are bounded and demand varies per lane. Use the
+[lowest deficient lane](architecture/runtime/calls.md#same-image-machine-calls)
+as a witness. For example [1,0,2,1] minus [1,1,1,1] leaves a zero
+high lane but the machine-frame lane is 65535. A higher borrow
+cannot erase its bit. Reject the whole difference. Inline and
+expanded calls need positive depth. Machine calls require both
+depth and stack. The tree's longest covered path already proved
+each lane fits and its input guard rejects other ranks. Disabled
+capacity still refuses each of these paths. [Native product
+fingerprinting](spec/aot.md#bundle-and-trust-contract) invalidates
+the old representation without an identifier change. KBC unchanged.
+
+Screen with the same provisional lookup in both workers on the
+JV92 host. Three JV30 pairs, full checked JIT 1+3. Queens 0.969,
+Permute 0.935, List 0.973, Towers 0.963, Storage 0.999, JSON 0.972,
+Richards 1.009, DeltaBlue 0.991, CD 0.999, Havlak 0.991. Separately
+refund outgoing space from the checked balance instead of subtracting
+the displacement. Three pairs 0.985–1.001 for Permute, List, Towers,
+Richards, DeltaBlue and CD. Decoder ratio 0.963 for each change in
+isolation but 0.986 together. Keep the simpler independent charge.
+
+Remove the lookup on both sides. Four alternating JV30 pairs, 2+5,
+full checked JIT, same machine, warm KBC, serial. Ratios in the same
+order through DeltaBlue 0.976, 0.911, 0.971, 0.967, 0.994, 1.002,
+1.006, 0.988. Richards was consistently slower by 0.5–0.8%.
+Four JV38 pairs with `array_i32_rw,array_ref_rw,call_multi_arg_ref,
+closure_captured_cell,delta_call,delta_pair,delta_window,interface_poly,
+palette_call,switch_call`. Rotating receivers 33.42 → 31.50 µs,
+window 75.44 → 73.46, paired field 53.65 → 55.67 (1.035–1.099),
+others 0.999–1.002. The pair still takes two entries. Masking stays
+outside the loop. CBNZ replaces CMP and a branch. One fewer saved
+register, 692 → 672 B, loop at +0xbc instead of +0xc4. Neither
+placement nor store/load dependence has been isolated as the cause.
+Keep this regression visible. Ten-image preparation 37.13 → 37.15 ms,
+text 45088 → 44496 B. Three wrapping pairs on five controls gave
+0.996–1.000. The wider gains and smaller implementation justify the
+change. Next isolate mutable field dependencies through aliases.
+
+Check the packed result against independent subtraction for 65536
+pairs using 0, 1, 32766 and 32767 in each lane. Extend the actual
+machine test with one shortfall in each lane and enough spare space
+to absorb its borrow where possible. Three backend cases each
+including cancellation, eight normal and five cancellation SDK cases,
+recursive admission, cleanup, retained calls and local gates passed.
+Net −2 production lines. Windows execution remains CI scope.

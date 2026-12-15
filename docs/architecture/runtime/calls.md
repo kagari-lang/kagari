@@ -201,6 +201,15 @@ child's outgoing starts. A shortfall follows the original call, which
 can grow Scratch, report a fault or enter another backend. No direct
 machine call starts before all four checks pass.
 
+[`JitCapacity`](../../../crates/kagari-exec/src/jit.rs) packs these four
+amounts in unsigned 16-bit lanes. Clamp available space to 32767 per
+lane and decline demands above that limit. Subtract once. If every
+lane fits, no borrow occurs and all high bits remain clear. Otherwise
+the least significant deficient lane has no incoming borrow. Its
+negative difference sets its high bit even if a higher lane absorbs
+the borrow. Never reuse a rejected difference. A child receives only
+the verified displacement charge after its full ends have passed.
+
 ```mermaid
 flowchart LR
     I[Pinned image and admitted Scratch] --> E[C entry or adapter]

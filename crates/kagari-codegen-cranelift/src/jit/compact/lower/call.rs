@@ -128,9 +128,7 @@ pub(super) fn fits(builder: &mut FunctionBuilder<'_>, balance: ir::Value) -> ir:
     let guards = builder
         .ins()
         .band_imm_s(balance, JitCapacity::GUARDS as i64);
-    builder
-        .ins()
-        .icmp_imm_s(IntCC::Equal, guards, JitCapacity::GUARDS as i64)
+    builder.ins().icmp_imm_u(IntCC::Equal, guards, 0)
 }
 
 impl BodyLowering<'_> {

@@ -185,8 +185,8 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         .unwrap();
     assert!(image.largest_frame() >= image.entry(0).unwrap().stack_bytes());
     let mut roots = [ptr::null_mut(); 3];
-    let mut scalars = [0u64; 2];
-    let mut sites = [u32::MAX];
+    let mut scalars = [0u64; 3];
+    let mut sites = [u32::MAX; 2];
     let mut banks = JitBanks {
         sites: sites.as_mut_ptr(),
         roots: roots.as_mut_ptr(),
@@ -215,11 +215,16 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         assert_eq!((actual, ctx.return_pc, out), (expected, pc, UNWRITTEN));
     }
     let held = ptr::without_provenance_mut(5);
-    for (caller, owner, available, count, status) in [
-        (1, 42, 0, 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 41, 1, 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 42, 1, 1, ScalarTrap::Trap.status(5).unwrap()),
-        (2, 42, 1, 1, ScalarTrap::Trap.status(5).unwrap()),
+    // Each lane must independently reject a shortfall, even when the
+    // next lane can absorb its borrow. The last lane can wrap the word.
+    for (caller, owner, [depth, machine, refs, slots], count, status) in [
+        (1, 42, [0, 2, 1, 1], 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 42, [1, 0, 2, 1], 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 42, [1, 1, 0, 2], 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 42, [1, 1, 1, 0], 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 41, [1; 4], 0, JIT_STATUS_ENGINE_FAULT),
+        (1, 42, [1; 4], 1, ScalarTrap::Trap.status(5).unwrap()),
+        (2, 42, [1; 4], 1, ScalarTrap::Trap.status(5).unwrap()),
     ] {
         let entry = image.entry(caller).unwrap();
         roots = [held, ptr::null_mut(), ptr::null_mut()];
@@ -230,7 +235,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             unexpected_call,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(1, available, [1, 1]);
+        ctx.capacity = JitCapacity::available(depth, machine, [refs, slots]);
         ctx.constants = table.as_ptr().cast();
         ctx.constant_owner = owner;
         ctx.finish = Some(unexpected_finish);
