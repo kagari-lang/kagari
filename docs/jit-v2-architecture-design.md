@@ -4099,3 +4099,43 @@ used spare when enough live slots still exist. The 14 heap tests,
 five actual-native SDK tests and local gates passed. Production +3
 effective lines. Next isolate the branch and conditional recurrence
 gaps in the expanded CLIF.
+
+### JV84 Lower divisibility after range propagation
+
+A recurrence can consume the quotient, the remainder or just its
+zero test. Cranelift 0.137.1 [uses a constant division expansion](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/opts/arithmetic.isle#L130-L170).
+A whole-function change still trades one kernel for another. On
+the JV80 raw workers, arithmetic_unsigned_bounded took 31.5 µs with
+none and 46.6 with speed, whereas branches_divisible_bounded took
+189.9 and 184.6 (same header layout).
+
+Reuse [LLVM 20.1.8's test](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/CodeGen/SelectionDAG/TargetLowering.cpp#L6252-L6270)
+for the positive odd case. In a word of width w, an odd constant d
+has a modular inverse p. If x is d times q without overflow, xp
+reduces to q. Conversely every xp at most floor(MAX/d) multiplies
+back to x without overflow. Newton iteration doubles the number
+of correct bits from at least three. Keep the source-level zero
+and signed division overflow exits. Only a single use of the exact
+unsigned SSA result can become a product. For example, the true
+remainder in `if r != 0 { return r }` is still observable. A signed
+remainder needs independent nonnegative facts first. No new pass
+or Runtime field. Leave even divisors to the existing rules.
+
+JV38 on M1 Max, release, against JV83. Four checked pairs of the
+original suite. Branch JIT 213.65 → 188.69 µs (0.884, 0.871–0.889),
+roughly 1.036 versus JV80's 182.20 µs raw winner across runs.
+Arithmetic 0.997, calls 1.006, Fibonacci 1.000, arrays 0.979,
+maps 0.991. Total preparation 58.67 → 58.68 ms, 114164 → 114148 B.
+Three wrapping pairs, branch 213.00 → 189.58. The projected comparison
+survives. CLIF, VCode and AArch64 replace the middle divide and
+multiply-subtract with a multiply and unsigned comparison. Two
+executed divides per trip remain. Caller text 272 → 264 B.
+
+An independent two-arm recurrence refinement removed both checked
+sum guards. It gave 1.002 alone and 1.011 on top of the predicate.
+Reject the extra analysis. Keep the alias and shared-use regression
+at the fact owner. Check both predicate polarities near the last
+unsigned multiples with independent Rust, interpreter and JIT results.
+Nine range tests, three SDK tests and two with cancellation, fixture
+format and local gates passed. Net +48 production lines. Next isolate
+unrestricted callback results flowing back into ordinary loops.

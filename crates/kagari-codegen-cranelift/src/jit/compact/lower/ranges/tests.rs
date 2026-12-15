@@ -135,6 +135,14 @@ fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     let signed = c.ins().srem_imm_s(wrapped, 5);
     let unknown = c.ins().srem(small, input);
     let result = c.ins().iadd(signed, unknown);
+    // Only the predicate may use the modular product. An actual
+    // remainder returned by the other arm still needs its original value.
+    let private = c.ins().srem_imm_s(masked, 7);
+    let multiple = c.ins().icmp_imm_s(IntCC::Equal, private, 0);
+    let shared = c.ins().urem_imm_u(input, 5);
+    let nonzero = c.ins().icmp_imm_s(IntCC::NotEqual, shared, 0);
+    let other = c.ins().select(nonzero, shared, input);
+    let result = c.ins().select(multiple, result, other);
     c.ins().return_(&[result]);
 
     simplify(&mut func, &CancellationToken::default()).unwrap();
@@ -144,6 +152,8 @@ fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     assert_eq!(op(small), Opcode::Band);
     assert_eq!(op(signed), Opcode::Srem);
     assert_eq!(op(unknown), Opcode::Srem);
+    assert_eq!(op(private), Imul);
+    assert_eq!(op(shared), Urem);
 }
 
 #[test]

@@ -160,6 +160,7 @@ fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
                     | Opcode::SsubOverflow
                     | Opcode::SmulOverflow
                     | Opcode::Srem
+                    | Opcode::Urem
                     | Opcode::Fadd
             ) || matches!(
                 data,
@@ -412,8 +413,8 @@ fn rewrite(func: &mut Function, facts: &mut Facts) {
                 uses[v] = uses[v].saturating_add(1);
             }
             if matches!(
-                func.dfg.insts[inst].opcode(),
-                Opcode::Brif | Opcode::BrTable | Opcode::Srem | Opcode::Fadd
+                data.opcode(),
+                Opcode::Brif | Opcode::BrTable | Opcode::Srem | Opcode::Fadd | Opcode::Icmp
             ) {
                 candidates.push(inst);
             }
@@ -462,6 +463,17 @@ fn rewrite(func: &mut Function, facts: &mut Facts) {
                     func.replace(inst).urem(lhs, rhs);
                 }
             }
+            InstructionData::IntCompare {
+                args: [a, b],
+                cond: cond @ (IntCC::Equal | IntCC::NotEqual),
+                ..
+            } => {
+                let zero = Interval { lo: 0, hi: 0 };
+                let (value, other) = if facts[b] == zero { (a, b) } else { (b, a) };
+                if uses[value] == 1 && facts[other] == zero {
+                    simplify_divisibility(func, facts, inst, cond, value);
+                }
+            }
             InstructionData::Brif { arg, blocks, .. } if uses[arg] == 1 => {
                 let destination = match func.dfg.value_def(arg) {
                     ValueDef::Result(op, 1) if simplify_overflow(func, facts, op, inst) => {
@@ -480,6 +492,49 @@ fn rewrite(func: &mut Function, facts: &mut Facts) {
             _ => {}
         }
     }
+}
+
+// For odd d, multiplication by its inverse permutes all words. Exactly
+// the multiples of d map to 0..=MAX/d, where multiplying back cannot
+// wrap. Signed inputs must already have passed the unsigned proof.
+fn simplify_divisibility(func: &mut Function, facts: &Facts, cmp: Inst, cond: IntCC, value: Value) {
+    let ValueDef::Result(rem, 0) = func.dfg.value_def(value) else {
+        return;
+    };
+    let InstructionData::Binary {
+        opcode: Opcode::Urem,
+        args: [x, d],
+    } = func.dfg.insts[rem]
+    else {
+        return;
+    };
+    let ty = func.dfg.value_type(x);
+    let divisor = facts[d];
+    // A newly forwarded alias does not own the counted single use.
+    if !matches!(ty, I32 | I64)
+        || func.dfg.first_result(rem) != value
+        || divisor.lo != divisor.hi
+        || divisor.lo <= 1
+        || divisor.lo & 1 == 0
+    {
+        return;
+    }
+    let d = divisor.lo as u64;
+    // d * d = 1 modulo 8. Each step squares the error, so five
+    // iterations suffice for the low 64 bits.
+    let mut inverse = d;
+    for _ in 0..5 {
+        inverse = inverse.wrapping_mul(2u64.wrapping_sub(d.wrapping_mul(inverse)));
+    }
+    let max = u64::MAX >> (64 - ty.bits());
+    let mapped = func.replace(rem).imul_imm_u(x, (inverse & max) as i64);
+    let predicate = if cond == IntCC::Equal {
+        IntCC::UnsignedLessThanOrEqual
+    } else {
+        IntCC::UnsignedGreaterThan
+    };
+    func.replace(cmp)
+        .icmp_imm_u(predicate, mapped, (max / d) as i64);
 }
 
 fn constant_arm(func: &Function, facts: &Facts, edge: BlockCall) -> Option<(Block, i64)> {

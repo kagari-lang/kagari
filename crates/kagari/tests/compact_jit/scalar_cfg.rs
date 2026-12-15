@@ -272,6 +272,20 @@ fn scalar_integer_ops_preserve_width_signedness_and_trap_sites() {
         backends.traps::<_, u64>(name, (u64::MAX, 0u64, remainder), zero);
     }
 
+    let last_word = u32::MAX / 7 * 7;
+    let last_wide = u64::MAX / 11 * 11;
+    for (offset, count) in [
+        (last_word, last_wide),
+        (last_word, last_wide + 1),
+        (last_word + 1, u64::MAX),
+        (0, 1),
+    ] {
+        backends.returns(
+            "divisibility",
+            (offset, count),
+            offset.is_multiple_of(7) && !count.is_multiple_of(11),
+        );
+    }
     backends.returns("unsigned_less", (0x8000_0000u32, 1u32), false);
     backends.returns(
         "bitwise_mix",

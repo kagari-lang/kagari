@@ -55,6 +55,10 @@ pub fn unsigned_div_rem(left: u64, right: u64, remainder: bool) -> u64 {
     }
 }
 
+pub fn divisibility(offset: u32, count: u64) -> bool {
+    offset % 7u32 == 0u32 && 0u64 != count % 11u64
+}
+
 pub fn unsigned_less(left: u32, right: u32) -> bool {
     left < right
 }
