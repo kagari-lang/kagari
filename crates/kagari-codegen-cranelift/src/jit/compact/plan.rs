@@ -242,11 +242,12 @@ impl Plan {
         &mut self,
         module: &mut impl Module,
         body: &JitBody,
+        cancel: &CancellationToken,
     ) -> Result<Target, BackendCompileError> {
         if let Some(core) = self.core {
             return Ok(core);
         }
-        let core = abi::declare_core(module, body, self.literals, self.exposure)?;
+        let core = abi::declare_core(module, body, self.literals, self.exposure, cancel)?;
         self.core = Some(core);
         Ok(core)
     }
@@ -313,7 +314,7 @@ pub(super) fn prepare(
                     remaining = budget;
                     // Keep the public result pointer out of an expanded loop.
                     if effects.has_loop {
-                        plans[i].declare(module, body)?;
+                        plans[i].declare(module, body, cancel)?;
                         plans[i].expansion = Expansion::Loop;
                     } else if plans[i].expansion == Expansion::None {
                         plans[i].expansion = Expansion::Acyclic;
@@ -332,7 +333,11 @@ pub(super) fn prepare(
                             branches.push(candidate);
                         }
                     }
-                    Call::Machine(plans[site.target].declare(module, child)?, need, None)
+                    Call::Machine(
+                        plans[site.target].declare(module, child, cancel)?,
+                        need,
+                        None,
+                    )
                 } else {
                     continue;
                 };

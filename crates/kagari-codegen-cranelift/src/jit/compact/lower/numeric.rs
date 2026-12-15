@@ -1,5 +1,5 @@
 //! Lower admitted Compact scalar operations without reselecting their semantics.
-use super::{BodyLowering, abi, scalar_type};
+use super::{BodyLowering, abi};
 use crate::internal_error;
 use cranelift_codegen::ir::{
     self, InstBuilder, Type,
@@ -110,7 +110,7 @@ impl BodyLowering<'_> {
             ScalarOperation::IntegerToFloat { source, target } => {
                 let value = self.numeric_operand(lhs, integer_representation(source))?;
                 let ty = float_representation(target);
-                let float = scalar_type(ty)?;
+                let float = abi::scalar_type(ty)?;
                 let (bits, signed) = source.layout();
                 let wide = if bits <= 32 { types::I32 } else { types::I64 };
                 let value = self.resize_integer(value, wide, signed);
@@ -216,7 +216,7 @@ impl BodyLowering<'_> {
         let ty = integer_representation(domain);
         Ok((
             ty,
-            self.resize_integer(value, scalar_type(ty)?, domain.layout().1),
+            self.resize_integer(value, abi::scalar_type(ty)?, domain.layout().1),
         ))
     }
 

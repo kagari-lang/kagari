@@ -1,39 +1,86 @@
 //! Internal machine entries use the platform register convention with
 //! two word results. Rust only calls the ordinary C entry adapter.
-use super::banks;
+use super::{banks, check_cancel};
 use crate::internal_error;
 use cranelift_codegen::{
     Context, RelocTarget,
     ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, types},
-    isa::CallConv,
     settings::Flags,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
+use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
-    abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
+    abi::{
+        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
+        representation::ValueType,
+    },
     jit::{JitBanks, JitBody, JitSlot, JitVmCtx, ScalarTerminator},
 };
-use std::{iter::repeat_n, mem::offset_of};
+use std::mem::offset_of;
 
-/// A declaration in one JIT module. A bank window carries wider calls
-/// and loop inputs. A small acyclic entry can take all its scalar words
-/// in registers, even with the context and credit on Win64.
+/// A private declaration in one JIT module. The platform ABI assigns
+/// typed scalar arguments to registers and the caller's outgoing area.
 #[derive(Clone, Copy)]
 pub(super) struct Target {
     pub(super) id: FuncId,
     pub(super) exposure: FrameExposure,
     pub(super) literals: Option<u32>,
-    pub(super) words: Option<u8>,
 }
 
-impl Target {
-    pub(super) fn inputs(self, ctx: ir::Value, credit: ir::Value) -> Vec<ir::Value> {
-        let mut values = Vec::with_capacity(2 + usize::from(self.words.unwrap_or(1)));
-        values.extend([ctx, credit]);
-        values
+pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: ir::Value) -> Vec<ir::Value> {
+    let mut values = Vec::with_capacity(2 + body.param_count);
+    values.extend([ctx, credit]);
+    values
+}
+
+pub(super) fn scalar_type(ty: ValueType) -> Result<ir::Type, BackendCompileError> {
+    // Narrow numeric domains keep their Compact slot types; numeric lowering
+    // checks and computes at the operation's semantic width.
+    match ty {
+        ValueType::Unit | ValueType::Bool => Ok(types::I8),
+        ValueType::I32 | ValueType::Char => Ok(types::I32),
+        ValueType::I64 | ValueType::U64 => Ok(types::I64),
+        ValueType::F32 => Ok(types::F32),
+        ValueType::F64 => Ok(types::F64),
+        _ => Err(BackendCompileError::unsupported(format!(
+            "unsupported Compact JIT slot: {ty:?}"
+        ))),
     }
+}
+
+pub(super) fn unpack_scalar(
+    builder: &mut FunctionBuilder<'_>,
+    ty: ValueType,
+    bits: ir::Value,
+) -> Result<ir::Value, BackendCompileError> {
+    Ok(match scalar_type(ty)? {
+        types::I64 => bits,
+        types::F32 => {
+            let bits = builder.ins().ireduce(types::I32, bits);
+            builder.ins().bitcast(types::F32, MemFlagsData::new(), bits)
+        }
+        types::F64 => builder.ins().bitcast(types::F64, MemFlagsData::new(), bits),
+        ty => builder.ins().ireduce(ty, bits),
+    })
+}
+
+pub(super) fn load_parameter(
+    builder: &mut FunctionBuilder<'_>,
+    args: ir::Value,
+    index: usize,
+    ty: ValueType,
+) -> Result<ir::Value, BackendCompileError> {
+    if ty == ValueType::Unit {
+        return Ok(builder.ins().iconst(types::I8, 0));
+    }
+    let slot = u32::try_from(index).map_err(|_| internal_error("invalid scalar argument index"))?;
+    let offset = banks::offset(slot, types::I64.bytes())?;
+    let bits = builder
+        .ins()
+        .load(types::I64, MemFlagsData::trusted(), args, offset);
+    unpack_scalar(builder, ty, bits)
 }
 
 pub(super) fn is_latch(end: &ScalarTerminator) -> bool {
@@ -52,22 +99,18 @@ pub(super) fn declare_core(
     child: &JitBody,
     literals: Option<u32>,
     exposure: FrameExposure,
+    cancel: &CancellationToken,
 ) -> Result<Target, BackendCompileError> {
-    // A long-lived precolored argument can force moves on every back edge.
+    let params = child
+        .slots
+        .get(..child.param_count)
+        .ok_or_else(|| internal_error("Compact JIT parameters exceed slot count"))?;
     let mut sig = module.make_signature();
-    let limit = if sig.call_conv == CallConv::WindowsFastcall {
-        2
-    } else {
-        3
-    };
-    let words = (child.param_count <= limit && !has_loop(child)).then_some(child.param_count as u8);
     let ptr = module.target_config().pointer_type();
     sig.params.extend([ptr, types::I64].map(AbiParam::new));
-    match words {
-        Some(n) => sig
-            .params
-            .extend(repeat_n(AbiParam::new(types::I64), usize::from(n))),
-        None => sig.params.push(AbiParam::new(ptr)),
+    for &ty in params {
+        check_cancel(cancel)?;
+        sig.params.push(AbiParam::new(scalar_type(ty)?));
     }
     sig.returns.extend([AbiParam::new(types::I64); 2]);
     let id = module
@@ -76,7 +119,6 @@ pub(super) fn declare_core(
     Ok(Target {
         id,
         exposure,
-        words,
         literals,
     })
 }
@@ -136,6 +178,7 @@ pub(super) fn adapter(
     body: &JitBody,
     core: Target,
     inner: ObjectBody,
+    cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     let mut context = module.make_context();
     context.func.signature = signature(module);
@@ -150,16 +193,10 @@ pub(super) fn adapter(
     b.switch_to_block(entry);
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
     let available = credit(&mut b, ctx);
-    let mut inputs = core.inputs(ctx, available);
-    if let Some(words) = core.words {
-        for i in 0..words {
-            inputs.push(
-                b.ins()
-                    .load(types::I64, MemFlagsData::trusted(), args, i32::from(i) * 8),
-            );
-        }
-    } else {
-        inputs.push(args);
+    let mut inputs = inputs(body, ctx, available);
+    for (index, &ty) in body.slots[..body.param_count].iter().enumerate() {
+        check_cancel(cancel)?;
+        inputs.push(load_parameter(&mut b, args, index, ty)?);
     }
     let call = b.ins().call(function, &inputs);
     let [bits, code] = *b

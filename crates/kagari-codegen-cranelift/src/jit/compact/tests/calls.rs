@@ -4,11 +4,14 @@ use crate::jit::compact::abi;
 use cranelift_codegen::{ir::types, isa::CallConv};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::Module;
-use kagari_exec::jit::{
-    CallSite, Constructor, ConstructorKind, DirectCall,
-    JitInstruction::{Call, Construct, Direct},
-    ScalarTerminator::Select,
-    ScalarWindow, Selection,
+use kagari_exec::{
+    abi::representation::ValueType::Unit,
+    jit::{
+        CallSite, Constructor, ConstructorKind, DirectCall,
+        JitInstruction::{Call, Construct, Direct},
+        ScalarTerminator::Select,
+        ScalarWindow, Selection,
+    },
 };
 
 #[test]
@@ -24,6 +27,131 @@ fn a_private_caller_cannot_change_the_runtime_callback_abi() {
     let platform = CallConv::triple_default(module.isa().triple());
     assert_ne!(platform, CallConv::Fast);
     assert_eq!(builder.func.dfg.signatures[sig].call_conv, platform);
+}
+
+#[test]
+fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
+    // More than 4 KiB on the stack even with eight integer argument registers.
+    // The final float follows sub-word arguments and exceeds the FP registers.
+    const FIRST_FLOAT: usize = 528;
+    let mut slots = vec![I64; FIRST_FLOAT];
+    slots.extend([F64; 10]);
+    slots.extend([Unit, Bool, I32, F64]);
+    let count = slots.len() as u16;
+    let last = u32::from(count - 1);
+    let block = |terminator| JitBlock {
+        parameters: Default::default(),
+        staged_entry: 0,
+        instructions: Vec::new(),
+        terminator,
+    };
+    let body = |blocks| JitBody {
+        ssa: NativeSsa {
+            homes: (0..count).map(Scalar).collect(),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: slots.clone(),
+        param_count: slots.len(),
+        ref_count: 0,
+        refs: Box::new([]),
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        blocks,
+    };
+    let leaf = body(vec![
+        block(Branch {
+            condition: Truthy(last - 2),
+            yes: 1,
+            no: 3,
+        }),
+        block(Branch {
+            condition: LessI32 {
+                lhs: last - 1,
+                rhs: Immediate(0),
+            },
+            yes: 2,
+            no: 3,
+        }),
+        block(Return {
+            pc: 7,
+            value: JitSlot::Scalar(last),
+        }),
+        block(Trap { pc: 9 }),
+    ]);
+    // The caller exchanges the first and last floating-point arguments.
+    let result = JitSlot::Scalar(u32::from(count));
+    let mut caller = body(vec![block(Return {
+        pc: 2051,
+        value: result,
+    })]);
+    caller.outgoing_scalars = slots.len();
+    caller.ssa.operands = (0..u32::from(count)).collect();
+    caller.ssa.operands.swap(FIRST_FLOAT, last as usize);
+    caller.ssa.homes = (0..count).map(Scalar).chain([Scalar(count - 1)]).collect();
+    caller.blocks[0]
+        .instructions
+        .push(Direct(Box::new(DirectCall {
+            captures: None,
+            pc: 2048,
+            target: 0,
+            result,
+            args: CallArgs {
+                scalars: ScalarSnapshot {
+                    first: 0,
+                    base: count,
+                    count,
+                },
+                ..CallArgs::default()
+            },
+            deferred: false,
+            ends: [0, count.into()],
+            consumed: [0, count.into()],
+            extents: [0, count],
+        })));
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(leaf), Some(caller)], &CancellationToken::default())
+        .unwrap();
+
+    let nan = 0x7ff8_0000_0000_1234;
+    let negative_zero = (-0.0_f64).to_bits();
+    let mut input = vec![0; slots.len()];
+    input[FIRST_FLOAT] = nan;
+    input[last as usize - 2..].copy_from_slice(&[1, (-17_i64) as u64, negative_zero]);
+    for (index, pc, expected, children) in [(1, 2051, nan, 1), (0, 7, negative_zero, 0)] {
+        let entry = image.entry(index).unwrap();
+        let mut sites = [u32::MAX];
+        let mut storage = input.clone();
+        storage.resize(2 * slots.len(), UNWRITTEN);
+        let mut banks = JitBanks {
+            sites: sites.as_mut_ptr(),
+            scalars: storage.as_mut_ptr(),
+            staged: storage.as_mut_ptr().wrapping_add(slots.len()),
+            ..JitBanks::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(1, 1, [0, count.into()]);
+        ctx.finish = Some(finish);
+        let mut out = UNWRITTEN;
+        // SAFETY: both entries share this readable prefix. The sole child has
+        // its full scalar window and one PC, and neither body touches roots.
+        let status = unsafe { entry.invoke(&mut ctx, storage.as_ptr(), &mut out) };
+        assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, expected));
+        assert_eq!(ctx.direct_entries, counted_private(children));
+        assert_eq!(&storage[..slots.len()], &input);
+        assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
+        assert!(entry.stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
+    }
+}
+
+unsafe extern "C" fn finish(_: *mut c_void, terminal: u64, _: u64) -> i32 {
+    (terminal >> 32) as i32
 }
 
 #[repr(C)]
@@ -362,10 +490,6 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
 }
 
 fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
-    unsafe extern "C" fn finish(_: *mut c_void, terminal: u64, _: u64) -> i32 {
-        (terminal >> 32) as i32
-    }
-
     let caller = JitBody {
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Scalar(1), Root(0)]),

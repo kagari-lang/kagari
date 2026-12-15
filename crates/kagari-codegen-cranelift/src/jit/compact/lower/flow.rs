@@ -1,6 +1,6 @@
 //! One instantiation of a projected body. Inlining the same function twice
 //! needs distinct blocks, definitions and incoming arguments.
-use super::{BodyLowering, scalar_type};
+use super::{BodyLowering, abi};
 use crate::{internal_error, jit::compact::check_cancel};
 use cranelift_codegen::ir::{self, InstBuilder};
 use cranelift_frontend::{FunctionBuilder, Variable};
@@ -50,7 +50,7 @@ impl<'a> Flow<'a> {
                         .ok_or_else(|| internal_error("unknown scalar home"))?;
                     Binding::Scalar {
                         ty,
-                        var: builder.declare_var(scalar_type(ty)?),
+                        var: builder.declare_var(abi::scalar_type(ty)?),
                         home,
                     }
                 }
@@ -92,7 +92,7 @@ impl<'a> Flow<'a> {
             for id in join.parameters() {
                 check_cancel(cancel)?;
                 if let Binding::Scalar { ty, .. } = self.binding(id)? {
-                    builder.append_block_param(block, scalar_type(ty)?);
+                    builder.append_block_param(block, abi::scalar_type(ty)?);
                 }
             }
         }

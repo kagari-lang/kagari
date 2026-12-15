@@ -48,11 +48,7 @@ use kagari_exec::{
     operations::LoopPredicate,
 };
 use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy};
-use std::{
-    collections::BTreeMap,
-    mem::{offset_of, size_of},
-    ops::Range,
-};
+use std::{collections::BTreeMap, mem::offset_of, ops::Range};
 
 pub(crate) fn define(
     module: &mut impl Module,
@@ -97,13 +93,12 @@ pub(super) fn define_linked(
     builder.append_block_params_for_function_params(prologue);
     builder.switch_to_block(prologue);
     let vmctx = builder.block_params(prologue)[0];
-    let (ingress, out, credit) = if let Some(core) = declared {
-        let args = if core.words.is_some() {
-            Ingress::Scalars(prologue)
-        } else {
-            Ingress::Bank(builder.block_params(prologue)[2])
-        };
-        (args, None, builder.block_params(prologue)[1])
+    let (ingress, out, credit) = if declared.is_some() {
+        (
+            Ingress::Scalars(prologue),
+            None,
+            builder.block_params(prologue)[1],
+        )
     } else {
         let params = builder.block_params(prologue);
         (
@@ -176,7 +171,7 @@ pub(super) fn define_linked(
     }
     if let Some(core) = declared {
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bounds)
+        abi::adapter(module, body, core, bounds, cancel)
     } else {
         Ok((id, bounds))
     }
@@ -285,7 +280,10 @@ impl<'a> BodyLowering<'a> {
         for index in 0..body.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
-            let value = self.parameter(ingress, index, ty)?;
+            let value = match ingress {
+                Ingress::Scalars(block) => self.builder.block_params(block)[index + 2],
+                Ingress::Bank(args) => abi::load_parameter(&mut self.builder, args, index, ty)?,
+            };
             self.builder.def_var(var, value);
         }
         if let Some(kernel) = kernel {
@@ -329,32 +327,6 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
-    fn parameter(
-        &mut self,
-        ingress: Ingress,
-        index: usize,
-        ty: ValueType,
-    ) -> Result<ir::Value, BackendCompileError> {
-        if ty == ValueType::Unit {
-            return Ok(self.builder.ins().iconst(types::I8, 0));
-        }
-        let bits = match ingress {
-            Ingress::Scalars(block) => self.builder.block_params(block)[index + 2],
-            Ingress::Bank(args) => {
-                let offset = index
-                    .checked_mul(size_of::<u64>())
-                    .and_then(|n| i32::try_from(n).ok())
-                    .ok_or_else(|| {
-                        internal_error("Compact JIT argument offset exceeds CLIF range")
-                    })?;
-                self.builder
-                    .ins()
-                    .load(types::I64, MemFlagsData::trusted(), args, offset)
-            }
-        };
-        self.unpack_scalar(ty, bits)
-    }
-
     fn instructions(
         &mut self,
         ops: &[JitInstruction],
@@ -381,7 +353,7 @@ impl<'a> BodyLowering<'a> {
                     return Err(internal_error("invalid Compact JIT scalar constant"));
                 }
                 let bits = self.builder.ins().iconst(types::I64, bits as i64);
-                let value = self.unpack_scalar(ty, bits)?;
+                let value = abi::unpack_scalar(&mut self.builder, ty, bits)?;
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Copy { dst, src } => {
@@ -639,7 +611,10 @@ impl<'a> BodyLowering<'a> {
         if !matches!(ty, ValueType::I32 | ValueType::I64) {
             return Err(internal_error("Compact JIT loop index requires I32 or I64"));
         }
-        let step = self.builder.ins().iconst(scalar_type(ty)?, i64::from(step));
+        let step = self
+            .builder
+            .ins()
+            .iconst(abi::scalar_type(ty)?, i64::from(step));
         let next = self.arithmetic(
             self.numeric_exit(pc),
             IntegerBinaryOp::Add,
@@ -824,27 +799,6 @@ impl<'a> BodyLowering<'a> {
             .map_err(|_| internal_error("mismatched CLIF type for Compact JIT destination"))
     }
 
-    fn unpack_scalar(
-        &mut self,
-        ty: ValueType,
-        bits: ir::Value,
-    ) -> Result<ir::Value, BackendCompileError> {
-        Ok(match scalar_type(ty)? {
-            types::I64 => bits,
-            types::F32 => {
-                let bits = self.builder.ins().ireduce(types::I32, bits);
-                self.builder
-                    .ins()
-                    .bitcast(types::F32, MemFlagsData::new(), bits)
-            }
-            types::F64 => self
-                .builder
-                .ins()
-                .bitcast(types::F64, MemFlagsData::new(), bits),
-            ty => self.builder.ins().ireduce(ty, bits),
-        })
-    }
-
     // Packed payloads use integer bits of the native register width.
     // Only a Runtime word needs conversion to the full carrier.
     fn scalar_bits(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
@@ -868,20 +822,5 @@ impl<'a> BodyLowering<'a> {
             }
             _ => unreachable!("only scalar slot types are declared"),
         }
-    }
-}
-
-fn scalar_type(ty: ValueType) -> Result<ir::Type, BackendCompileError> {
-    // Narrow numeric domains keep their Compact slot types; numeric lowering
-    // checks and computes at the operation's semantic width.
-    match ty {
-        ValueType::Unit | ValueType::Bool => Ok(types::I8),
-        ValueType::I32 | ValueType::Char => Ok(types::I32),
-        ValueType::I64 | ValueType::U64 => Ok(types::I64),
-        ValueType::F32 => Ok(types::F32),
-        ValueType::F64 => Ok(types::F64),
-        _ => Err(BackendCompileError::unsupported(format!(
-            "unsupported Compact JIT slot: {ty:?}"
-        ))),
     }
 }
