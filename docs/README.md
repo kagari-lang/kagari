@@ -249,7 +249,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   proposes a shared driver, atomic publication under `target/kagari/` and
   cross-process reuse of complete roots. Later phases cover independent library
   units, explicit Host contracts, package scheduling and reuse of checked bodies
-  and MIR. IB01–IB06 remain proposals.
+  and MIR. IB01–IB06 remain proposals. See the [shared sequence and acceptance
+  scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
+  for the interop, diagnostics and build proposals.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
   CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
   bounded memory forwarding, physical layout, typed slot reuse and dense interpreter

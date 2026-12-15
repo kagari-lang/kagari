@@ -847,17 +847,15 @@ engine is unscheduled pending real-workload evidence.
 
 ### Post-FA06 on-disk red-green cache
 
-Deferred beyond FA06. The [incremental build proposal](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
-groups this work into one sequence, pending activation. IB01–IB03 cover the
-driver, managed output generations and exact root reuse. IB04–IB05 introduce
-independent units and package scheduling while preserving root-specific
-instance selection and verified linking.
+Deferred beyond FA06. The [joint rollout](#interop-diagnostics-and-incremental-builds)
+owns scheduling. The [incremental build proposal](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
+owns phase scope and local acceptance.
 
 IB06 owns the [red-green cache design and acceptance](incremental-build-and-target-layout-design.md#selective-red-green-persistence).
 Sema tracks dependencies and rebinds checked bodies by `DefinitionId`. The
-compiler owns persisted MIR and compiled products. Any persisted bytecode
-or Cranelift instance must use `ConcreteFunctionIdentity`, including the
-complete parent instance for adapters. Keep expression and trait-goal queries
+compiler owns persisted MIR and compiled products. Persisted concrete
+instances require `ConcreteFunctionIdentity`, including the complete parent
+instance for adapters. Keep expression and trait-goal queries
 transient. Require cross-process comparisons with clean builds, diagnostic
 reprojection, bounded cold fallback and normal checked and executable admission.
 
@@ -1934,6 +1932,42 @@ and payload extraction are not part of this delivery. Automatic derive/Serde sup
 finite subset documented in the embedding guide. [Call preparation costs](review.md#call-boundary-cost-follow-up)
 remain a bounded follow-up with no speedup claim; NC and the Host API facade
 remain independently queued.
+
+## Interop, diagnostics and incremental builds
+
+Proposed order, pending activation. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
+[diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan) and
+[incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
+designs own their individual phases. The sequence below coordinates their
+handoffs. JIT optimization has a separate owner and schedule. These phases
+preserve existing backend behavior without requiring JIT changes or speed targets.
+
+| Order | Phases | Handoff |
+| --- | --- | --- |
+| 1 | NI01 | Define registration, synchronous methods, conversion demands and the [callback-free provider contract](native-interop-ergonomics-design.md#provider-contract). |
+| 2 | DX01 → DX02 | Classify failures, retain revision-bound evidence before filtering and expose reports to SDK, CLI and editor consumers. Doing this early reduces SDK rework. |
+| 3 | NI02 → NI03 → NI04 | Extend the same declarations for async calls and Shared snapshots. Validate Host integration and measure boundary costs. |
+| 4 | IB01 | Give `kg`, `kgc` and source builds a shared driver contract, effective options and provider inputs. |
+| 5 | DX03 → DX04 | Connect observers to that driver. Define root outcomes, independent failures and reporting before introducing persistent products. |
+| 6 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
+| 7 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
+
+DX01–DX02 can proceed independently of the async and Shared implementation.
+DX03–DX04 exercise existing root operations first. Verify cache replay and
+blocked dependency reporting when IB03 and IB05 respectively supply those paths.
+
+### Joint acceptance
+
+Extend existing scenarios at the phase that first provides the combined
+behavior. Keep detailed negative cases with their owning subsystem.
+
+| Scenario | Required observations |
+| --- | --- |
+| [Skill purchase](native-interop-ergonomics-design.md#game-server) · IB04 | Compile against the exported game contract and run the stripped package with actual bindings. Verify a checked player operation, a business rejection and an async transport failure at the await site. |
+| [Configuration replacement](native-interop-ergonomics-design.md#35-script-reload-and-host-data-updates) · IB03 | Replacing table contents alone leaves the provider fingerprint unchanged. Retained projections see old data and new lookups see the replacement. Editing the formula invalidates the script independently. |
+| Provider change · IB04 | After an exact hit, change `Player.add_gold` from `i32` to `i64`. Check a typed caller against both contracts, compare CLI and editor diagnostics and fix the caller. A new engine loads the new product. The original installation rejects the incompatible update and remains usable. |
+| Workspace · IB05 | Vary worker order with a shared dependency, a blocked root and a successful sibling. Preserve deterministic reports, current immutable paths and root counts. Contrast an unrelated acquired package with a participating provider. |
+| Repeated source reload · IB05 | Start from source, update with cached inputs, edit again, fail a candidate and publish one more source edit. Check replay and retained call selection, the failed candidate's own excerpts after eviction, and ordinary calls using the latest successful body. |
 
 ## Async blocks, structured concurrency and Runtime API
 
