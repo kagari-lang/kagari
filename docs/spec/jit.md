@@ -144,6 +144,14 @@ its own writes. No fallback may follow the first visible store. On any
 earlier miss the original call owns the entire sequence, including
 effects before a trap.
 
+An expanded [reservation](#non-collecting-reservation) can commit only
+as the final instruction before a return, without pending writes. Every
+expanded caller on the path must also return immediately. On a miss
+before acquiring storage, resume the outer call. On success, fill the
+entire object before returning through the private results. No poll,
+callback or recovery edge can intervene between commitment and return
+to the original caller.
+
 A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-calls)
 may share the invocation context and overlap the caller's outgoing
 area with the child's roots after checking logical and machine resources.

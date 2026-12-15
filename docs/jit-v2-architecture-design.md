@@ -4609,3 +4609,60 @@ test draft. Suppressing the count refresh made the native route take
 two entries instead of one, even though replay returned the right value.
 A first sequence command used non-member case names and was rerun
 with the sequence suite. Broader and cross-target coverage stays in CI.
+
+### JV95 Use the same commit boundary for terminal constructors
+
+A [Vec](../library/std/std/collections/sequence/vec.kgr) step already
+expanded, but creating the iterator still entered two native bodies.
+Share JV34's [return proof](spec/jit.md) with JV07's
+[non-collecting reservation](#jv07-fixed-allocations). No earlier
+commit can precede it. The suffix proof excludes allocation, the
+pending-write check excludes stale reads, and a selected partial
+path requires writes at return. All enclosing expanded calls return
+immediately. A reserved slot is charged and completely initialized
+before the result crosses those returns. The existing callback
+still owns misses and panics. Active image, Host, observation,
+cancellation, storage, capacity and fallback PCs are unchanged.
+No new ABI, budget or allocator. Net one effective production line.
+
+JV38 release on the JV08 M1 Max, Rust 1.100, source + stdlib + JIT,
+default build parallelism, serial checked workers, identical primed
+KBC against JV94. Four pairs and five more with `vec_iter,vec_each,
+vec_index,vec_push_pop,buffer_read,array_push_pop,delta_window`.
+Iterator 0.942 and 0.941 (repeat 168.54 → 158.58 µs), for_each
+0.922 and 0.930 (211.75 → 196.63). Window 1.022 then 1.000, identical
+machine code. Other repeats 0.998–1.002. Summed text 394216 → 389896 B,
+preparation 215.97 → 217.36 ms in the repeat. Across eleven timed
+invocations the iterator entered 137555 → 1168 bodies, for_each
+206305 → 69920. Diagnostic repeated execution of the same iterator
+changes direct entries 12504 → 3, Runtime entries 1 → 103 and
+published frames 104 → 2. For 49 page and two pressure misses the
+two wrappers and final constructor retry the same reservation three
+times before ordinary allocation. These counts are distinct from
+the uninstrumented timings.
+
+JV30 full checked JIT, three pairs 1+3. CD 0.987, DeltaBlue 0.989,
+Bounce 1.021, NBody, List, Towers, Storage, JSON, Havlak 0.993–1.000.
+Five more 2+5 pairs on CD 0.985 (0.981–0.987), DeltaBlue 0.986
+(0.976–1.044), Bounce 1.009 (0.959–1.033). Bounce shrinks its outer
+body by 88 B and removes just 1500 of 2148001 direct entries at
+unchanged 1893 publications. Treat the possible small regression as
+unresolved. CD trades 420383 direct entries for 854 more Runtime
+entries. Havlak, List and Towers have byte-identical code. In the
+JV74 diagnostic protocol Havlak still publishes 98348 of its 133507
+frames at 1781 dfs MakeStruct callbacks (PC 6). Locate actual CPU
+cost before choosing the next allocation change. Separate jit-dump
+workers require exactly zero warmups and one sample. Initial warm
+arguments were rejected and corrected. Do not use their cold counts
+as warmed evidence.
+
+Eleven SDK cases and six cancellable cases passed, including Host,
+pending roots, retained code, guarded writes and closure dispatch.
+With 47 bytes, one held 16-byte array prevents a 32-byte constructor
+twice at its original PC. The prior increment commits once each time.
+Removing the terminal condition causes the positive test to take one
+entry instead of two by admitting a continuation with fallible division.
+Restored and reran, fixture format and local gates passed. Independent
+review found no blocking issue here or in JV94. A JV94 limitation is
+that verification currently marks only arrays indexed in the constructor's
+own body. Check calls that use the receiver solely through a parameter.

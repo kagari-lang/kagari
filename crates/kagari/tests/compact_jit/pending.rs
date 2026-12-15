@@ -2,6 +2,7 @@
 use super::{MIXED, MIXED_URI, compile, function_ref, instructions, link_jit, opcode_pc};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{evidence::project_evidence, verify::VerifiedCompactProgram, word::Opcode};
+use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
     compact::{ArrayRoot, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -79,6 +80,49 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
         assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
         assert_eq!(error.location().unwrap().word_pc(), array_pc);
         assert_eq!(tight.call_with_cancel(read, (&held,), &cancel).unwrap(), 9);
+    }
+}
+
+#[test]
+fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let site = opcode_pc(&product, "save", Opcode::MakeStruct);
+    let program = link_jit(product, &cancel);
+    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let run = program
+        .bind::<(ArrayRoot<i32>, i32), i32>("use_saved")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let items = actor.call(make, (19,)).unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(run, (&items, 2)).unwrap(), 10);
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
+
+    // The two constructors can expand. The division could fail after
+    // allocation, so divide_saved must keep its own continuation.
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(run, (&items, 3)).unwrap(), 7);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 4 } else { 2 }
+    );
+    assert_eq!(actor.call(read, (&items,)).unwrap(), 21);
+
+    // The held array uses 16 bytes. Saved needs another 32-byte slot.
+    let mut tight = program.runtime(RuntimeLimits {
+        max_heap_bytes: 47,
+        ..RuntimeLimits::default()
+    });
+    let held = tight.call(make, (5,)).unwrap();
+    for expected in [6, 7] {
+        let error = tight.call(run, (&held, 2)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("save"));
+        assert_eq!(at.word_pc(), site);
+        assert_eq!(tight.call(read, (&held,)).unwrap(), expected);
     }
 }
 

@@ -623,6 +623,9 @@ fn qualify(
             writes = demand.prefix;
         }
         for (position, op) in block.instructions.iter().enumerate() {
+            // A child or reservation can commit only when every expanded
+            // ancestor returns immediately with no pending writes.
+            let terminal = returning && position + 1 == block.instructions.len();
             let nested = match op {
                 JitInstruction::Constant { .. }
                 | JitInstruction::Copy { .. }
@@ -681,15 +684,15 @@ fn qualify(
                 // Calls and other readers could observe stale payloads.
                 // Keep them behind the existing commit boundary.
                 _ if writes != 0 => return None,
+                // A reserve miss recovers at the original outer call. After
+                // success, filling the object and returning cannot transfer.
+                JitInstruction::Allocate(_) if terminal => continue,
                 JitInstruction::Hash { .. }
                 | JitInstruction::Primitive {
                     kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..),
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {
-                    // A child can commit only if every expanded ancestor
-                    // returns immediately, with no staged writes of its own.
-                    let terminal = returning && position + 1 == block.instructions.len();
                     qualify(bodies, child, levels - 1, terminal, budget, path)?
                 }
                 JitInstruction::Inline(child)
