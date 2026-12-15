@@ -1,6 +1,10 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
 use kagari_types::arithmetic::OverflowPolicy;
-use std::{ffi::c_void, ptr, slice, sync::Arc};
+use std::{
+    ffi::{c_int, c_void},
+    ptr,
+    sync::Arc,
+};
 
 use crate::{
     abi::{native::NativeCodeOwner, representation::ValueType},
@@ -691,8 +695,8 @@ pub struct JitVmCtx {
     /// string index selects the live, leased slot at byte eight.
     pub constants: *const u8,
     /// Noncollecting leaf for equal-length string tails within one poll batch.
-    /// Both pointers must address at least the supplied byte count.
-    pub equal_bytes: unsafe extern "C" fn(*const u8, *const u8, usize) -> i32,
+    /// Both pointers must address the supplied byte count. Zero means equal.
+    pub compare_bytes: unsafe extern "C" fn(*const c_void, *const c_void, usize) -> c_int,
     /// The exact installation is active and its sealed Native operations
     /// can skip the callback even with no spare Script frames.
     pub installed_primitives: u8,
@@ -736,23 +740,15 @@ impl JitVmCtx {
             direct_entries: 0,
             finish: None,
             constants: ptr::null(),
-            equal_bytes,
+            compare_bytes: memcmp,
         }
     }
 }
 
-/// Compare a single bounded batch. Neither slice escapes or crosses a
-/// callback. Callers keep the immutable strings rooted and prove the lengths.
-unsafe extern "C" fn equal_bytes(left: *const u8, right: *const u8, len: usize) -> i32 {
-    // SAFETY: the checked string headers describe initialized byte tails.
-    // The leaf takes shared loans only, including for aliased strings.
-    let (a, b) = unsafe {
-        (
-            slice::from_raw_parts(left, len),
-            slice::from_raw_parts(right, len),
-        )
-    };
-    i32::from(a == b)
+// Keep the system leaf in the host context. Offline objects cannot
+// carry an external relocation for a generated libc call.
+unsafe extern "C" {
+    fn memcmp(left: *const c_void, right: *const c_void, len: usize) -> c_int;
 }
 
 // CLIF has no floating-point remainder instruction. These leaf helpers use

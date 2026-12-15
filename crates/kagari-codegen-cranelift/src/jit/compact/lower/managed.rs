@@ -788,6 +788,21 @@ impl BodyLowering<'_> {
             .ins()
             .brif(easy, done, &[identical.into()], compare, &[]);
         self.builder.switch_to_block(compare);
+        // Literal and sliced text can have distinct addresses. Equal lengths
+        // of exactly one permit a byte load from each initialized tail.
+        let single = self.builder.create_block();
+        let other = self.builder.create_block();
+        let byte = self.builder.ins().icmp_imm_u(IntCC::Equal, alen, 1);
+        self.builder.ins().brif(byte, single, &[], other, &[]);
+        self.builder.switch_to_block(single);
+        let [left, right] = [a, b].map(|ptr| {
+            self.builder
+                .ins()
+                .load(types::I8, MemFlagsData::trusted(), ptr, heap::HEADER)
+        });
+        let same = self.builder.ins().icmp(IntCC::Equal, left, right);
+        self.builder.ins().jump(done, &[same.into()]);
+        self.builder.switch_to_block(other);
         // Long equal-length strings retain the Runtime poll schedule.
         let short = self.builder.ins().icmp_imm_u(
             IntCC::UnsignedLessThanOrEqual,
@@ -796,11 +811,11 @@ impl BodyLowering<'_> {
         );
         self.require(short, miss);
         let sig = import_callback(&mut self.builder, [self.pointer; 3], types::I32);
-        let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, equal_bytes));
+        let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, compare_bytes));
         let [left, right] =
             [a, b].map(|ptr| self.builder.ins().iadd_imm_u(ptr, i64::from(heap::HEADER)));
         let result = self.invoke(sig, function, &[left, right, alen]);
-        let value = self.builder.ins().ireduce(types::I8, result);
+        let value = self.builder.ins().icmp_imm_u(IntCC::Equal, result, 0);
         self.builder.ins().jump(done, &[value.into()]);
         self.builder.switch_to_block(done);
         self.builder.block_params(done)[0]

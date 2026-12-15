@@ -3689,3 +3689,40 @@ entries before the change and one after, retaining both alias outcomes
 and the exact failing store. Five SDK cases, two cancellation cases,
 fixture formatting and local gates passed. Net +2 production lines.
 Next isolate the JSON byte comparison, publication and return samples.
+
+### JV76 Remove the extra byte comparison call
+
+Recount the [JV67](#jv67-audit-the-execution-pipeline-and-separate-cold-entries)
+helpers at JV75. Of 9252400 JSON comparisons within a poll batch,
+9252100 had length one, 100 length four and 200 length ten. In a
+separate 1 ms sample of the uninstrumented worker, 14.72% of 3641
+execution-thread stacks included the comparison. ARM64 saved a frame
+to invoke memcmp through a wrapper then materialized a Boolean.
+
+[LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/SimplifyLibCalls.cpp#L1390-L1403)
+lowers constant length one to two byte loads. Here equal lengths are
+proved dynamically, including for slices crossing modules. For other
+batches use the [C comparison](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/memcmp-wmemcmp)
+through the existing [context](spec/jit.md#runtime-abi-and-safepoints).
+Test the full return word for zero. Cranelift 0.137.1's direct memcmp
+libcall would introduce an external relocation forbidden by [AOT](spec/aot.md).
+Existing source fingerprints invalidate old development bundles.
+
+M1 Max release, checked, full JSON, four pairs 2+4 each. A Rust
+one-byte branch alone cost 178.32 vs 196.65 ms. Inline alone cost
+176.09 vs 196.80. Both regressed 63-byte comparisons 7–10%. Combining
+the inline byte and the direct context call cost 174.06 vs 193.48
+(0.898, 0.878–0.920). Six micro pairs showed equal distinct strings
+203.44 → 171.00 µs and unequal contents 201.65 → 170.71. Same reference
+and unequal lengths stayed at 46.8. Four-image preparation 93.38 →
+93.20 ms, text 194328 → 194504 B.
+
+Omitting the byte branch from that combination gets 155 µs on long
+tails but costs 188.03 vs 171.63 ms on JSON. Branch inversion and a
+single range check failed to recover the long result. Keep the
+measured tradeoff pending a common immutable value fact.
+Two control routes include NUL, UTF-8, exact batch and late mismatch.
+Source inequality selected StringEq followed by Not. Assert the verified
+comparison and the actual result. Four SDK, two cancellation and three
+Runtime cases passed, plus fixture format, wasm32 Exec check and local
+gates. Net +11 production lines. Windows object execution remains CI.

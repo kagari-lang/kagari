@@ -17,3 +17,7 @@ pub fn select(local: bool) -> String {
         labels::wrapper()
     }
 }
+
+pub fn different(left: String, right: String) -> bool {
+    left != right
+}

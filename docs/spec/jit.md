@@ -263,9 +263,12 @@ Construction publishes the result before retiring the entire outgoing
 root window. Projecting the wrong payload takes the original fault path.
 
 A literal indexes the
-executing lease's constant table. String equality uses identity, byte
-length and a bounded byte comparison, preserving Runtime's polling for
-long equal-length strings. Cell reads and scalar writes can use the field
+executing lease's constant table. String equality checks identity and
+byte length before reading either tail. Equal one-byte lengths permit
+two byte loads. For other equal lengths within one poll batch the
+context's `compare_bytes` returns a C integer with zero indicating
+equality. Neither pointer escapes. Longer comparisons preserve Runtime's
+polls. Cell reads and scalar writes can use the field
 layout. Cell reference writes retain Runtime parkability checks. Ranges,
 strings and tuples being hashed, and checked character hashes use the
 ordinary effect callback. With execution cancellation disabled a verified

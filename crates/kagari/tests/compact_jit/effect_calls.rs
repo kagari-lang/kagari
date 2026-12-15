@@ -26,6 +26,7 @@ use kagari_exec::{
             HostTypeOwnership, HostTypePolicy,
         },
     },
+    heap::TEXT_BATCH_BYTES,
     ids::FunctionRef,
     jit::JitInstruction,
     native_import::binding_id,
@@ -1014,6 +1015,42 @@ fn installed_slice_falls_back_at_its_original_pc_on_invalid_utf8_or_a_finite_quo
     assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(error.location().unwrap().word_pc(), pc);
     assert_eq!(bounded.jit_entries(), 1);
+}
+
+#[test]
+fn native_text_comparison_respects_nul_and_the_complete_tail() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/embedding/jit/module-literals.kgr");
+    let product = compile("memory:///module-literals.kgr", source, &cancel);
+    assert!(
+        instructions(&product, "different")
+            .iter()
+            .any(|op| matches!(op.opcode, Opcode::StringEq | Opcode::StringNotEq))
+    );
+    let program = link_jit(product, &cancel);
+    let different = program
+        .bind::<(StringRoot, StringRoot), bool>("different")
+        .unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+    let prefix = "x".repeat(TEXT_BATCH_BYTES);
+    let left_tail = format!("{prefix}a");
+    let right_tail = format!("{prefix}b");
+    let inputs = [
+        ("", ""),
+        ("", "\0"),
+        ("\0", "\0"),
+        ("b", "a"),
+        ("a\0b", "a\0c"),
+        ("é", "é"),
+        (prefix.as_str(), prefix.as_str()),
+        (left_tail.as_str(), right_tail.as_str()),
+    ];
+    for (a, b) in inputs {
+        let left = actor.root_string(a, &cancel).unwrap();
+        let right = actor.root_string(b, &cancel).unwrap();
+        assert_eq!(actor.call(different, (&left, &right)).unwrap(), a != b);
+    }
+    assert_eq!(actor.jit_entries(), inputs.len() as u64);
 }
 
 #[test]
