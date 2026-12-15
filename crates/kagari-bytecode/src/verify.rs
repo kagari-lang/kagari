@@ -201,8 +201,6 @@ pub(crate) enum ReferenceFact {
     Outgoing,
     /// A single fixed-array constructor with direct indexed uses.
     Array,
-    /// All reaching definitions at this indexed operation have this length.
-    Extent(u16),
 }
 
 /// An immutable compact product with independently verified tables and code.
@@ -308,10 +306,9 @@ impl VerifiedCompactProgram {
         for index in 0..program.functions.len() {
             budget.check()?;
             let verified = verify_function(&mut product, index, &mut budget)?;
-            known_receivers.extend(verified.receivers.calls);
+            known_receivers.extend(verified.calls);
             reference_facts.extend(
                 verified
-                    .receivers
                     .reference_facts
                     .into_iter()
                     .map(|(pc, usage)| (index as u32, pc, usage)),
