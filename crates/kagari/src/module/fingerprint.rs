@@ -16,7 +16,9 @@ use kagari_exec::declarations::{
     wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
 };
 use kagari_exec::type_wire::WireType;
-use std::{collections::BTreeSet, fmt::Debug};
+use std::{collections::BTreeSet, fmt::Debug, io::Write};
+
+pub(super) const CONTRACT_DOMAIN: &str = "kagari registered module contracts v1";
 
 /// Module resolution has assigned stable identities and declaration order.
 /// Preserve field, variant and parameter order inside each declaration.
@@ -25,45 +27,56 @@ pub(super) fn registered(
     demands: &[CollectionDemand],
     cancel: &CancellationToken,
 ) -> CompileResult<[u8; 32]> {
-    let mut hasher = Hasher::new_derive_key("kagari registered module contracts v1");
-    hasher.update(&(specs.len() as u64).to_le_bytes());
+    let mut hasher = Hasher::new_derive_key(CONTRACT_DOMAIN);
+    write_registered(&mut hasher, specs, demands, cancel)?;
+    Ok(*hasher.finalize().as_bytes())
+}
+
+/// Write the same canonical payload to storage and to the fingerprint.
+pub(super) fn write_registered(
+    output: &mut impl Write,
+    specs: &[ProviderSpec],
+    demands: &[CollectionDemand],
+    cancel: &CancellationToken,
+) -> CompileResult<()> {
+    count(output, specs.len())?;
     for spec in specs {
-        write_module(&mut hasher, &spec.executable, Some(&spec.dtos), cancel)?;
-        serialize_into(&mut hasher, &spec.index_impls).map_err(|error| EmbeddingError::Source {
-            message: format!("cannot fingerprint Index implementations: {error:?}"),
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        write_module(output, &spec.executable, Some(&spec.dtos), cancel)?;
+        serialize_into(&mut *output, &spec.index_impls).map_err(|error| {
+            EmbeddingError::Source {
+                message: format!("cannot fingerprint Index implementations: {error:?}"),
+            }
         })?;
         // Storage declarations are already ordered within this exact module.
         // Hash their transfer policy independently of Rust type identities.
         for entry in &spec.executable.native_storage {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            serialize_into(&mut hasher, &spec.snapshots.get(&entry.definition.name)).map_err(
+            serialize_into(&mut *output, &spec.snapshots.get(&entry.definition.name)).map_err(
                 |error| EmbeddingError::Source {
                     message: format!("cannot fingerprint snapshot fields: {error:?}"),
                 },
             )?;
         }
     }
-    // Script-owned DTO authorizations belong to the source capture only.
-    let registered = demands
-        .iter()
-        .filter(|demand| {
-            specs
-                .binary_search_by(|spec| spec.executable.identity.cmp(demand.owner.module()))
-                .is_ok()
+    write_demands(output, demands, cancel)
+}
+
+fn count(output: &mut impl Write, len: usize) -> CompileResult<()> {
+    output
+        .write_all(&(len as u64).to_le_bytes())
+        .map_err(|error| EmbeddingError::Source {
+            message: format!("cannot write provider record count: {error}"),
         })
-        .cloned()
-        .collect::<Vec<_>>();
-    write_demands(&mut hasher, &registered, cancel)?;
-    Ok(*hasher.finalize().as_bytes())
 }
 
 /// Include both required operations, even when no source body calls them.
 pub(crate) fn write_demands(
-    hasher: &mut Hasher,
+    output: &mut impl Write,
     demands: &[CollectionDemand],
     cancel: &CancellationToken,
 ) -> CompileResult<()> {
-    hasher.update(&(demands.len() as u64).to_le_bytes());
+    count(output, demands.len())?;
     for demand in demands {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let error = |error: &dyn Debug| {
@@ -93,7 +106,7 @@ pub(crate) fn write_demands(
         let entries =
             WireType::encode(&demand.entries, &encoding, cancel).map_err(|e| error(&e))?;
         serialize_into(
-            &mut *hasher,
+            &mut *output,
             &(
                 &encoding.table,
                 owner,
@@ -113,7 +126,7 @@ pub(crate) fn write_demands(
 /// Authored captures already hash the full source containing Value schemas.
 /// SDK registrations include those schemas directly, even for unused types.
 pub(crate) fn write_module(
-    hasher: &mut Hasher,
+    output: &mut impl Write,
     module: &ExecutableModule,
     values: Option<&[TypeDeclaration]>,
     cancel: &CancellationToken,
@@ -161,7 +174,7 @@ pub(crate) fn write_module(
         fields.push(encoding.reference(field.field()).map_err(|e| error(&e))?);
     }
     serialize_into(
-        &mut *hasher,
+        &mut *output,
         &(
             &module.identity,
             &encoding.table,
@@ -173,7 +186,7 @@ pub(crate) fn write_module(
     )
     .map_err(|e| error(&e))?;
     if let Some(values) = values {
-        serialize_into(hasher, &types(values)?).map_err(|e| error(&e))?;
+        serialize_into(output, &types(values)?).map_err(|e| error(&e))?;
     }
     Ok(())
 }

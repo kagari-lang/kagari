@@ -3,25 +3,24 @@
 use super::source_providers::SourceProviders;
 #[cfg(any(feature = "source", feature = "std-io"))]
 use crate::Error;
-#[cfg(feature = "source")]
-use crate::declaration_export::{self, ModuleDecl};
 use crate::{
     ModuleBuilder, NativeBundle, NativeModule, Result, RuntimeLimits,
     error::EmbeddingError,
     module::{self, DtoAuthorization},
     program::Limits,
 };
+#[cfg(feature = "source")]
+use crate::{
+    declaration_export::{self, ModuleDecl},
+    module::HostContract,
+};
 use kagari_base::cancellation::CancellationToken;
-#[cfg(feature = "std-collections")]
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_runtime::{
     compact::{self, CompactProviders, ConversionLimits},
     native::provider::{AsyncSpawner, BoxFuture, ProviderIndex},
 };
 #[cfg(feature = "std-io")]
 use kagari_stdlib::io;
-#[cfg(feature = "std-collections")]
-use kagari_stdlib::namespaces;
 #[cfg(feature = "std-modules")]
 use kagari_stdlib::{
     portable::{self, InstallationOptions},
@@ -47,7 +46,7 @@ pub(crate) struct Installation {
     #[cfg(feature = "source")]
     pub(super) overflow: OverflowPolicy,
     #[cfg(feature = "source")]
-    registered_modules: Option<[u8; 32]>,
+    registered_modules: Option<HostContract>,
 }
 
 /// Configure one engine. Core and Alloc are always present.
@@ -77,7 +76,14 @@ impl Engine {
     /// or establish that a live program can reload.
     #[cfg(feature = "source")]
     pub fn registered_modules_fingerprint(&self) -> Option<[u8; 32]> {
-        self.0.registered_modules
+        self.host_contract().map(HostContract::fingerprint)
+    }
+
+    /// Return the declaration contract for explicitly registered modules.
+    /// A compiler can import this without access to callback bodies or host state.
+    #[cfg(feature = "source")]
+    pub fn host_contract(&self) -> Option<&HostContract> {
+        self.0.registered_modules.as_ref()
     }
 
     /// Publish selected Std and authored Rust provider documents for source tooling.
@@ -231,12 +237,8 @@ impl EngineBuilder {
         }
         #[cfg(feature = "std-collections")]
         if self.selection.contains(StdModule::Collections) {
-            let owner = DefinitionId::root(namespaces::type_owner("HashMap"))
-                .expect("standard collections owner");
-            let target = owner
-                .child(DefinitionKind::Struct, "HashMap", 0)
-                .expect("standard map declaration");
-            index.register_collection("std::collections::HashMap", target);
+            let (path, target) = module::map_target();
+            index.register_collection(path, target);
         }
         let installed = module::install(
             index,
@@ -260,8 +262,14 @@ impl EngineBuilder {
         #[cfg(feature = "source")]
         let (providers, registered_modules) = if let Some(source) = installed.source {
             (
-                providers.install(source.snapshot, source.evidence, source.demands, cancel)?,
-                source.fingerprint,
+                providers.install(
+                    source.snapshot,
+                    source.evidence,
+                    source.demands,
+                    source.contract.as_ref(),
+                    cancel,
+                )?,
+                source.contract,
             )
         } else {
             (providers, None)

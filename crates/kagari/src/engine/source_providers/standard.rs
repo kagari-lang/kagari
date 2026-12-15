@@ -10,6 +10,8 @@ impl InstalledBundle {
         Ok(Self {
             owners,
             generated: Default::default(),
+            explicit: Default::default(),
+            contracts: Default::default(),
             aliases: documents::library().aliases(),
             prelude: documents::library()
                 .offered_preludes()

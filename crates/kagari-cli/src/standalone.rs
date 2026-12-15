@@ -28,6 +28,7 @@ use kagari_stdlib::selection::Selection;
 use crate::{
     CliError,
     args::{OutputOptions, ScriptBuild, file_path},
+    contracts::Contracts,
     embedding_error,
     progress::{Request, Unit},
     publication::Staged,
@@ -59,6 +60,9 @@ struct Compiler {
     /// Select all, none, or comma-separated Std groups. Core and Alloc remain.
     #[arg(long = "std", default_value = "all", value_name = "all|none|LIST", value_parser = groups)]
     providers: Selection,
+
+    #[command(flatten)]
+    contracts: Contracts,
 
     /// Select the output files. Defaults to kbc for pkg and kapp for app.
     #[arg(long, value_enum, value_delimiter = ',')]
@@ -156,6 +160,7 @@ pub(super) fn single_file(
         single_file: true,
         name: None,
         providers: Selection::all(),
+        contracts: Contracts::default(),
         emit: Vec::new(),
         output: Some(output),
         out_dir: None,
@@ -170,6 +175,12 @@ pub(super) fn single_file(
 
 impl Compiler {
     fn outputs(&self) -> Result<BTreeMap<Emit, PathBuf>, CliError> {
+        if !self.contracts.is_empty() && self.kind == ArtifactKind::Application {
+            return Err(CliError::message(
+                2,
+                "--host-contract requires --kind pkg. Load the package in a configured embedding host.",
+            ));
+        }
         if self.source.extension() != Some(OsStr::new("kgr")) {
             return Err(CliError::message(2, "expected a .kgr source file"));
         }
@@ -267,8 +278,11 @@ impl Compiler {
         } else {
             SourceMode::ModuleTree
         };
-        let session = SourceSession::with_std_modules(None, self.providers.iter(), cancel)
+        let mut session = SourceSession::with_std_modules(None, self.providers.iter(), cancel)
             .map_err(embedding_error)?;
+        let contracts = self
+            .contracts
+            .bind(&mut session, Path::new("."), None, cancel)?;
         let driver = unit.capture_driver();
         let capture = driver
             .capture_standalone(&session, &self.source, mode, self.name.as_deref(), cancel)
@@ -281,7 +295,8 @@ impl Compiler {
         };
         let dep_info = if paths.contains_key(&Emit::DepInfo) {
             let targets = paths.values().cloned().collect::<Vec<_>>();
-            Some(dep_info::render(&targets, capture.inputs(), cancel)?)
+            let inputs = capture.inputs().iter().chain(&contracts);
+            Some(dep_info::render(&targets, inputs, cancel)?)
         } else {
             None
         };

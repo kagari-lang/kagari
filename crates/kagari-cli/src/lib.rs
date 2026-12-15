@@ -2,6 +2,7 @@ mod aot;
 mod args;
 mod checking;
 mod compact;
+mod contracts;
 mod disassembly;
 mod explain;
 mod formatting;

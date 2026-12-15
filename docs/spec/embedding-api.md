@@ -281,6 +281,39 @@ names and signatures for diagnostics. Neither that export nor a matching
 digest grants authority to call Rust or approves a reload. Each installation
 validates its own [bindings and imports](#authored-source-providers).
 
+### Compile-only Host contracts
+
+Use `Engine::host_contract()` with the `source` feature to borrow the resolved
+custom module declarations. It returns `None` without registrations. Clone
+the contract for a detached compiler or write its `to_bytes(cancel)` output
+for [CLI builds](toolchain-tools.md#host-contract-inputs). A caller can
+decode the same bytes with `kagari::module::HostContract::from_bytes`.
+
+The [contract reader](../../crates/kagari/src/module/contract/decode.rs)
+accepts one bounded record (up to 8 MiB) with a matching compiler identity.
+It checks the digest, canonical encoding, declaration order, portable
+definition references, schemas, callable policies and adapter requests.
+The digest detects mismatched data. It does not authenticate the publisher.
+Avoid using a declaration tree or an executable as a contract file.
+
+Call `SourceSession::bind_host_contract(alias, contract, cancel)` before
+compiling. A single package can be renamed. For multiple packages choose
+one by its top-level name. The others remain available to the provider
+graph without adding aliases to the script. Distinct imported contracts
+must have disjoint package owners. Only the selected root gets the alias.
+Package dependencies retain their own import scopes. The session checks
+the declarations with its selected Core and Std providers and compares
+them with the supplied callable evidence before accepting a binding.
+A failed binding preserves the previous selection.
+
+In the [batch example](../../crates/kagari/tests/sdk_values/automation.rs),
+the map conversion needs Std Collections even though no script explicitly
+invokes the adapter. The [purchase example](../../crates/kagari/tests/sdk_values/game.rs)
+checks a script without Rust services and executes the stripped package
+with the actual bindings. Changing a method parameter from `i32` to `i64`
+requires rechecking the caller and a compatible installation. A rejected
+reload preserves the old program.
+
 ### Rust snapshot ownership
 
 With the `derive` feature, `#[derive(SharedType)]` checks a nongeneric

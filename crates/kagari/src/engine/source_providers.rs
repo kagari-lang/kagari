@@ -4,15 +4,20 @@ use crate::{
     CompileResult,
     engine::{source::analysis_error, source_bindings::BindingError},
     error::EmbeddingError,
-    module::fingerprint::{write_demands, write_module},
+    module::{
+        HostContract,
+        fingerprint::{write_demands, write_module},
+    },
 };
 use bincode::serialize_into;
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
+    identifier::is_package_alias,
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
+use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_exec::declarations::{collection::CollectionDemand, executable::ExecutableModule};
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError,
@@ -37,6 +42,10 @@ pub(super) struct InstalledBundle {
     // Rendered Host declarations are semantic inputs without authored source sites.
     generated: BTreeSet<ModuleIdentity>,
     pub(super) aliases: BTreeMap<String, PackageId>,
+    // Explicit aliases only apply to the selected root. Both binding paths
+    // retain policy even when the declaration has no visible fields.
+    pub(super) explicit: BTreeMap<String, PackageId>,
+    contracts: BTreeSet<[u8; 32]>,
     pub(super) prelude: Option<ModuleIdentity>,
 }
 
@@ -108,9 +117,13 @@ impl SourceProviders {
         source: SourceSnapshot,
         evidence: Vec<ExecutableModule>,
         demands: Vec<CollectionDemand>,
+        contract: Option<&HostContract>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let mut bundle = self.bundled.clone();
+        if let Some(contract) = contract {
+            bundle.contracts.insert(contract.fingerprint());
+        }
         bundle
             .generated
             .extend(source.files().map(|file| file.module_identity().clone()));
@@ -126,6 +139,59 @@ impl SourceProviders {
                 });
             }
         }
+        self.merge(source, evidence, bundle, demands.into(), cancel)
+    }
+
+    pub(super) fn bind(
+        &self,
+        alias: &str,
+        contract: &HostContract,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Arc<Self>> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let mut bundle = self.bundled.clone();
+        if !is_package_alias(alias)
+            || bundle.aliases.contains_key(alias)
+            || FOUNDATION.aliases().contains_key(alias)
+            || bundle.explicit.contains_key(alias)
+        {
+            return Err(EmbeddingError::Source {
+                message: format!("invalid or conflicting Host contract alias {alias:?}"),
+            });
+        }
+        let mut packages = contract.packages();
+        let first = packages.next();
+        let selected = if packages.next().is_none() {
+            first
+        } else {
+            contract.packages().find(|owner| owner.as_str() == alias)
+        }
+        .ok_or_else(|| EmbeddingError::Source {
+            message: format!("Host contract must identify one package for alias {alias:?}"),
+        })?;
+        let (source, evidence, mut demands) = contract.project(cancel).map_err(|error| {
+            if cancel.check().is_err() {
+                EmbeddingError::Cancelled
+            } else {
+                EmbeddingError::Source {
+                    message: format!("invalid Host contract {alias}: {error}"),
+                }
+            }
+        })?;
+        for package in source.package_ids() {
+            if self.owns_package(&package) || !bundle.owners.insert(package.clone()) {
+                return Err(EmbeddingError::Source {
+                    message: format!("duplicate Host provider package {package}"),
+                });
+            }
+        }
+        bundle
+            .generated
+            .extend(source.files().map(|file| file.module_identity().clone()));
+        bundle.explicit.insert(alias.into(), selected.clone());
+        bundle.contracts.insert(contract.fingerprint());
+        demands.extend(self.demands.iter().cloned());
+        demands.sort_by(|a, b| (&a.owner, &a.field).cmp(&(&b.owner, &b.field)));
         self.merge(source, evidence, bundle, demands.into(), cancel)
     }
 
@@ -475,6 +541,8 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
             Some((
                 &providers.bundled.owners,
                 &providers.bundled.aliases,
+                &providers.bundled.explicit,
+                &providers.bundled.contracts,
                 &providers.bundled.prelude,
             )),
             providers.packages.scopes().len(),

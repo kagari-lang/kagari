@@ -171,6 +171,30 @@ other bodies may interpret. The `Some(Native): VALUE` label describes the entry
 route, not the backend of every callee. The [JIT](jit.md) and [AOT](aot.md)
 contracts describe preparation and deployment limits.
 
+## Host contract inputs
+
+Supply [SDK contracts](embedding-api.md#compile-only-host-contracts) to a
+single project root selected by `kg check`, `kg lint` or `kg build`. Use
+`kgc` for a source file. For example, to expose the exported game package
+as `api` to the caller, use
+
+```sh
+kg check -p rules --host-contract api=game.contract
+kg lint -p rules --host-contract api=game.contract
+kg build -p rules --host-contract api=game.contract
+kgc rules.kgr --host-contract api=game.contract --emit kbc,dep-info --out-dir out
+```
+
+Repeat the option for independent providers. Paths resolve from the current
+directory and respect an explicit project input root. The import cannot
+shadow a manifest dependency, acquire a Host source package or replace a
+lock entry. The alias and the complete provider evidence participate in
+build identity. Moving an unchanged contract updates dep-info.
+
+The contract has no Rust callbacks. Use a package and load it in a host
+that supplies compatible implementations. The option is unavailable for
+applications or `kg run`. A missing runtime binding remains a link error.
+
 ## Editor declaration inputs
 
 The editor checks effective project buffers, bundled core/alloc and authored

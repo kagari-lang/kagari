@@ -5,9 +5,9 @@ use kagari::error::EmbeddingError;
 use kagari_base::cancellation::CancellationToken;
 use std::path::{Path, PathBuf};
 
-pub(super) fn render(
+pub(super) fn render<'a>(
     targets: &[PathBuf],
-    inputs: &[PathBuf],
+    inputs: impl IntoIterator<Item = &'a PathBuf>,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, CliError> {
     if targets.is_empty() {

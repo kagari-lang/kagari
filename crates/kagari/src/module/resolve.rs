@@ -103,7 +103,7 @@ pub(super) type Demands = BTreeMap<(DefinitionId, String), CollectionDemand>;
 
 pub(super) struct TypeIndex {
     pub(super) demands: Demands,
-    declarations: BTreeSet<DefinitionId>,
+    types: Types,
     providers: ProviderIndex,
 }
 
@@ -172,14 +172,20 @@ impl TypeIndex {
         }
         Ok((
             Self {
-                declarations,
+                types: Types(declarations),
                 demands,
                 providers,
             },
             dtos,
         ))
     }
+}
 
+/// Both callback resolution and contract import require the complete set of
+/// declarations before they can check recursive or cross-module references.
+pub(super) struct Types(pub(super) BTreeSet<DefinitionId>);
+
+impl Types {
     fn validate_signature(&self, params: &[Ty], result: &Ty) -> Result<()> {
         for ty in params {
             self.validate(ty)?;
@@ -187,7 +193,7 @@ impl TypeIndex {
         self.validate(result)
     }
 
-    fn validate(&self, ty: &Ty) -> Result<()> {
+    pub(super) fn validate(&self, ty: &Ty) -> Result<()> {
         let valid = match ty.kind() {
             TyKind::Builtin(_) => true,
             TyKind::Array(element) => return self.validate(element),
@@ -197,7 +203,7 @@ impl TypeIndex {
                 }
                 true
             }
-            TyKind::Host(id) => self.declarations.contains(id),
+            TyKind::Host(id) => self.0.contains(id),
             TyKind::Struct(nominal) | TyKind::NativeObject(nominal) | TyKind::Enum(nominal) => {
                 for ty in &nominal.arguments {
                     self.validate(ty)?;
@@ -209,7 +215,7 @@ impl TypeIndex {
                     } else if id == &binding::result_declaration() {
                         nominal.arguments.len() == 2
                     } else {
-                        self.declarations.contains(id) && nominal.arguments.is_empty()
+                        self.0.contains(id) && nominal.arguments.is_empty()
                     })
             }
             _ => false,
@@ -331,13 +337,13 @@ impl NativeModule {
                             "invalid adapter field for {demand}"
                         )));
                     }
-                    index.validate(&demand.entries)?;
+                    index.types.validate(&demand.entries)?;
                 } else {
-                    index.validate(&field.ty)?;
+                    index.types.validate(&field.ty)?;
                 }
             }
             for ty in item.definition.variants.iter().flat_map(|v| &v.payload) {
-                index.validate(ty)?;
+                index.types.validate(ty)?;
             }
             #[cfg(feature = "source")]
             if index.providers.is_snapshot(&item.declaration) {
@@ -402,7 +408,9 @@ impl NativeModule {
                             })?
                         }
                     };
-                    index.validate_signature(&operation.signature().params, output)?;
+                    index
+                        .types
+                        .validate_signature(&operation.signature().params, output)?;
                     let signature = operation.signature().clone();
                     let access = operation.receiver();
                     let policy = operation.host_policy().cloned();
@@ -417,7 +425,9 @@ impl NativeModule {
                     policy,
                     bind,
                 } => {
-                    index.validate_signature(&signature.params, &signature.result)?;
+                    index
+                        .types
+                        .validate_signature(&signature.params, &signature.result)?;
                     let target = id.clone();
                     callbacks.push(Box::new(move |package| bind(package, &target)));
                     (signature, None, Some(policy))

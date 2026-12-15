@@ -9,7 +9,42 @@ use std::{
     },
 };
 
-use kagari::{RuntimeErrorKind, advanced::CancellationToken, prelude::*};
+use kagari::{
+    Error, RuntimeErrorKind,
+    advanced::{CancellationToken, HostError, LinkError, SourceSession},
+    engine::source::export,
+    module::HostContract,
+    prelude::*,
+};
+use kagari_bytecode::artifact::CompactArtifact;
+use kagari_runtime::compact::NativeLinkFault;
+use kagari_source::source::SourceFile;
+
+const GAME: &str = include_str!("../fixtures/sdk/values/game.kgr");
+const MAIN: &str = "memory:///gameplay.kgr";
+
+fn compiler(provider: &Engine, cancel: &CancellationToken) -> kagari::Result<SourceSession> {
+    let bytes = provider.host_contract().unwrap().to_bytes(cancel)?;
+    let contract = HostContract::from_bytes(&bytes, cancel)?;
+    let mut session = Engine::builder().build()?.source_session(Some("/"))?;
+    session.bind_host_contract("game", contract, cancel)?;
+    Ok(session)
+}
+
+fn stripped(
+    session: &SourceSession,
+    source: &str,
+    cancel: &CancellationToken,
+) -> kagari::Result<Vec<u8>> {
+    let checked = session.compile_source(SourceFile::new(MAIN, source))?;
+    let bytes = export(&checked, Default::default())?.to_bytes(cancel)?;
+    assert!(
+        CompactArtifact::from_bytes(&bytes, cancel)?
+            .source_package()
+            .is_none()
+    );
+    Ok(bytes)
+}
 
 #[derive(SharedType)]
 struct Skill {
@@ -128,7 +163,9 @@ fn cancelled_purchases_reconcile_original_quotes_after_slot_reuse() -> kagari::R
             )
         })?
         .build()?;
-    let program = engine.compile(include_str!("../fixtures/sdk/values/game.kgr"))?;
+    let cancel = CancellationToken::default();
+    let session = compiler(&engine, &cancel)?;
+    let program = engine.load_bytes(&stripped(&session, GAME, &cancel)?)?;
     let quote = program.bind_scoped::<Player, (Shared<Skill>,), Option<Order>>("quote")?;
     let buy = program.bind_async::<(Order,), bool>("purchase")?;
     let mut actor = program.actor();
@@ -136,9 +173,37 @@ fn cancelled_purchases_reconcile_original_quotes_after_slot_reuse() -> kagari::R
     let catalog = |price| SharedMap::from(Shared::new(BTreeMap::from([(7, Skill { price })])));
     let mut skills = catalog(30);
     let mut slot = Player::new(1);
+    let expensive = catalog(101);
+    assert_eq!(
+        actor.scope_host(&quote, &mut slot, (expensive.get(&7).unwrap(),))?,
+        None
+    );
+    assert_eq!(slot, Player::new(1));
     let first = actor
         .scope_host(&quote, &mut slot, (skills.get(&7).unwrap(),))?
         .unwrap();
+    assert_eq!(slot.pending, Some(first.id));
+
+    // Transport failure leaves the reservation unsettled. Retry the same order.
+    let offline = actor.submit(buy, (first,))?;
+    assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+    let (order, _, reply) = requests.try_recv().unwrap();
+    assert_eq!(order, first);
+    assert!(reply.fail(HostError::new("billing offline")));
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    let error = actor.read_outcome(&offline.outcome().unwrap()).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(error.to_string().contains("billing offline"));
+    let site = error.location().unwrap().source().unwrap();
+    assert_eq!(site.uri(), MAIN);
+    let span = site.span();
+    assert_eq!(
+        &GAME[span.start as usize..span.end as usize],
+        "charge(order).await"
+    );
+    assert_eq!(billing.reconcile(first.id, &mut slot), Settlement::Unknown);
+    assert_eq!((slot.gold, slot.pending), (70, Some(first.id)));
+
     let buyer = actor.submit(buy, (first,))?;
     assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
     let (charge, token, reply) = requests.try_recv().unwrap();
@@ -203,5 +268,95 @@ fn cancelled_purchases_reconcile_original_quotes_after_slot_reuse() -> kagari::R
         billing.reconcile(first.id, &mut disconnected),
         Settlement::AlreadySettled
     );
+    Ok(())
+}
+
+fn add_gold(player: &mut Player, amount: i64) -> Result<(), NativeFault> {
+    player.gold = i64::from(player.gold)
+        .checked_add(amount)
+        .and_then(|gold| i32::try_from(gold).ok())
+        .ok_or(NativeFault::Failed("gold overflow"))?;
+    Ok(())
+}
+
+#[test]
+fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari::Result<()> {
+    let cancel = CancellationToken::default();
+    let original = Engine::builder()
+        .module("game", |m| {
+            m.host_type::<Player>()?;
+            m.method("Player", "add_gold", |player: &mut Player, amount: i32| {
+                add_gold(player, amount.into())
+            })
+        })?
+        .build()?;
+    let caller = include_str!("../fixtures/sdk/values/award.kgr");
+    let bytes = stripped(&compiler(&original, &cancel)?, caller, &cancel)?;
+    let live = original.load_bytes(&bytes)?.into_shared();
+    let award = live.bind_scoped::<Player, (i32,), i32>("award")?;
+    let mut actor = live.actor();
+    let mut player = Player::new(1);
+    assert_eq!(actor.scope_host(&award, &mut player, (5,))?, 105);
+
+    let updated = Engine::builder()
+        .module("game", |m| {
+            m.host_type::<Player>()?;
+            m.method("Player", "add_gold", add_gold)
+        })?
+        .build()?;
+    assert_ne!(
+        original.registered_modules_fingerprint(),
+        updated.registered_modules_fingerprint()
+    );
+    let session = compiler(&updated, &cancel)?;
+    let failure = session
+        .compile_source(SourceFile::new(MAIN, caller))
+        .unwrap_err();
+    let report = failure.diagnostics().unwrap();
+    let [record] = report.records() else {
+        panic!("expected one changed Host argument, got {report:?}");
+    };
+    assert_eq!(record.code, "E0204");
+    assert_eq!(report.excerpt(record.span.unwrap()), Some("amount"));
+    assert_eq!(record.labels.len(), 1);
+    assert_eq!(record.labels[0].message, "expected `i64`, found `i32`");
+    assert!(
+        record
+            .notes
+            .iter()
+            .any(|note| note.contains("game::Player::add_gold") && note.contains("i64")),
+        "{record:?}"
+    );
+
+    let fixed = include_str!("../fixtures/sdk/values/award-wide.kgr");
+    let bytes = stripped(&session, fixed, &cancel)?;
+    let replacement = updated.load_bytes(&bytes)?;
+    let widened = replacement.bind_scoped::<Player, (i32,), i32>("award")?;
+    assert_eq!(
+        replacement
+            .actor()
+            .scope_host(&widened, &mut Player::new(2), (9,))?,
+        109
+    );
+    let Err(Error::Link(error)) = original.load_bytes(&bytes) else {
+        panic!("the original Host cannot bind the widened method");
+    };
+    assert!(
+        matches!(&*error,
+            LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch }
+            if declaration.name() == Some("add_gold")
+        ),
+        "{error:?}"
+    );
+    let Err(Error::Link(error)) = live.reload_bytes(&bytes) else {
+        panic!("the active installation cannot change the method signature");
+    };
+    assert!(
+        matches!(&*error,
+            LinkError::IncompatibleDeclaration(id) if id.name() == Some("add_gold")
+        ),
+        "{error:?}"
+    );
+    assert_eq!(actor.scope_host(&award, &mut player, (7,))?, 112);
     Ok(())
 }

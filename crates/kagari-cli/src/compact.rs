@@ -23,7 +23,7 @@ use kagari::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
-use kagari_runtime::compact::{Engine, Program};
+use kagari_runtime::compact::{Engine, LinkError, Program};
 use kagari_stdlib::portable;
 use std::path::{Path, PathBuf};
 
@@ -162,14 +162,28 @@ fn link(
             return engine
                 .require_jit_entry()
                 .link(program, cancel)
-                .map_err(|error| {
-                    CliError::message(1, format!("native preparation failed: {error}"))
-                });
+                .map_err(|error| link_error("native preparation failed", error));
         }
         #[cfg(not(feature = "jit"))]
         require_jit_feature(jit)?;
     }
     engine
         .link(program, cancel)
-        .map_err(|error| CliError::message(1, format!("Compact link failed: {error}")))
+        .map_err(|error| link_error("Compact link failed", error))
+}
+
+fn link_error(context: &str, error: LinkError) -> CliError {
+    let mut message = format!("{context}: {error}");
+    if matches!(
+        error,
+        LinkError::HostSchema { .. }
+            | LinkError::HostField { .. }
+            | LinkError::NativeImport { .. }
+            | LinkError::NativeStorage(_)
+            | LinkError::DtoSchema(_)
+    ) {
+        message
+            .push_str("\nLoad this package in a configured embedding host with matching bindings.");
+    }
+    CliError::message(1, message)
 }

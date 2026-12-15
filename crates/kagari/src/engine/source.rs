@@ -2,6 +2,7 @@
 
 pub mod analysis;
 pub(crate) mod compilation;
+mod contracts;
 mod discovery;
 pub mod driver;
 mod exports;
@@ -344,6 +345,16 @@ impl SourceSession {
         recipients: impl IntoIterator<Item = &'a PackageId>,
         cancel: &CancellationToken,
     ) -> CompileResult<SourceSnapshot> {
+        self.prepare_for_root(source, recipients, None, cancel)
+    }
+
+    fn prepare_for_root<'a>(
+        &self,
+        source: SourceSnapshot,
+        recipients: impl IntoIterator<Item = &'a PackageId>,
+        root: Option<&PackageId>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceSnapshot> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let providers = &self.source_providers;
         let captured = providers.capture_bundle(&source, cancel)?;
@@ -355,6 +366,19 @@ impl SourceSession {
             }
         }
         let mut assembly = source.assembly();
+        if !captured.bundle.explicit.is_empty() && (!importers.is_empty() || root.is_some()) {
+            let owner = root
+                .or_else(|| {
+                    if importers.len() == 1 {
+                        importers.first()
+                    } else {
+                        None
+                    }
+                })
+                .filter(|owner| importers.contains(*owner))
+                .ok_or_else(|| inputs::source_error("Host contracts require one script root"))?;
+            assembly.add_aliases([owner], &captured.bundle.explicit);
+        }
         for file in &captured.documents {
             let owner = file.module_identity().package();
             if let Some(scope) = providers.package_environment().scope(owner) {

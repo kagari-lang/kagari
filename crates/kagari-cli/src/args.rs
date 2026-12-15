@@ -3,7 +3,10 @@
 #[cfg(test)]
 mod tests;
 
-use crate::report::{Color, MessageFormat, terminal::Progress};
+use crate::{
+    contracts::Contracts,
+    report::{Color, MessageFormat, terminal::Progress},
+};
 use clap::{
     ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
@@ -160,6 +163,7 @@ pub(crate) enum ProjectAction {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProjectArgs {
+    pub contracts: Contracts,
     pub manifest: Option<PathBuf>,
     pub input_root: Option<PathBuf>,
     pub packages: Vec<String>,
@@ -400,11 +404,11 @@ struct RunArgs {
 )]
 struct BuildArgs {
     /// A standalone .kgr source file. Omit to build the selected project.
-    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
+    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
     /// Pack one root with main and all its application dependencies into a .kapp.
-    #[arg(long, conflicts_with = "aot")]
+    #[arg(long, conflicts_with_all = ["aot", "contracts"])]
     app: bool,
 
     /// Build a native bundle (Cargo feature: aot). KAGARI_AOT_LINKER selects the linker.
@@ -428,6 +432,9 @@ struct BuildArgs {
     target_dir: Option<PathBuf>,
 
     #[command(flatten)]
+    contracts: Contracts,
+
+    #[command(flatten)]
     script: ScriptBuild,
 
     #[command(flatten)]
@@ -443,12 +450,15 @@ struct BuildArgs {
 #[derive(Args)]
 struct CheckArgs {
     /// A standalone .kgr source file. Omit to check the selected project.
-    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
+    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
     /// Parse one file without resolving imports or checking types.
     #[arg(long, requires = "target")]
     syntax_only: bool,
+
+    #[command(flatten)]
+    contracts: Contracts,
 
     #[command(flatten)]
     diagnostics: OutputOptions,
@@ -480,12 +490,15 @@ struct FmtArgs {
 #[derive(Args)]
 struct LintArgs {
     /// A standalone source file. Omit to lint the selected project.
-    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
+    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
     /// List available lint rules. Use `kg explain <RULE>` for details.
-    #[arg(long, conflicts_with_all = ["target", "selection", "resolution", "diagnostics", "allow", "warn", "deny"])]
+    #[arg(long, conflicts_with_all = ["target", "selection", "resolution", "contracts", "diagnostics", "allow", "warn", "deny"])]
     list_rules: bool,
+
+    #[command(flatten)]
+    contracts: Contracts,
 
     /// Allow a rule (repeatable).
     #[arg(short = 'A', value_name = "RULE", value_parser = lint_id)]
@@ -659,6 +672,7 @@ impl BuildArgs {
             return Ok(Command::Project {
                 action: ProjectAction::Build(kind),
                 options: ProjectArgs {
+                    contracts: self.contracts,
                     output: self.output,
                     target_dir: self.target_dir,
                     incremental: (self.incremental || self.no_incremental)
@@ -692,7 +706,10 @@ impl CheckArgs {
     fn into_command(self) -> Result<Command, Error> {
         let Some(source) = self.target else {
             return Ok(Command::CheckProject {
-                project: self.selection.project(self.resolution),
+                project: ProjectArgs {
+                    contracts: self.contracts,
+                    ..self.selection.project(self.resolution)
+                },
             });
         };
         require_source(&source, "check")?;
@@ -760,7 +777,10 @@ impl LintArgs {
             Command::Lint { source, policy }
         } else {
             Command::LintProject {
-                project: self.selection.project(self.resolution),
+                project: ProjectArgs {
+                    contracts: self.contracts,
+                    ..self.selection.project(self.resolution)
+                },
                 policy,
             }
         }

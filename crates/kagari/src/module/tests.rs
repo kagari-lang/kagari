@@ -7,6 +7,7 @@ use crate::{
         NativeRoot, SharedHost,
     },
     error::EmbeddingError,
+    module::HostContract,
 };
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::{NativeLinkFault, NativeStorageFault};
@@ -196,6 +197,19 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
         .build()?;
     let contract = engine.registered_modules_fingerprint().unwrap();
     assert_eq!(other.registered_modules_fingerprint(), Some(contract));
+    let cancel = CancellationToken::default();
+    let exported = engine.host_contract().unwrap().to_bytes(&cancel)?;
+    assert_eq!(other.host_contract().unwrap().to_bytes(&cancel)?, exported);
+    let imported = HostContract::from_bytes(&exported, &cancel)?;
+    assert_eq!(imported.fingerprint(), contract);
+    assert_eq!(imported.to_bytes(&cancel)?, exported);
+    assert_eq!(
+        imported
+            .packages()
+            .map(|package| package.as_str())
+            .collect::<Vec<_>>(),
+        ["game"]
+    );
     let mut changed = COMBAT;
     changed[2] = exclusive_multiplier;
     let exclusive = Engine::builder()

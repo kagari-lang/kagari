@@ -1,0 +1,6 @@
+use game::Player;
+
+pub fn award(player: Player, amount: i32) -> i32 {
+    player.add_gold(amount as i64);
+    player.gold
+}

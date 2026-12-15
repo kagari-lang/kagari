@@ -17,7 +17,7 @@ use crate::{
     report::Report,
     toolchain::Toolchain,
 };
-use kagari::engine::source::driver::Profile;
+use kagari::engine::source::{SourceSession, driver::Profile};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
@@ -116,8 +116,8 @@ fn run_from(
         }
         return Ok(());
     }
+    let session = acquired.session(&args, cwd, request)?;
     acquired.publish_lock(request)?;
-    let session = compact::source_session(cancel)?;
     let mut roots = project
         .roots
         .values()
@@ -237,6 +237,7 @@ impl Acquisition {
         if project.roots.is_empty() {
             return Err(CliError::message(2, "no packages selected"));
         }
+        args.contracts.check_project(&project)?;
         Ok(Self {
             source,
             resolution: options.resolution,
@@ -246,6 +247,19 @@ impl Acquisition {
 
     pub fn workspace(&self) -> PathBuf {
         self.source.root().join(&self.project.workspace.directory)
+    }
+
+    pub fn session(
+        &self,
+        args: &ProjectArgs,
+        cwd: &Path,
+        request: &Request,
+    ) -> Result<SourceSession, CliError> {
+        let mut session = compact::source_session(&request.cancel)?;
+        let boundary = args.input_root.as_ref().map(|_| self.source.root());
+        args.contracts
+            .bind(&mut session, cwd, boundary, &request.cancel)?;
+        Ok(session)
     }
 
     pub fn publish_lock(&self, request: &Request) -> Result<(), CliError> {

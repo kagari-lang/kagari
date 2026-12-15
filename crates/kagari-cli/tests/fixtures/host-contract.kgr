@@ -1,0 +1,4 @@
+pub fn main() -> i32 {
+    val amount: i32 = 21;
+    api::score(amount)
+}

@@ -28,6 +28,8 @@ impl SourceProviders {
         let bundle = InstalledBundle {
             owners: source.package_ids(),
             generated: Default::default(),
+            explicit: Default::default(),
+            contracts: Default::default(),
             aliases: Default::default(),
             prelude: None,
         };

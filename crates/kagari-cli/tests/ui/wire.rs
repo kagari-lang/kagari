@@ -121,7 +121,7 @@ pub(crate) struct Diagnostic {
     pub location: Option<Location>,
     #[serde(deserialize_with = "objects")]
     labels: Vec<Label>,
-    notes: Vec<String>,
+    pub notes: Vec<String>,
     helps: Vec<String>,
     #[serde(deserialize_with = "objects")]
     suggestions: Vec<Suggestion>,

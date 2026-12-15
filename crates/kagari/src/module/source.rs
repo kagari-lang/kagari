@@ -6,7 +6,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::declarations::{NativeDeclaration, TypeDeclaration, TypeDefKind};
+use kagari_exec::{
+    declarations::{NativeDeclaration, TypeDeclaration, TypeDefKind},
+    source::MAX_SOURCE_BYTES,
+};
 use kagari_source::{
     package::{PackageEnvironment, PackageScope},
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
@@ -27,6 +30,10 @@ struct Document<'a> {
     provider: Option<&'a ProviderSpec>,
 }
 
+fn too_large() -> Error {
+    Error::Configuration("rendered provider declarations exceed source byte limit".into())
+}
+
 pub(super) fn render(
     providers: &[ProviderSpec],
     demands: &Demands,
@@ -44,6 +51,7 @@ pub(super) fn render(
     }
     let mut scopes = BTreeMap::new();
     let mut documents = Vec::new();
+    let mut remaining = MAX_SOURCE_BYTES;
     for (owner, document) in tree {
         cancel.check()?;
         let scope = scopes
@@ -59,6 +67,7 @@ pub(super) fn render(
                 owner: &owner,
                 scope,
                 body: &mut body,
+                limit: remaining,
             };
             writer.declarations(spec, cancel)?;
         }
@@ -67,6 +76,10 @@ pub(super) fn render(
             owner.package(),
             owner.segments().collect::<Vec<_>>().join("/")
         );
+        remaining = remaining
+            .checked_sub(key.len())
+            .and_then(|n| n.checked_sub(body.len()))
+            .ok_or_else(too_large)?;
         documents.push(CapturedSource {
             key: key.clone(),
             display_name: key,
@@ -94,6 +107,7 @@ struct Writer<'a> {
     owner: &'a ModuleIdentity,
     scope: &'a mut PackageScope,
     body: &'a mut String,
+    limit: usize,
 }
 
 impl Writer<'_> {
@@ -115,7 +129,10 @@ impl Writer<'_> {
                 writeln!(self.body, "pub native struct {} {{", def.name).unwrap();
                 for (name, &index) in fields {
                     cancel.check()?;
-                    let getter = &module.native_declarations[index];
+                    let getter = module
+                        .native_declarations
+                        .get(index)
+                        .ok_or_else(|| Error::Configuration("missing snapshot getter".into()))?;
                     write!(self.body, "    pub val {name}: ").unwrap();
                     self.ty(&getter.function.signature.return_type)?;
                     self.body.push_str(",\n");
@@ -143,16 +160,20 @@ impl Writer<'_> {
         }
         for (occurrence, group) in methods {
             let index = spec.index_impls.contains(&occurrence);
-            let receiver = &group[0].function.signature.params[0].ty;
+            let signature = &group[0].function.signature;
+            let receiver = signature
+                .params
+                .first()
+                .ok_or_else(|| Error::Configuration("missing method receiver".into()))?;
             self.body.push_str("impl ");
             if index {
                 self.body.push_str("core::ops::Index<u64> for ");
             }
-            self.ty(receiver)?;
+            self.ty(&receiver.ty)?;
             self.body.push_str(" {\n");
             if index {
                 self.body.push_str("    type Output = ");
-                self.ty(&group[0].function.signature.return_type)?;
+                self.ty(&signature.return_type)?;
                 self.body.push_str(";\n");
             }
             for function in group {
@@ -213,7 +234,10 @@ impl Writer<'_> {
                         self.body.push_str(", ")
                     }
                     if let Some(labels) = labels {
-                        write!(self.body, "{}: ", labels[index]).unwrap();
+                        let label = labels
+                            .get(index)
+                            .ok_or_else(|| Error::Configuration("missing variant label".into()))?;
+                        write!(self.body, "{label}: ").unwrap();
                     }
                     self.ty(ty)?;
                 }
@@ -260,6 +284,11 @@ impl Writer<'_> {
     }
 
     fn nominal(&mut self, id: &DefinitionId) -> Result<()> {
+        // A small portable reference can expand to the same long qualified
+        // name many times. Stop during expansion, before finishing the file.
+        if self.body.len() > self.limit {
+            return Err(too_large());
+        }
         let owner = id.module();
         if owner != self.owner {
             if owner.package().as_str() == "kagari-core" {
@@ -289,9 +318,11 @@ impl Writer<'_> {
     fn ty(&mut self, ty: &Ty) -> Result<()> {
         match ty.kind() {
             TyKind::Builtin(BuiltinType::String) => self.body.push_str("alloc::string::String"),
-            TyKind::Builtin(kind) => self
-                .body
-                .push_str(builtin_type_spec(*kind).expect("builtin type").name),
+            TyKind::Builtin(kind) => self.body.push_str(
+                builtin_type_spec(*kind)
+                    .ok_or_else(|| Error::Configuration("unrenderable builtin type".into()))?
+                    .name,
+            ),
             TyKind::Host(id) => self.nominal(id)?,
             TyKind::Struct(t) | TyKind::Enum(t) | TyKind::NativeObject(t) => {
                 self.nominal(&t.declaration)?;

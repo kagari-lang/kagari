@@ -1,5 +1,7 @@
 //! Host-defined modules. Keep declaration evidence independent of Rust callbacks.
 #[cfg(feature = "source")]
+mod contract;
+#[cfg(feature = "source")]
 pub(crate) mod fingerprint;
 mod resolve;
 #[cfg(feature = "source")]
@@ -42,9 +44,33 @@ use kagari_runtime::{
 };
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceSnapshot;
+#[cfg(feature = "std-collections")]
+use kagari_stdlib::namespaces;
+#[cfg(feature = "source")]
+use std::sync::Arc;
 
 use self::resolve::{Callable, CallbackMode, Implementation, TypeIndex};
 use crate::{Error, Result};
+
+#[cfg(feature = "std-collections")]
+pub(crate) fn map_target() -> (&'static str, DefinitionId) {
+    let target = DefinitionId::root(namespaces::type_owner("HashMap"))
+        .and_then(|owner| owner.child(DefinitionKind::Struct, "HashMap", 0))
+        .expect("standard map declaration");
+    ("std::collections::HashMap", target)
+}
+
+/// Portable, callback-free declarations of the modules registered by one engine.
+///
+/// The contract carries schemas and borrowing policies. Installing or executing
+/// Rust code still requires independent bindings in the receiving engine.
+#[cfg(feature = "source")]
+#[derive(Clone, Debug)]
+pub struct HostContract {
+    specs: Arc<[ProviderSpec]>,
+    demands: Arc<[CollectionDemand]>,
+    fingerprint: [u8; 32],
+}
 
 /// A set of independently built modules. A bundle cannot alter engine policy.
 pub trait NativeBundle {
@@ -431,6 +457,7 @@ pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
 }
 
 /// Callback-free facts for one resolved module. Rust bindings remain separate.
+#[derive(Debug)]
 struct ProviderSpec {
     executable: ExecutableModule,
     dtos: Vec<TypeDeclaration>,
@@ -453,7 +480,7 @@ pub(crate) struct Installation {
 pub(crate) struct RegisteredSource {
     pub(crate) snapshot: SourceSnapshot,
     pub(crate) evidence: Vec<ExecutableModule>,
-    pub(crate) fingerprint: Option<[u8; 32]>,
+    pub(crate) contract: Option<HostContract>,
     pub(crate) demands: Vec<CollectionDemand>,
 }
 
@@ -480,11 +507,14 @@ pub(crate) fn install(
     } else {
         let snapshot = source::render(&specs, &index.demands, cancel)?;
         let demands = index.demands.into_values().collect::<Vec<_>>();
-        let fingerprint = (!specs.is_empty())
-            .then(|| fingerprint::registered(&specs, &demands, cancel))
-            .transpose()?;
-        Some((snapshot, fingerprint, demands))
+        Some((snapshot, demands))
     };
+    #[cfg(feature = "source")]
+    let evidence = specs
+        .iter()
+        .map(|spec| spec.executable.clone())
+        .collect::<Vec<_>>();
+    #[cfg(not(feature = "source"))]
     let evidence = specs
         .into_iter()
         .map(|spec| spec.executable)
@@ -502,15 +532,24 @@ pub(crate) fn install(
             }
             Ok(())
         })?;
-    Ok(Installation {
-        engine,
-        #[cfg(feature = "source")]
-        source: source.map(|(snapshot, fingerprint, demands)| RegisteredSource {
+    #[cfg(feature = "source")]
+    let source = if let Some((snapshot, demands)) = source {
+        let contract = (!specs.is_empty())
+            .then(|| HostContract::registered(specs, &demands, cancel))
+            .transpose()?;
+        Some(RegisteredSource {
             demands,
             snapshot,
             evidence,
-            fingerprint,
-        }),
+            contract,
+        })
+    } else {
+        None
+    };
+    Ok(Installation {
+        engine,
+        #[cfg(feature = "source")]
+        source,
     })
 }
 

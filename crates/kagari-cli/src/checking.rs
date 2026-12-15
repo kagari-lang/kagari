@@ -184,8 +184,8 @@ fn project_into(
         config.lint.apply(&mut policy);
         policy
     });
+    let session = acquired.session(args, cwd, request)?;
     acquired.publish_lock(request)?;
-    let session = source_session(cancel)?;
     let total = project.roots.len();
     request.plan(total);
     for (index, (member, capture)) in project.roots.iter().enumerate() {

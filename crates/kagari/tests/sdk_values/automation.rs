@@ -1,7 +1,14 @@
 //! The actor submits one batch. Rust commits each file independently.
 use std::{collections::BTreeMap, sync::mpsc};
 
-use kagari::{RuntimeErrorKind, advanced::CancellationToken, prelude::*};
+use kagari::{
+    RuntimeErrorKind,
+    advanced::{CancellationToken, SourceSession},
+    engine::source::export,
+    module::HostContract,
+    prelude::*,
+};
+use kagari_source::source::SourceFile;
 
 #[derive(KagariValue)]
 struct Batch {
@@ -79,7 +86,24 @@ fn resize_reports_each_file_and_releases_an_interrupted_save() -> kagari::Result
             )
         })?
         .build()?;
-    let bytes = engine.export_bytes(include_str!("../fixtures/sdk/values/automation.kgr"))?;
+    let cancel = CancellationToken::default();
+    let encoded = engine.host_contract().unwrap().to_bytes(&cancel)?;
+    let contract = HostContract::from_bytes(&encoded, &cancel)?;
+    let mut core = SourceSession::core(None, &cancel)?;
+    let unavailable = core
+        .bind_host_contract("assets", contract.clone(), &cancel)
+        .unwrap_err();
+    assert!(
+        unavailable.to_string().contains("collection provider"),
+        "{unavailable}"
+    );
+    let mut compiler = SourceSession::with_std_modules(None, [StdModule::Collections], &cancel)?;
+    compiler.bind_host_contract("assets", contract, &cancel)?;
+    let checked = compiler.compile_source(SourceFile::new(
+        "memory:///automation.kgr",
+        include_str!("../fixtures/sdk/values/automation.kgr"),
+    ))?;
+    let bytes = export(&checked, Default::default())?.to_bytes(&cancel)?;
     let program = engine.load_bytes(&bytes)?;
     let resize = program.bind_async::<(u32,), Vec<FileOutcome>>("resize")?;
     let mut actor = program.actor();

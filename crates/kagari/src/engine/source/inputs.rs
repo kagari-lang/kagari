@@ -464,6 +464,8 @@ pub(super) fn source_error(message: impl Into<String>) -> EmbeddingError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "stdlib")]
+    use crate::Engine;
     use crate::engine::{
         core_engine,
         source::{SourceSession, prepare},
@@ -774,14 +776,40 @@ mod tests {
         ], &cancel).unwrap().with_source_id("tests/capsule").unwrap();
         let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
         let package = project.programs().values().next().unwrap();
-        let engine = SourceSession::standard(None, &cancel).unwrap();
+        let game = Engine::builder()
+            .module("game", |m| m.func("score", || 42i32))
+            .unwrap()
+            .build()
+            .unwrap();
+        let contract = game.host_contract().unwrap();
+        let mut engine = SourceSession::standard(None, &cancel).unwrap();
+        let mut peer = engine.new_session();
+        peer.bind_host_contract("other", contract.clone(), &cancel)
+            .unwrap();
+        engine
+            .bind_host_contract("api", contract.clone(), &cancel)
+            .unwrap();
         let checked = engine.compile_package(package, &cancel).unwrap();
+        assert_ne!(
+            checked.package_fingerprint().unwrap(),
+            peer.package_fingerprint(package, &cancel).unwrap()
+        );
         let capture = checked.inputs();
         let packages = capture.sources().packages();
-        let rules = &packages
+        let aliases = &packages
             .scope(capture.root().package())
             .unwrap()
-            .dependency_aliases["rules"];
+            .dependency_aliases;
+        let rules = &aliases["rules"];
+        assert_eq!(aliases["api"].as_str(), "game");
+        assert!(!aliases.contains_key("game"));
+        assert!(
+            !packages
+                .scope(rules)
+                .unwrap()
+                .dependency_aliases
+                .contains_key("api")
+        );
         assert_eq!(
             capture
                 .sources()

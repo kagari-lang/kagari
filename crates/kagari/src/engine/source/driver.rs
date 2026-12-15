@@ -122,7 +122,7 @@ impl<'a> Driver<'a> {
             })?
             .id();
         let recipients = inputs.default_import_recipients();
-        let source = session.prepare_snapshot(source, &recipients, cancel)?;
+        let source = session.prepare_for_root(source, &recipients, Some(root.package()), cancel)?;
         // Freeze the matching environment before any progress callback can
         // change session settings for a later request.
         let provenance = PackageBuildInput::capture(session, inputs, cancel)?;

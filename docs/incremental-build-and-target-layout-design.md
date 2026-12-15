@@ -639,6 +639,27 @@ source-free verifier. Compare project check, lint, build, explicit `kgc`
 and SDK binding of one provider. Exercise an implicit adapter demand,
 source-free mismatch diagnostics and rejection by an incompatible Host.
 
+**Host boundary.** Rust 1.89.0's [crate locator](https://github.com/rust-lang/rust/blob/1.89.0/compiler/rustc_metadata/src/locator.rs)
+selects compiler inputs separately from the name visible in source. The
+[metadata model](https://rustc-dev-guide.rust-lang.org/backend/libs-and-metadata.html)
+separates information needed for checking from linked implementations.
+Kagari keeps the explicit alias in the root scope. It accepts no callbacks
+from metadata and rechecks external declarations before admitting them,
+including for check and lint. The [SDK](spec/embedding-api.md#compile-only-host-contracts)
+and [CLI](spec/toolchain-tools.md#host-contract-inputs) share the registration
+projection. Source-free runtime binding checks still apply.
+
+**Local Host checks.** The [process scenario](../crates/kagari-cli/tests/contracts.rs)
+covers project check, lint and build, explicit compilation, a relocated
+depfile prerequisite, signature invalidation in both caches, a source-free
+call site and the missing-binding error. SDK checks include malformed and
+resealed input, collection conversion in a cancelled batch, a stripped
+purchase with asynchronous failure, the widened player method and rejection
+by the old installation. Package replay keeps aliases local to the selected
+root. Local gates and a no-default-features SDK check passed. CI retains
+the full workspace and feature matrix. Editor consistency and independent
+library units remain in IB04.
+
 ### IB05 — Package reuse and scheduling
 
 Schedule independent ready units and distinguish semantic reuse from code

@@ -16,6 +16,7 @@ use kagari_runtime::{
 use kagari_stdlib::{io, portable};
 use std::fs;
 
+mod contracts;
 mod managed;
 mod support;
 mod ui;
@@ -192,6 +193,10 @@ fn kgc_rejects_conflicting_outputs_before_writing() {
             "--out-dir",
         ),
         (["main.kgr", "--kind", "app", "--emit", "kbc"], "--kind"),
+        (
+            ["main.kgr", "--kind", "app", "--host-contract", "api=game"],
+            "--host-contract",
+        ),
     ] {
         let rejected = project.kgc(&args);
         assert_eq!(rejected.status.code(), Some(2), "{args:?}: {rejected:?}");
@@ -801,6 +806,13 @@ fn lint_project_scope_and_configuration_precedence() {
     );
     project.write("dep/Kagari.toml", "[package]\nname='dep'\nversion='1.0.0'");
     project.write("dep/src/lib.kgr", "pub fn answer()->i32{val not_used=1;42}");
+    let collision = project.run(&["lint", "--host-contract", "dep=game.contract"]);
+    assert_eq!(collision.status.code(), Some(2), "{collision:?}");
+    assert!(
+        String::from_utf8_lossy(&collision.stderr).contains("manifest dependency"),
+        "{collision:?}"
+    );
+    assert!(!project.0.join("Kagari.lock").exists());
     project.write(
         "Kagari.tools.toml",
         "[lint]\nunused_parameter='allow'\nunused_binding='allow'",
@@ -854,6 +866,12 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     );
     // Strict build acquisition cannot publish even the complete app root.
     project.write("admin/src/lib.kgr", "mod missing;");
+    let ambiguous = project.run(&["check", "--workspace", "--host-contract", "api=game"]);
+    assert_eq!(ambiguous.status.code(), Some(2), "{ambiguous:?}");
+    assert!(
+        String::from_utf8_lossy(&ambiguous.stderr).contains("-p NAME"),
+        "{ambiguous:?}"
+    );
     let build = ["build", "--workspace", "--message-format", "json"];
     let incomplete = project.run(&build);
     assert_eq!(incomplete.status.code(), Some(1), "{incomplete:?}");
