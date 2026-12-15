@@ -4,6 +4,7 @@
 use super::{
     abi::{self, Target},
     check_cancel,
+    column::Tables,
 };
 use crate::internal_error;
 use cranelift_module::Module;
@@ -165,7 +166,9 @@ pub(super) fn instructions(
 impl Plan {
     fn scan(
         &mut self,
+        module: &mut impl Module,
         body: &JitBody,
+        tables: &mut Tables,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         self.deferred_roots = true;
@@ -180,6 +183,10 @@ impl Plan {
                 ScalarTerminator::ForLoop { back, exit, .. } => back.min(exit),
                 // Conservatively include the entire body for a jump table.
                 ScalarTerminator::Switch { .. } => 0,
+                ScalarTerminator::Select(ref select) => {
+                    tables.define(module, select, cancel)?;
+                    select.target.min(select.default)
+                }
                 ScalarTerminator::Return { .. } | ScalarTerminator::Trap { .. } => usize::MAX,
             };
             if lowest <= index {
@@ -265,7 +272,8 @@ pub(super) fn prepare(
     module: &mut impl Module,
     bodies: &[Option<JitBody>],
     cancel: &CancellationToken,
-) -> Result<Vec<Plan>, BackendCompileError> {
+) -> Result<(Vec<Plan>, Tables), BackendCompileError> {
+    let mut tables = Tables::default();
     let mut plans: Vec<_> = (0..bodies.len()).map(|_| Plan::default()).collect();
     let mut overflow = None;
     for (i, body) in bodies.iter().enumerate() {
@@ -274,7 +282,7 @@ pub(super) fn prepare(
         if *overflow.get_or_insert(body.overflow) != body.overflow {
             return Err(internal_error("mixed integer policies in one JIT image"));
         }
-        plans[i].scan(body, cancel)?;
+        plans[i].scan(module, body, &mut tables, cancel)?;
     }
     // A machine edge can target an earlier, later or recursive declaration.
     // Its entry obligations must be fixed before selecting any such edge.
@@ -381,7 +389,7 @@ pub(super) fn prepare(
             ));
         }
     }
-    Ok(plans)
+    Ok((plans, tables))
 }
 
 /// Relative to this caller's two outgoing bank bases, including any
@@ -619,6 +627,12 @@ fn qualify(
             // because one Compact instruction can own many destinations.
             ScalarTerminator::Switch { ref cases, .. } => {
                 *budget = budget.checked_sub(cases.len())?;
+                false
+            }
+            // Rebase, unsigned guard, indexed read or extraction, then jump.
+            // The original row count still bounds compilation of the image.
+            ScalarTerminator::Select(_) => {
+                *budget = budget.checked_sub(12)?;
                 false
             }
             ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {

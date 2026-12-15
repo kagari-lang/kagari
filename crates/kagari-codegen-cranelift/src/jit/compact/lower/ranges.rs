@@ -15,7 +15,7 @@ use cranelift_codegen::{
         Block, BlockCall, DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode,
         Type, Value, ValueDef,
         condcodes::{CondCode, IntCC},
-        types::{F32, F64, I32, I64},
+        types::{F32, F64, I8, I32, I64},
     },
 };
 use kagari_base::cancellation::CancellationToken;
@@ -155,8 +155,7 @@ fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
             let data = &dfg.insts[inst];
             candidate |= matches!(
                 data.opcode(),
-                Opcode::BrTable
-                    | Opcode::SaddOverflow
+                Opcode::SaddOverflow
                     | Opcode::SsubOverflow
                     | Opcode::SmulOverflow
                     | Opcode::Srem
@@ -308,6 +307,10 @@ fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type)
             opcode: Opcode::Sextend,
             arg,
         } if dfg.value_type(arg) == I32 => facts[arg],
+        InstructionData::Unary {
+            opcode: Opcode::Uextend,
+            arg,
+        } if dfg.value_type(arg) == I8 => Interval { lo: 0, hi: 255 },
         InstructionData::Binary {
             opcode,
             args: [lhs, rhs],
@@ -429,7 +432,7 @@ fn rewrite(func: &mut Function, facts: &mut Facts, incoming: &SecondaryMap<Block
             }
             if matches!(
                 data.opcode(),
-                Opcode::Brif | Opcode::BrTable | Opcode::Srem | Opcode::Fadd | Opcode::Icmp
+                Opcode::Brif | Opcode::Srem | Opcode::Fadd | Opcode::Icmp
             ) {
                 candidates.push(inst);
             }
@@ -438,9 +441,6 @@ fn rewrite(func: &mut Function, facts: &mut Facts, incoming: &SecondaryMap<Block
     inputs.refine(func, facts);
     for inst in candidates {
         match func.dfg.insts[inst] {
-            InstructionData::BranchTable { .. } => {
-                fold_table(func, facts, inst);
-            }
             InstructionData::Binary {
                 opcode: Opcode::Fadd,
                 args: [x, y],
@@ -553,93 +553,6 @@ fn simplify_divisibility(func: &mut Function, facts: &Facts, cmp: Inst, cond: In
     };
     func.replace(cmp)
         .icmp_imm_u(predicate, mapped, (max / d) as i64);
-}
-
-fn constant_arm(func: &Function, facts: &Facts, edge: BlockCall) -> Option<(Block, i64)> {
-    let dfg = &func.dfg;
-    let pool = &dfg.value_lists;
-    if edge.len(pool) != 0 {
-        return None;
-    }
-    let mut body = func.layout.block_insts(edge.block(pool)).rev();
-    let InstructionData::Jump { destination, .. } = dfg.insts[body.next()?] else {
-        return None;
-    };
-    // Skip only a constant and its optional carrier conversion.
-    if destination.len(pool) != 1
-        || body.enumerate().any(|(n, i)| {
-            n >= 2 || !matches!(dfg.insts[i].opcode(), Opcode::Iconst | Opcode::Ireduce)
-        })
-    {
-        return None;
-    }
-    let value = destination.args(pool).next()?.as_value()?;
-    let range = facts[value];
-    (dfg.value_type(value) == I32 && range.lo == range.hi)
-        .then(|| (destination.block(pool), range.lo))
-}
-
-// A dense scalar decision can use one register when all paths supply
-// constants to the same join. Keep the original arms for other callers.
-fn fold_table(func: &mut Function, facts: &Facts, inst: Inst) -> Option<()> {
-    let dfg = &func.dfg;
-    let InstructionData::BranchTable { arg, table, .. } = dfg.insts[inst] else {
-        return None;
-    };
-    let entries = &dfg.jump_tables[table];
-    let cases = entries.as_slice();
-    if !(2..=u64::BITS as usize).contains(&cases.len()) || dfg.value_type(arg) != I32 {
-        return None;
-    }
-    let (join, default) = constant_arm(func, facts, entries.default_block())?;
-    let width = u64::BITS / cases.len().next_power_of_two() as u32;
-    let mask = (1_i64 << width) - 1;
-    let mut packed = 0_u64;
-    let (mut min, mut max) = (i64::MAX, i64::MIN);
-    for (index, &edge) in cases.iter().enumerate() {
-        let (target, value) = constant_arm(func, facts, edge)?;
-        if target != join {
-            return None;
-        }
-        min = min.min(value);
-        max = max.max(value);
-        packed |= ((value & mask) as u64) << (index as u32 * width);
-    }
-    // With distinct results, no arm can dominate a use after the join.
-    // A single shared arm might define another value used there directly.
-    if min == max && min == default {
-        return None;
-    }
-    let signed = min < 0;
-    if min < -(1_i64 << (width - 1)) || max > (mask >> u32::from(signed)) {
-        return None;
-    }
-    let len = cases.len() as i64;
-    let mut c = FuncCursor::new(func);
-    c.goto_inst(inst);
-    let table = c.ins().iconst(I64, packed as i64);
-    let index = c.ins().ishl_imm_u(arg, i64::from(width.ilog2()));
-    let bits = c.ins().ushr(table, index);
-    let low = c.ins().ireduce(I32, bits);
-    let mut value = if width == 32 {
-        low
-    } else if signed {
-        let shift = i64::from(32 - width);
-        let upper = c.ins().ishl_imm_u(low, shift);
-        c.ins().sshr_imm_u(upper, shift)
-    } else {
-        c.ins().band_imm_s(low, mask)
-    };
-    // CLIF masks shift counts. Only a proven bound permits dropping
-    // the original default for negative or out-of-range selectors.
-    let range = facts[arg];
-    if range.lo > range.hi || range.lo < 0 || range.hi >= len {
-        let in_range = c.ins().icmp_imm_u(IntCC::UnsignedLessThan, arg, len);
-        let fallback = c.ins().iconst(I32, default);
-        value = c.ins().select(in_range, value, fallback);
-    }
-    func.replace(inst).jump(join, &[value.into()]);
-    Some(())
 }
 
 // Multiplication by -1 flips the sign exactly, including both zeros and

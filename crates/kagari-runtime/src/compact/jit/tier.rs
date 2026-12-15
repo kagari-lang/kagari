@@ -333,6 +333,7 @@ fn charge(body: &JitBody, budget: usize) -> Option<usize> {
         })?;
         match &b.terminator {
             ScalarTerminator::Switch { cases, .. } => left.checked_sub(cases.len()),
+            ScalarTerminator::Select(select) => left.checked_sub(select.values.len()),
             _ => Some(left),
         }
     })

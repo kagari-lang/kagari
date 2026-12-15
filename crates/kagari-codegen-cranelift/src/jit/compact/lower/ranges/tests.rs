@@ -2,7 +2,7 @@ use super::*;
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
-        AbiParam, JumpTableData, MemFlagsData,
+        AbiParam, MemFlagsData,
         Opcode::{Band, Iadd, Icmp, Imul, Isub, Jump, SmulOverflow, Srem, SsubOverflow, Urem},
     },
     settings, verify_function,
@@ -275,12 +275,21 @@ fn unsigned_comparison_needs_the_entire_index_range_and_preserves_edge_values() 
     let mut func = Function::new();
     func.signature.params.push(AbiParam::new(I64));
     func.signature.returns.push(AbiParam::new(I64));
-    let [entry, equal, high, signed, done] = std::array::from_fn(|_| func.dfg.make_block());
+    let [entry, check, work, equal, high, signed, done] =
+        std::array::from_fn(|_| func.dfg.make_block());
     let input = func.dfg.append_block_param(entry, I64);
     let index = func.dfg.append_block_param(equal, I64);
     let out = func.dfg.append_block_param(done, I64);
     let mut c = FuncCursor::new(&mut func);
     c.insert_block(entry);
+    let byte = c.ins().ireduce(I8, input);
+    let lane = c.ins().uextend(I32, byte);
+    let valid = c.ins().icmp_imm_u(IntCC::UnsignedLessThan, lane, 256);
+    let all = c.ins().brif(valid, check, &[], done, &[input.into()]);
+    c.insert_block(check);
+    let valid = c.ins().icmp_imm_u(IntCC::UnsignedLessThan, lane, 255);
+    let last_byte = c.ins().brif(valid, work, &[], done, &[input.into()]);
+    c.insert_block(work);
     // Combining two values can exceed either upper bound, up to 255.
     let low = c.ins().band_imm_u(input, 127);
     let high_bit = c.ins().iconst(I64, 128);
@@ -315,7 +324,11 @@ fn unsigned_comparison_needs_the_entire_index_range_and_preserves_edge_values() 
     };
     assert_eq!(destination.block(&func.dfg.value_lists), equal);
     assert_eq!(func.dfg.inst_values(safe).collect::<Vec<_>>(), [masked]);
-    for branch in [boundary, wide, sign] {
+    let InstructionData::Jump { destination, .. } = func.dfg.insts[all] else {
+        panic!("zero-extended byte still conditional");
+    };
+    assert_eq!(destination.block(&func.dfg.value_lists), check);
+    for branch in [last_byte, boundary, wide, sign] {
         assert_eq!(func.dfg.insts[branch].opcode(), Opcode::Brif);
     }
 }
@@ -654,30 +667,4 @@ fn finite_updates_preserve_unknown_edges_and_the_last_possible_overflow() {
         finite_updates(max - 3, max - 15, Path::Wrapping),
         [Opcode::Brif; 2]
     );
-}
-
-#[test]
-fn a_shared_table_arm_can_dominate_direct_uses_after_its_join() {
-    let mut func = Function::new();
-    func.signature.params.push(AbiParam::new(I32));
-    func.signature.returns.push(AbiParam::new(I32));
-    let [entry, arm, join] = std::array::from_fn(|_| func.dfg.make_block());
-    let index = func.dfg.append_block_param(entry, I32);
-    let result = func.dfg.append_block_param(join, I32);
-    let edge = func.dfg.block_call(arm, &[]);
-    let table = func.create_jump_table(JumpTableData::new(edge, &[edge, edge]));
-    let mut c = FuncCursor::new(&mut func);
-    c.insert_block(entry);
-    c.ins().br_table(index, table);
-    c.insert_block(arm);
-    let shared = c.ins().iconst(I32, 7);
-    c.ins().jump(join, &[shared.into()]);
-    c.insert_block(join);
-    let sum = c.ins().iadd(result, shared);
-    c.ins().return_(&[sum]);
-
-    let flags = settings::Flags::new(settings::builder());
-    verify_function(&func, &flags).unwrap();
-    assert!(simplify(&mut func, &CancellationToken::default()).unwrap());
-    verify_function(&func, &flags).unwrap();
 }

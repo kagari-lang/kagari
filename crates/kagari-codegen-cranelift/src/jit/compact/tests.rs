@@ -1,3 +1,4 @@
+mod columns;
 mod substitute;
 
 use super::{compact_isa, lower};

@@ -26,6 +26,16 @@ unsupported indices empty. PCs are Compact word offsets. The trusted
 compiler reports a machine-stack bound for each entry. Runtime checks that the
 image has the expected body count and stores it with the exact verified code lease.
 
+For a switch with an I32 carrier, projection can record a
+[selection](../../crates/kagari-exec/src/jit.rs) over a consecutive
+range of keys. Each hit writes a constant to the same slot or pair
+of slots and reaches the same continuation. Only a default with
+these same writes and continuation can fill gaps. Read the selector
+before either write. A miss preserves both slots and the selector
+for the remaining cases or the original default. Other predecessors
+still execute the original code. Tier admission charges every row
+and remaining case even when expanded calls share the lookup data.
+
 On Windows x64, AOT feeds the same projections and CLIF translator to Cranelift
 `ObjectModule`. One object exports each eligible body at its deterministic
 program-wide symbol; an ordered sparse manifest binds exact functions, owners,
@@ -70,8 +80,11 @@ Other Script, closure, interface and Native calls enter Runtime for
 selection and admission. Certified scalar self-tail calls may reuse their frame. An admitted generated closure receives the verified
 scalar capture prefix followed by scalar user arguments. Generated code can directly
 access verified banks and object tails under the [heap contract](../../crates/kagari-exec/src/heap.rs).
-All addresses originate in the current Runtime invocation. Only non-collecting
-operations can borrow them. Generated code must commit each operation once,
+Managed addresses originate in the current Runtime invocation. Only
+non-collecting operations can borrow them. Immutable scalar lookup data
+belongs to the same JIT image as its code, including in a retained
+body. Standalone AOT uses immediate values or local control flow without
+an external data reference. Generated code must commit each operation once,
 renew bases after callbacks and delegate unproved stores, allocations, Host
 fields and static access to Runtime by verified word PC. The interpreter
 remains the semantic reference.

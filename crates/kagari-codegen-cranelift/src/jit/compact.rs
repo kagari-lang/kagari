@@ -1,5 +1,6 @@
 //! In-process image compilation for verified Compact bodies.
 mod abi;
+mod column;
 pub(crate) mod lower;
 mod plan;
 
@@ -48,7 +49,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let module = &mut unsafe { Recording::new(module) }
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
-        let plans = plan::prepare(module, bodies, cancel)?;
+        let (plans, tables) = plan::prepare(module, bodies, cancel)?;
         for (i, (body, plan)) in bodies.iter().zip(plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
@@ -66,7 +67,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         (*pc, *target, native)
                     })
                     .collect::<Vec<_>>();
-                let entry = lower::define_linked(module, None, body, cancel, plan, bodies)?;
+                let entry =
+                    lower::define_linked(module, None, body, cancel, plan, bodies, &tables)?;
                 #[cfg(feature = "jit-dump")]
                 module
                     .body(i, core, entry.0, body, &routes)

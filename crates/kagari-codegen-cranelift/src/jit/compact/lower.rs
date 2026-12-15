@@ -13,6 +13,7 @@ use self::{
 };
 use super::{
     abi, check_cancel,
+    column::Tables,
     plan::{self, Expansion, InlineLoop, Inputs, Plan},
 };
 use crate::internal_error;
@@ -51,7 +52,15 @@ pub(crate) fn define(
     body: &JitBody,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
-    define_linked(module, symbol, body, cancel, Plan::default(), &[])
+    define_linked(
+        module,
+        symbol,
+        body,
+        cancel,
+        Plan::default(),
+        &[],
+        &Tables::default(),
+    )
 }
 
 pub(super) fn define_linked(
@@ -61,6 +70,7 @@ pub(super) fn define_linked(
     cancel: &CancellationToken,
     plan: Plan,
     bodies: &[Option<JitBody>],
+    tables: &Tables,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     if body.param_count > body.slots.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
@@ -132,6 +142,7 @@ pub(super) fn define_linked(
         region: None,
         array_lengths: BTreeMap::new(),
         bodies,
+        tables: (module, tables),
 
         out,
         error,
@@ -244,6 +255,7 @@ struct BodyLowering<'a> {
     region: Option<Region<'a>>,
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
+    tables: (&'a dyn Module, &'a Tables),
     out: Option<ir::Value>,
     error: ir::Block,
 }
@@ -487,6 +499,17 @@ impl<'a> BodyLowering<'a> {
                 ref cases,
                 default,
             } => self.switch(slot, cases, default, cancel)?,
+            ScalarTerminator::Select(ref select) => {
+                let key = self.read_as(select.slot, ValueType::I32)?;
+                let default = self.block(select.default)?;
+                let (module, tables) = self.tables;
+                let value = tables.read(module, &mut self.builder, select, key, default, cancel)?;
+                for slot in select.dst {
+                    self.write(slot, ValueType::I32, value)?;
+                }
+                let join = self.block(select.target)?;
+                self.builder.ins().jump(join, &[]);
+            }
             ScalarTerminator::ForLoop {
                 predicate,
                 pc,

@@ -26,7 +26,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         InlineArgs, InlineBody, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
-        ScalarCondition, ScalarOperand, ScalarTerminator,
+        ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -35,7 +35,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Select the call contract of the consuming backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +172,7 @@ fn project_with(
         constants,
         switches: &function.switches,
         self_tail_calls: program.self_tail_calls(id).ok_or_else(invalid)?,
-        scalar_locals: function.scalars.len() as u32,
+        slots: &slots,
         managed_staging: !function.refs.is_empty() || function.max_out_refs != 0,
         id,
         cancel,
@@ -203,19 +203,31 @@ enum Start {
     Block(usize),
 }
 
+enum Pending {
+    Source(usize),
+    Residual(Box<JitBlock>),
+}
+
 struct BlockStarts {
     starts: Vec<Start>,
-    pending: Vec<usize>,
+    pending: VecDeque<Pending>,
+    count: usize,
 }
 
 impl BlockStarts {
+    fn schedule(&mut self, item: Pending) -> usize {
+        let block = self.count;
+        self.count += 1;
+        self.pending.push_back(item);
+        block
+    }
+
     fn include(&mut self, index: usize) -> usize {
         if let Start::Block(block) = self.starts[index] {
             return block;
         }
-        let block = self.pending.len();
+        let block = self.schedule(Pending::Source(index));
         self.starts[index] = Start::Block(block);
-        self.pending.push(index);
         block
     }
 }
@@ -229,7 +241,7 @@ struct Projection<'a> {
     constants: &'a [TypedConstant],
     switches: &'a [SwitchTable],
     self_tail_calls: &'a [SelfTailCall],
-    scalar_locals: u32,
+    slots: &'a [ValueType],
     managed_staging: bool,
     id: FunctionRef,
     cancel: &'a CancellationToken,
@@ -288,7 +300,8 @@ impl Projection<'_> {
         }
         let mut blocks = BlockStarts {
             starts,
-            pending: Vec::new(),
+            pending: VecDeque::new(),
+            count: 0,
         };
         blocks.include(entry);
         Ok(blocks)
@@ -321,9 +334,16 @@ impl Projection<'_> {
         // Charge each expansion, including repeated sites of the same callee.
         let mut budget = 128usize;
         let mut choices = DISPATCH_LIMIT;
-        while let Some(&start) = starts.pending.get(blocks.len()) {
+        while let Some(item) = starts.pending.pop_front() {
+            check(self.cancel)?;
+            let mut index = match item {
+                Pending::Source(index) => index,
+                Pending::Residual(block) => {
+                    blocks.push(*block);
+                    continue;
+                }
+            };
             let mut instructions = Vec::new();
-            let mut index = start;
             let terminator = loop {
                 check(self.cancel)?;
                 let instruction = self.code[index];
@@ -479,15 +499,27 @@ impl Projection<'_> {
             },
             (Opcode::Switch, Operands::Index { reg, index }) => {
                 let switch = self.switch(index)?;
-                let default = starts.include(target(i64::from(switch.default))?);
+                let default = target(i64::from(switch.default))?;
                 let mut cases = Vec::with_capacity(switch.cases.len());
+                let mut low = (i32::MAX, usize::MAX);
                 for case in &switch.cases {
                     check(self.cancel)?;
                     let key = case
                         .choice
                         .scalar_bits()
                         .ok_or(ProjectionError::Function(self.id))?;
-                    cases.push((key, starts.include(target(i64::from(case.offset))?)));
+                    let start = target(i64::from(case.offset))?;
+                    low = low.min((key as i32, start));
+                    cases.push((key, start));
+                }
+                // Assign block IDs only to destinations we will actually visit.
+                if let Some(end) = self.select(pc, reg, low, &cases, default, starts)? {
+                    return Ok(Some(end));
+                }
+                let default = starts.include(default);
+                for (_, target) in &mut cases {
+                    check(self.cancel)?;
+                    *target = starts.include(*target);
                 }
                 ScalarTerminator::Switch {
                     slot: reg,
@@ -512,23 +544,128 @@ impl Projection<'_> {
         }))
     }
 
+    fn constant(&self, op: DecodedInstruction) -> Option<(u32, u64)> {
+        match (op.opcode, op.operands) {
+            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => Some((dst, i64::from(imm) as u64)),
+            (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, index }) => {
+                Some((reg, self.constants.get(index as usize)?.scalar_bits()?))
+            }
+            _ => None,
+        }
+    }
+
+    // Recognize just the assignments performed on this edge. A different
+    // predecessor is free to enter at the original load, copy or jump.
+    fn row(&self, mut i: usize, starts: &BlockStarts) -> Option<([u32; 2], usize, i32)> {
+        let (dst, bits) = self.constant(self.code[i])?;
+        i += 1;
+        let mut outputs = [dst, dst];
+        if matches!(starts.starts[i], Start::Interior)
+            && let (Opcode::MoveScalar, Operands::Ab { a, b }) =
+                (self.code[i].opcode, self.code[i].operands)
+            && b == dst
+        {
+            outputs[1] = a;
+            i += 1;
+        }
+        let op = self.code[i];
+        let target = match (op.opcode, op.operands) {
+            (Opcode::Jump | Opcode::JumpLong, Operands::Jump { offset }) => {
+                self.target(op, offset).ok()?
+            }
+            _ if !matches!(starts.starts[i], Start::Interior) => i,
+            _ => return None,
+        };
+        Some((outputs, target, bits as i32))
+    }
+
+    fn select(
+        &self,
+        pc: usize,
+        slot: u32,
+        (low, first): (i32, usize),
+        cases: &[(u64, usize)],
+        default: usize,
+        starts: &mut BlockStarts,
+    ) -> Result<Option<ScalarTerminator>, ProjectionError> {
+        if cases.len() < 2 || self.slots[slot as usize] != ValueType::I32 {
+            return Ok(None);
+        }
+        let Some((dst, join, _)) = self.row(first, starts) else {
+            return Ok(None);
+        };
+        if self.slots[dst[0] as usize] != ValueType::I32 {
+            return Ok(None);
+        }
+        // A window of n lanes for n distinct signed keys never wraps past
+        // MAX. An outlier implies a hole. Only a proven default may fill it.
+        let fill = self
+            .row(default, starts)
+            .filter(|&(out, next, _)| (out, next) == (dst, join))
+            .map(|(_, _, bits)| bits);
+        let mut values = vec![fill.unwrap_or_default(); cases.len()];
+        let mut other = Vec::new();
+        for &(key, start) in cases {
+            check(self.cancel)?;
+            let index = (key as i32).wrapping_sub(low) as u32 as usize;
+            if index >= values.len() {
+                if fill.is_none() {
+                    return Ok(None);
+                }
+                other.push((key, start));
+                continue;
+            }
+            let Some((out, end, bits)) = self.row(start, starts) else {
+                return Ok(None);
+            };
+            if (out, end) != (dst, join) {
+                return Ok(None);
+            }
+            values[index] = bits;
+        }
+        if cases.len() - other.len() < 2 {
+            return Ok(None);
+        }
+        // The miss still reads the incoming selector. A real projected
+        // switch keeps the same edge costs and fallback in every backend.
+        let mut default = starts.include(default);
+        if !other.is_empty() {
+            for (_, start) in &mut other {
+                check(self.cancel)?;
+                *start = starts.include(*start);
+            }
+            let terminator = ScalarTerminator::Switch {
+                slot,
+                cases: other,
+                default,
+            };
+            default = starts.schedule(Pending::Residual(Box::new(JitBlock {
+                instructions: Vec::new(),
+                terminator,
+            })));
+        }
+        Ok(Some(ScalarTerminator::Select(Box::new(Selection {
+            slot,
+            low,
+            dst,
+            target: starts.include(join),
+            default,
+            site: (self.id.index(), pc),
+            values: values.into_boxed_slice(),
+        }))))
+    }
+
     fn instruction(
         &mut self,
         instruction: DecodedInstruction,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
         let pc = instruction.start_pc;
         Ok(Some(match (instruction.opcode, instruction.operands) {
-            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => JitInstruction::Constant {
-                dst,
-                bits: i64::from(imm) as u64,
-            },
-            (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, index }) => {
-                let bits = self
-                    .constants
-                    .get(index as usize)
-                    .and_then(TypedConstant::scalar_bits)
+            (Opcode::LoadImmI | Opcode::LoadConst | Opcode::LoadConstWide, _) => {
+                let (dst, bits) = self
+                    .constant(instruction)
                     .ok_or(ProjectionError::Function(self.id))?;
-                JitInstruction::Constant { dst: reg, bits }
+                JitInstruction::Constant { dst, bits }
             }
             (Opcode::MoveScalar, Operands::Ab { a, b }) => JitInstruction::Copy { dst: a, src: b },
             (Opcode::HashValue, Operands::Abc { a: dst, b: src, c }) => {
@@ -550,7 +687,7 @@ impl Projection<'_> {
             }
             (Opcode::MoveToOutScalar, Operands::Ab { a, b }) if !self.managed_staging => {
                 JitInstruction::Stage {
-                    outgoing: a - self.scalar_locals,
+                    outgoing: a - self.slots.len() as u32,
                     src: b,
                 }
             }
@@ -641,7 +778,7 @@ impl Projection<'_> {
         let arg_base = if arg_count == 0 {
             0
         } else {
-            scalar_base - self.scalar_locals
+            scalar_base - self.slots.len() as u32
         };
         let self_tail = instruction.opcode == Opcode::CallDirect
             && self

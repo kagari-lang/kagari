@@ -1,7 +1,7 @@
 use super::*;
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
-    jit::{JitBlock, JitEntry, JitSlot, JitVmCtx},
+    jit::{JitBlock, JitEntry, JitSlot, JitVmCtx, Selection},
 };
 use std::sync::atomic::AtomicUsize;
 
@@ -115,6 +115,19 @@ fn variable_sized_switch_and_scalar_slots_consume_the_same_budget() {
     };
     assert_eq!(charge(&body, 4), Some(0));
     assert_eq!(charge(&body, 3), None);
+
+    // A single lookup still carries every row into this compilation.
+    body.blocks[0].terminator = ScalarTerminator::Select(Box::new(Selection {
+        slot: 0,
+        low: -1,
+        dst: [0; 2],
+        target: 0,
+        default: 0,
+        site: (0, 0),
+        values: vec![i32::MAX; WORK_LIMIT].into_boxed_slice(),
+    }));
+    assert_eq!(charge(&body, WORK_LIMIT), None);
+    assert_eq!(charge(&body, WORK_LIMIT + 2), Some(0));
 }
 
 #[test]

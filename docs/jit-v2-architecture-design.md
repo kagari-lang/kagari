@@ -22,16 +22,16 @@ another comparison.
 Use [JV08](#jv08-starting-controls) for the before comparison and
 [JV45](#jv45-calibrate-the-native-reference) for the raw protocol and
 [JV63](#jv63-separate-call-boundaries) for the expanded controls.
-[JV92](#jv92-restore-an-ordinary-machine-edge) retained all earlier
-controls. The two-round checked screen was 1.148 across the previous
-16 and 1.222 with the new decoder against the required 1.10. All
-three state updates now fold, so compare against the strongest flat
-implementations. [JV98](#jv98-test-the-original-operand-for-a-fixed-step)
+[JV105](#jv105-plan-constant-selections-before-charging-an-expansion)
+reduced the JV92 decoder from 155 to 26 µs. The initial 17-row
+screen improved from 1.222 to 1.122 against 1.10. All four monitored
+calls fold, so the ordinary-call comparison needs a new control.
+Keep the three state updates against the strongest flat implementations. [JV98](#jv98-test-the-original-operand-for-a-fixed-step)
 records a clean JV97 HotSpot rerun. Micro 2.109 exceeds 2.00, Macro
 2.916 and overall 2.368 are inside 3.00 and 2.50 on that measurement.
 Storage and Havlak remain 9.45 and 5.92 respectively. Continue with
 object lifetimes, machine calls, suppression of redundant work across
-calls and the large decoder. The VM comparison and final acceptance
+calls and the cost of unobservable temporary state. The VM comparison and final acceptance
 remain open. Keep checked scripts for primary comparisons and time
 wrapping separately.
 
@@ -85,7 +85,7 @@ preparation share one native tier. The [JIT](spec/jit.md), [AOT](spec/aot.md),
 | Bytecode | Verify source and source-free products independently. Derive bounded [expressions](../crates/kagari-exec/src/inline.rs) and [receiver origins](../crates/kagari-bytecode/src/verify/receiver.rs) on the seal. [Project](../crates/kagari-bytecode/src/native/jit.rs) body slots, unsupported entries, bank operands, access, width, control flow and exact word PCs. No producer can serialize an inline proof or a native address. |
 | Runtime | Consume the seal into [prepared functions](../crates/kagari-runtime/src/code.rs), authenticate [installed operations](../crates/kagari-runtime/src/code/compiled.rs) at link and own the actor's leases, roots, admission and fallback. |
 | Exec and Codegen | Define the [projected input and execution ABI](../crates/kagari-exec/src/jit.rs) and the [native compiler boundary](../crates/kagari-codegen/src/compact.rs). [Offline AOT](../crates/kagari-bytecode/src/native/bundle.rs) requests canonical calls. |
-| Cranelift | [Compile](../crates/kagari-codegen-cranelift/src/jit/compact.rs) an immutable batch. A per-caller [plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) selects expansions and machine edges before [lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs). Drop the plan after the body. Final machine bounds and code stay with the image. |
+| Cranelift | [Compile](../crates/kagari-codegen-cranelift/src/jit/compact.rs) an immutable batch. A per-caller [plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) selects expansions and machine edges before [lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs). Drop the plan after the body. Final machine bounds, code and immutable [selection data](../crates/kagari-codegen-cranelift/src/jit/compact/column.rs) stay with the image. |
 | SDK | Select [preparation policy](../crates/kagari/src/engine/jit.rs). A required entry needs eager validation at link or update. The interpreter, the compiler-free AOT loader and the bounded [ARM64 segment](../crates/kagari-runtime/src/vm/dispatch/arm64.rs) remain independent. |
 
 ### Admission and observable effects
@@ -5291,3 +5291,91 @@ typed operands, compound order, checked and wrapping execution. Fixture
 format and local gates passed. Eight-crate change +14 production, +36
 test lines, plus one semantic guard outside that count. No ABI or
 visibility expansion. Broader platform and feature coverage stays in CI.
+
+### JV105 Plan constant selections before charging an expansion
+
+JV70 recovered a constant column from final CLIF. At that point the
+planner had already priced every edge. A helper mapping 256 codes to
+bytes therefore crossed a machine boundary on each of 50003 iterations.
+Move the proof into [verified projection](../crates/kagari-bytecode/src/native/jit.rs)
+and delete the late table matcher. No change to MIR, KBC, VM, fixed
+expansion budgets or admission. Rebuild native products.
+
+* For n distinct signed I32-carrier keys starting at the smallest L,
+  L+n−1 fits. Unsigned modular `key - L < n` covers exactly that window.
+  Require two or more explicit hits, the same scalar assignments and the
+  same continuation. Only an equivalent constant default may fill a
+  gap. Keep other keys in a regular Switch reading the original selector.
+  Leave entry points from other edges and every poll intact.
+* [Selection](../crates/kagari-exec/src/jit.rs) carries values, slots
+  and targets. An expansion spends 12 units for the bounded guard,
+  extraction, writes and jump. Charge residual control flow normally.
+  Tier work still charges each lane. At most 8192 units × 4 bytes
+  per batch and 16 batches bound tier row data to 512 KiB before
+  metadata, alignment and page rounding. This is separate from text.
+* The [backend](../crates/kagari-codegen-cranelift/src/jit/compact/column.rs)
+  assigns one encoding per image-local function and word PC. As in
+  [LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/SimplifyCFG.cpp#L5982-L6018),
+  pack an exact signed or unsigned word if possible. Otherwise use
+  immutable bytes or aligned native i32 words. Cranelift 0.137.1
+  [copies the initializer](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/jit/src/backend.rs#L577-L656).
+  Keep the data with the code lease, allow distant symbols and keep
+  the read behind its bounds check. Standalone lowering uses local
+  [switches](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/switch.rs#L153-L259)
+  for unpackable data. No external AOT relocation.
+
+Two rejected versions explain the boundaries. With only full density,
+keys −100, −99, 7 and 1000 lost an existing small lookup. Replacing
+all packed words by data also slowed eight-way selection about 6%.
+With packing restored but deferred SSA sealing, intermediate CLIF
+forwarded the loop bound through an extra join parameter. JV64 could
+no longer thread the empty latch. ARM64 moved the counter twice and
+inverted the branch. The extracted wrapping case took 39.52 vs 29.60 µs.
+[Seal the sole incoming edge](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/ssa.rs#L436-L478)
+of the fresh hit immediately. Keep shared targets open. Both extra
+parameter and copy disappear.
+
+**Against JV104.** JV08 M1 Max, Rust 1.100.0 workspace release, default
+parallelism, source + stdlib + JIT. Separate diagnostics and serial
+alternating fresh workers on identical cached KBC. JV38 micro, checked
+3+11, six pairs. Times in µs, ratios are paired medians and extrema.
+
+| Case | Before | After | After / before |
+|---|---:|---:|---:|
+| palette_call | 155.02 | 26.44 | 0.170 (0.165–0.172) |
+| switch_call | 29.35 | 29.33 | 0.999 (0.963–1.038) |
+| switch_dispatch | 29.31 | 29.29 | 0.999 (0.970–1.038) |
+
+The other five controls (three delta updates, enum_match, interface_poly)
+had paired medians 0.996–1.000. Sum of image medians 28.84 → 28.40 ms
+preparation and 33872 → 32432 text bytes, plus 256 decoder data bytes.
+Five wrapping pairs with delta_pair gave 0.166 for palette_call,
+1.000 and 1.001 for extracted and direct switches. JV30 full checked
+AWFY 1+3, three pairs, 84 full-native observations. Geometric mean
+0.998, individual medians 0.982–1.018. No broad speedup claim.
+
+For the sparse control call the SDK sparse_dispatch with keys
+`(i & 1) - 100`, `(i & 3) - 100` or `(113 * i & mask) - 100` with masks
+3 and 2047 for 500003 iterations. JV101 separate checked KBC procedure,
+2+7, seven pairs. Ratios 0.950, 0.841, 0.871, 0.896, versus 1.978,
+1.675, 1.537, 0.976 in the full-density data-only trial (five pairs).
+Exclude these probes from scores.
+
+The timed decoder now enters native code once per invocation instead
+of 50005 times. ARM64 hoists the symbol, masks, loads one byte and
+retains the checked sum. The JV92 hand screen on the initial dense
+trial gave 26.50 / 28.84 µs for that row and 1.122 across 17 medians
+(three rounds). The three updates still missed. All monitored calls
+folded. Keep the decoder, use the tighter folded allowance and restore
+a surviving ordinary-call control before interpreting the aggregate.
+
+Independent review and 24 local cases covered projection, standalone
+code, tier accounting, SDK and cancellation. Split switch tests by
+owner after the projection test module reached 1202 effective lines.
+Added a real wide-key collision, shared arms, signed minimum, live
+writes, source-free mixed columns and trap sites. Temporary probes
+checked 2476 results, forced depth denial and recovery, committed
+effects, residual faults and retained data across reload. Compile
+large generated cases separately with shared arms to stay inside the
+unchanged MIR work limit. Local gates passed. Net +258 production,
++243 test lines. Windows object execution and full matrices await CI.

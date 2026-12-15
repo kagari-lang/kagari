@@ -474,6 +474,22 @@ pub enum ScalarCondition {
     LessI32 { lhs: u32, rhs: ScalarOperand },
 }
 
+/// Read the selector once. On a hit assign the same I32 to all original
+/// destinations, including the selector if reused. A repeated destination
+/// is valid. The default edge retains the original incoming state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub slot: u32,
+    pub low: i32,
+    pub dst: [u32; 2],
+    pub target: usize,
+    pub default: usize,
+    /// Exact wire function and switch word PC within this image.
+    pub site: (usize, usize),
+    /// Consecutive signed keys starting at low, in ascending order.
+    pub values: Box<[i32]>,
+}
+
 /// Targets index `JitBody::blocks`. PCs identify the original verified instruction.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScalarTerminator {
@@ -491,6 +507,7 @@ pub enum ScalarTerminator {
         cases: Vec<(u64, usize)>,
         default: usize,
     },
+    Select(Box<Selection>),
     ForLoop {
         predicate: LoopPredicate,
         pc: usize,

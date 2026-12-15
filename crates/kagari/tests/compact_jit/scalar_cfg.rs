@@ -23,7 +23,7 @@ use kagari_runtime::{
 use kagari_source::source::SourceFile;
 use kagari_types::arithmetic::OverflowPolicy;
 
-use std::fmt::Debug;
+use std::fmt::{Debug, Write};
 
 const INTEGERS: &str = include_str!("../fixtures/embedding/jit/scalar-integers.kgr");
 const FLOATS: &str = include_str!("../fixtures/embedding/jit/scalar-floats.kgr");
@@ -418,6 +418,70 @@ fn scalar_float_ops_preserve_ieee_values_and_conversion_boundaries() {
     let above_halfway = (1u64 << 63) + (1u64 << 39) + 1;
     let next_f32 = f32::from_bits((TWO63 as f32).to_bits() + 1);
     backends.returns("u64_to_f32", (above_halfway,), next_f32);
+}
+
+#[test]
+fn dense_signed_columns_share_a_join_across_real_and_expanded_calls() {
+    // More keys than the entire expansion budget. Alternate byte and
+    // full-width data after one odd-sized column. Keep the selector live.
+    let columns = [
+        ("small_code", [7, 211, 255]),
+        ("wide_code", [301, -78901, 70000]),
+    ];
+    let mut source = String::new();
+    for (name, values) in columns {
+        writeln!(source, "pub fn {name}(k: i32) -> i32 {{ val v = match k {{").unwrap();
+        for (i, v) in values.into_iter().enumerate() {
+            let keys = (0..43)
+                .rev()
+                .map(|n| (n * 3 + i as i32 - 64).to_string())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            writeln!(source, "{keys} => {v},").unwrap();
+        }
+        source.push_str("_ => 123456789, }; v + k }\n");
+    }
+    source.push_str("pub fn decode_both(k: i32) -> i32 { small_code(k) ^ wide_code(k) }\n");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///columns.kgr", &source, &cancel);
+    let bytes = CompactArtifact::from_verified(product, &cancel)
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    let product = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts()
+        .0;
+    for (name, _) in columns {
+        opcode_pc(&product, name, Opcode::Switch);
+    }
+    let mut backends = Backends::link(product, cancel);
+    for (name, values) in columns {
+        for k in -64..=64 {
+            backends.returns(name, (k,), values[((k + 64) % 3) as usize] + k);
+        }
+        for k in [-65, 65, i32::MIN] {
+            backends.returns(name, (k,), 123456789 + k);
+        }
+    }
+    let add = backends.traps::<_, i32>("small_code", (i32::MAX,), OVERFLOW);
+    let (program, actor) = &mut backends.native;
+    let both = program.bind::<(i32,), i32>("decode_both").unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(both, (-64,)).unwrap(), (7 - 64) ^ (301 - 64));
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted), (3, 0));
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(both, (64,)).unwrap(), (255 + 64) ^ (70000 + 64));
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
+    let error = actor.call(both, (i32::MAX,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("small_code"));
+    assert_eq!(at.word_pc(), add);
 }
 
 #[test]

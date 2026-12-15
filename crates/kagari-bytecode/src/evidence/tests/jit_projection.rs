@@ -1,4 +1,5 @@
 mod managed;
+mod switches;
 
 use super::{add_body, emit, module, program};
 use crate::{
@@ -11,8 +12,7 @@ use crate::{
         scalar::ProjectionError,
     },
     program::{
-        CompactProgram, ConstantOperand, ModuleRef, Origin, PcOrigin, SlotType, SwitchCase,
-        SwitchTable, TypedConstant,
+        CompactProgram, ConstantOperand, ModuleRef, Origin, PcOrigin, SlotType, TypedConstant,
     },
     verify::VerifiedCompactProgram,
     word::{
@@ -41,7 +41,7 @@ use kagari_types::{
     declaration::{FnSignatureCore, Param},
     language::Protocol,
     scalar::{
-        BuiltinType::{Bool, Char, F32, F64, I16, I32, I64, Never, String, U8, U32, U64, Unit},
+        BuiltinType::{Bool, F32, F64, I16, I32, I64, Never, String, U8, U32, U64, Unit},
         IntegerType,
     },
     ty::Ty,
@@ -985,103 +985,6 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
         }]
     ));
     assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 8 }));
-}
-
-#[test]
-fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
-    let cancel = CancellationToken::default();
-    let mut program = program();
-    let dense = [
-        ConstantOperand::I32(-1),
-        ConstantOperand::I32(-3),
-        ConstantOperand::I32(-2),
-    ];
-    let sparse = [
-        ConstantOperand::U64(u64::MAX),
-        ConstantOperand::U64(7),
-        ConstantOperand::U64(1 << 63),
-    ];
-    let mut expected = Vec::new();
-    for (name, ty, keys, bits) in [
-        ("dense", I16, dense, [u64::MAX, u64::MAX - 2, u64::MAX - 1]),
-        ("sparse", U64, sparse, [u64::MAX, 7, 1 << 63]),
-    ] {
-        add_body(&mut program, 0, name, Char);
-        let selector = program.modules[0].constants.len() as u32;
-        program.modules[0].constants.push(TypedConstant {
-            ty,
-            value: keys[0].clone(),
-        });
-        let output = program.modules[0].constants.len() as u32;
-        program.modules[0].constants.push(TypedConstant {
-            ty: Char,
-            value: ConstantOperand::Char('🦀'),
-        });
-        let body = program.functions.last_mut().unwrap();
-        body.scalars = [ty, Char].map(|ty| SlotType::Value(Ty::builtin(ty))).into();
-        body.switches.push(SwitchTable {
-            default: 3,
-            cases: keys
-                .into_iter()
-                .zip([1, 3, 1])
-                .map(|(value, offset)| SwitchCase {
-                    choice: TypedConstant { ty, value },
-                    offset,
-                })
-                .collect(),
-        });
-        emit(
-            body,
-            Opcode::LoadConst,
-            Operands::Index {
-                reg: 0,
-                index: selector,
-            },
-        );
-        emit(body, Opcode::Switch, Operands::Index { reg: 0, index: 0 });
-        emit(
-            body,
-            Opcode::LoadConst,
-            Operands::Index {
-                reg: 1,
-                index: output,
-            },
-        );
-        emit(body, Opcode::ReturnScalar, Operands::A { a: 1 });
-        emit(body, Opcode::Trap, Operands::None);
-        expected.push([(bits[0], 2), (bits[1], 1), (bits[2], 2)]);
-    }
-    project_evidence(&mut program, &cancel).unwrap();
-    let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
-    for (id, expected) in expected.into_iter().enumerate() {
-        let body = project(&program, FunctionRef::new(id), Canonical, &cancel)
-            .unwrap()
-            .unwrap();
-        let [entry, default, case] = body.blocks.as_slice() else {
-            panic!("expected entry and two distinct destinations");
-        };
-        assert!(
-            matches!(&entry.terminator, ScalarTerminator::Switch { slot: 0, cases, default: 1 } if cases.as_slice() == expected)
-        );
-        assert!(matches!(
-            default.terminator,
-            ScalarTerminator::Trap { pc: 4 }
-        ));
-        assert!(matches!(
-            case.instructions.as_slice(),
-            [JitInstruction::Constant {
-                dst: 1,
-                bits: 0x1_f980
-            }]
-        ));
-        assert!(matches!(
-            case.terminator,
-            ScalarTerminator::Return {
-                pc: 3,
-                value: JitSlot::Scalar(1)
-            }
-        ));
-    }
 }
 
 fn effect(pc: usize, inputs: [Option<u32>; 2], output: Option<u32>) -> JitInstruction {

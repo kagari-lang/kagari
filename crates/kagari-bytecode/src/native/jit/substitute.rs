@@ -146,7 +146,7 @@ impl Projection<'_> {
         let (s, send) = placement(
             scalars,
             scalar_base,
-            self.scalar_locals,
+            self.slots.len() as u32,
             scalar_count as u32,
         )?;
         JitCapacity::demand(1, 1, [rend, send])?;
@@ -513,7 +513,7 @@ impl Projection<'_> {
         };
         let first_out = caller.refs.len() as u32;
         let (_, ref_end) = placement(refs, ref_base, first_out, ends[0])?;
-        let (_, slots) = placement(scalars, scalar_base, self.scalar_locals, ends[1])?;
+        let (_, slots) = placement(scalars, scalar_base, self.slots.len() as u32, ends[1])?;
         if scalars + captured > InlineCall::MAX_ARGS {
             return None;
         }
