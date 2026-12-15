@@ -412,6 +412,31 @@ user workflow. It complements boundary assertions rather than duplicating anothe
 integration suite. CI owns the exhaustive feature/backend/platform matrix;
 `scripts/check_features.py` also checks source-free production dependencies.
 
+### Incremental build and Host scenarios
+
+Use the affected scenario to check a change across owners. Compare a
+successful reused build with independent compilation of the same current
+inputs. A cache hit count alone cannot detect stale source locations,
+incorrect concrete demands or a lost diagnostic.
+
+| Scenario | Independent observations |
+| --- | --- |
+| [Skill purchase](../crates/kagari/tests/sdk_values/game.rs) | Compile against an exported contract. Run a stripped package with installed bindings. Distinguish a completed player mutation, business rejection and asynchronous transport failure at the await site. |
+| [Configuration replacement](../crates/kagari/tests/sdk_values/shared.rs) | Swap table contents under the same Rust schema. Retained projections keep their owner and new lookups see the replacement. A formula edit independently changes the source fingerprint. |
+| [Provider change](../crates/kagari-cli/tests/contracts.rs) | Replace a contract after a verified hit. Compare the affected argument and code with editor analysis. The SDK game scenario changes `Player.add_gold` from `i32` to `i64`. The corrected caller runs under the new installation and rejection leaves the original installation usable. |
+| [Workspace](../crates/kagari-cli/tests/toolchain.rs) | Compare serial and parallel reports. Introduce participation in an acquired dependency. Check the blocked root, independent successful sibling, counts and immutable paths. |
+| [Source replay](../crates/kagari/src/engine/source/replay.rs) | Publish edits around a failed candidate. Retain its [excerpts through eviction](../crates/kagari/src/engine/source/inputs.rs). Check ordinary calls against the latest implementation while [retained invocations](../crates/kagari/tests/async_facade/typed_calls.rs) keep their selected bodies. |
+| [Managed processes](../crates/kagari-cli/tests/managed.rs) | Compare exact and partial hits with forced builds. Check byte ranges after a Unicode edit, lint warnings, traps, both delivery forms, mixed-generation rejection and a new generic instance. |
+| [Compiler queries](../crates/kagari/src/engine/source/driver/incremental/tests.rs) | Check actual body and MIR counts, corrupted record fallback, equal-typed parameter positions, instruction limits and complete package bytes. |
+
+For a project replay of the SDK player change, use a single root with
+[award.kgr](../crates/kagari/tests/fixtures/sdk/values/award.kgr) as the
+entry. Run `kg build --host-contract game=api.contract` twice. Replace the
+export with the wide contract and check E0204 over `amount` without a
+manifest replacement. Use [award-wide.kgr](../crates/kagari/tests/fixtures/sdk/values/award-wide.kgr)
+for the corrected build. The [benchmark](../benchmarks/README.md#incremental-builds-and-source-reload)
+separates process startup, checking, delivery and live publication.
+
 ## Publication and executable-contract test owners
 
 The [live-installation and call-selection contract](spec/module-activation.md#live-installations-and-call-selection)

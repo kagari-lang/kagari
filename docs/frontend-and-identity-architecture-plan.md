@@ -1838,8 +1838,8 @@ SourceSnapshot
 ### FA06 completion — fallible views and bounded semantic reuse
 
 The [analysis handoff](architecture/hir-flow.md) and [HIR guide](architecture/hir.md)
-now own the standing API. The [roadmap](implementation-roadmap.md#post-fa06-on-disk-red-green-cache)
-owns the deferred disk-cache work.
+now own the standing API. [Local compiler sessions](architecture.md#local-compiler-sessions)
+describe the additional validation used for disk reuse.
 
 - **FA06a:** [`SemanticDb`](../crates/kagari-sema/src/db.rs) opens a project through
   declarations only. Later `ProjectView`/`ModuleView` queries prepare signatures,

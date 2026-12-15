@@ -474,6 +474,12 @@ within 16 MiB. A prefix in stable digest order makes capacity decisions
 independent of worker completion. Successful rebindings are candidates
 for the next generation. The target directory requires trusted writers.
 
+The approach follows the selective persistence of
+[Rust compiler queries](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/queries.rs#L733-L735)
+and [ordered validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html).
+Kagari uses a conservative capture key alongside the recorded reads. The
+compiler has no complete dependency graph for individual trait goals.
+
 The [body memo](../crates/kagari-sema/src/typeck/check/body_memo.rs)
 prefers resident facts. For disk reuse, Sema matches the definition, body
 structure, declarations, participation, imports and constant prerequisites.

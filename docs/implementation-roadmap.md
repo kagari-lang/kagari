@@ -850,20 +850,6 @@ Context-typed bodies can complete in one checked traversal; bodies needing
 non-local inference retry with the existing solver. The full deferred-obligation
 engine is unscheduled pending real-workload evidence.
 
-### Post-FA06 on-disk red-green cache
-
-Deferred beyond FA06. The [joint rollout](#interop-diagnostics-and-incremental-builds)
-owns scheduling. The [incremental build proposal](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
-owns phase scope and local acceptance.
-
-IB06 owns the [red-green cache design and acceptance](incremental-build-and-target-layout-design.md#selective-red-green-persistence).
-Sema tracks dependencies and rebinds checked bodies by `DefinitionId`. The
-compiler owns persisted MIR and compiled products. Persisted concrete
-instances require `ConcreteFunctionIdentity`, including the complete parent
-instance for adapters. Keep expression and trait-goal queries
-transient. Require cross-process comparisons with clean builds, diagnostic
-reprojection, bounded cold fallback and normal checked and executable admission.
-
 ### HIR hash collection policy
 
 HIR now uses centralized `HashMap`/`HashSet` aliases backed by `rustc-hash` 2.1.3, including
@@ -1940,31 +1926,23 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-IB06 is active. The [embedding API](spec/embedding-api.md) owns Value,
-Native and Host behavior. [Source diagnostics](spec/error-reporting.md#source-tool-diagnostics)
-and [CLI output](spec/toolchain-tools.md#output-contracts) define the current
-reporting contracts. The [incremental build plan](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
-owns the remaining phases. JIT optimization has a separate owner.
+See the [embedding API](spec/embedding-api.md), [diagnostic contract](spec/error-reporting.md#source-tool-diagnostics)
+and [project and explicit compilers](spec/toolchain-tools.md) for current
+behavior. Keep the [cross-layer scenarios](testing.md#incremental-build-and-host-scenarios)
+when changing these boundaries.
 
-[Exact build reuse](spec/toolchain-tools.md#exact-build-reuse) applies to
-verified deliveries. The [explicit compiler](spec/toolchain-tools.md#library-units)
-and SDK exchange library units and Host contracts. SDK callers retain
-their own source contracts. [Project workers](spec/toolchain-tools.md#project-check-workers)
-check participating dependencies and report blocked roots. IB06 persists
-selected checked bodies and MIR.
+### Incremental build follow-ups
 
-### Joint acceptance
-
-Extend existing scenarios at the phase that first provides the combined
-behavior. Keep detailed negative cases with their owning subsystem.
-
-| Scenario | Required observations |
-| --- | --- |
-| [Skill purchase](../crates/kagari/tests/sdk_values/game.rs) · IB04 | Compile against the exported game contract and run the stripped package with actual bindings. Verify a checked player operation, a business rejection and an async transport failure at the await site. |
-| [Configuration replacement](spec/embedding-api.md#rust-snapshot-ownership) · IB03 | Replacing table contents alone leaves the provider fingerprint unchanged. Retained projections see old data and new lookups see the replacement. Editing the formula invalidates the script independently. |
-| Provider change · IB04 | After an exact hit, change `Player.add_gold` from `i32` to `i64`. Check a typed caller against both contracts, compare CLI and editor diagnostics and fix the caller. A new engine loads the new product. The original installation rejects the incompatible update and remains usable. |
-| Workspace · IB05 | Vary worker order with a shared dependency, a blocked root and a successful sibling. Preserve deterministic reports, current immutable paths and root counts. Contrast an unrelated acquired package with a participating provider. |
-| Repeated source reload · IB05 | Start from source, update with cached inputs, edit again, fail a candidate and publish one more source edit. Check replay and retained call selection, the failed candidate's own excerpts after eviction, and ordinary calls using the latest successful body. |
+The [four-package measurements](../benchmarks/README.md#incremental-builds-and-source-reload)
+show substantial provider setup even on a complete CLI hit. Partial hits
+reduce work counts without a consistent latency gain on this graph.
+Measure a larger representative game and separate provider preparation,
+declaration checks, candidate validation and admission before extending
+[local compiler sessions](architecture.md#local-compiler-sessions).
+Keep the clean comparison, source reprojection and current demand checks.
+Only consider persisting generated adapters with full parent instance
+identity. Require relocation, origin and retained-update evidence and a
+measured gain before considering Compact fragments.
 
 ### Host integration follow-ups
 
@@ -3419,7 +3397,7 @@ remains separate.
 The shared `kagari-exec` crate retains production validators at distinct declaration,
 ABI, named identity, proof, and publication boundaries. Future simplification
 needs evidence of an actual duplicate owner. Broader native codegen, modular
-bytecode archive/delta reload, persistent on-disk incremental builds and optional
+bytecode archive/delta reload, [further build reuse](#incremental-build-follow-ups) and optional
 Option representation changes retain separate acceptance and migration boundaries.
 
 Full workspace tests, platform/sanitizer matrices and Windows x64 AOT deployment

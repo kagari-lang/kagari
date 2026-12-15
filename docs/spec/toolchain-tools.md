@@ -175,9 +175,11 @@ For a project build, `kg build -j N` or `--jobs N` sets a positive limit on
 simultaneous package checks, including the caller. The default uses available
 parallelism. Each root checks up to 32 packages concurrently. Lower the limit
 to reduce the number of worker stacks. A limit of one checks serially.
-Workers share resolved declarations and constant prerequisites. Each ready
-package runs once in a selected closure. Packaging, publication and reporting
-retain selection order. The limit does not affect the cache key.
+The scheduler joins each ready group before starting the next. Package
+cycles fall back to serial checking. Workers share resolved declarations
+and constant prerequisites. Each ready package runs once in a selected
+closure. Packaging, publication and reporting retain selection order.
+The limit does not affect the cache key.
 
 If checking fails only in [participating dependencies](packages.md#graph-resolution-and-locking),
 `KG_BLOCKED` names the blockers. The build omits the affected product even
@@ -202,8 +204,9 @@ data triggers recomputation. Unsafe paths or invalid ownership can still
 fail the request. Failed builds supply no hits. Check and lint perform their
 own analysis. An executable hit supplies no SDK source replay state.
 
-After a project miss, incremental builds can rebind selected checked
-functions from up to two successful builds of the same root. Keep the target
+After a project miss, incremental builds can rebind selected
+[checked functions and MIR instances](../architecture.md#local-compiler-sessions)
+from up to two successful builds of the same root. Keep the target
 directory private to trusted local writers. Checksums detect corruption,
 which causes a miss. They do not authenticate a writer. Each root can own
 a `sessions.bin` with two bounded records (at most 32 MiB each) and a

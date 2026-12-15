@@ -242,13 +242,14 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Compiler diagnostics](spec/error-reporting.md#source-tool-diagnostics)
   cover stable codes, source revisions and recovery. See [CLI output](spec/toolchain-tools.md#output-contracts)
   for progress, error limits, products and deterministic JSON reports.
-- [Incremental builds, target layout and the kgc compiler](incremental-build-and-target-layout-design.md)
-  covers [project scheduling](spec/toolchain-tools.md#project-check-workers)
-  and the active work on reuse of checked bodies and MIR (IB06).
-  The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler)
-  accepts library units and Host contracts. See the [shared sequence and acceptance
-  scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
-  for the interop, diagnostics and build plans.
+- [Managed builds](spec/toolchain-tools.md#managed-build-products),
+  [worker limits](spec/toolchain-tools.md#project-check-workers) and
+  [exact build reuse](spec/toolchain-tools.md#exact-build-reuse) cover project
+  commands. The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler)
+  accepts library units and Host contracts. See [local compiler sessions](architecture.md#local-compiler-sessions)
+  for checked body and MIR reuse, [integration scenarios](testing.md#incremental-build-and-host-scenarios)
+  for testing and [build measurements](../benchmarks/README.md#incremental-builds-and-source-reload)
+  for costs.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
   CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
   bounded memory forwarding, physical layout, typed slot reuse and dense interpreter
