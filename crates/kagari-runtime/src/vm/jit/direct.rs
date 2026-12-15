@@ -200,7 +200,7 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
 
 /// The helper has published the caller. Keep its PC at the call and
 /// resolve the selected child's dense index in that same lease.
-fn private_trap(
+pub(super) fn private_trap(
     e: &mut Execution<'_>,
     site: JitTrapOrigin,
     word: usize,

@@ -219,6 +219,12 @@ pub(super) fn adapter(
     let failure = status(&mut b, code);
     b.ins().brif(failure, error, &[], ok, &[]);
     b.switch_to_block(error);
+    b.ins().store(
+        MemFlagsData::trusted(),
+        bits,
+        ctx,
+        offset_of!(JitVmCtx, trap_origin) as i32,
+    );
     b.ins().return_(&[failure]);
     b.switch_to_block(ok);
     if body.blocks.iter().any(|block| {

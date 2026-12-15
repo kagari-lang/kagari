@@ -1,6 +1,6 @@
 //! Substitute bounded control flow before emitting any call protocol.
-//! Every failure edge rejoins the original uncommitted call. Temporaries
-//! are local SSA values and cannot span any safepoint.
+//! Speculative misses rejoin the uncommitted call. Complete scalar
+//! regions instead retain the exact source of a terminal failure.
 use super::{
     BodyLowering,
     flow::{Edge, Flow},
@@ -31,8 +31,15 @@ enum Destination {
     Root(u32, Variable),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Failure {
+    Replay(ir::Block),
+    Trap { exit: ir::Block, caller_pc: usize },
+}
+
 pub(super) struct Region<'a> {
-    pub(super) miss: ir::Block,
+    pub(super) failure: Failure,
+    pub(super) target: usize,
     pub(super) path: Option<&'a Path>,
     // Compile-time only. Values and guards are emitted in program order.
     // Writes commit in order before a return or a proven infallible suffix.
@@ -74,7 +81,10 @@ impl<'a> BodyLowering<'a> {
     /// guards recover at the outer site with its untouched inputs and PC.
     pub(super) fn miss_block(&mut self) -> ir::Block {
         if let Some(region) = &self.region {
-            return region.miss;
+            let Failure::Replay(miss) = region.failure else {
+                unreachable!("a scalar region cannot miss")
+            };
+            return miss;
         }
         let miss = self.builder.create_block();
         self.builder.set_cold_block(miss);
@@ -101,10 +111,40 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
+    /// Publish only once, from the restored physical caller. A nested
+    /// failure carries the innermost body but the outermost call PC.
+    pub(super) fn expand_scalar(
+        &mut self,
+        site: &DirectCall,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let exit = self.builder.create_block();
+        self.builder.set_cold_block(exit);
+        self.builder.append_block_param(exit, types::I32);
+        self.builder.append_block_param(exit, types::I64);
+        let failure = Failure::Trap {
+            exit,
+            caller_pc: site.pc,
+        };
+        self.expand(site, failure, None, false, cancel)?;
+        let next = self.builder.create_block();
+        self.builder.ins().jump(next, &[]);
+        self.builder.switch_to_block(exit);
+        self.prepare_outgoing()?;
+        let [status, origin] = *self
+            .builder
+            .block_params(exit)
+            .first_chunk()
+            .expect("expanded failure");
+        self.return_failure(status, origin);
+        self.builder.switch_to_block(next);
+        Ok(())
+    }
+
     pub(super) fn expand(
         &mut self,
         site: &DirectCall,
-        miss: ir::Block,
+        failure: Failure,
         path: Option<&'a Path>,
         defer_entry: bool,
         cancel: &CancellationToken,
@@ -118,7 +158,8 @@ impl<'a> BodyLowering<'a> {
         let region = Region {
             path,
             writes: Vec::new(),
-            miss,
+            failure,
+            target: site.target,
         };
         let (ref_prefix, scalar_prefix) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
@@ -162,7 +203,7 @@ impl<'a> BodyLowering<'a> {
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let flow = mem::replace(&mut self.flow, flow);
-        self.region_body(body, miss, order, destination, defer_entry, cancel)?;
+        self.region_body(body, failure, order, destination, defer_entry, cancel)?;
         self.region = parent;
         self.array_lengths = lengths;
         self.root_vars = root_vars;
@@ -178,7 +219,7 @@ impl<'a> BodyLowering<'a> {
     fn region_body(
         &mut self,
         body: &JitBody,
-        miss: ir::Block,
+        failure: Failure,
         order: Option<&[usize]>,
         destination: Destination,
         defer_entry: bool,
@@ -191,7 +232,9 @@ impl<'a> BodyLowering<'a> {
             let block = &body.blocks[index];
             self.flow
                 .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
-            if matches!(block.terminator, ScalarTerminator::Trap { .. }) {
+            if let Failure::Replay(miss) = failure
+                && matches!(block.terminator, ScalarTerminator::Trap { .. })
+            {
                 self.builder.ins().jump(miss, &[]);
                 continue;
             }
@@ -205,6 +248,9 @@ impl<'a> BodyLowering<'a> {
                 if let ScalarTerminator::Branch { condition, yes, no } = block.terminator {
                     debug_assert!(yes == next || no == next);
                     let cond = self.condition(condition)?;
+                    let Failure::Replay(miss) = failure else {
+                        return Err(internal_error("partial path in scalar expansion"));
+                    };
                     let miss = Edge::plain(miss);
                     let (yes, no) = if yes == next {
                         (target, miss)

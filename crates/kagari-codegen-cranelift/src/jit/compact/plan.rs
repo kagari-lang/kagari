@@ -29,7 +29,11 @@ pub(super) const MAX_LEVELS: usize = 3;
 const REGION_VARIABLES: usize = 32;
 
 pub(super) enum Call {
-    Expand { defer_entry: bool },
+    /// The entire region can only return or deliver a scalar trap.
+    Scalar,
+    Expand {
+        defer_entry: bool,
+    },
     Machine(Target, u64, Option<Box<Path>>),
 }
 
@@ -54,6 +58,7 @@ pub(super) struct Plan {
     first_reentry: usize,
     scalar_limit_exceeded: bool,
     literals: Option<u32>,
+    local: FrameExposure,
     exposure: FrameExposure,
 }
 
@@ -146,7 +151,7 @@ impl Plan {
         tables: &mut Tables,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        self.exposure = FrameExposure::for_layout(body);
+        self.local = FrameExposure::for_layout(body);
         // Qualification can visit the same callee through many callers
         // and nested paths. Reference definitions reuse their root homes.
         if self.direct_heap && !EXECUTION_CANCELLATION && body.ssa.homes.len() > REGION_VARIABLES {
@@ -182,11 +187,15 @@ impl Plan {
             if lowest <= index {
                 self.first_reentry = self.first_reentry.min(lowest);
             }
-            self.exposure.terminator(&block.terminator);
+            self.local.terminator(&block.terminator);
             let latch = abi::is_latch(&block.terminator);
             for op in &block.instructions {
                 check_cancel(cancel)?;
-                self.exposure.instruction(op);
+                // Direct edges contribute their selected implementation's
+                // effects below. Dispatch always has a Runtime miss.
+                if !matches!(op, JitInstruction::Direct(_)) {
+                    self.local.instruction(op);
+                }
                 match op {
                     JitInstruction::CopyRoot { dst, .. } if latch && !EXECUTION_CANCELLATION => {
                         self.mirror(body, *dst);
@@ -197,6 +206,7 @@ impl Plan {
                 }
             }
         }
+        self.exposure = self.local;
         self.copies = self.mirrors.len();
         Ok(())
     }
@@ -273,125 +283,184 @@ pub(super) fn prepare(
     if !direct_heap {
         return Ok((plans, tables));
     }
-    // A machine edge can target an earlier, later or recursive declaration.
-    // Its entry obligations must be fixed before selecting any such edge.
+    // Resolve complete expansions first. A surviving call may have to
+    // publish even if the child itself needs no frame. Its declaration
+    // can depend on a later body, including across a recursive cycle.
+    let mut pending = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
         let Some(body) = body else { continue };
-        let mut remaining = REGION_BUDGET;
-        let mut chains = Vec::new();
-        let mut branches = Vec::new();
-        let ops = body
-            .blocks
-            .iter()
-            .enumerate()
-            .flat_map(|(i, b)| b.instructions.iter().map(move |op| (i, op)));
-        for (index, op) in ops {
-            check_cancel(cancel)?;
-            let (sites, dynamic) = match op {
-                JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
-                JitInstruction::Dispatch(group) => (group.as_ref(), true),
-                _ => continue,
-            };
-            for site in sites {
-                // Untagged arms use the original call. A proven Direct
-                // constructor needs no tag, even when it has captures.
-                if dynamic && site.captures.is_none_or(|c| c.dispatch_tag == 0) {
-                    continue;
+        let calls = select_expansions(i, body, bodies, &mut plans, cancel)?;
+        pending.push((i, body, calls));
+    }
+    for (i, body, calls) in pending {
+        check_cancel(cancel)?;
+        link_calls(module, i, body, calls, bodies, &mut plans, cancel)?;
+    }
+    Ok((plans, tables))
+}
+
+struct Pending<'a> {
+    remaining: usize,
+    surviving: Vec<(&'a DirectCall, bool)>,
+}
+
+/// Choose complete regions using local facts, independent of declaration order.
+fn select_expansions<'a>(
+    i: usize,
+    body: &'a JitBody,
+    bodies: &[Option<JitBody>],
+    plans: &mut [Plan],
+    cancel: &CancellationToken,
+) -> Result<Pending<'a>, BackendCompileError> {
+    let mut remaining = REGION_BUDGET;
+    let mut surviving = Vec::new();
+    let ops = body
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, b)| b.instructions.iter().map(move |op| (i, op)));
+    for (index, op) in ops {
+        check_cancel(cancel)?;
+        let (sites, dynamic) = match op {
+            JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
+            JitInstruction::Dispatch(group) => (group.as_ref(), true),
+            _ => continue,
+        };
+        for site in sites {
+            // Untagged arms use the original call. A proven Direct
+            // constructor needs no tag, even when it has captures.
+            if dynamic && site.captures.is_none_or(|c| c.dispatch_tag == 0) {
+                continue;
+            }
+            if !matches!(bodies.get(site.target), Some(Some(_))) {
+                plans[i].exposure = FrameExposure::DuringCall;
+                continue;
+            }
+            // Charge only growth. A full expansion replaces one operation.
+            // Neither a rejected candidate nor a shrinking one can fund
+            // a larger expansion at another site.
+            let mut budget = remaining + 1;
+            // Runtime grants no private machine credit with cancellation.
+            // An expansion takes no machine credit and would skip its poll.
+            if !EXECUTION_CANCELLATION
+                && let Some(effects) =
+                    qualify(bodies, plans, site, MAX_LEVELS, true, &mut budget, None)
+            {
+                remaining = remaining.min(budget);
+                let plan = &mut plans[i];
+                if effects.has_loop {
+                    plan.expansion = Expansion::Loop;
+                } else if plan.expansion == Expansion::None {
+                    plan.expansion = Expansion::Acyclic;
                 }
-                let Some(Some(child)) = bodies.get(site.target) else {
-                    continue;
-                };
-                // Charge only growth. A full expansion replaces one operation.
-                // Neither a rejected candidate nor a shrinking one can fund
-                // a larger expansion at another site.
-                let mut budget = remaining + 1;
-                // Runtime grants no private machine credit with cancellation.
-                // An expansion takes no machine credit and would skip its poll.
-                let route = if !EXECUTION_CANCELLATION
-                    && let Some(effects) =
-                        qualify(bodies, &plans, site, MAX_LEVELS, true, &mut budget, None)
-                {
-                    remaining = remaining.min(budget);
-                    // Keep the public result pointer out of an expanded loop.
-                    if effects.has_loop {
-                        plans[i].declare(module, body, cancel)?;
-                        plans[i].expansion = Expansion::Loop;
-                    } else if plans[i].expansion == Expansion::None {
-                        plans[i].expansion = Expansion::Acyclic;
-                    }
+                let route = if effects.scalar && !dynamic {
+                    Call::Scalar
+                } else {
+                    plan.exposure = FrameExposure::DuringCall;
                     Call::Expand {
                         defer_entry: effects.prefix != 0,
                     }
-                } else {
-                    let demand = match plans[site.target].exposure {
-                        FrameExposure::Never => JitCapacity::demand(0, 1, [0, 0]),
-                        FrameExposure::DuringCall => JitCapacity::demand(1, 1, site.ends),
-                    };
-                    let Some(need) = demand else { continue };
-                    if !dynamic && !EXECUTION_CANCELLATION {
-                        let candidate = (plans[i].calls.len(), site);
-                        if child.blocks.len() == 1 {
-                            chains.push(candidate);
-                        } else if forwarder(body).is_none_or(|next| next.pc != site.pc) {
-                            // Skip only the final edge into the conditional
-                            // body. Earlier links can bypass the whole chain.
-                            branches.push(candidate);
-                        }
-                    }
-                    Call::Machine(
-                        plans[site.target].declare(module, child, cancel)?,
-                        need,
-                        None,
-                    )
                 };
-                // Preserve an argument across the call guard, including
-                // partial expansions selected after this pass.
-                if index >= plans[i].first_reentry {
-                    for &src in site.deferred_roots(&body.ssa.operands) {
-                        plans[i].mirror(body, src);
-                    }
-                }
-                plans[i].calls.push(((site.pc, site.target), route));
+                plan.calls.push(((site.pc, site.target), route));
+            } else {
+                plans[i].exposure = FrameExposure::DuringCall;
+                surviving.push((site, dynamic));
             }
-        }
-        // Complete expansions keep priority. A failed partial expansion
-        // enters its existing machine edge before any effect can commit.
-        for (index, site) in chains.into_iter().chain(branches) {
-            check_cancel(cancel)?;
-            let mut budget = remaining;
-            if let Some(path) = Path::choose(bodies, site, budget)
-                && let Some(effects) = qualify(
-                    bodies,
-                    &plans,
-                    site,
-                    MAX_LEVELS,
-                    true,
-                    &mut budget,
-                    Some(&path),
-                )
-                && !effects.has_loop
-            {
-                remaining = budget;
-                let plan = &mut plans[i];
-                if plan.expansion == Expansion::None {
-                    plan.expansion = Expansion::Acyclic;
+            // Preserve an argument across the call guard, including
+            // partial expansions selected after this pass.
+            if index >= plans[i].first_reentry {
+                for &src in site.deferred_roots(&body.ssa.operands) {
+                    plans[i].mirror(body, src);
                 }
-                let Call::Machine(_, _, partial) = &mut plan.calls[index].1 else {
-                    unreachable!()
-                };
-                *partial = Some(Box::new(path));
             }
-        }
-        let calls = &mut plans[i].calls;
-        calls.sort_unstable_by_key(|(key, _)| *key);
-        if calls.windows(2).any(|w| w[0].0 == w[1].0) {
-            return Err(internal_error(
-                "duplicate Compact JIT call target at one PC",
-            ));
         }
     }
-    Ok((plans, tables))
+    Ok(Pending {
+        remaining,
+        surviving,
+    })
+}
+
+/// All entry obligations are now fixed, even for forward references.
+fn link_calls(
+    module: &mut impl Module,
+    i: usize,
+    body: &JitBody,
+    pending: Pending<'_>,
+    bodies: &[Option<JitBody>],
+    plans: &mut [Plan],
+    cancel: &CancellationToken,
+) -> Result<(), BackendCompileError> {
+    let Pending {
+        mut remaining,
+        surviving,
+    } = pending;
+    // Keep the public result pointer out of an expanded loop.
+    if plans[i].expansion == Expansion::Loop {
+        plans[i].declare(module, body, cancel)?;
+    }
+    let mut chains = Vec::new();
+    let mut branches = Vec::new();
+    for (site, dynamic) in surviving {
+        check_cancel(cancel)?;
+        let child = bodies[site.target].as_ref().expect("available target");
+        let demand = match plans[site.target].exposure {
+            FrameExposure::Never => JitCapacity::demand(0, 1, [0, 0]),
+            FrameExposure::DuringCall => JitCapacity::demand(1, 1, site.ends),
+        };
+        let Some(need) = demand else { continue };
+        if !dynamic && !EXECUTION_CANCELLATION {
+            let candidate = (plans[i].calls.len(), site);
+            if child.blocks.len() == 1 {
+                chains.push(candidate);
+            } else if forwarder(body).is_none_or(|next| next.pc != site.pc) {
+                // Skip only the final edge into the conditional
+                // body. Earlier links can bypass the whole chain.
+                branches.push(candidate);
+            }
+        }
+        let target = plans[site.target].declare(module, child, cancel)?;
+        plans[i]
+            .calls
+            .push(((site.pc, site.target), Call::Machine(target, need, None)));
+    }
+    // Complete expansions keep priority. A failed partial expansion
+    // enters its existing machine edge before any effect can commit.
+    for (index, site) in chains.into_iter().chain(branches) {
+        check_cancel(cancel)?;
+        let mut budget = remaining;
+        if let Some(path) = Path::choose(bodies, site, budget)
+            && let Some(effects) = qualify(
+                bodies,
+                plans,
+                site,
+                MAX_LEVELS,
+                true,
+                &mut budget,
+                Some(&path),
+            )
+            && !effects.has_loop
+        {
+            remaining = budget;
+            let plan = &mut plans[i];
+            if plan.expansion == Expansion::None {
+                plan.expansion = Expansion::Acyclic;
+            }
+            let Call::Machine(_, _, partial) = &mut plan.calls[index].1 else {
+                unreachable!()
+            };
+            *partial = Some(Box::new(path));
+        }
+    }
+    let calls = &mut plans[i].calls;
+    calls.sort_unstable_by_key(|(key, _)| *key);
+    if calls.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(internal_error(
+            "duplicate Compact JIT call target at one PC",
+        ));
+    }
+    Ok(())
 }
 
 /// A successful fallback can return a value outside the inline computation's
@@ -570,6 +639,7 @@ pub(super) fn block_order(
 }
 
 struct RegionEffects {
+    scalar: bool,
     has_loop: bool,
     // Conservative cost. A Unit store checks its index but emits no store.
     prefix: usize,
@@ -597,6 +667,9 @@ fn qualify(
         return None;
     }
     let mut effects = RegionEffects {
+        scalar: plans[site.target].local == FrameExposure::Never
+            && path.is_none()
+            && site.captures.is_none(),
         has_loop: false,
         prefix: 0,
     };
@@ -644,8 +717,9 @@ fn qualify(
                 returns = true;
                 can_commit
             }
-            // No predecessor can commit. Leave the entire failing block,
-            // including any effects before the trap, to the original call.
+            // A complete scalar expansion must preserve an earlier
+            // numeric failure even in a block ending with an explicit trap.
+            ScalarTerminator::Trap { .. } if effects.scalar => false,
             ScalarTerminator::Trap { .. } => continue,
             _ => return None,
         };
@@ -727,7 +801,9 @@ fn qualify(
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {
-                    effects.has_loop |= qualify(bodies, plans, child, levels - 1, terminal, budget, path)?.has_loop;
+                    let nested = qualify(bodies, plans, child, levels - 1, terminal, budget, path)?;
+                    effects.has_loop |= nested.has_loop;
+                    effects.scalar &= nested.scalar;
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>

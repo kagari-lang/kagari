@@ -94,11 +94,12 @@ and [direct Return lowering](../../crates/kagari-codegen-cranelift/src/jit/compa
 A verified pure scalar call can use a bounded sequence of typed operations
 when current dispatch is guaranteed. A retained or observed caller
 cannot use this route. An eligible activation needs no spare frame or
-additional bank capacity for eliminated calls. A failed check
-discards only private intermediates. The original call receives
-the already evaluated arguments and reports any fault in the original body,
-including faults from discarded computations. Observation retains
-individual calls. With execution cancellation enabled, only a single
+additional bank capacity for eliminated calls. A complete scalar
+expansion reports terminal arithmetic faults directly, including
+those in discarded computations. Preserve the innermost body and word,
+and leave the nearest physical caller at its original call. A speculative
+miss instead discards private intermediates and transfers the evaluated
+arguments to the original call. Observation retains individual calls. With execution cancellation enabled, only a single
 direct, pure scalar leaf is eligible. After private computation succeeds,
 poll once at its call PC before committing the result or clearing roots.
 On a miss the original call owns the poll. A successful poll does not
@@ -120,9 +121,11 @@ executes cannot raise a storage fault.
 
 A bounded region can compose these scalar and getter actions with
 verified reads from the installed provider. Nested operations keep private
-temporaries and share the outer call's miss edge. A block ending in a
-trap can leave the region only before its first instruction, so any
-preceding effects in that block still run exactly once in the callee.
+temporaries. In a region with speculative guards they share the
+outer call's miss edge. Such a region leaves a block ending in a trap
+to the original call, including all preceding effects in that block.
+A complete scalar expansion executes those instructions in order,
+so an earlier checked failure can precede the terminal trap.
 Only a returning path can commit. It cannot precede such a transfer.
 
 Small branches may substitute a whole chain under this guard. A
@@ -204,7 +207,12 @@ the pending chain and root base untouched. On a terminal trap, publish
 any pending ancestors, preserve the parent's call PC and identify the
 fault by the selected child's image-local body and faulting word.
 Check this obligation for each selected dispatch arm. A stateless
-scalar helper can satisfy it even if arithmetic can trap.
+scalar helper can satisfy it even if arithmetic can trap. Apply the
+same rule after full scalar expansion. A private failure result can
+carry the original body and physical call word through an unframed
+child. The public entry conveys that origin in `JitVmCtx::trap_origin`
+on a scalar trap. Initialize it to zero for each invocation. A fault
+in the physical frame needs no separate origin.
 
 A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/calls.md#same-image-machine-calls)
 when every operation and return is proved total. Check private permission,
