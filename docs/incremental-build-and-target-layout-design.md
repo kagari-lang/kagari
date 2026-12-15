@@ -1,7 +1,7 @@
 # Incremental builds, target layout and the kgc compiler
 
 > **Proposal, pending activation.** IB01–IB06 describe one sequence. The
-> [roadmap](implementation-roadmap.md#post-fa06-on-disk-red-green-cache)
+> [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
 > [artifact](spec/artifacts.md) specifications define current behavior.
@@ -68,6 +68,26 @@ compilation semantics. Keep manifest discovery and cache directory policy
 outside compiler queries. Keep executable loading independent of source
 analysis and all build caches.
 
+### Effective build options
+
+Resolve the request once for `kg`, `kgc` and SDK source builds. Carry the
+effective overflow policy independently of the profile, optimization passes,
+source retention, target, platform selection and delivery kind. Preserve
+[script integer semantics](spec/toolchain-tools.md#script-integer-overflow)
+and the [existing CLI overrides](../crates/kagari-cli/src/compact.rs#L83).
+
+| Source build | Ordinary integer arithmetic |
+| --- | --- |
+| `dev` by default | Checked |
+| `release` by default | Wrapping |
+| Either profile with `--overflow-checks on` or `off` | Explicit checked or wrapping policy, independent of argument order |
+
+For example, `kg build --release` and `kg build --release --overflow-checks on`
+can produce different results for the same addition. Include the resolved
+policy in unit compatibility, build fingerprints and code generation keys.
+Reject a conflicting precompiled implementation. A loaded artifact keeps
+its encoded policy. A source reload inherits the live program's policy.
+
 ### Identity and validity
 
 Use domain-separated BLAKE3 over canonical, unambiguously encoded records.
@@ -113,10 +133,12 @@ the effective interface. When the compiler cannot prove independence, rebuild.
    coverage and fall back to capture when uncertain.
 4. Match the requested delivery and every required output against its record.
    Validate lengths, full digests, graph membership and the relevant checked
-   or executable contracts. Recreate missing exports from valid products or
-   rebuild. A file's presence alone proves nothing.
-5. Validate report evidence and apply current policy before reporting success.
-   Acquisition errors fail the request. Cancellation stops further admission.
+   or executable contracts. Identify missing exports that can be restored
+   from valid products. A file's presence alone proves nothing.
+5. Validate report evidence and apply the current policy before publishing
+   or recreating outputs. Rebuild missing evidence at its owning layer.
+   Strict build acquisition errors fail the request. Preserve recoverable
+   discovery for check and lint. Cancellation stops further admission.
    A previous successful generation remains available to its existing readers.
 
 ## 3. Independent compilation
@@ -197,13 +219,29 @@ inputs.
 | Compile-time Host contract | Exact provider identity, modules, types, callable schemas, visibility, access and loan requirements, with validated declaration evidence |
 | Runtime installation | Authorized Rust implementations, object ownership, scoped access and binding checks |
 
-IB04 must specify how a provider exports and the driver validates the complete
-callback-free contract. A directory of editor `.kgr` files cannot supply it.
+Use the [NI01 provider contract](native-interop-ergonomics-design.md#provider-contract)
+for in-memory requests. IB04 defines the external encoding, export and
+bounded validation of those same facts. A directory of editor `.kgr` files
+cannot supply the contract. Preserve the resolved signature and parameter
+names for [diagnostics without source](compiler-diagnostics-ux-design.md#source-locations).
+Validate optional display origins independently of semantic reuse.
+
+Give `kg check`, `kg lint` and `kg build` one project selection path for
+`--host-contract ALIAS=PATH`. Resolve the binding in the importing package's
+scope and check alias collisions, provider identity and required declarations
+before analysis. Reject ambiguous workspace bindings. An explicit contract neither fetches a manifest `host`
+[source package](spec/packages.md#manifests) nor satisfies its lock entry.
+`kgc` receives explicit bindings. The SDK can supply the same contracts
+in memory. When both editor exports and contract metadata are available,
+the analyzer checks their shared declaration identities and signatures.
+Report stale declarations and withhold edits based on conflicting evidence.
+
 A change to exposed schemas or access rules invalidates dependent analysis.
 Rust implementation changes behind an unchanged contract alone require no
 script recompilation. The receiving engine still checks actual bindings.
 Custom Host or Native services require a package loaded by a configured host.
-Reject them for `.kapp`.
+Reject them for `.kapp`. If `kg run` lacks the required bindings, identify
+the missing provider and direct the user to a configured embedding host.
 
 ## 4. CLI and driver contract
 
@@ -246,6 +284,7 @@ directory declares one unit. The driver reads only its recorded members.
 | `--emit LIST` | Select compatible outputs from `unit`, `metadata`, `kbc`, `kapp`, `mir` and `dep-info`. A complete library includes `.kmeta`. Requesting metadata alone produces no linkable unit. |
 | `-o PATH`, `--out-dir DIR` | Use one explicit file for a single output or a directory for multiple products. Reject conflicting destinations and incompatible kinds. Report each required companion path. |
 | `--profile dev\|release` | Default to `dev`. Accept `kg build --release` as the release shortcut. |
+| `--overflow-checks on\|off` | Override the [source profile default](#effective-build-options). Reject build settings when running existing artifacts. |
 | `--incremental DIR`, `--no-incremental` | Opt into a managed cache under the supplied directory or bypass incremental reads and writes. Explicit compilation inputs remain required on a cold build. |
 | `--strip-debug` | Omit optional diagnostic source payloads. Preserve required executable anchors, validation and update evidence. |
 
@@ -258,8 +297,8 @@ Both profiles perform mandatory lowering and verification. Tune optional MIR
 passes and existing verbatim/LZ4 block selection separately after measuring
 compile time, output size and execution. Default to managed incremental reuse
 for `dev` as each layer becomes available. Make reuse opt-in for `release`.
-A profile never changes language semantics or permits mixing incompatible
-unit configurations.
+Keep optional optimization choices independent of the resolved arithmetic
+policy. Preserve that policy in both cold and incremental builds.
 
 ## 5. Storage, publication and cleanup
 
@@ -317,7 +356,10 @@ Stable exports, including `server.kapp` for application builds, are individually
 replaceable copies. Refresh them under the lock only while their generation
 is current. Report an export failure separately and allow retry without
 recompilation. Multi-file readers must never combine independently refreshed
-names. A successful build commit and a successful live reload are separate
+names. Follow the [build outcome rules](compiler-diagnostics-ux-design.md#build-outcomes)
+for post-commit errors. Keep the committed set available, return failure for
+an unsuccessful requested write and allow retry without publishing stale
+paths. A successful build commit and a successful live reload are separate
 events.
 
 ### Locking and ownership
@@ -345,11 +387,38 @@ disposable profile areas and grant no permission to delete files.
 
 ## 6. Reuse inside the compiler
 
+### Dependency graphs
+
+Use three views of existing compiler facts. Derive them per selected root
+without introducing competing resolvers or three mutable graph stores.
+
+| View | Owner and edges | Effect on the build |
+| --- | --- | --- |
+| Acquisition | Package loader, declared dependencies, locks and explicit catalog selections | Acquire and validate the complete capture. Preserve request-wide resolution failures. |
+| Semantic participation | HIR [resolved references](../crates/kagari-hir/src/imports/participation.rs) and Sema reads | Determine which checks, implementation candidates, failures and diagnostics affect each root. |
+| Executable demands | Program planner, exports, calls, layouts, concrete instances, conversions and retained update requirements | Determine required implementations, placement, link evidence and exact companions. |
+
+For example, acquiring `admin` makes it available for lookup. A body error
+in an otherwise unreferenced `admin` cannot block `server`. Selecting `admin`
+as its own root can still report that error. Adding `use admin as _;` in
+`server` can bring overlapping implementations into scope. Recompute the
+[participating packages](spec/packages.md#checking-and-host-entries) and
+their transitive effects before marking consumers fresh. Check all bodies
+required by participation even if execution never calls them. Record the
+participation fingerprint and candidate reads in semantic validity checks.
+
+A [collection adapter](native-interop-ergonomics-design.md#31-value-collections)
+can add executable edges absent from script call sites. Preserve the exact
+constructor and exporter demands through metadata, specialization and
+source-free delivery. Invalidate semantic consumers on contract changes
+and refresh linked code on implementation changes.
+
 ### Package decisions
 
 Start with exact root reuse. On a miss, use the current complete source path
-until independent units are available. Then schedule ready packages in
-dependency order, sharing only equivalent requests. In the diamond example,
+until independent units are available. Schedule work as its required edges
+become known. Resolve participation before propagating a dependency failure.
+Share only equivalent requests. In the diamond example,
 compile `rules` once, then `combat` and `loot` concurrently when independent.
 Compute root-specific instance demands even when both branches share one
 library. Share final companions across roots only after establishing equality.
@@ -408,14 +477,16 @@ on reuse. Retain this extra cache only if measured benefit justifies it.
   a caller-supplied unit or Host contract. Missing required explicit inputs
   fail even with a warm cache.
 - **Reports.** Follow [diagnostic replay](compiler-diagnostics-ux-design.md#diagnostic-replay)
-  on full hits and reused bodies. Reproject `BodyAnchor` through the current
-  `BodySourceMap`. Check every related source, label and suggested edit.
-  Recompute unsafe evidence and apply the current lint policy once through
-  the normal analysis handoff.
+  on full hits and reused bodies. Store evidence before lint filtering,
+  including scope inputs, or rerun the relevant lint analysis. Reproject
+  `BodyAnchor` through the current `BodySourceMap`. Check every related
+  source, label and suggested edit.
+  Recompute unsafe evidence and apply the current policy once for commands
+  that request lints. A filtered report cannot recover a suppressed finding.
 - **Progress.** Follow the [observer contract](compiler-diagnostics-ux-design.md#34-progress-ownership-and-incremental-reuse).
   `BuildObserver` reports workspace decisions. `CompileObserver` reports work
   within a unit. Join them by request-local unit key. Give each unit one
-  terminal outcome. After strict capture, skip dependents of failed units and
+  terminal outcome. After strict capture, skip only blocked dependents and
   continue independent roots under the [workspace failure rules](compiler-diagnostics-ux-design.md#workspace-failures).
 - **Hot reload.** Preserve [complete closure comparison](spec/packages.md#build-inputs-and-updates)
   in `PackageBuildSet::changes_since`. An embedded session may share compatible
@@ -426,6 +497,22 @@ on reuse. Retain this extra cache only if measured benefit justifies it.
   Follow [call selection](spec/module-activation.md#live-installations-and-call-selection)
   for admitted work, closures, Futures and ordinary calls.
 
+### What a cache hit must return
+
+| Caller | Required result |
+| --- | --- |
+| `kg build` | Exact verified product set, current diagnostics and requested exports |
+| [SDK source compilation](../crates/kagari/src/engine/source.rs#L260) | A checked result bound to the requested capture and provider environment. Analysis callers retain the semantic facts promised by their API. |
+| [Source reload](../crates/kagari/src/program/reload.rs#L151) | A candidate prepared against the pinned base, including current headers, retained demands, installed overflow policy and a new source replay context |
+
+Ordinary [binary publication](../crates/kagari/src/program/reload.rs#L109)
+discards source replay, even with attached source. Never implement a source
+cache hit by calling that entrypoint. If cached bytes lack the required
+facts or instances, resume the normal source path. Commit the next replay
+context with the installation. A stale base, cancellation or rejection
+leaves the old context intact. A [failed candidate report](compiler-diagnostics-ux-design.md#sdk-snapshots-and-failed-reloads)
+retains its own text independently of later successful updates or eviction.
+
 ## 7. Proposed implementation and acceptance
 
 Each phase extends the preceding one. Keep the ordinary full build available
@@ -435,10 +522,12 @@ diagnostics, delivered bytes and execution for the same captured inputs.
 ### IB01 — Shared driver and explicit requests
 
 Route standalone `kg` shortcuts and a thin `kgc` through the same driver.
-Define source modes, profiles, standard selection, emission options and
-dep-info. Keep project builds on the complete checked graph. Introduce library
-and external-unit flags with IB04. Compare entrypoints for matching options,
-output, diagnostics and cancellation. Verify mandatory checks in both profiles.
+Define source modes, [effective options](#effective-build-options), in-memory
+provider selection, emission options and dep-info. Keep project builds on
+the complete checked graph. Introduce library, external-unit and contract
+file options with IB04. Compare entrypoints for matching options,
+output, diagnostics and cancellation. Extend the [existing overflow scenario](../crates/kagari-cli/tests/toolchain.rs#L174)
+to check profile overrides in either order and execution after removing source.
 
 ### IB02 — Managed output generations
 
@@ -446,15 +535,20 @@ Introduce the scoped store, immutable products, generation manifests, locking
 and `kg clean`. Exercise competing writers, readers during publication,
 interruption before commit, stale writers, missing exports and cleanup on
 shared targets. Preserve declarations, arbitrary files, other roots and
-pinned dependencies. Cover Windows junctions and Unix symlinks where supported.
+pinned dependencies. Fail a requested write after commit and verify the
+immutable paths, exit status, root counts and retry. Cover Windows junctions
+and Unix symlinks where supported.
 
 ### IB03 — Exact root reuse
 
 Use complete captured inputs and validated deliveries to skip unchanged
 roots across processes. Verify zero compiler invocations on a valid exact
-hit. Exercise the same-size, same-mtime edit, a newly ambiguous module,
-alias or provider changes, missing or corrupt outputs and diagnostic replay.
-A cold build after removing managed caches must reproduce the same products.
+CLI build hit. Exercise the same-size, same-mtime edit, a newly ambiguous
+module, changed overflow overrides, aliases or providers, missing or corrupt
+outputs and diagnostic replay. Verify that an artifact-only hit cannot
+replace an SDK source result. Compare lint reports after a policy-only change
+where lint reuse is enabled. Removing managed caches and building from
+scratch must reproduce the same products.
 
 ### IB04 — Library units and explicit dependencies
 
@@ -463,7 +557,9 @@ Host contract export. Compile the explicit chain in section 4 without access
 to dependency source. Exercise a second root requesting a new specialization
 through a private helper. Verify privacy, reject missing transitive records,
 mismatched pairs and bare companions, and load deliveries with the normal
-source-free verifier. Reject a mismatched Host installation.
+source-free verifier. Compare project check, lint, build, explicit `kgc`
+and SDK binding of one provider. Exercise an implicit adapter demand,
+source-free mismatch diagnostics and rejection by an incompatible Host.
 
 ### IB05 — Package reuse and scheduling
 
@@ -472,8 +568,9 @@ generation and linking. For the score edit, verify unchanged consumer analysis
 where eligible, a refreshed root, both delivery forms printing `score=43` and
 rejection of mixed generations. Check shared diamond dependencies, newly
 required instances, failed branches and deterministic diagnostic ordering.
-Exercise a successful live update and a rejected candidate with the previous
-installation still usable.
+Exercise an acquired but unused dependency, then introduce participation
+through `use ... as _;`. Check the [joint reload sequence](implementation-roadmap.md#joint-acceptance)
+including retained instances and a subsequent source update.
 
 ### IB06 — Checked bodies and MIR
 

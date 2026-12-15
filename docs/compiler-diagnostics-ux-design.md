@@ -1,6 +1,8 @@
 # Compiler diagnostics, error codes and build progress
 
 > **Status** — Proposed design at `bd3476406`. DX01–DX04 are not activated.
+> The [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
+> coordinates the interop and incremental build phases.
 > Examples show the target behavior. The current contracts live in
 > [error reporting](spec/error-reporting.md#source-tool-diagnostics),
 > [toolchain output](spec/toolchain-tools.md#output-contracts) and
@@ -124,6 +126,28 @@ A denied lint retains its rule name and becomes an error. An allowed finding
 is suppressed. Required language and input diagnostics never pass through
 lint policy. Do not create a second warning for an existing lint.
 
+#### Failure classification
+
+Keep the [SDK error variants](../crates/kagari/src/failure.rs) and the
+[interop error boundary](native-interop-ergonomics-design.md#error-boundaries)
+intact. Classify failures where they arise. Only static language checks of
+Host and Native contracts use the E04xx allocation.
+
+| Situation | Owner and reporting path |
+| --- | --- |
+| Duplicate Rust registration, wrong declared target or missing required spawner | SDK configuration or installation error |
+| Unknown method, argument mismatch or forbidden script write | Compiler diagnostic for the specific lookup, type or access rule |
+| Missing explicit Host contract, malformed unit or incompatible build settings | Input, build or link error naming the affected input and expected contract |
+| Installed provider fails to satisfy verified imports | Link or installation error identifying the missing binding |
+| Revoked handle, dynamic loan conflict or failed conversion | Execution error with the operation and stage |
+| Transport failure or contained worker panic | `HostCallFailure` at the await site |
+| Business rejection such as insufficient funds | Ordinary script `Result::Err` |
+| Invalid source in a reload candidate | Source report leased to that candidate |
+| Incompatible update or stale publication base | Typed update failure, with the running installation unchanged |
+| Cancellation | Preserve cancellation through the initiating API and reporting path |
+
+#### Code allocation
+
 Allocate short codes once and never reuse them. Initial ranges guide allocation
 only. Consumers use the explicit category, never a numeric range test.
 
@@ -180,6 +204,15 @@ bind each location through its own captured file using the
 [source projection rules](../crates/kagari-source/src/source.rs#L226).
 Inline modules, copied provider text and authored files may have different
 origins. Never interpret a callee offset in the caller's file.
+
+An [external unit or Host contract](incremental-build-and-target-layout-design.md#host-inputs)
+may supply a validated signature without source. For `player.add_gold("100")`,
+mark the caller's argument and name the resolved `game::Player::add_gold`,
+its parameter when known and its expected type. Use a note if no declaration
+location can be validated. Never invent a file or offer edits to a generated
+or readonly dependency. Keep valid caller edits available. Refresh display
+evidence if an imported signature's presentation changes independently of
+its semantic fingerprint.
 
 Preserve the current detached record and extend it as follows.
 
@@ -317,12 +350,32 @@ diagnostic counts by final severity and code, plus an explicit truncation flag.
 The terminal summary's `exit_code` matches the process result.
 
 In JSON builds, follow the sorted diagnostics with one `artifact` record per
-successfully published product in stable root and path order. Include root
-context, kind, path and ordered dependency paths. Suppress prose product lines.
+available verified product in stable root and path order. Include root
+context, kind, path and ordered dependency paths. For managed builds, use
+the immutable paths from one [committed generation](incremental-build-and-target-layout-design.md#one-commit-per-selected-root),
+including on a validated cache hit. Suppress prose product lines.
 Reject JSON on `kg run` in this proposal. Clear the build display before handing
 control to the program and preserve its stdout, stderr and exit behavior.
 Keep argument errors before report creation on the existing usage path.
 Formatting and disassembly retain their separate command contracts.
+
+#### Build outcomes
+
+Track compilation, publication and requested file writes separately. A
+`UnitOutcome` describes work done by the build unit. The root summary covers
+the entire request for that root. Installation is a later decision by the host.
+
+| Result for a selected root | Artifact and summary |
+| --- | --- |
+| Built or fresh, required products and outputs available | Report the verified set and count one success |
+| Compilation or publication failed before commit | Count a failure and omit the old generation |
+| Committed or reused generation, requested export failed | Report the available immutable set and a separate output error naming the failed destination. Count one failed root and return a nonzero status |
+| A required unit failed before the root could run | Count the root as incomplete and identify the blocking failure |
+
+Never advertise a failed destination. An explicit single-file write without a
+managed generation has no product to report if that write fails. Retrying a
+failed export may reuse a still-valid generation. Do not emit a second unit
+outcome or count the root twice.
 
 #### Terminal policy
 
@@ -398,7 +451,14 @@ individual unit report only known work.
 #### Diagnostic replay
 
 Both a fully reused unit and a reused checked body must preserve applicable
-diagnostics. Store producer evidence with stable source identities, input
+diagnostics. Capture compiler evidence and optional lint findings **before**
+[policy application](../crates/kagari-lint/src/policy.rs#L164). An allowed
+finding can disappear from the final `DiagnosticRecord` list. Retain or
+recompute the lint scope, suppression and rule inputs needed by the current
+request. If the evidence is incomplete, rerun the owning analysis. Only
+commands that run lints apply lint policy.
+
+Store producer evidence with stable source identities, input
 fingerprints and origin information for every referenced document. Do not
 persist raw process-local `FileId` values, terminal text or live semantic
 objects. Reconstruct locations against the current capture only after
@@ -484,8 +544,10 @@ eligibility unchanged.
   Report successful published products even if another root fails. Never
   advertise an old output as the failed root's product.
 - Today each selected root compiles with its dependency closure. Once the
-  incremental driver admits independent units, skip transitive dependents
-  of failed units and continue independent work. Associate each skipped
+  incremental driver admits independent units, propagate failures along
+  [required edges for that root](incremental-build-and-target-layout-design.md#dependency-graphs).
+  An acquired dependency's unrelated body error cannot block a root that
+  does not reference it. Continue independent work. Associate each skipped
   dependent with its blocking failure. Count affected selected roots as
   incomplete if their own compilation could not run. Unit progress totals
   and root summaries have separate denominators.
@@ -513,6 +575,8 @@ assertions independently of rendered snapshots.
   coverage. Exercise failing and corrected examples with the expected cause.
   Check code, slug, lint and unknown queries without a project. Verify lint
   promotion leaves the rule identity intact and runtime codes are unchanged.
+  Use NI01 registration and script access failures to verify that only the
+  static violation receives a compiler code.
 
 ### DX02 — Evidence, SDK reports and consumers
 
@@ -528,6 +592,10 @@ assertions independently of rendered snapshots.
 4. Integrate analyzer publication and quick fixes. Verify alternatives,
    stale secondary files, conflicting edits, multi-context disagreement,
    placeholder handling and preservation of existing index-based actions.
+5. Test a source-free declaration using NI01 evidence. Preserve the caller
+   span and the expected signature without a fabricated callee location.
+   Replay the same lint evidence under allow, warn and deny. Verify omission,
+   one warning and one error respectively, including the final counts.
 
 ### DX03 — Observers and terminal integration
 
@@ -539,7 +607,8 @@ assertions independently of rendered snapshots.
   failure and cleanup. Use process tests for pipes, strict JSON, artifact paths,
   one summary and exit status. Vary worker completion order. Exercise cached
   replay when the corresponding [incremental phases](incremental-build-and-target-layout-design.md)
-  land. DX03 can test the observer contract without a cache implementation.
+  land. Test [build outcomes](#build-outcomes) with a controlled writer in
+  DX03, then exercise real post-commit export failure and retry in IB02.
 
 ### DX04 — Recovery, display limits and independent builds
 

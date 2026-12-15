@@ -3,8 +3,8 @@
 > **Status** — Proposal, not activated. Examples below sketch the target API.
 > The [embedding API](spec/embedding-api.md) and [Host interop specification](spec/host-interop.md)
 > describe the existing workspace interfaces at baseline `bd3476406`.
-> See also [async execution](async-execution-design.md),
-> [module activation](spec/module-activation.md) and [JIT v2](jit-v2-architecture-design.md).
+> See [async execution](async-execution-design.md), [module activation](spec/module-activation.md)
+> and the [joint rollout](implementation-roadmap.md#interop-diagnostics-and-incremental-builds).
 
 ## 1. A skill purchase across the host boundary
 
@@ -199,6 +199,29 @@ let reply: Result<BuyResp, String> = actor.call_async(purchase, (req,)).await?;
 
 ## 3. Architecture and API contracts
 
+### Provider contract
+
+NI01 defines one callback-free description of the script-visible provider.
+Build it from the [resolved module declarations](../crates/kagari/src/module.rs#L351)
+after resolving owner identities and before attaching Rust callbacks.
+Derive compiler inputs, editor declarations and deterministic semantic
+fingerprints from the same facts. Keep the existing independent installation
+and authorization checks. [IB04](incremental-build-and-target-layout-design.md#host-inputs)
+owns the file encoding and validation of imported contracts.
+
+| Include in the semantic contract | Keep outside its semantic fingerprint |
+| --- | --- |
+| Exact provider, module and declaration identities, generic parameters and constraints | Importer-local aliases, display names unrelated to resolution and source offsets |
+| Value, Native and Host representations, field types and access, Shared projections and readonly restrictions | Rust allocation addresses, private Rust storage and current snapshot contents |
+| Callable signatures, receiver loans, synchronous or asynchronous behavior and required adapter operations | Callback addresses, captures, spawners and actor-local handles |
+
+Bind aliases in the importing package's environment. Preserve separately
+validated parameter names, display signatures and optional declaration origins
+for [diagnostics](compiler-diagnostics-ux-design.md#source-locations).
+NI02 extends the contract for async calls and NI03 for Shared projections.
+An unchanged semantic fingerprint permits checking for reuse. It grants
+neither permission to call Rust nor compatibility with a live installation.
+
 ### 3.1 Value collections
 
 Use the existing packed Kagari array as the variable-length DTO representation.
@@ -239,11 +262,18 @@ both operations at link time, including the exact element types, access and
 provider identities. Propagate traps and completed effects. Run script calls
 outside Native payload loans and without live borrowed string views.
 
-The collection owns its layout, hashing and ordering. Before NI01 acceptance,
-specify how the default reverse conversion treats duplicate keys and set
-elements, and test that policy independently of the selected adapter.
-The same protocol can support future tree collections and custom containers
-without teaching Runtime their field layouts.
+For default array-to-Rust conversion, reject duplicate map keys and set
+elements under the destination collection's equality or ordering rules.
+Report the offending element index and field path. Discard the partially
+constructed Rust value. Preserve effects completed before conversion failed.
+An explicit adapter follows its declared collection semantics.
+
+Record each required constructor or exporter, its provider and concrete type
+arguments as a demand of the consuming conversion. A script can pass a
+`Ranking` without ever naming `from_entries`. The compiler must still retain
+the required operation in stripped bytecode. Diagnose an unavailable operation
+with the DTO, field, expected signature and collection provider. The collection
+owns its layout, hashing and ordering.
 
 ### 3.2 Shared Native projections
 
@@ -441,6 +471,8 @@ thread and use the existing cooperative cancellation policy where appropriate.
 
 #### Error boundaries
 
+Use the [shared failure classification](compiler-diagnostics-ux-design.md#failure-classification)
+at the SDK boundary. Preserve the failing stage and typed cause.
 Use `kagari::Error` for SDK configuration, installation, compilation and binding
 errors. Runtime calls report `ExecutionError`, including the conversion stage
 when applicable. Preserve completed effects on output conversion failure.
@@ -450,7 +482,7 @@ A transport failure or contained worker panic reports
 `match`. A Rust callback can return that business result directly.
 Use the explicit failure endpoint for transport errors in a pending callback.
 
-### 3.4 Method registration and JIT eligibility
+### 3.4 Method registration and execution
 
 #### Synchronous Host methods
 
@@ -492,20 +524,14 @@ such as `player.send_message(format_reward(item))`, follow the
    failure preserves a message already sent. Explicit reentry still follows
    the [Host callback rules](spec/host-interop.md#function-registration).
 
-#### JIT eligibility
+#### Backend compatibility
 
-The [JIT entry guard](../crates/kagari-runtime/src/vm/jit.rs#L205) checks
-`self.host.is_none()` after entry. A registered Host can limit inline capacity,
-direct calls and allocation fast paths even for unrelated code. The existing
-[reference-call test](../crates/kagari/tests/compact_jit/reference_calls.rs)
-already enters JIT with a registered Host. Measure affected operations separately
-from entry counts. Shared storage alone does not install Host state.
-
-NI04 may narrow guards only where checked facts preserve the
-[Host storage and parking checks](../crates/kagari-runtime/src/vm/host.rs),
-including references nested in tuples. Retain the checked path when proof
-is unavailable. Keep debugger, cancellation, reentry, stack and publication
-guards intact.
+Preserve [Host storage and parking checks](../crates/kagari-runtime/src/vm/host.rs),
+including nested references, across existing execution backends. Exercise
+the [registered Host call route](../crates/kagari/tests/compact_jit/reference_calls.rs)
+and verify the observed backend when claiming native coverage. Shared
+storage alone does not install Host state. The separate JIT project owns
+guard changes, inlining, call and allocation optimizations.
 
 ### 3.5 Script reload and host data updates
 
@@ -650,6 +676,10 @@ until the corresponding implementation lands.
 
 ### NI01 — Registration, Value collections and synchronous methods
 
+- Define the [provider contract](#provider-contract). Check equivalent exports
+  across independent installations and registration orders. A change to a
+  receiver loan or adapter target must change the contract even when names
+  match. Changing callback captures alone must leave it unchanged.
 - Replace `m.dto::<T>()` with `m.value_type::<T>()`. Remove redundant name
   arguments from `native_type` and `host_type`. Add `NativeType`, shared naming
   rules and installation-local identity resolution. Migrate the existing
@@ -666,7 +696,8 @@ until the corresponding implementation lands.
   writable receiver, then verify that a failed result conversion preserves the
   completed mutation and releases the loan. Round-trip nested structs, an optional
   field, a oneof enum, a vector of records, bytes, a map and a set through
-  source and stripped bytecode. Check adapter failures, duplicate handling,
+  source and stripped bytecode. Exercise an adapter with no explicit script
+  call, a missing operation, duplicate keys and elements on default decode,
   limits and mid-conversion cancellation.
 
 ### NI02 — Typed asynchronous RPC and long-running actors
@@ -702,19 +733,17 @@ until the corresponding implementation lands.
   old value and a fresh host lookup the new one. Reject an update requiring
   an unavailable field and verify that the last published formula still runs.
 
-### NI04 — Host guards and measurements
+### NI04 — Host integration validation and measurements
 
-- Measure pure loops, direct calls and allocations with and without Host
-  registration. Narrow the guards only where supported by the checked
-  operations and measured costs. Include a [batching comparison](#high-frequency-operations)
-  with the same resulting world state and report boundary crossings.
-- **Acceptance.** Compare actual optimized operations and results in mixed
-  Host, Native and Value workloads. Retain Host storage rejection, revocation,
-  borrow conflict and scoped escape tests under JIT. Benchmark Value conversion
-  and Shared projection on small and large tables under Tier 0 and JIT.
-  Report setup and execution separately, the fraction of fields read,
-  allocations and retained memory. Document where each wins in the measured
-  workloads, including cases with no crossover.
+- Compare [individual and batch calls](#high-frequency-operations) with the
+  same resulting world state. Record boundary crossings. Measure Value
+  conversion and Shared projection on small and large tables, varying the
+  fraction of fields read. Report setup, execution, allocations and retained
+  memory separately, including cases with no crossover.
+- **Acceptance.** Verify mixed Host, Native and Value results, revocation,
+  loan conflicts, storage and scope rejection, and cleanup on failure under
+  the interpreter and existing JIT where supported. Keep backend optimization
+  and performance thresholds outside this phase.
 
 ### Application scenarios
 
