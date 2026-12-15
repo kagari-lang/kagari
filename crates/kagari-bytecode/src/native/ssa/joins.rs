@@ -14,7 +14,7 @@ pub(super) struct Joins {
 
 impl Rename for Joins {
     fn read(&mut self, id: &mut u32) {
-        if let Some(&value) = self.resolved.get((!*id).wrapping_sub(1) as usize) {
+        if let Some(&value) = self.resolved.get(!*id as usize) {
             *id = value;
         }
     }
@@ -252,7 +252,12 @@ impl Walk<'_> {
                     // All window inputs have one verified type. Clean
                     // backedges exclude cyclic window definitions.
                     let id = canonical(&mut self.entries, group[0].1) as usize;
-                    self.graph.homes[id]
+                    match self.graph.homes[id] {
+                        Home::Scalar(slot) => Home::Scalar(slot),
+                        // A representative declaration supplies the type,
+                        // not a location from which to reload this root.
+                        Home::Root(slot) | Home::RootWindow(slot) => Home::RootWindow(slot),
+                    }
                 });
                 self.graph.homes.push(home);
                 parameter

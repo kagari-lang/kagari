@@ -104,7 +104,11 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             kind: ConstructorKind::RefArray,
             args: first_args,
         }),
-        JitInstruction::Construct(Constructor { dst: fixed, .. }),
+        JitInstruction::Construct(Constructor {
+            dst: fixed,
+            args: fixed_args,
+            ..
+        }),
         JitInstruction::BindArrayLength { .. },
         JitInstruction::Construct(Constructor { dst: old, .. }),
         JitInstruction::Construct(Constructor { dst: empty, .. }),
@@ -176,15 +180,23 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     assert_ne!(array, old);
     assert_ne!(part, 3);
     assert!(![3, part].contains(&text));
-    assert_eq!(first_args, args);
-    assert_eq!(
-        args,
-        CallArgs {
-            ref_base: 1,
-            roots: 1,
-            scalars: ScalarSnapshot::default()
-        }
-    );
+    assert_eq!(body.ssa.operands.as_ref(), [3, 3, part]);
+    assert_eq!(first_args.root_values(&body.ssa.operands), [3]);
+    assert_eq!(fixed_args.root_values(&body.ssa.operands), [3]);
+    assert_eq!(args.root_values(&body.ssa.operands), [part]);
+    for (first, inputs) in [first_args, fixed_args, args].into_iter().enumerate() {
+        assert_eq!(
+            inputs,
+            CallArgs {
+                ref_base: 1,
+                roots: 1,
+                scalars: ScalarSnapshot {
+                    first: first as u32,
+                    ..ScalarSnapshot::default()
+                }
+            }
+        );
+    }
     let bindings = body
         .blocks
         .iter()

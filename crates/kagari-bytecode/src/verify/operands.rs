@@ -116,18 +116,13 @@ impl Operands {
         })
     }
 
-    pub(crate) fn window(&self, id: u32) -> &WindowRange {
-        &self.windows[id as usize]
-    }
-
-    /// Window arguments in declaration order, independent of move order.
-    pub(crate) fn arguments(&self, index: usize) -> Option<&[Slot]> {
-        let Outgoing::Consume(id) = self.operations[index].outgoing else {
-            return None;
-        };
-        let window = self.window(id);
+    /// The verified layout and declaration-ordered arguments of one
+    /// consumer. Both refer to the same entry in this function.
+    pub(crate) fn window(&self, id: u32) -> (&WindowRange, &[Slot]) {
+        let window = &self.windows[id as usize];
         let start = window.start as usize;
         let [roots, scalars] = window.counts;
-        Some(&self.arguments[start..start + usize::from(roots) + usize::from(scalars)])
+        let end = start + usize::from(roots) + usize::from(scalars);
+        (window, &self.arguments[start..end])
     }
 }

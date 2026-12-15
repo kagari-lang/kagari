@@ -2581,6 +2581,58 @@ preserved both results and the late bounds failure in main at PC 11.
 Structure, formatting, workspace Clippy, links and diff checks passed.
 Exhaustive and Windows checks remain in CI.
 
+### NA01 evaluated root inputs
+
+**From scratch.** Yes to one typed operand range for both banks.
+Suppose two arms stage a or b at root 3, then overwrite local a with
+b before calling `read`. The true path still passes a. The old
+projection recorded a physical slot, and only nearby copies could
+supply an ID. The [solver](../crates/kagari-bytecode/src/native/ssa/definitions.rs)
+now joins evaluated IDs at the consumer. A root merge takes its type
+from a representative declaration, never its physical address. Keep
+the [relocation rule](#na01-local-reference-definitions) and use the
+actual published slot across intervening writes or collection.
+
+Direct, dispatched and expanded calls no longer allocate separate
+source lists. The [installed operation](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+also borrows the caller's range. Only the consumer choosing to suppress
+publication checks for a complete, uninterrupted run of distinct
+destinations. Keep the existing expansion bounds. The linker selects
+installed primitives after projection. Canonical effects still require
+physical roots. NA03 owns replacing this adapter with precise handoff.
+
+**Evidence.** Reseal a checked stripped function selecting between
+`[7]` and `[9]`. Move staging from PC 4 to both predecessors at PCs 1
+and 3 and overwrite a at PC 4. Omitting either required input is
+invalid (tested the second arm). Both policies retained a window
+parameter. VM and JIT each entered five frames on both programs.
+Unobserved diagnostics recorded four direct entries on the staged
+variant. Arm64 writes either input at +24 before overwriting +0 and
+calling the child at the original PC 5. Both programs matched every
+pre-change machine byte. The 193-site caller also matched with 15,001
+private entries. The hand-CLIF gap on surviving calls remains open.
+
+Same NA00 machine and [projection protocol](#na01-shared-projected-definitions),
+four alternating pairs against 711e065f8 on identical KBC. The first
+version added 5.1% on 128 wide scalar diamonds. Host arm64 entered a
+144-byte snapshot helper frame even for each of the 16,512 constants.
+Dispatch once on the sealed operand role and pass the verified range
+only to consumers. This reduced the regression to 1.7% (1,196 to
+1,217 us). The staged join grew from 3.36 to 3.75 us with the new
+column. Storage took 12.66 to 12.93 us and Havlak 222.61 to 220.34 us.
+Across 14 AWFY artifacts, retained bytes fell from 1,053,265 to
+1,040,693 and summed individual peaks from 1,078,959 to 1,067,291.
+Storage retained 132 more bytes. Instruction size stayed at 40 bytes.
+Keep join preparation and the remaining Havlak cost open.
+
+**Checks.** Passed 19 Bytecode cases including future order, seven
+Cranelift and three cancellation cases, three Runtime cases, 12 SDK
+cases plus focused reruns covering closure dispatch and two cancellation
+cases. Stripped narrow and wide joins passed. Bounce, Storage and
+Havlak returned 1 with all observed entries in JIT. Structure, fmt,
+workspace Clippy, links and diff checks passed. Windows and exhaustive
+matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

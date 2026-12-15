@@ -7,7 +7,7 @@ use kagari_exec::{
     jit::{EnumOp, EnumPayload, TagStorage},
 };
 
-use super::{BodyLowering, Inputs};
+use super::BodyLowering;
 
 impl BodyLowering<'_> {
     pub(in crate::jit::compact::lower) fn enumeration(
@@ -15,7 +15,7 @@ impl BodyLowering<'_> {
         pc: usize,
         dst: u32,
         op: EnumOp,
-        inputs: &Inputs,
+        sources: &[u32],
     ) -> Result<(), BackendCompileError> {
         if !self.direct_heap {
             self.prepare_outgoing()?;
@@ -38,7 +38,7 @@ impl BodyLowering<'_> {
                 let prefix = empty_variant(tag);
                 let word = match payload {
                     EnumPayload::Empty => self.builder.ins().iconst(self.pointer, prefix),
-                    EnumPayload::Root(slot) => self.root_input(inputs.sources(), slot, 0)?,
+                    EnumPayload::Root(args) => self.root_input(sources, args.ref_base.into(), 0)?,
                     EnumPayload::Scalar(scalars) => {
                         let bits = self.argument_bits(self.scalar_input(scalars, 0)?)?;
                         let high = self

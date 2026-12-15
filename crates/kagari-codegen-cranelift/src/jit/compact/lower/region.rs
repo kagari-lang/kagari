@@ -125,11 +125,12 @@ impl<'a> BodyLowering<'a> {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
         };
+        let sources = site.deferred_roots(&self.flow.body.ssa.operands);
         for index in 0..refs {
             let v = self.builder.declare_var(self.pointer);
             if let Some(&word) = ref_prefix.get(index) {
                 self.builder.def_var(v, word);
-            } else if let Some(&src) = site.sources.get(index - ref_prefix.len()) {
+            } else if let Some(&src) = sources.get(index - ref_prefix.len()) {
                 let src = self.flow.root(src)?;
                 let word = self.load_root_at(src)?;
                 self.builder.def_var(v, word);
@@ -207,7 +208,7 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             for op in &block.instructions {
-                self.instruction(op, &Default::default(), cancel)?;
+                self.instruction(op, &[], cancel)?;
             }
             // All selected blocks have one incoming edge. Only a return
             // can commit their shared sequence of staged writes.

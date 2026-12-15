@@ -23,7 +23,8 @@ consumers. Call arguments follow declaration order. Projection uses the
 verified bases and bank counts for constructor and user arguments,
 excluding capture and receiver prefixes. For mixed outgoing moves, a
 [bank consumer](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
-materializes the evaluated words only on its consuming edge. Replaying
+materializes evaluated scalar words on the consuming edge. Roots can
+require earlier publication for collection or a local overwrite. Replaying
 a removed constructor needs all its fields even if a getter reads one.
 A constructor carries its destination, kind and storage obligation
 before relocation. A closure target indexes the same verified product.
@@ -73,14 +74,21 @@ source available for replay. Publish delayed writes before a possible
 collection. Reacquire physical addresses and reload mirrored roots
 afterwards, including when a logical definition spans the call.
 A window parameter takes its type from a representative declaration.
-Use the consumer's actual window offset for publication. Never index
-the physical bank with a definition ID.
+Incoming roots can have different local homes. A `RootWindow` parameter
+has no local storage. Use the consumer's actual window offset for
+publication. Never index the physical bank with a definition ID.
 
 Each call or constructor names an ordered
 [operand range](../../crates/kagari-bytecode/src/native/ssa/definitions.rs)
 shared by expansion, private calls, installed primitives and recovery.
-A scalar move into the window aliases its evaluated input. A later
-write creates a new definition. It cannot change the earlier operand.
+Starting at `scalars.first`, store the scalar IDs followed by the root
+IDs, in declaration order within each bank. This also covers root-only
+calls, local array inputs and direct enum payloads. A move into either
+window aliases its evaluated input. A later local write creates a new
+definition and leaves the earlier operand intact. Only a complete set
+of adjacent copies to distinct destinations can be delayed by the
+current bank adapter. A staged argument uses the published root even
+when its SSA input still names a local definition.
 Each incoming edge supplies all typed parameters of its destination
 simultaneously in declaration order. Store the sorted, unique predecessor
 IDs once at the destination, with the ABI predecessor last if present.

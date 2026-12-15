@@ -8,13 +8,13 @@ mod joins;
 mod rename;
 
 use super::{check, scalar::ProjectionError};
-use crate::verify::flow::VerifiedFlow;
+use crate::verify::{flow::VerifiedFlow, operands::Slot};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{BlockParams, Home, JitBlock, ScalarTerminator};
 use std::{iter, ops::Range};
 
-/// A position is a scalar local, a root local or a scalar window offset,
-/// in that order. Reads and writes each have at most one record per block.
+/// Positions are local scalars, local roots, staged scalars and staged
+/// roots, in that order. A block has at most one input and exit per position.
 struct Position {
     // Current definition, including an unresolved block input.
     block: u32,
@@ -44,6 +44,7 @@ struct Write {
 struct Bindings {
     scalars: usize,
     locals: usize,
+    root_window: usize,
     scalar_inputs: u32,
     collect_exits: bool,
     positions: Vec<Position>,
@@ -52,7 +53,7 @@ struct Bindings {
 }
 
 impl Bindings {
-    fn new(flow: &VerifiedFlow, scalars: usize, roots: usize) -> Self {
+    fn new(flow: &VerifiedFlow, scalars: usize, roots: usize, outgoing_scalars: usize) -> Self {
         let [root_inputs, scalar_inputs] = flow.inputs;
         let mut positions = Vec::new();
         let backedge = flow.jumps_to_entry();
@@ -63,14 +64,30 @@ impl Bindings {
                 positions.extend((0..root_inputs).map(|id| Position::new(0, scalar_inputs + id)));
             }
         }
+        let locals = scalars + roots;
         Self {
             scalars,
-            locals: scalars + roots,
+            locals,
+            root_window: locals + outgoing_scalars,
             scalar_inputs,
             collect_exits: flow.len() > 1 || backedge,
             positions,
             reads: Vec::new(),
             writes: Vec::new(),
+        }
+    }
+
+    fn local(&self, slot: Slot) -> usize {
+        match slot {
+            Slot::Scalar(index) => usize::from(index),
+            Slot::Root(index) => self.scalars + usize::from(index),
+        }
+    }
+
+    fn window(&self, slot: Slot) -> usize {
+        match slot {
+            Slot::Scalar(offset) => self.locals + usize::from(offset),
+            Slot::Root(offset) => self.root_window + usize::from(offset),
         }
     }
 
@@ -97,12 +114,12 @@ impl Bindings {
         let slot = &mut self.positions[pos];
         if slot.block != block {
             // The verified budgets keep temporary references disjoint from
-            // executable IDs. MAX denotes a missing deferred root source.
+            // executable IDs. Resolve them when sealing the graph.
             slot.block = block;
             let index = self.reads.len() as u32;
             self.reads.push((block, slot.read));
             slot.read = index;
-            slot.id = !(slot.read + 1);
+            slot.id = !index;
         }
         slot.id
     }
@@ -259,7 +276,7 @@ impl<'a> Graph<'a> {
             let id = match self.bindings.home(pos) {
                 Some(Home::Scalar(slot)) => u32::from(slot),
                 Some(Home::Root(slot)) => self.bindings.scalar_inputs + u32::from(slot),
-                None => unreachable!("verified clean entry"),
+                Some(Home::RootWindow(_)) | None => unreachable!("verified clean entry"),
             };
             return Input::Definition(id);
         }

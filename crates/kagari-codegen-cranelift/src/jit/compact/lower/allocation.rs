@@ -1,5 +1,5 @@
 //! Initialize verified small tails only after a non-collecting reservation.
-use super::{BodyLowering, Inputs, import_callback};
+use super::{BodyLowering, import_callback};
 use cranelift_codegen::ir::{InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
@@ -12,7 +12,7 @@ impl BodyLowering<'_> {
     pub(super) fn allocate(
         &mut self,
         plan: &Allocation,
-        inputs: &Inputs,
+        sources: &[u32],
     ) -> Result<(), BackendCompileError> {
         let args = plan.args;
         let ref_base = u32::from(args.ref_base);
@@ -25,7 +25,7 @@ impl BodyLowering<'_> {
             self.require_no_host_handles(miss);
         }
         for i in 0..args.roots {
-            let word = self.root_input(inputs.sources(), ref_base, i)?;
+            let word = self.root_input(sources, ref_base, i)?;
             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
             self.require(valid, miss);
         }
@@ -43,7 +43,7 @@ impl BodyLowering<'_> {
         self.builder.ins().store(flags, header, slot, 0);
         let mut offset = heap::HEADER;
         for i in 0..args.roots {
-            let word = self.root_input(inputs.sources(), ref_base, i)?;
+            let word = self.root_input(sources, ref_base, i)?;
             self.builder.ins().store(flags, word, slot, offset);
             offset += 8;
         }
@@ -56,7 +56,7 @@ impl BodyLowering<'_> {
         self.store_root(plan.dst, slot)?;
         self.retire_staged()?;
         self.recover(miss, |this| {
-            this.stage_sources(inputs.sources(), ref_base)?;
+            this.stage_sources(sources, ref_base)?;
             this.consumer_inputs(args.scalars)?;
             this.effect(plan.pc, [None, None], None)
         })

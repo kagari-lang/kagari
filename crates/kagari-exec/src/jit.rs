@@ -60,6 +60,9 @@ impl JitBody {
 pub enum Home {
     Scalar(u16),
     Root(u16),
+    /// A merged outgoing reference. The declaration supplies its type
+    /// only. The consumer's window supplies the physical position.
+    RootWindow(u16),
 }
 
 /// Local operands in operations and terminators name definitions.
@@ -68,9 +71,9 @@ pub enum Home {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NativeSsa {
     /// A local declaration supplies a definition's type and recovery
-    /// offset. For a scalar window join only the type is relevant.
+    /// offset. For a window join only the type is relevant.
     pub homes: Box<[Home]>,
-    /// Value IDs in declaration order for each snapshot.
+    /// Within each snapshot, scalar IDs then root IDs in bank order.
     pub operands: Box<[u32]>,
     /// Only destinations with nontrivial parameters need an entry.
     pub joins: Box<[Join]>,
@@ -314,31 +317,32 @@ pub enum JitInstruction {
 }
 
 impl JitInstruction {
-    /// Resolve complete adjacent copies to distinct outgoing roots in
-    /// argument order. The caller establishes the bank bounds and checks
-    /// that each source remains live until consumption.
-    pub fn copied_roots<'a>(
-        block: &[JitInstruction],
-        base: u32,
-        count: usize,
-        scratch: &'a mut [u32],
-    ) -> Option<&'a [u32]> {
-        if count == 0 {
-            return None;
+    /// Can the consumer delay this whole suffix until it needs the
+    /// physical window? Each destination must occur exactly once.
+    /// The evaluated values already belong to the snapshot.
+    pub fn stages_roots<const N: usize>(block: &[JitInstruction], args: CallArgs) -> bool {
+        let count = usize::from(args.roots);
+        if count == 0 || count > block.len() {
+            return false;
         }
-        let slots = scratch.get_mut(..count)?;
-        slots.fill(u32::MAX);
-        for op in &block[block.len().checked_sub(count)?..] {
-            let JitInstruction::StageRoot { dst, src } = *op else {
-                return None;
+        let mut written = [false; N];
+        let Some(slots) = written.get_mut(..count) else {
+            return false;
+        };
+        for op in &block[block.len() - count..] {
+            let JitInstruction::StageRoot { dst, .. } = *op else {
+                return false;
             };
-            let slot = slots.get_mut(dst.checked_sub(base)? as usize)?;
-            if *slot != u32::MAX {
-                return None;
+            let offset = dst.wrapping_sub(args.ref_base.into());
+            let Some(slot) = slots.get_mut(offset as usize) else {
+                return false;
+            };
+            if *slot {
+                return false;
             }
-            *slot = src;
+            *slot = true;
         }
-        Some(slots)
+        true
     }
 }
 
@@ -463,12 +467,21 @@ pub struct ScalarSnapshot {
 }
 
 /// Evaluated user inputs. Hidden captures and receivers are separate.
+/// The range starts at `scalars.first` even for root-only inputs.
 /// A private placement normalizes an unused base to the caller's outgoing start.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CallArgs {
     pub ref_base: u16,
     pub roots: u16,
     pub scalars: ScalarSnapshot,
+}
+
+impl CallArgs {
+    /// Read evaluated root IDs from the caller's SSA operand table.
+    pub fn root_values(self, operands: &[u32]) -> &[u32] {
+        let start = self.scalars.first as usize + usize::from(self.scalars.count);
+        &operands[start..start + usize::from(self.roots)]
+    }
 }
 
 /// The original Compact word PC also identifies the failure and recovery operation.
@@ -501,12 +514,24 @@ pub struct DirectCall {
     pub target: usize,
     pub result: JitSlot,
     pub args: CallArgs,
-    /// Complete deferred root copies, or empty for already staged roots.
-    pub sources: Box<[u32]>,
+    /// The complete adjacent root copies were removed. Replay from
+    /// the caller's definitions if the physical window is needed.
+    pub deferred: bool,
     pub ends: [u32; 2],
     pub consumed: [u32; 2],
     /// Complete admitted windows, independent of the number of user arguments.
     pub extents: [u16; 2],
+}
+
+impl DirectCall {
+    /// Only delayed copies can still use the original local homes.
+    pub fn deferred_roots<'a>(&self, operands: &'a [u32]) -> &'a [u32] {
+        if self.deferred {
+            self.args.root_values(operands)
+        } else {
+            &[]
+        }
+    }
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.
@@ -534,8 +559,8 @@ pub enum FieldShape {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnumPayload {
     Empty,
-    /// Absolute outgoing slot of a published reference.
-    Root(u32),
+    /// One evaluated reference and its absolute outgoing slot.
+    Root(CallArgs),
     Scalar(ScalarSnapshot),
 }
 
@@ -610,12 +635,24 @@ pub enum Prefix {
 /// Deferred slots name caller locals that remain live until admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankArgs {
-    /// Deferred root copies in argument order. Empty for staged roots.
-    pub sources: Box<[u32]>,
+    /// The complete adjacent root copies were removed. Replay from
+    /// the caller's definitions if the physical window is needed.
+    pub deferred: bool,
     pub inputs: CallArgs,
     pub prefix: Prefix,
     pub types: Box<[ValueType]>,
     pub refs: u16,
+}
+
+impl BankArgs {
+    /// Only delayed copies can still use the original local homes.
+    pub fn deferred_roots<'a>(&self, operands: &'a [u32]) -> &'a [u32] {
+        if self.deferred {
+            self.inputs.root_values(operands)
+        } else {
+            &[]
+        }
+    }
 }
 
 /// A field transfer keeps the original callee's checked layout.

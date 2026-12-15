@@ -67,7 +67,8 @@ impl BodyLowering<'_> {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
         };
-        self.replay(site.pc, site.args, &site.sources, result, false, cancel)
+        let sources = site.deferred_roots(&self.flow.body.ssa.operands);
+        self.replay(site.pc, site.args, sources, result, false, cancel)
     }
 
     pub(super) fn dispatch(
@@ -380,14 +381,15 @@ impl BodyLowering<'_> {
         }
         // Roots already in place need no moves. A capture prefix shifts
         // every user argument and requires its original local source.
-        if (!captures.is_empty() || !site.sources.is_empty()) && site.sources.len() != users {
+        let sources = site.deferred_roots(&self.flow.body.ssa.operands);
+        if !captures.is_empty() && sources.len() != users {
             return Err(internal_error("incomplete direct root sources"));
         }
         for (i, &word) in captures.iter().enumerate() {
             check_cancel(cancel)?;
             self.store_word(top, i as u32, word)?;
         }
-        for (i, &src) in site.sources.iter().enumerate() {
+        for (i, &src) in sources.iter().enumerate() {
             check_cancel(cancel)?;
             let word = self.load_root(src)?;
             self.store_word(top, (captures.len() + i) as u32, word)?;

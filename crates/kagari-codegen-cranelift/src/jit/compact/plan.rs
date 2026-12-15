@@ -60,67 +60,53 @@ pub(super) struct Plan {
 // Word PC within this caller, then the concrete target in the same image.
 type Site = (usize, usize);
 
-#[derive(Default)]
-pub(super) struct Inputs {
-    len: u8,
-    sources: [u32; Allocation::MAX_INPUTS],
-}
-
-impl Inputs {
-    fn for_op(op: &JitInstruction, before: &[JitInstruction], locals: usize) -> Option<Self> {
-        let (base, count) = match *op {
-            JitInstruction::Primitive {
-                kind: InstalledOp::NativeLeaf { .. },
-                ..
-            } => return None,
-            JitInstruction::Primitive { args, .. } => {
-                (u32::from(args.ref_base), usize::from(args.roots))
-            }
-            JitInstruction::Allocate(ref plan) => {
-                (u32::from(plan.args.ref_base), usize::from(plan.args.roots))
-            }
-            JitInstruction::Enum {
-                operation:
-                    EnumOp::Construct {
-                        payload: EnumPayload::Root(slot),
-                        ..
-                    },
-                ..
-            } => (slot, 1),
-            _ => return None,
-        };
-        // Arrays may read a local range directly. Only an outgoing
-        // window may be suppressed and reconstructed on a miss.
-        if (base as usize) < locals || count != before.len() {
-            return None;
-        }
-        let mut slots = [0; Allocation::MAX_INPUTS];
-        let sources = JitInstruction::copied_roots(before, base, count, &mut slots)?;
-        Some(Self {
-            len: sources.len() as u8,
-            sources: slots,
-        })
+fn deferred_roots<'a>(
+    op: &JitInstruction,
+    before: &[JitInstruction],
+    body: &'a JitBody,
+) -> Option<&'a [u32]> {
+    let args = match *op {
+        JitInstruction::Primitive {
+            kind: InstalledOp::NativeLeaf { .. },
+            ..
+        } => return None,
+        JitInstruction::Primitive { args, .. }
+        | JitInstruction::Enum {
+            operation:
+                EnumOp::Construct {
+                    payload: EnumPayload::Root(args),
+                    ..
+                },
+            ..
+        } => args,
+        JitInstruction::Allocate(ref plan) => plan.args,
+        _ => return None,
+    };
+    // Arrays may read a local range directly. Only an outgoing
+    // window may be suppressed and reconstructed on a miss.
+    if usize::from(args.ref_base) < body.refs.len()
+        || usize::from(args.roots) != before.len()
+        || !JitInstruction::stages_roots::<{ Allocation::MAX_INPUTS }>(before, args)
+    {
+        return None;
     }
-
-    pub(super) fn sources(&self) -> &[u32] {
-        &self.sources[..usize::from(self.len)]
-    }
+    Some(args.root_values(&body.ssa.operands))
 }
 
 /// Physical lowering can consume complete adjacent root copies.
 /// The effect scan sees the original operations before this elision.
-pub(super) fn instructions(
-    mut ops: &[JitInstruction],
-    locals: usize,
+pub(super) fn instructions<'a>(
+    mut ops: &'a [JitInstruction],
+    body: &'a JitBody,
     direct_heap: bool,
-) -> impl Iterator<Item = (&JitInstruction, Inputs)> {
+) -> impl Iterator<Item = (&'a JitInstruction, &'a [u32])> {
     iter::from_fn(move || {
         let (op, tail) = ops.split_first()?;
         // A Runtime consumer needs the original moves, including
         // the payload of a candidate immediate enum.
         if !direct_heap {
             ops = tail;
-            return Some((op, Inputs::default()));
+            return Some((op, &[][..]));
         }
         let n = ops
             .iter()
@@ -129,13 +115,13 @@ pub(super) fn instructions(
             .count();
         if n != 0
             && let Some(next) = ops.get(n)
-            && let Some(inputs) = Inputs::for_op(next, &ops[..n], locals)
+            && let Some(inputs) = deferred_roots(next, &ops[..n], body)
         {
             ops = &ops[n + 1..];
             return Some((next, inputs));
         }
         ops = tail;
-        Some((op, Inputs::default()))
+        Some((op, &[][..]))
     })
 }
 
@@ -355,7 +341,7 @@ pub(super) fn prepare(
                 // Preserve an argument across the call guard, including
                 // partial expansions selected after this pass.
                 if index >= plans[i].first_reentry {
-                    for &src in &site.sources {
+                    for &src in site.deferred_roots(&body.ssa.operands) {
                         plans[i].mirror(body, src);
                     }
                 }
@@ -620,7 +606,7 @@ fn qualify(
     {
         return None;
     }
-    if site.sources.len() != usize::from(site.args.roots) {
+    if site.args.roots != 0 && !site.deferred {
         return None;
     }
     let mut demand = Demand {

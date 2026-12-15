@@ -22,6 +22,9 @@ enum Binding {
         home: u16,
     },
     Root(u32),
+    // StageRoot already preserved the incoming value in the outgoing
+    // window. The type witness has no address the consumer can load.
+    RootWindow,
 }
 
 pub(super) struct Flow<'a> {
@@ -54,7 +57,10 @@ impl<'a> Flow<'a> {
                 Home::Root(home) if usize::from(home) < body.refs.len() => {
                     Binding::Root(home.into())
                 }
-                Home::Root(_) => return Err(internal_error("unknown root home")),
+                Home::RootWindow(ty) if usize::from(ty) < body.refs.len() => Binding::RootWindow,
+                Home::Root(_) | Home::RootWindow(_) => {
+                    return Err(internal_error("unknown root declaration"));
+                }
             };
             values.push(binding);
         }
@@ -134,21 +140,25 @@ impl<'a> Flow<'a> {
     pub(super) fn value(&self, id: u32) -> Result<(ValueType, Variable), BackendCompileError> {
         match self.binding(id)? {
             Binding::Scalar { ty, var, .. } => Ok((ty, var)),
-            Binding::Root(_) => Err(internal_error("expected scalar definition")),
+            Binding::Root(_) | Binding::RootWindow => {
+                Err(internal_error("expected scalar definition"))
+            }
         }
     }
 
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         match self.binding(id)? {
             Binding::Scalar { home, .. } => Ok(home),
-            Binding::Root(_) => Err(internal_error("missing scalar home")),
+            Binding::Root(_) | Binding::RootWindow => Err(internal_error("missing scalar home")),
         }
     }
 
     pub(super) fn root(&self, id: u32) -> Result<u32, BackendCompileError> {
         match self.binding(id)? {
             Binding::Root(slot) => Ok(slot),
-            Binding::Scalar { .. } => Err(internal_error("expected root definition")),
+            Binding::Scalar { .. } | Binding::RootWindow => {
+                Err(internal_error("expected local root definition"))
+            }
         }
     }
 }
@@ -195,8 +205,9 @@ impl BodyLowering<'_> {
             let inputs = join
                 .inputs(from as u32)
                 .ok_or_else(|| internal_error("missing native edge inputs"))?;
-            // A reference join already has one home on every incoming
-            // path. Read its refreshed mirror or root bank at the use.
+            // Local roots use the same home on each path. Window inputs
+            // may come from different homes, already staged at the use
+            // position. Neither may pass raw addresses across a transfer.
             for (parameter, value) in inputs {
                 check_cancel(self.cancel)?;
                 if let Binding::Scalar { .. } = self.flow.binding(parameter)? {

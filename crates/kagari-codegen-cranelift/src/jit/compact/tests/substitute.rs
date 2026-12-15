@@ -222,7 +222,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 count: 1,
             },
         },
-        sources: Box::new([]),
+        deferred: false,
         ends: [1, 1],
         consumed: [1, 1],
         extents: [1, 1],
@@ -435,7 +435,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
                             count: 1,
                         },
                     },
-                    sources: Box::new([]),
+                    deferred: false,
                     ends: [0, words],
                     consumed: [0, 1],
                     extents: [0, words as u16],
@@ -541,7 +541,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
                     count: 0,
                 },
             },
-            sources: Box::new([]),
+            deferred: false,
             ends: [u32::from(words), scalars.into()],
             consumed: [u32::from(locals), scalars.into()],
             extents: [words, scalars],
@@ -839,7 +839,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         [JitBody {
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
-                operands: Box::new([0]),
+                operands: Box::new([0, 2]),
                 joins: Box::new([]),
             },
             overflow: Default::default(),
@@ -929,7 +929,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
         [JitBody {
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0), Root(0), Root(1)]),
-                operands: Box::new([0]),
+                operands: Box::new([0, 1, 2]),
                 joins: Box::new([]),
             },
             overflow: Default::default(),

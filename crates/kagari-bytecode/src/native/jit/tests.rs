@@ -129,7 +129,8 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
                 JitInstruction::Direct(site) => {
                     assert_eq!(site.target, if i == 256 { 2 } else { 1 });
                     assert_eq!(site.pc, i * 4 + 2);
-                    assert!(site.sources.is_empty());
+                    assert!(!site.deferred);
+                    assert!(site.deferred_roots(&args.operands).is_empty());
                     assert_eq!(site.ends, [0, if i == 256 { 32770 } else { 2 }]);
                     assert_eq!(site.result, JitSlot::Scalar(i as u32 + 2));
                     assert_eq!(
@@ -358,22 +359,33 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
     let operands = &sealed.flow(FunctionRef::new(0)).operands;
-    assert_eq!(operands.arguments(4), Some([Root(0), Scalar(0)].as_slice()));
+    let arguments = |index: usize| {
+        let Outgoing::Consume(id) = operands.operations[index].outgoing else {
+            panic!("expected outgoing arguments");
+        };
+        operands.window(id).1
+    };
+    assert_eq!(arguments(4), [Root(0), Scalar(0)]);
     assert_eq!(operands.operations[6].reads, [Some(Root(1)), None, None]);
-    assert_eq!(operands.arguments(6), Some([Scalar(0)].as_slice()));
+    assert_eq!(arguments(6), [Scalar(0)]);
     let creator = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!((creator.param_count, creator.ref_count), (2, 1));
     let text = creator.param_count as u32;
-    let [0, updated, 1] = creator.ssa.operands[..] else {
-        panic!("expected the native result in the closure capture");
+    let [0, updated, captured, 1] = creator.ssa.operands[..] else {
+        panic!("expected the native result and the text capture before the closure argument");
     };
-    let JitInstruction::Construct(Constructor { dst: callable, .. }) =
-        creator.blocks[0].instructions[2]
+    let JitInstruction::Construct(Constructor {
+        dst: callable,
+        args,
+        ..
+    }) = creator.blocks[0].instructions[2]
     else {
         panic!("expected a closure producer");
     };
+    assert_eq!(captured, text);
+    assert_eq!(args.root_values(&creator.ssa.operands), [text]);
     let ScalarTerminator::Return {
         value: JitSlot::Scalar(result),
         ..
@@ -441,12 +453,12 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                     ref_base: 2,
                     roots: 0,
                     scalars: ScalarSnapshot {
-                        first: 2,
+                        first: 3,
                         base: 2,
                         count: 1
                     }
                 },
-                sources: Box::new([]),
+                deferred: false,
                 ends: [1, 2],
                 consumed: [1, 2],
                 extents: [1, 2],
@@ -659,6 +671,10 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     let mut inputs = vec![text.clone(), flag.clone()];
     fixture.native(1, "sink", inputs.clone(), flag.clone());
     inputs.push(flag.clone());
+    fixture.0.modules[1].constants.push(TypedConstant {
+        ty: String,
+        value: ConstantOperand::Str("replacement".into()),
+    });
     let mut body = fixture.script(1, "probe", inputs, flag.clone());
     body.refs = vec![SlotType::Value(text)];
     body.scalars = vec![SlotType::Value(flag); 2];
@@ -683,14 +699,16 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
         },
     );
     body.emit(Opcode::Jump, Operands::Jump { offset: 1 });
-    // The root precedes the scalar in the native signature. It must
-    // neither consume an operand ID nor shift the joined value's ID.
+    // Stage the ingress root before replacing its source. Only the
+    // fallthrough path stages the new value and the other scalar.
     body.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
+    body.emit(Opcode::MoveToOutRef, Operands::Ab { a: 1, b: 0 });
+    body.emit(Opcode::LoadString, Operands::Index { reg: 0, index: 0 });
     body.emit(
         Opcode::JumpIfTrue,
         Operands::Branch {
             condition: 0,
-            offset: 2,
+            offset: 3,
         },
     );
     body.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 1 });
@@ -712,67 +730,108 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
         .unwrap()
         .unwrap();
     let args = &projected.ssa;
-    let [input] = args.operands[..] else {
-        panic!("expected one joined scalar");
+    // The native signature is (String, Bool), the bank order is scalar then root.
+    let [input, root] = args.operands[..] else {
+        panic!("expected both window arguments");
     };
     let Home::Scalar(slot) = args.homes[input as usize] else {
         panic!("expected the scalar window's declaration");
     };
     assert_eq!(projected.slots[slot as usize], ValueType::Bool);
-    assert_eq!(projected.ref_count, 1);
-    assert!(
-        projected
-            .blocks
-            .iter()
-            .flat_map(|b| &b.instructions)
-            .any(|op| matches!(
-                op, JitInstruction::StageRoot {dst:33,src} if *src == projected.param_count as u32
-            ))
+    assert_eq!((projected.param_count, projected.ref_count), (2, 1));
+    let original = projected.param_count as u32;
+    assert_eq!(args.homes[root as usize], Home::RootWindow(0));
+    let blocks = &projected.blocks;
+    let ScalarTerminator::Branch {
+        yes: ready,
+        no: partial,
+        ..
+    } = blocks[0].terminator
+    else {
+        panic!("expected the optional high root");
+    };
+    assert_eq!(
+        blocks[partial].instructions,
+        [JitInstruction::StageRoot {
+            dst: 33,
+            src: original
+        }]
     );
-    let mut joined = None;
-    for block in &projected.blocks {
-        if matches!(
-            block.instructions.first(),
-            Some(JitInstruction::Call(CallSite {
-                pc: 2,
-                args: CallArgs {
-                    roots: 0,
-                    scalars: ScalarSnapshot { count: 0, .. },
-                    ..
-                },
-                ..
-            }))
-        ) {
-            assert_eq!(block.staged_entry, 33);
-            let JitInstruction::Call(call) = &block.instructions[0] else {
-                unreachable!()
-            };
-            let ScalarTerminator::Jump { target, .. } = block.terminator else {
-                panic!("missing jump")
-            };
-            joined = Some((target, call.scalar_result().unwrap()));
-        } else {
-            assert_eq!(block.staged_entry, 0);
-        }
-    }
-    let (left, a) = joined.expect("the first call defines the conditional scalar");
+    let [JitInstruction::Call(call)] = blocks[ready].instructions[..] else {
+        panic!("expected the zero-argument call");
+    };
+    assert_eq!(
+        (call.pc, call.args.roots, call.args.scalars.count),
+        (2, 0, 0)
+    );
+    assert!(call.args.root_values(&args.operands).is_empty());
+    let ScalarTerminator::Jump { target: left, .. } = blocks[ready].terminator else {
+        panic!("missing jump")
+    };
+    let a = call.scalar_result().unwrap();
     let b = 1;
-    assert_ne!(a, b);
     let ScalarTerminator::Branch {
         condition: ScalarCondition::Truthy(flag),
         yes,
         no: right,
-    } = projected.blocks[left].terminator
+    } = blocks[left].terminator
     else {
         panic!("expected conditional replacement")
     };
     assert_eq!(flag, a);
-    assert_ne!(input, a);
-    assert_ne!(input, b);
+    assert_ne!(a, b);
+    assert!(![a, b].contains(&input));
+    let [
+        JitInstruction::StageRoot { dst: 1, src },
+        JitInstruction::Literal {
+            dst: replacement, ..
+        },
+    ] = blocks[left].instructions[..]
+    else {
+        panic!("expected the original root to be staged before its overwrite");
+    };
+    assert_eq!(src, original);
+    assert_ne!(original, replacement);
+    assert_eq!(args.homes[replacement as usize], Home::Root(0));
     assert_eq!(
-        scalar_edges(&projected),
-        [(yes, left as u32, input, a), (yes, right as u32, input, b)]
+        blocks[right].instructions,
+        [JitInstruction::StageRoot {
+            dst: 1,
+            src: replacement
+        }]
     );
+    assert_eq!(
+        [0, partial, ready, left, right, yes].map(|id| blocks[id].staged_entry),
+        [0, 0, 33, 0, 1, 1]
+    );
+    let [JitInstruction::Call(sink)] = blocks[yes].instructions[..] else {
+        panic!("expected the call to consume the merged window");
+    };
+    assert_eq!(
+        sink.args,
+        CallArgs {
+            ref_base: 1,
+            roots: 1,
+            scalars: ScalarSnapshot {
+                first: 0,
+                base: 3,
+                count: 1
+            },
+        }
+    );
+    assert_eq!(sink.args.root_values(&args.operands), [root]);
+    let join = blocks[yes]
+        .parameters
+        .get(&args.joins)
+        .expect("mixed window join");
+    assert_eq!(args.joins.len(), 1);
+    assert_eq!(join.predecessors(), [left as u32, right as u32]);
+    for (from, scalar, text) in [(left, a, original), (right, b, replacement)] {
+        let values = join.inputs(from as u32).unwrap().collect::<Vec<_>>();
+        assert_eq!(values.len(), 2);
+        assert!(values.contains(&(input, scalar)));
+        assert!(values.contains(&(root, text)));
+    }
 }
 
 #[test]
