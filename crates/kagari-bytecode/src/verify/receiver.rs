@@ -32,7 +32,7 @@ struct Local {
 #[derive(Debug, Default)]
 pub(super) struct Receivers {
     pub(super) calls: Vec<KnownReceiver>,
-    pub(super) indexed: Vec<usize>,
+    pub(super) creates_arrays: bool,
     pub(super) reference_facts: Vec<(u32, ReferenceFact)>,
 }
 
@@ -113,7 +113,7 @@ pub(super) fn collect(
         local.writer = Definition::Unknown;
     }
     let mut local_ranges = false;
-    let mut arrays = false;
+    let mut known = Receivers::default();
     for (_, range, reachable) in flow.blocks() {
         for ordinal in range {
             budget.check()?;
@@ -129,7 +129,7 @@ pub(super) fn collect(
             if !reachable {
                 continue;
             }
-            arrays |= constructs_array(code[ordinal].opcode);
+            known.creates_arrays |= constructs_array(code[ordinal].opcode);
             if let Some(root) = array_receiver(code[ordinal]) {
                 locals[root as usize].accessed = true;
             }
@@ -151,15 +151,10 @@ pub(super) fn collect(
 
     // A constructor binding can supply a dynamic length to an
     // expansion. A per-use proof can remove the comparison entirely.
-    let mut known = Receivers::default();
     for (_, range) in flow.reachable() {
         for ordinal in range {
             budget.check()?;
             let op = code[ordinal];
-            if arrays && array_receiver(op).is_some() {
-                known.indexed.push(ordinal);
-                continue;
-            }
             if constructor(op.opcode)
                 && let Some(dst) = steps[ordinal].effect.write
                 && let Some(usage) =

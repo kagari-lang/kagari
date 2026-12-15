@@ -21,28 +21,17 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(in crate::native) struct Sites {
-    block: usize,
     pub(in crate::native) stages: usize,
     // IDs at or above first_local belong to this projected block.
     // Only local definitions currently demanded by an operand are named.
     first_local: u32,
     locals: Vec<u32>,
     consumers: Vec<(usize, usize)>,
-    redirected: HashMap<usize, Redirect>,
     pub(in crate::native) output: Option<Box<ScalarArguments>>,
 }
 
-/// The last successor is the folded hit. All preceding destinations
-/// receive the same window through the miss, possibly a synthetic block.
-struct Redirect {
-    targets: Vec<u32>,
-    residual: Option<usize>,
-    shared_join: bool,
-}
-
 impl Sites {
-    pub(in crate::native) fn enter(&mut self, block: usize) {
-        self.block = block;
+    pub(in crate::native) fn enter(&mut self) {
         self.first_local = self
             .output
             .as_ref()
@@ -136,29 +125,13 @@ impl Sites {
         Ok((inputs, true))
     }
 
-    /// Selected rows only write locals. The residual switch has no
-    /// definitions, but is a distinct predecessor for parameter passing.
-    pub(in crate::native) fn select(
-        &mut self,
-        join: usize,
-        mut misses: Vec<u32>,
-        residual: Option<usize>,
-    ) {
-        let shared_join = residual.is_some() && misses.contains(&(join as u32));
-        misses.push(join as u32);
-        self.redirected.insert(
-            self.block,
-            Redirect {
-                targets: misses,
-                residual,
-                shared_join,
-            },
-        );
+    pub(in crate::native) fn needs_graph(&self) -> bool {
+        !self.consumers.is_empty()
     }
 
     /// Assign dense IDs only to demanded moves. A discarded move
     /// has no effect, and its source expression stays in the block.
-    fn assign(
+    pub(in crate::native) fn assign(
         &self,
         blocks: &mut [JitBlock],
         ids: &HashMap<usize, usize>,
@@ -185,29 +158,16 @@ impl Sites {
 
     pub(in crate::native) fn resolve(
         &mut self,
-        flow: &VerifiedFlow,
-        blocks: &mut [JitBlock],
+        graph: &Graph<'_>,
         slots: &[ValueType],
-        starts: &[Option<usize>],
         cancel: &CancellationToken,
-    ) -> Result<(), ProjectionError> {
-        if self.consumers.is_empty() {
-            return self.assign(blocks, &HashMap::new(), cancel);
+    ) -> Result<HashMap<usize, usize>, ProjectionError> {
+        if !self.needs_graph() {
+            return Ok(HashMap::new());
         }
-        let edges = |block: usize| {
-            if starts[block].is_none() {
-                return &[][..];
-            }
-            self.redirected
-                .get(&block)
-                .map_or_else(|| flow.successors(block), |redirect| &redirect.targets)
-        };
-        let graph = Graph::new(flow, Place::window, edges, cancel)?;
         let mut builder = Builder {
             graph,
             slots,
-            starts,
-            redirected: &self.redirected,
             incoming: Vec::new(),
             captures: HashMap::new(),
             stack: Vec::new(),
@@ -220,18 +180,22 @@ impl Sites {
         let mut pending = Vec::new();
         for &(at, first) in &self.consumers {
             check(cancel)?;
-            let block = flow.containing(at);
-            let slots = flow.operands.arguments(at).expect("verified window inputs");
+            let block = graph.block(at);
+            let slots = graph
+                .flow
+                .operands
+                .arguments(at)
+                .expect("verified window inputs");
             let mut operand = first;
             for &slot in slots {
                 check(cancel)?;
                 if !matches!(slot, Slot::Scalar(_)) {
                     continue;
                 }
-                let id = match builder.graph.before(block, at, Place::Window(slot)) {
+                let id = match graph.before(block, at, Place::Window(slot)) {
                     Value::Write(source) => builder.capture(source),
-                    Value::Parameter(_, _) => {
-                        pending.push((slot, block, operand));
+                    Value::Parameter(parent, _) => {
+                        pending.push((slot, parent, operand));
                         0
                     }
                     _ => unreachable!("verified scalar argument"),
@@ -245,10 +209,9 @@ impl Sites {
             builder.output.operands[operand] = builder.parameter(block, slot, cancel)? as u32;
         }
         let mut output = builder.output;
-        self.assign(blocks, &builder.captures, cancel)?;
         output.transfers.sort_unstable();
         self.output = Some(output);
-        Ok(())
+        Ok(builder.captures)
     }
 }
 
@@ -306,10 +269,8 @@ fn adjacent(
 }
 
 struct Builder<'a> {
-    graph: Graph<'a>,
+    graph: &'a Graph<'a>,
     slots: &'a [ValueType],
-    starts: &'a [Option<usize>],
-    redirected: &'a HashMap<usize, Redirect>,
     incoming: Vec<Option<(Slot, usize)>>,
     captures: HashMap<usize, usize>,
     stack: Vec<(usize, usize)>,
@@ -341,7 +302,7 @@ impl Builder<'_> {
         slot: Slot,
         cancel: &CancellationToken,
     ) -> Result<usize, ProjectionError> {
-        self.incoming.resize(self.starts.len(), None);
+        self.incoming.resize(self.graph.blocks.len(), None);
         self.stack.push((start, 0));
         while let Some(&(block, base)) = self.stack.last() {
             check(cancel)?;
@@ -352,9 +313,9 @@ impl Builder<'_> {
                 self.stack.pop();
                 continue;
             }
-            let preds = &self.graph.predecessors[block];
+            let preds = self.graph.predecessors(block);
             if let Some(&pred) = preds.get(self.inputs.len() - base) {
-                match self.graph.exit(pred, Place::Window(slot)) {
+                match self.graph.exit(pred as usize, Place::Window(slot)) {
                     Value::Write(at) => {
                         let id = self.capture(at);
                         self.inputs.push(id);
@@ -373,25 +334,6 @@ impl Builder<'_> {
         Ok(self.inputs.pop().expect("resolved input"))
     }
 
-    /// Each verified predecessor supplies one value. If a selected row
-    /// and an outlier reach the same join, two distinct edges carry it.
-    fn origins(&self, pred: usize, block: usize) -> [Option<usize>; 2] {
-        let direct = self.starts[pred].expect("projected predecessor");
-        let Some(Redirect {
-            targets,
-            residual: Some(residual),
-            shared_join,
-        }) = self.redirected.get(&pred)
-        else {
-            return [Some(direct), None];
-        };
-        if targets.last() == Some(&(block as u32)) {
-            [Some(direct), shared_join.then_some(*residual)]
-        } else {
-            [Some(*residual), None]
-        }
-    }
-
     fn join(
         &mut self,
         block: usize,
@@ -405,17 +347,14 @@ impl Builder<'_> {
             if input != first {
                 let parameter = self.output.values.len();
                 self.output.values.push(self.output.values[first]);
-                let to = self.starts[block].expect("projected successor") as u32;
-                for (&pred, &source) in self.graph.predecessors[block].iter().zip(inputs) {
+                for (&pred, &source) in self.graph.predecessors(block).iter().zip(inputs) {
                     check(cancel)?;
-                    for from in self.origins(pred, block).into_iter().flatten() {
-                        self.output.transfers.push(EdgeArgument {
-                            from: from as u32,
-                            to,
-                            parameter: parameter as u32,
-                            value: source as u32,
-                        });
-                    }
+                    self.output.transfers.push(EdgeArgument {
+                        from: pred,
+                        to: block as u32,
+                        parameter: parameter as u32,
+                        value: source as u32,
+                    });
                 }
                 return Ok(parameter);
             }

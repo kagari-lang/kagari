@@ -1,5 +1,6 @@
 use super::*;
 use crate::program::{SwitchCase, SwitchTable};
+use kagari_exec::jit::ArrayBounds;
 use kagari_types::scalar::BuiltinType::Char;
 
 #[test]
@@ -195,4 +196,96 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
         ScalarTerminator::Switch { slot: 2, cases, .. }
             if cases == &[(1 << 32, 1), (0, 2), (u64::MAX, 1)]
     ));
+}
+
+#[test]
+fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
+    let cancel = CancellationToken::default();
+    let mut program = program();
+    add_body(&mut program, 0, "lookup", I32);
+    let NamedContract::Function(declaration) =
+        &mut program.modules[0].contract.named_declarations[0].contract
+    else {
+        panic!("function fixture");
+    };
+    declaration.signature.params.push(Param {
+        name: "key".into(),
+        ty: Ty::builtin(I32),
+        mutable: false,
+    });
+    let body = &mut program.functions[0];
+    body.signature.params.push(Ty::builtin(I32));
+    program.update_evidence.bodies[0].signature = body.signature.clone();
+    body.refs = vec![SlotType::Value(Ty::array(Box::new(Ty::builtin(I32)))); 2];
+    body.scalars = [I32, I32, I32, U64]
+        .map(|ty| SlotType::Value(Ty::builtin(ty)))
+        .into();
+    body.switches.push(SwitchTable {
+        default: 6,
+        cases: [(7, 1), (8, 4)]
+            .into_iter()
+            .map(|(key, offset)| SwitchCase {
+                choice: TypedConstant {
+                    ty: I32,
+                    value: ConstantOperand::I32(key),
+                },
+                offset,
+            })
+            .collect(),
+    });
+    // After folding, both paths from the selection enter the reads.
+    // Keys 7 and 8 write (0, 0) and (1, 1). A miss retains (0, 2).
+    let abc = |a, b, c| Operands::Abc { a, b, c };
+    for (opcode, operands) in [
+        (Opcode::LoadImmI, Operands::Imm { dst: 3, imm: 2 }),
+        (Opcode::ArrayRepeatScalar, abc(0, 0, 3)),
+        (Opcode::LoadImmI, Operands::Imm { dst: 3, imm: 1 }),
+        (Opcode::ArrayRepeatScalar, abc(1, 0, 3)),
+        (Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 0 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 2 }),
+        (Opcode::Switch, Operands::Index { reg: 0, index: 0 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 0 }),
+        (Opcode::MoveScalar, Operands::Ab { a: 2, b: 1 }),
+        (Opcode::Jump, Operands::Jump { offset: 3 }),
+        (Opcode::LoadImmI, Operands::Imm { dst: 1, imm: 1 }),
+        (Opcode::MoveScalar, Operands::Ab { a: 2, b: 1 }),
+        (Opcode::ArrayGetScalar, abc(0, 1, 0)),
+        (Opcode::ArrayGetScalar, abc(0, 2, 0)),
+        (Opcode::ArrayGetScalar, abc(1, 1, 0)),
+        (Opcode::ReturnScalar, Operands::A { a: 0 }),
+    ] {
+        emit(body, opcode, operands);
+    }
+    project_evidence(&mut program, &cancel).unwrap();
+    let program = VerifiedCompactProgram::new(program, &cancel).unwrap();
+    let body = project(&program, FunctionRef::new(0), Inline, &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        body.blocks[0].terminator,
+        ScalarTerminator::Select(_)
+    ));
+    let accesses = body
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|op| match *op {
+            JitInstruction::Array {
+                receiver,
+                index,
+                bounds,
+                ..
+            } => Some((receiver, index, bounds)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // Only a miss can fail the second read. Only key 8 can fail the third.
+    assert_eq!(
+        accesses,
+        [
+            (0, 1, ArrayBounds::InRange),
+            (0, 2, ArrayBounds::Exact(2)),
+            (1, 1, ArrayBounds::Exact(1)),
+        ]
+    );
 }

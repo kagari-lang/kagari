@@ -1225,7 +1225,8 @@ success edges. [Use those facts](../crates/kagari-bytecode/src/native/ssa/extent
 while the flow graph exists. Propagate literal extents through copies and
 block parameters. A backedge replacing four elements with three invalidates
 the first iteration's proof. A later unrelated overwrite cannot invalidate
-an earlier use. The seal keeps candidate ordinals. Projection keeps
+an earlier use. The first version kept candidate ordinals in the seal.
+[Shared projection](#na01-shared-projected-definitions) now keeps
 only exact results at the uses. Dynamic repeat counts still use the
 existing binding where valid. Neither fact identifies an object,
 freezes elements or shortens a full-width index.
@@ -2252,6 +2253,59 @@ fmt, workspace Clippy, links and diff checks passed. Windows objects,
 full suites and platform matrices remain in CI. Next unify the local
 and window definition graph. Resolving joins across rewritten edges
 must not grow a list of special cases for each future transformation.
+
+### NA01 shared projected definitions
+
+**From scratch.** Yes to one [definition graph](../crates/kagari-bytecode/src/native/ssa.rs)
+over actual projected edges. The two consumers previously disagreed on
+when to build the graph. Array proofs used the original CFG and call
+arguments replayed each rewrite. Following the [edge model](#na01-explicit-scalar-edge-arguments),
+retain verified operation ranges on surviving blocks, give synthesized
+blocks no decoded writes and enumerate each terminator's successors in
+one place. A successful selection defines its columns. A miss retains
+their inputs, even when both arms go to the same join. Give that miss
+a distinct predecessor. Resolve reads directly at surviving accesses
+and drop the sealed list of candidate ordinals. The remaining local
+slot interface to native emission is temporary.
+
+For example, keys 7 and 8 select (0,0) and (1,1) over (0,2).
+On arrays of lengths two, two and one, reading the first column,
+second column and first column respectively proves just the first read
+safe. Stripped VM and JIT controls returned 7 for key 7 and reported
+ArrayIndexOutOfBounds in choose at PC 14 for 8 and PC 13 for 9.
+Stage the second column before selection and call identity after the
+reads. The result is the old 2 with three observed native frames.
+The two errors move by exactly the inserted word to PCs 15 and 14.
+The five arm64 blobs for the earlier residual switch were byte-identical
+to ed4ddc4af. Equal and unequal loop controls retained all three JIT
+frames and the late shorter array still failed at PC 11.
+
+**Cost.** Same NA00 machine, warm Release, default parallelism and
+[resident projection probe](#na01-unified-scalar-consumers). Four
+alternating pairs against ed4ddc4af, medians of eleven batches after
+two warmups, 150 projections including drop per batch (20 above 20 KB
+and on the long chain). With 128 values crossing 32,768 jumps, adding
+ranges to individually allocated predecessor lists raised peak requested
+bytes from 7,757,231 to 8,020,919. A single flat predecessor table
+brought this to 7,614,355 and preparation from 2.254 to 1.507 ms.
+The small equal and unequal arrays still retain 3,140 bytes each but
+peak at 4,976 instead of 3,432 while the graph and projection coexist.
+Across the 14 AWFY files summed seal bytes fell 15,949,689 to 15,944,641.
+Retained projections and summed peaks stayed at 970,769 and 981,178.
+
+The first flat version took 4.4% and 5.5% longer to prepare Storage
+and the rare 64-argument case. One indexed use requested local facts,
+but that also indexed 64 and 128 outgoing writes respectively despite
+already bound arguments. Index only namespaces with unresolved uses.
+Final pairs measured 10.38 to 9.60 us and 23.43 to 22.45 us. Combined
+selection and call took 8.10 to 6.26 us. These measure preparation only.
+
+**Checks.** Passed 18 projection and six focused SDK tests after packing.
+Earlier shared-graph checks covered seven Cranelift, ten SDK and six
+cancellation cases. Four stripped long chains and four staged controls
+passed. Structure, fmt, workspace Clippy, links and diff checks passed.
+Full suites, Windows objects and platform matrices stay in CI. Next use
+the same definitions for executable local values including cyclic joins.
 
 ### Evidence at each checkpoint
 

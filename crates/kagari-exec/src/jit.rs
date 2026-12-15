@@ -658,6 +658,27 @@ pub enum ScalarTerminator {
     },
 }
 
+impl ScalarTerminator {
+    /// Projected block indices in edge order, including repeated targets.
+    /// A switch visits the default first, then each case in stored order.
+    pub fn successors(&self) -> impl Iterator<Item = usize> + '_ {
+        let (first, second, cases): (_, _, &[_]) = match *self {
+            Self::Jump { target, .. } => (Some(target), None, &[]),
+            Self::Branch { yes, no, .. } => (Some(yes), Some(no), &[]),
+            Self::ForLoop { back, exit, .. } => (Some(back), Some(exit), &[]),
+            Self::Select(ref table) => (Some(table.target), Some(table.default), &[]),
+            Self::Switch {
+                default, ref cases, ..
+            } => (Some(default), None, cases.as_slice()),
+            Self::Return { .. } | Self::Trap { .. } => (None, None, &[]),
+        };
+        first
+            .into_iter()
+            .chain(second)
+            .chain(cases.iter().map(|&(_, target)| target))
+    }
+}
+
 /// A poll failure can name the instruction or the fused loop's original back edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PollSite {

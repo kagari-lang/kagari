@@ -1,4 +1,4 @@
-//! Resolve definitions at verified ordinals, including redirected CFG edges.
+//! Resolve verified definitions on the actual projected control-flow graph.
 //! Identities are scoped to this compilation unit. A declaration supplies
 //! the exact Value or Cell type, independent of the reaching definition.
 
@@ -8,9 +8,11 @@ pub(super) mod extent;
 use super::{check, scalar::ProjectionError};
 use crate::verify::{
     flow::VerifiedFlow,
-    operands::{Operation, Outgoing, Slot},
+    operands::{Outgoing, Slot},
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_exec::jit::{JitBlock, ScalarTerminator};
+use std::ops::Range;
 
 /// Window coordinates are independent of locals. A move has its own
 /// definition at the instant its input is evaluated.
@@ -18,19 +20,6 @@ use kagari_base::cancellation::CancellationToken;
 enum Place {
     Local(Slot),
     Window(Slot),
-}
-
-impl Place {
-    fn locals(op: &Operation) -> [Option<Self>; 2] {
-        [op.temporary, op.write].map(|slot| slot.map(Self::Local))
-    }
-
-    fn window(op: &Operation) -> [Option<Self>; 1] {
-        [match op.outgoing {
-            Outgoing::Move(slot @ Slot::Scalar(_)) => Some(Self::Window(slot)),
-            _ => None,
-        }]
-    }
 }
 
 /// An operation identity is its original decoded ordinal. A parameter
@@ -41,69 +30,152 @@ enum Value {
     Write(usize),
     Temporary(usize),
     Parameter(usize, Place),
+    /// The lookup result exists only on a successful selection edge.
+    Selected(usize),
+}
+
+/// Original decoded operations and a slice of the shared predecessor
+/// table. The exit identifies the last nontrivial block on a chain.
+#[derive(Clone, Default)]
+struct Node {
+    ops: Range<u32>,
+    incoming: Range<u32>,
+    exit: u32,
+}
+
+impl Node {
+    fn predecessors<'a>(&self, incoming: &'a [u32]) -> &'a [u32] {
+        &incoming[self.incoming.start as usize..self.incoming.end as usize]
+    }
+}
+
+/// Count incoming edges in one pass, then fill each range backwards.
+/// Switch keys may name the same target repeatedly. Visits from one
+/// source are consecutive within each target, so store the source once.
+/// Verification bounds both instruction and switch operand counts.
+fn predecessors(
+    blocks: &[JitBlock],
+    nodes: &mut [Node],
+    cancel: &CancellationToken,
+) -> Result<Vec<u32>, ProjectionError> {
+    for block in blocks {
+        for to in block.terminator.successors() {
+            check(cancel)?;
+            nodes[to].incoming.end += 1;
+        }
+    }
+    let mut end = 0;
+    for node in nodes.iter_mut() {
+        check(cancel)?;
+        end += node.incoming.end;
+        node.incoming = end..end;
+    }
+    let mut incoming = vec![0; end as usize];
+    for (from, block) in blocks.iter().enumerate().rev() {
+        for to in block.terminator.successors() {
+            check(cancel)?;
+            let range = &mut nodes[to].incoming;
+            if range.start == range.end || incoming[range.start as usize] != from as u32 {
+                range.start -= 1;
+                incoming[range.start as usize] = from as u32;
+            }
+        }
+    }
+    Ok(incoming)
+}
+
+/// Include definitions only in namespaces with unresolved uses.
+/// A call whose inputs were all bound locally needs no window index.
+pub(super) struct Demand {
+    pub(super) locals: bool,
+    pub(super) window: bool,
 }
 
 /// Resolve a read by position within its block. Keep only actual writes
 /// in the index. A pass-through block has no slot table to copy.
-struct Graph<'a> {
+pub(super) struct Graph<'a> {
     flow: &'a VerifiedFlow,
-    predecessors: Vec<Vec<usize>>,
-    /// The block supplying the complete exit state in this namespace.
-    /// Transfers still name the actual predecessor of the destination.
-    exits: Vec<u32>,
+    blocks: &'a [JitBlock],
+    starts: &'a [Option<usize>],
+    nodes: Vec<Node>,
+    incoming: Vec<u32>,
     writes: Vec<(Place, u32)>,
 }
 
 impl<'a> Graph<'a> {
-    fn new<'e, const N: usize>(
+    pub(super) fn new(
         flow: &'a VerifiedFlow,
-        definitions: impl Fn(&Operation) -> [Option<Place>; N],
-        successors: impl Fn(usize) -> &'e [u32],
+        blocks: &'a [JitBlock],
+        starts: &'a [Option<usize>],
+        demand: Demand,
         cancel: &CancellationToken,
     ) -> Result<Self, ProjectionError> {
-        let mut predecessors = vec![Vec::new(); flow.len()];
-        for block in 0..flow.len() {
-            for &next in successors(block) {
-                check(cancel)?;
-                let incoming = &mut predecessors[next as usize];
-                if incoming.last() != Some(&block) {
-                    incoming.push(block);
-                }
+        let mut nodes = vec![Node::default(); blocks.len()];
+        let incoming = predecessors(blocks, &mut nodes, cancel)?;
+        // Synthetic control blocks have no decoded operations. Eliminated
+        // rows contribute only the definition on the selection's hit edge.
+        for (source, &start) in starts.iter().enumerate() {
+            check(cancel)?;
+            if let Some(index) = start {
+                let ops = flow.operations(source);
+                nodes[index].ops = ops.start as u32..ops.end as u32;
             }
         }
         let mut writes = Vec::new();
-        let mut exits = Vec::with_capacity(flow.len());
-        for (block, preds) in predecessors.iter().enumerate() {
+        for block in 0..nodes.len() {
+            check(cancel)?;
             let start = writes.len();
-            for ordinal in flow.operations(block) {
+            for at in nodes[block].ops.clone() {
                 check(cancel)?;
-                let op = &flow.operands.operations[ordinal];
-                for slot in definitions(op).into_iter().flatten() {
-                    writes.push((slot, ordinal as u32));
+                let op = &flow.operands.operations[at as usize];
+                if demand.locals {
+                    for slot in [op.temporary, op.write].into_iter().flatten() {
+                        writes.push((Place::Local(slot), at));
+                    }
+                }
+                if demand.window
+                    && let Outgoing::Move(slot) = op.outgoing
+                {
+                    writes.push((Place::Window(slot), at));
                 }
             }
-            // Entry always has ABI inputs, even with one explicit edge.
-            // A forward pass can share an earlier predecessor's exit
-            // without chasing cycles or assuming a loop's first value.
-            let exit = match preds.as_slice() {
-                &[pred] if start == writes.len() && pred < block => exits[pred],
+            // An incoming selection may define a local on just one edge.
+            // Entry has an implicit ABI predecessor even with a backedge.
+            nodes[block].exit = match nodes[block].predecessors(&incoming) {
+                &[pred]
+                    if start == writes.len()
+                        && (pred as usize) < block
+                        && !matches!(
+                            blocks[pred as usize].terminator,
+                            ScalarTerminator::Select(_)
+                        ) =>
+                {
+                    nodes[pred as usize].exit
+                }
                 _ => block as u32,
             };
-            exits.push(exit);
         }
-        // One compact index for all queried places. Avoid an allocation
-        // per slot and a table sized by the widest declared bank.
         writes.sort_unstable();
         Ok(Self {
             flow,
-            predecessors,
-            exits,
+            blocks,
+            starts,
+            nodes,
+            incoming,
             writes,
         })
     }
 
+    fn predecessors(&self, block: usize) -> &[u32] {
+        self.nodes[block].predecessors(&self.incoming)
+    }
+
+    fn block(&self, ordinal: usize) -> usize {
+        self.starts[self.flow.containing(ordinal)].expect("projected instruction")
+    }
+
     fn read(&self, ordinal: usize, operand: usize) -> Value {
-        let block = self.flow.containing(ordinal);
+        let block = self.block(ordinal);
         let slot =
             self.flow.operands.operations[ordinal].reads[operand].expect("verified local input");
         self.before(block, ordinal, Place::Local(slot))
@@ -115,7 +187,7 @@ impl<'a> Graph<'a> {
             .partition_point(|&item| item < (slot, end as u32));
         if let Some(&(place, ordinal)) = self.writes[..at].last()
             && place == slot
-            && ordinal as usize >= self.flow.operations(block).start
+            && ordinal >= self.nodes[block].ops.start
         {
             let ordinal = ordinal as usize;
             let op = &self.flow.operands.operations[ordinal];
@@ -130,8 +202,8 @@ impl<'a> Graph<'a> {
     }
 
     fn exit(&self, predecessor: usize, slot: Place) -> Value {
-        let owner = self.exits[predecessor] as usize;
-        self.before(owner, self.flow.operations(owner).end, slot)
+        let owner = self.nodes[predecessor].exit as usize;
+        self.before(owner, self.nodes[owner].ops.end as usize, slot)
     }
 
     /// ABI ingress is an extra predecessor of block zero. Polling a
@@ -140,10 +212,16 @@ impl<'a> Graph<'a> {
         (block == 0)
             .then_some(Value::Ingress(slot))
             .into_iter()
-            .chain(
-                self.predecessors[block]
-                    .iter()
-                    .map(move |&pred| self.exit(pred, slot)),
-            )
+            .chain(self.predecessors(block).iter().map(move |&pred| {
+                let pred = pred as usize;
+                if let Place::Local(Slot::Scalar(local)) = slot
+                    && let ScalarTerminator::Select(table) = &self.blocks[pred].terminator
+                    && table.target == block
+                    && table.dst.contains(&u32::from(local))
+                {
+                    return Value::Selected(pred);
+                }
+                self.exit(pred, slot)
+            }))
     }
 }

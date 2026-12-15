@@ -1,18 +1,20 @@
 //! Unsigned ranges on the success edge. The receiver and index must
 //! independently establish the comparison for this exact access.
 
-use super::{Graph, Place, Value, check};
+use super::{Graph, Value, check};
 use crate::{
     native::scalar::{ProjectionError, constant},
     program::TypedConstant,
-    verify::flow::VerifiedFlow,
     word::{
         DecodedInstruction, Opcode, Operands,
         numeric::{RightOperand, scalar_operation},
     },
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{jit::ArrayBounds, numeric_exec::payload::operation::ScalarOperation};
+use kagari_exec::{
+    jit::{ArrayBounds, ScalarTerminator},
+    numeric_exec::payload::operation::ScalarOperation,
+};
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
 /// Inclusive canonical carrier bounds, before any index narrowing.
@@ -158,6 +160,17 @@ impl Solver {
                     }
                     continue;
                 }
+                Value::Selected(pred) => {
+                    let ScalarTerminator::Select(table) = &graph.blocks[pred].terminator else {
+                        unreachable!("selection result")
+                    };
+                    let mut range = Interval::exact(table.values[0] as u64);
+                    for &value in &table.values[1..] {
+                        check(cancel)?;
+                        range = range.union(Interval::exact(value as u64));
+                    }
+                    Fact::Scalar(range)
+                }
                 Value::Temporary(at) => match code[at].operands {
                     Operands::StrConcatN { count, .. } => {
                         Fact::Array(Interval::exact(count.into()))
@@ -245,38 +258,42 @@ impl Solver {
     }
 }
 
+/// Stable until unused stages are removed. Folding can change both
+/// the order of blocks and the number of instructions before a use.
+pub(in crate::native) struct Access {
+    pub(in crate::native) at: usize,
+    pub(in crate::native) instruction: usize,
+}
+
 pub(in crate::native) fn derive(
-    flow: &VerifiedFlow,
+    graph: &Graph<'_>,
+    accesses: &[Access],
     code: &[DecodedInstruction],
     constants: &[TypedConstant],
     cancel: &CancellationToken,
-) -> Result<Vec<(usize, ArrayBounds)>, ProjectionError> {
-    if flow.indexed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let graph = Graph::new(flow, Place::locals, |block| flow.successors(block), cancel)?;
+) -> Result<Vec<(usize, usize, ArrayBounds)>, ProjectionError> {
     let mut solver = Solver::default();
-    let mut queries = Vec::with_capacity(flow.indexed.len());
-    for &at in &flow.indexed {
+    let mut queries = Vec::with_capacity(accesses.len());
+    for access in accesses {
         check(cancel)?;
-        let receiver = graph.read(at, 0);
-        let index = graph.read(at, 1);
+        let receiver = graph.read(access.at, 0);
+        let index = graph.read(access.at, 1);
         solver.demand(receiver);
         solver.demand(index);
-        queries.push((at, receiver, index));
+        queries.push((access, receiver, index));
     }
-    solver.collect(&graph, code, constants, cancel)?;
-    if !solver.solve(flow.work, cancel)? {
+    solver.collect(graph, code, constants, cancel)?;
+    if !solver.solve(graph.flow.work, cancel)? {
         return Ok(Vec::new());
     }
     let mut uses = Vec::new();
-    for (at, receiver, index) in queries {
+    for (access, receiver, index) in queries {
         check(cancel)?;
         let bounds = solver.states[&receiver]
             .fact
             .bounds(solver.states[&index].fact);
         if bounds != ArrayBounds::Dynamic {
-            uses.push((at, bounds));
+            uses.push((graph.block(access.at), access.instruction, bounds));
         }
     }
     Ok(uses)
