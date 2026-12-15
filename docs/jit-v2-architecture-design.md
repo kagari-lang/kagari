@@ -29,9 +29,40 @@ and the optimized inline case separately. The full AWFY gates and
 the independent VM regression review remain open. Keep the checked
 script profile for primary comparisons. Time wrapping separately.
 
-Current investigations concern state crossing actual calls, repeated
-heap operations, branch and field loops, and the costs of changing
-installations. Preserve the historical controls below for attribution.
+The independent Windows x64 review on `6bac58dae` reported 2 vs
+50005 entries for inline and extracted eight-way selection (86.6 vs
+154.6 µs, HotSpot about 33 for each). It reported arithmetic 61.65 →
+37.85, branch 228.10 → 160.15 and calls 12.55 → 10.70 µs with speed,
+but reference arrays 21.60 → 26.30 and Permute +10.7%. Its local
+artifacts were absent here. Treat these as supplied observations.
+The reported AWFY 3.11 and −1.5% from wrapping are historical too.
+
+Priorities for the next controlled comparisons
+
+1. **P0, information across representations.** Compare the same control
+   flow before and after MIR passes, physical Compact, verified projection,
+   CLIF and machine code. Identify where types, ranges, effects, identity,
+   alias and lifetime facts survive or need independent verification.
+   Test direct and extracted code. Prefer a common executable fact over
+   reconstructing a source pattern in each consumer.
+2. **P0, planning.** Record which calls survive, the rejection reason,
+   loop position, dynamic weight and emitted bytes. Separate eligibility,
+   growth limits, benefit and simplification after expansion. Include
+   resolved dispatch, mixed closures and nested forwarding. Keep the cost
+   bound while testing the model.
+3. **P0, Runtime.** Recount publications by originating helper, especially
+   Havlak allocation. Check actual CPU samples and paired timings separately.
+   Examine the state a leaf must expose on success, failure and admission
+   misses. Preserve ordinary fallback, publication order and exact faults.
+4. **P1, objects and backend.** Test local and cross-call scalar replacement
+   with shared, mutable and escaping controls. Reassess selective optimization
+   per target with preparation, code size and regressions. Include event and
+   object updates, Host calls, cancellation and retained code after reload.
+
+For each gap separate semantic obligations, avoidable pipeline work,
+Runtime protocol and target code generation. Compare warmed HotSpot,
+ordinary and specialized CLIF, current Kagari and one isolated change.
+Preserve the historical controls below for attribution.
 The plan at `6bac58dae` contains the superseded experiment details
 through JV60. Treat old estimates and case counts as revision-specific.
 
@@ -3190,3 +3221,59 @@ Diagnostic Clippy, both compiler-free runs, fixture formatting and
 local gates passed. Net +150 production effective lines. Full suites
 and other platforms remain CI scope. Next measure tracing cost on
 mixed immediate and object arrays.
+
+### JV66 Trace objects from exact slots
+
+An array holding three inline enum values and a reference has four
+valid inputs to the scanner and only one candidate for marking.
+[Go 1.24.4](https://github.com/golang/go/blob/go1.24.4/src/runtime/mgcmark.go#L1351-L1369)
+filters null and self references before object discovery. Here a
+paused actor supplies exact base pointers. Apply the existing
+[slot projection](../crates/kagari-runtime/src/heap/storage.rs) to
+each root and edge before calling the visitor. The remaining sequence
+is identical, including cycles, leases and references reported by
+Native payloads. No mutation or growth was possible on a skipped
+slot. The first failed gray push still aborts before weak processing.
+
+On ARM64 the old visit saved and restored six registers in an 80 B
+frame even for null or odd words. In the new release binary both
+edge loops branch back with CBZ and TBNZ before calling mark. In the
+Storage traversal model, retaining the unfinished tree and earlier
+children at each pressure collection gives 3518000 object edges in
+18082500 slots per warm run. Removing 14564500 visit frames is a
+path estimate, not a hardware counter.
+
+JV30, release, checked full inputs vs JV65. Four alternating pairs,
+one warmup and two samples. Storage JIT 190.72 → 180.77 ms (0.941,
+0.936–0.957), VM 1009.15 → 993.52 (0.983, 0.981–1.004). Havlak
+JIT 239.42 → 239.72 (0.997), VM 1821.91 → 1816.79 (1.000).
+The earlier two-pair 3% Havlak improvement did not reproduce.
+List, JSON, DeltaBlue and CD paired medians ranged 0.989–1.009
+JIT and 0.999–1.011 VM. No generated code change.
+
+Keep the existing allocator. Independent two-pair Storage / Havlak
+screens against the filtered worker gave cached word 1.038 / 1.010,
+a single free bitmap 1.028 / 1.007 and vacant runs 1.027 / 1.016.
+Reusing one charge and indexing by a precomputed reciprocal each
+left Storage within 1% and Havlak about 2% faster. Defer both.
+[Go 1.24.4 size classes](https://github.com/golang/go/blob/go1.24.4/src/runtime/sizeclasses.go#L7-L31)
+use larger spans for these strides. Trying 8 and 16 KiB here gave
+0.928 / 0.944 and 0.891 / 0.936. Reject larger pages as a default.
+
+- Temporary direct heap census. Use the same seven classes with
+  1, 2, 4, 6, 8, 16 and 32 scalar fields. Assert exact charge,
+  rejection one byte short, live slots per block and empty-page
+  reuse. Page sizes 4 / 8 / 16 KiB, pool limits 7 / 3 / 1.
+- With 64 coexisting actors and one object of each class, live
+  charge was always 66 KiB. Raw active blocks held 1.75 / 3.5 /
+  7 MiB. In eight heaps, allocate twice ceil(16384 / stride) per
+  class, retain the first and the one ceil(16384 / stride) later.
+  After collection 16.5 KiB live held 448 / 896 / 1792 KiB active.
+  Alternately filling and dropping all seven objects in two heaps
+  over 64 turns needed 7 / 259 / 385 fresh blocks. These are block
+  counts, excluding metadata and process residency.
+
+The 17 heap, seven SDK and two cancellation cases and local gates
+passed. Production −1 effective line. Full tests and other platforms
+remain CI scope. Next isolate loss of selection structure and the
+cost of extracting a helper.

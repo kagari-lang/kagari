@@ -834,9 +834,9 @@ impl MarkCycle<'_> {
             .chain(&self.heap.static_roots)
             .copied()
             .chain(self.heap.roots.slots());
-        for slot in roots {
+        for ptr in roots.filter_map(GcSlot::ptr) {
             // SAFETY: explicit and registered roots are live in this heap.
-            unsafe { Self::visit(&mut gray, slot)? };
+            unsafe { Self::visit(&mut gray, ptr)? };
             #[cfg(test)]
             if fail_mark_growth && !gray.is_empty() {
                 return Err(GcError::AllocationFailure);
@@ -848,8 +848,9 @@ impl MarkCycle<'_> {
             // and bitmaps, not the tails or payload lent to the visitor.
             unsafe {
                 ptr.visit_edges(&mut |edges| {
-                    for &slot in edges {
-                        Self::visit(&mut gray, slot)?;
+                    // Inline enums and vacant slots have no tracing work.
+                    for edge in edges.iter().copied().filter_map(GcSlot::ptr) {
+                        Self::visit(&mut gray, edge)?;
                     }
                     Ok(())
                 })?;
@@ -858,8 +859,7 @@ impl MarkCycle<'_> {
         Ok(())
     }
 
-    unsafe fn visit(gray: &mut Vec<GcPtr>, slot: GcSlot) -> Result<(), GcError> {
-        let Some(ptr) = slot.ptr() else { return Ok(()) };
+    unsafe fn visit(gray: &mut Vec<GcPtr>, ptr: GcPtr) -> Result<(), GcError> {
         // SAFETY: the object is live in the paused heap or an immutable lease.
         if unsafe { ptr.mark() } {
             gray.try_reserve(1)
