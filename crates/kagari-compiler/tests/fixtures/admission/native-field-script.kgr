@@ -1,0 +1,9 @@
+pub native struct Counter {
+    pub val value: i32
+}
+
+impl Counter {
+    pub fn get_value(self) -> i32 {
+        0
+    }
+}

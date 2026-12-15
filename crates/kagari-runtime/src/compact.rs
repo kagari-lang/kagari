@@ -30,7 +30,7 @@ pub use crate::{
         bundled::CompactProviders,
         managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget},
         payload::NativeData,
-        shared::{SharedField, SharedType, Snapshot},
+        shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields},
     },
     scalar::Scalar,
     vm::{

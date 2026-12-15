@@ -257,6 +257,14 @@ with the same short name need distinct owners, for example `data::Skill`
 and `game::Skill`. The [reload scenario](../../crates/kagari/tests/sdk_values/shared.rs)
 uses both from one Rust record.
 
+Each selected field becomes a public readonly field and a shared Native
+getter in the script module. For example, `skill.damage` calls
+`skill.get_damage()`. Keep that method name free when registering other
+methods. Use `#[kagari(skip)]` to omit a field from both forms. A nested
+record needs its own Shared registration. A projected record retains
+the original owner. Reading a string materializes only that member,
+checking the actor's conversion limit before copying bytes.
+
 Use `module.method("Skill", "damage_at", |s: &Skill, level: i32| ...)`
 for a read. The adapter checks the payload tag and retains a snapshot
 before decoding other arguments. It cannot lend `&mut Skill`. Actor calls,

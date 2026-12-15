@@ -4,6 +4,7 @@ pub use kagari_runtime::{
         DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration,
         DtoShape, DtoWriter, HostType, InstallError, ManagedType, ModuleRelative, NativeData,
         NativeFault, NativeIdentity, NativeTarget, SharedField, SharedType, Snapshot,
+        SnapshotFields,
     },
     host::HostField,
 };

@@ -8,8 +8,10 @@ use std::{
 };
 
 use kagari::{
-    Error,
-    advanced::{BindError, CancellationToken, FutureRoot, NativeRoot},
+    Error, RuntimeErrorKind,
+    advanced::{
+        BindError, CancellationToken, ConversionLimits, ConversionStage, FutureRoot, NativeRoot,
+    },
     prelude::*,
 };
 use kagari_bytecode::artifact::CompactArtifact;
@@ -169,5 +171,64 @@ fn an_async_order_returns_the_original_snapshot_to_a_different_actor() -> kagari
     drop(actor);
     let retained = program.actor().call(echo, (reply,))?;
     assert!(ptr::eq(owner.as_ref(), retained.as_ref()));
+    Ok(())
+}
+
+#[derive(SharedType)]
+struct Entry {
+    skill: Skill,
+    title: String,
+    #[kagari(skip)]
+    hidden: i32,
+}
+
+#[test]
+fn snapshot_fields_materialize_only_the_requested_member() -> kagari::Result<()> {
+    let engine = Engine::builder()
+        .module("config", |m| {
+            m.shared_type::<Entry>()?;
+            m.shared_type::<Skill>()
+        })?
+        .build()?;
+    let invalid = engine
+        .compile(include_str!("../fixtures/sdk/values/snapshot-write.kgr"))
+        .err()
+        .expect("readonly projections");
+    let report = invalid.diagnostics().expect("field errors");
+    let fields = report
+        .records()
+        .iter()
+        .filter_map(|item| Some((item.code.as_str(), report.excerpt(item.span?)?)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [("E0217", "entry.skill.damage"), ("E0101", "entry.hidden")]
+    );
+
+    let source = include_str!("../fixtures/sdk/values/snapshot.kgr");
+    let program = engine.load_bytes(&engine.export_bytes(source)?)?;
+    let select = program.bind::<(Shared<Entry>,), Shared<Skill>>("select")?;
+    let title = program.bind::<(Shared<Entry>,), String>("title")?;
+    let owner = Arc::new(Entry {
+        skill: Skill { damage: 10 },
+        title: "Rune".to_owned(),
+        hidden: 7,
+    });
+    let entry = Shared::from_arc(owner.clone());
+    let mut actor = program.actor().with_conversion_limits(ConversionLimits {
+        max_string_bytes: 3,
+        ..ConversionLimits::default()
+    });
+    let selected = actor.call(select, (entry.clone(),))?;
+    assert!(ptr::eq(selected.as_ref(), &owner.skill));
+    let error = actor.call(title, (entry.clone(),)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
+    let span = error.location().unwrap().source().unwrap().span();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "entry.title"
+    );
+    assert_eq!(program.actor().call(title, (entry,))?, "Rune");
     Ok(())
 }

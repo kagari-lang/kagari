@@ -33,7 +33,11 @@ pub(super) fn registered(
         // Hash their transfer policy independently of Rust type identities.
         for entry in &spec.executable.native_storage {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
-            hasher.update(&[u8::from(spec.snapshots.contains(&entry.definition.name))]);
+            serialize_into(&mut hasher, &spec.snapshots.get(&entry.definition.name)).map_err(
+                |error| EmbeddingError::Source {
+                    message: format!("cannot fingerprint snapshot fields: {error:?}"),
+                },
+            )?;
         }
     }
     // Script-owned DTO authorizations belong to the source capture only.

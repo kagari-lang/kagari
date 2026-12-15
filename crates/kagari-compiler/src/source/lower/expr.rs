@@ -351,7 +351,7 @@ impl FunctionLowerer<'_, '_> {
             }
             CheckedExprKind::Identity(value) => return self.lower_into(value, demand),
             CheckedExprKind::Field { receiver, field } => {
-                self.lower_field(expr_id, receiver, field)
+                return self.lower_field(expr_id, receiver, field, demand);
             }
             CheckedExprKind::Index {
                 receiver,

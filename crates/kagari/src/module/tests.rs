@@ -385,6 +385,8 @@ fn provider_contracts_preserve_schema_and_ownership_but_ignore_rust_identity() -
     #[derive(SharedType)]
     #[kagari(path = "game::Bonus")]
     struct BonusSnapshot {
+        // Compare the ownership policy with no visible getters on either side.
+        #[kagari(skip)]
         multiplier: i32,
     }
 

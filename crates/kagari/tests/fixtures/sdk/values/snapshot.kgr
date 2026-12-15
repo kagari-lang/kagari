@@ -1,0 +1,11 @@
+use alloc::string::String;
+
+use config::{Entry, Skill};
+
+pub fn select(entry: Entry) -> Skill {
+    entry.skill
+}
+
+pub fn title(entry: Entry) -> String {
+    entry.title
+}

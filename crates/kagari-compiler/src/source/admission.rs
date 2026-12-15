@@ -96,7 +96,7 @@ impl<'a> CheckedModule<'a> {
         let analysis = source.checked_analysis();
         for declaration in &source.headers().native_types {
             cancel.check().map_err(|_| AdmissionError::Cancelled)?;
-            if !declaration.fields.is_empty() && !declaration.is_host {
+            if evidence.is_none() && !declaration.fields.is_empty() && !declaration.is_host {
                 return Err(AdmissionError::InvalidModule(
                     "Native interface fields have no executable adapters",
                 ));
@@ -148,6 +148,10 @@ impl<'a> CheckedModule<'a> {
         declaration: &DefinitionId,
     ) -> Option<&NativeDeclaration> {
         self.provider.natives.get(declaration)
+    }
+
+    pub(in crate::source) fn native_getter(&self, field: &DefinitionId) -> Option<&DefinitionId> {
+        self.provider.getters.get(field)
     }
 
     pub(in crate::source) fn provenance(&self) -> &SourceEvidence {

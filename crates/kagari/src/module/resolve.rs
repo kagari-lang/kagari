@@ -36,6 +36,7 @@ pub(super) struct Callable {
 
 pub(super) enum CallbackMode {
     Direct,
+    Projection(&'static str),
     Async,
     Pending,
 }
@@ -46,6 +47,11 @@ impl CallbackMode {
             Self::Direct => {
                 return prepare(providers).ok_or_else(|| {
                     Error::Configuration(format!("missing DTO registration or receiver in {name}"))
+                });
+            }
+            Self::Projection(field) => {
+                return prepare(providers).ok_or_else(|| {
+                    Error::Configuration(format!("unregistered snapshot field type for {field}"))
                 });
             }
             Self::Async if !providers.has_async_spawner() => {
@@ -317,7 +323,8 @@ impl NativeModule {
             }
             #[cfg(feature = "source")]
             if index.providers.is_snapshot(&item.declaration) {
-                spec.snapshots.insert(item.definition.name.clone());
+                spec.snapshots
+                    .insert(item.definition.name.clone(), BTreeMap::new());
             }
             spec.declare(item)?;
         }
@@ -350,10 +357,18 @@ impl NativeModule {
                         &function.name,
                         &operation,
                     )?;
+                    #[cfg(feature = "source")]
+                    if let CallbackMode::Projection(field) = mode {
+                        let receiver = function.receiver.as_ref().expect("projection receiver");
+                        let fields = spec.snapshots.get_mut(receiver).expect("indexed snapshot");
+                        fields.insert(field.into(), spec.executable.native_declarations.len());
+                    }
                     // A Future is legal only as the outer result of an async
                     // callback. Validate its payload like any other return type.
                     let output = match mode {
-                        CallbackMode::Direct => &operation.signature().result,
+                        CallbackMode::Direct | CallbackMode::Projection(_) => {
+                            &operation.signature().result
+                        }
                         CallbackMode::Async | CallbackMode::Pending => {
                             operation.future_output().ok_or_else(|| {
                                 Error::Configuration(format!(
@@ -473,7 +488,7 @@ impl ProviderSpec {
             },
             dtos: Vec::new(),
             #[cfg(feature = "source")]
-            snapshots: BTreeSet::new(),
+            snapshots: BTreeMap::new(),
         }
     }
 }

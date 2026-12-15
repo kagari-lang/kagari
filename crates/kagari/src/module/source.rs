@@ -99,7 +99,24 @@ impl Writer<'_> {
             .chain(&spec.dtos)
         {
             cancel.check()?;
-            self.schema(schema)?;
+            let def = &schema.definition;
+            if let Some(fields) = spec
+                .snapshots
+                .get(&def.name)
+                .filter(|items| !items.is_empty())
+            {
+                writeln!(self.body, "pub native struct {} {{", def.name).unwrap();
+                for (name, &index) in fields {
+                    cancel.check()?;
+                    let getter = &module.native_declarations[index];
+                    write!(self.body, "    pub val {name}: ").unwrap();
+                    self.ty(&getter.function.signature.return_type)?;
+                    self.body.push_str(",\n");
+                }
+                self.body.push_str("}\n");
+            } else {
+                self.schema(schema)?;
+            }
         }
         let mut methods = BTreeMap::<u32, Vec<&NativeDeclaration>>::new();
         for function in &module.native_declarations {

@@ -29,6 +29,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let (name, path) = parse_type_name(input)?;
     let mut members = Vec::new();
     let mut selectors = Vec::new();
+    let mut projections = Vec::new();
     for field in &fields.named {
         let member = field.ident.as_ref().expect("named field");
         members.push(member);
@@ -36,6 +37,8 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             continue;
         }
         let method = format_ident!("shared_{}", member.unraw());
+        let label = member.unraw().to_string();
+        projections.push(quote! { fields.add(#label, Self::#method()); });
         let vis = &field.vis;
         let ty = &field.ty;
         // Infer the target from the actual field before comparing it with the
@@ -76,6 +79,10 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
         impl #runtime::SharedType for #ident {
             const NAME: &'static str = #name;
             #path
+
+            fn fields(fields: &mut #runtime::SnapshotFields<Self>) {
+                #(#projections)*
+            }
         }
 
         impl #ident {

@@ -28,6 +28,19 @@ impl InstancePlanner<'_> {
         self.native_declarations.get(declaration)
     }
 
+    pub(in crate::source::lower) fn native_getter(
+        &self,
+        field: &DefinitionId,
+    ) -> Result<DefinitionId, MirLoweringError> {
+        self.declaration_module(field)
+            .and_then(|module| module.native_getter(field))
+            .filter(|id| self.native_declaration(id).is_some())
+            .cloned()
+            .ok_or(MirLoweringError::MissingBinding(
+                "admitted Native field getter",
+            ))
+    }
+
     pub(crate) fn native_callables(
         &mut self,
         import: &mut NativeImport,

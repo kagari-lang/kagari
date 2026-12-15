@@ -23,12 +23,12 @@ use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     executable::ExecutableModule,
     host::{HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
-    native::NativeStorageLayout,
+    native::{NativeStorageLayout, snapshot_getter},
 };
 use kagari_runtime::{
     compact::{
         self, CompactProviders, DtoDefinition, HostFn, HostPackage, HostType, InstallError,
-        NativeData,
+        NativeData, SnapshotFields,
     },
     native::{
         managed::{NativeIdentity, native_type},
@@ -254,9 +254,35 @@ impl ModuleBuilder {
     /// Each actor retains a separate handle. Shared receivers only lend `&T`.
     /// An exact path supplied by the derive must match this module.
     pub fn shared_type<T: SharedType>(&mut self) -> Result<()> {
+        let mut fields = SnapshotFields::new();
+        T::fields(&mut fields);
+        let mut names = BTreeSet::new();
+        let mut getters = Vec::new();
+        for (field, prepare) in fields.into_fields() {
+            check_name(field)?;
+            let name = snapshot_getter(field);
+            let key = (T::NAME.to_owned(), name.clone());
+            if self.methods.contains(&key) || !names.insert(key) {
+                return Err(Error::Configuration(format!(
+                    "duplicate snapshot projection {}::{field}",
+                    T::NAME
+                )));
+            }
+            getters.push(Callable {
+                name,
+                receiver: Some(T::NAME.into()),
+                implementation: Implementation::Closure {
+                    mode: CallbackMode::Projection(field),
+                    prepare,
+                },
+            });
+        }
         self.payload::<Shared<T>>(ProviderIndex::insert_native::<Shared<T>>, |package, id| {
             package.bind_native_storage::<Shared<T>>(id)
-        })
+        })?;
+        self.methods.extend(names);
+        self.callbacks.extend(getters);
+        Ok(())
     }
 
     fn payload<T: NativeIdentity>(
@@ -403,7 +429,7 @@ struct ProviderSpec {
     /// Native storage remains opaque in the VM. Preserve its read-only
     /// ownership policy for the provider contract even without methods.
     #[cfg(feature = "source")]
-    snapshots: BTreeSet<String>,
+    snapshots: BTreeMap<String, BTreeMap<String, usize>>,
 }
 
 pub(crate) struct Installation {

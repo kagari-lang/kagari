@@ -14,7 +14,7 @@ pub fn remember(id: i32) {
 
 pub fn damage(fallback: OwnedSkill) -> i32 {
     match SAVED {
-        Some(skill) => skill.damage_at(3),
+        Some(skill) => skill.damage * 3,
         None => fallback.damage,
     }
 }

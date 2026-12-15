@@ -1003,7 +1003,23 @@ inside a DTO and returns the same allocation through a second actor.
 Focused Runtime and SDK checks cover the recursive eligibility graph,
 traced storage regression, exact marker rejection and async purchases.
 The minimal SDK build and all four local gates passed. Full matrices remain
-with CI. Generated field reads and readonly collection operations remain open.
+with CI.
+
+**Field reads.** The derive supplies the same field tokens to Rust callers
+and [Native getters](../crates/kagari-runtime/src/native/binding/callback/projection.rs).
+A public `val damage` has a public shared `get_damage(self)` method.
+A private method failed cross-package bytecode visibility checks, so the
+method has the field's public read authority. The verifier is unchanged.
+[Admission](../crates/kagari-compiler/src/source/admission/source_registration.rs)
+checks each getter's executable binding, owner, signature and receiver
+access. Lowering emits a normal call with the field's span and one
+evaluation of the receiver. No Rust field offset enters the product.
+
+The compiler rejects missing adapters and a same-named script method.
+SDK tests exercise direct field reads after reload, nested projection
+identity, hidden and readonly fields and the output conversion limit at
+`entry.title` in stripped bytecode. Local gates and a source-free SDK
+build passed. Readonly collection operations remain open.
 
 - Add `SharedType`, `m.shared_type::<T>()`, `Shared<T>` and typed projection.
   Reuse `m.method`, Native teardown and the NI02 conversion path. Document the

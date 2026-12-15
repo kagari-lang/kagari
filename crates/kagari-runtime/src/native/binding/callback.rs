@@ -2,6 +2,7 @@
 //! Materialize owned values before borrowing any strings. A second, read-only
 //! pass lends those views just for the closure; output allocation happens last.
 mod asynchronous;
+mod projection;
 
 use std::sync::Arc;
 

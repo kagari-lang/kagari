@@ -324,9 +324,7 @@ impl Vm {
     ) -> Result<TypedRoot, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
             let mut scope = Conversion::new(execution, limits);
-            scope.node(0)?;
-            scope.string_bytes(value.len())?;
-            reference(scope.make_string(value)?)
+            reference(scope.encode_str(value, 0)?)
         })
     }
 
@@ -577,9 +575,7 @@ impl Codec for String {
 
 impl Encode for String {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        scope.node(depth)?;
-        scope.string_bytes(self.len())?;
-        scope.make_string(&self)
+        scope.encode_str(&self, depth)
     }
 }
 
@@ -616,6 +612,13 @@ impl Decode for String {
 }
 
 impl Conversion<'_, '_> {
+    /// Admit a borrowed string before copying its bytes into the actor.
+    pub(crate) fn encode_str(&mut self, text: &str, depth: usize) -> Result<DtoValue, Fault> {
+        self.node(depth)?;
+        self.string_bytes(text.len())?;
+        self.make_string(text)
+    }
+
     pub(super) fn make_string(&mut self, text: &str) -> Result<DtoValue, Fault> {
         let slot = self.execution.native_string(text)?;
         // SAFETY: this fresh String has not crossed a collecting operation.

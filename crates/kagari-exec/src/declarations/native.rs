@@ -12,6 +12,12 @@ use kagari_types::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Canonical public Native method for one readonly field of its receiver.
+/// Admission must also verify the receiver, access and exact result type.
+pub fn snapshot_getter(field: &str) -> String {
+    format!("get_{field}")
+}
+
 /// Portable storage capabilities contain parameter positions, never Rust types,
 /// function pointers or container names interpreted by the compiler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
