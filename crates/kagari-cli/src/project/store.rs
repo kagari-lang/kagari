@@ -3,6 +3,7 @@
 
 mod clean;
 mod manifest;
+mod sessions;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -115,21 +116,29 @@ impl Ticket<'_> {
         output: Option<&Path>,
         reuse: bool,
         cancel: &CancellationToken,
-        compile: impl FnOnce() -> Result<Delivery, CliError>,
+        compile: impl FnOnce(&[Vec<u8>]) -> Result<(Delivery, Option<Vec<u8>>), CliError>,
     ) -> Result<Published, CliError> {
         if reuse && let Some(product) = self.restore(&input, output, cancel)? {
             return Ok(product);
         }
-        let delivery = compile()?;
-        self.commit(input, delivery, output, cancel)
+        let previous = if reuse {
+            self.sessions(cancel)?
+        } else {
+            Vec::new()
+        };
+        check(cancel)?;
+        let (delivery, session) = compile(&previous)?;
+        drop(previous);
+        self.commit(input, delivery, session.filter(|_| reuse), output, cancel)
     }
 
     /// The complete encoded set is admitted before the publication lock. A
     /// stale writer may reuse an identical winner but may not replace it.
-    pub fn commit(
+    fn commit(
         self,
         input: String,
         delivery: Delivery,
+        session: Option<Vec<u8>>,
         output: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<Published, CliError> {
@@ -141,7 +150,8 @@ impl Ticket<'_> {
         let _guard = store.write(cancel)?;
         check(cancel)?;
         let revision = revision_checked(&self.dir, &self.owner)?;
-        let same = revision.as_deref() == Some(&digest(&bytes));
+        let candidate = hash(&bytes);
+        let same = revision.as_deref() == Some(candidate.to_hex().as_str());
         if epoch(store)? != self.epoch || (revision != self.predecessor && !same) {
             return Err(failure(
                 "stale build, generation changed during compilation",
@@ -184,13 +194,29 @@ impl Ticket<'_> {
                 install(&object, data)?;
             }
         }
+        // An identical concurrent winner keeps its own history. A repair of
+        // the acquired generation can still replace a damaged session.
+        let history = if revision == self.predecessor
+            && let Some(blob) = session
+        {
+            sessions::stage(&self.dir, &generation.scope, candidate, blob, cancel)?
+        } else {
+            None
+        };
         if !same {
             let path = self.dir.join(MANIFEST);
             let staged = Staged::write(&path, &bytes)?;
             check(cancel)?;
             staged.replace(&path)?;
+        } else {
+            check(cancel)?;
         }
-        Ok(self.export(&generation, &delivery.root, output, cancel))
+        // The optional cache never makes an uncommitted generation visible.
+        // Once committed, report the managed paths even on a post-commit error.
+        let cached = history.map_or(Ok(()), |file| file.replace(&self.dir.join(sessions::NAME)));
+        let mut published = self.export(&generation, &delivery.root, output, cancel);
+        published.export = published.export.and(cached);
+        Ok(published)
     }
 
     fn export(

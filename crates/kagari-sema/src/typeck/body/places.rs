@@ -6,7 +6,9 @@ use crate::{
     aggregates::FieldSignature,
     resolver::resolved::ResolvedName,
     spelling::Search,
-    typeck::{BodyTypeEnv, body::BodyChecker, completion, scalar::ScalarValue},
+    typeck::{
+        BodyTypeEnv, body::BodyChecker, completion, queries::SemaQueries, scalar::ScalarValue,
+    },
     typed_imports::types::aliases::resolved_alias,
     types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
@@ -58,9 +60,8 @@ impl<'a> BodyChecker<'a> {
                             self.lowered.module.static_item(id).writeability.is_var()
                         }
                         ResolvedName::Definition(id) => self
-                            .top_level_index
-                            .imported_statics
-                            .get(&id)
+                            .queries()
+                            .imported_static(&id)
                             .is_some_and(|item| item.writeability.is_var()),
                         _ => false,
                     });
@@ -153,8 +154,8 @@ impl<'a> BodyChecker<'a> {
         if candidates.next().is_some() {
             return None;
         }
-        let contract = self.aggregates.trait_(owner)?;
-        let method = self.aggregates.trait_method(member)?;
+        let contract = self.queries().trait_signature(owner)?;
+        let method = self.queries().trait_method(member)?;
         if method.generic_params != contract.generic_params
             || method.bounds.values().any(|bounds| !bounds.is_empty())
         {
@@ -197,12 +198,11 @@ impl<'a> BodyChecker<'a> {
                     .and_then(|resolved| match resolved {
                         ResolvedName::Param(id) => env.params.get(&id).cloned(),
                         ResolvedName::Local(id) => env.locals.get(&id).cloned(),
-                        ResolvedName::Const(id) => self.top_level_index.consts.get(&id).cloned(),
-                        ResolvedName::Static(id) => self.signatures.static_type(id).cloned(),
+                        ResolvedName::Const(id) => self.queries().constant_type(id).cloned(),
+                        ResolvedName::Static(id) => self.queries().static_type(id).cloned(),
                         ResolvedName::Definition(id) => self
-                            .top_level_index
-                            .imported_statics
-                            .get(&id)
+                            .queries()
+                            .imported_static(&id)
                             .map(|item| self.normalize_header(&item.ty)),
                         ResolvedName::Function(_)
                         | ResolvedName::Namespace(_)
@@ -286,7 +286,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     ResolvedName::Definition(id)
-                        if self.top_level_index.imported_statics.get(&id).is_some() =>
+                        if self.queries().imported_static(&id).is_some() =>
                     {
                         "`static val` binding cannot be reassigned".to_string()
                     }
@@ -387,7 +387,7 @@ impl<'a> BodyChecker<'a> {
     fn receiver_fields<'b>(&'b self, receiver: &'b Ty) -> Option<ReceiverFields<'b>> {
         let (arguments, generic_params, fields) = match receiver.kind() {
             TyKind::Struct(id) => {
-                let owner = self.aggregates.structure(&id.declaration)?;
+                let owner = self.queries().struct_signature(&id.declaration)?;
                 (
                     id.arguments.as_slice(),
                     &owner.generic_params,
@@ -395,7 +395,7 @@ impl<'a> BodyChecker<'a> {
                 )
             }
             TyKind::NativeObject(id) => {
-                let owner = self.aggregates.native_type(&id.declaration)?;
+                let owner = self.queries().native_type(&id.declaration)?;
                 (
                     id.arguments.as_slice(),
                     &owner.generic_params,
@@ -403,7 +403,7 @@ impl<'a> BodyChecker<'a> {
                 )
             }
             TyKind::Host(id) => {
-                let owner = self.aggregates.native_type(id)?;
+                let owner = self.queries().native_type(id)?;
                 (&[][..], &owner.generic_params, &owner.fields)
             }
             _ => return None,

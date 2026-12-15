@@ -1,6 +1,6 @@
 //! Bounded session storage for semantic products without source units or lowering IDs.
 
-use super::{SemanticCacheLimits, recency::Recency};
+use super::{SemanticCacheLimits, persistence::BodySession, recency::Recency};
 use crate::{
     analysis::inputs::AnalysisInputs,
     db::{declarations::ModuleEntry, signatures::PureSignatures},
@@ -43,7 +43,19 @@ pub(super) fn workspace_key(
     hash.number(max_nesting);
     hash.number(max_tree_depth);
     hash.number(modules.len());
+    // Source IDs and allocation order change across captures. Only unique
+    // module owners provide a portable ordering for declaration evidence.
+    let mut ordered = BTreeMap::new();
     for file in modules.values() {
+        cancel.check()?;
+        if ordered
+            .insert(file.source().module_identity(), file)
+            .is_some()
+        {
+            return Ok(None);
+        }
+    }
+    for file in ordered.into_values() {
         cancel.check()?;
         // Header recovery and duplicate declarations retain their own lookup/order
         // rules. Executable recovery may reuse signatures only against an equal
@@ -84,7 +96,7 @@ impl SemanticHash {
         self.0.update(value.as_bytes());
     }
 
-    pub(super) fn digest(&mut self, value: &Fingerprint) {
+    pub(crate) fn digest(&mut self, value: &Fingerprint) {
         self.0.update(value);
     }
 
@@ -103,7 +115,7 @@ impl SemanticHash {
         }
     }
 
-    pub(super) fn definition(&mut self, definition: &DefinitionId) {
+    pub(crate) fn definition(&mut self, definition: &DefinitionId) {
         self.module(definition.module());
         let segments = definition.segments();
         self.number(segments.len());
@@ -183,6 +195,7 @@ struct CacheEntries {
 pub(crate) struct WorkspaceCache {
     pub(super) cache: SemanticCache,
     pub(super) key: Fingerprint,
+    pub(super) session: Option<BodySession>,
 }
 
 #[derive(Clone, Copy)]
@@ -216,6 +229,10 @@ impl<'a> BodyReuse<'a> {
         hash.definition(owner);
         hash.digest(&effective_body);
         hash.finish_digest()
+    }
+
+    pub(crate) fn session(self) -> Option<&'a BodySession> {
+        self.workspace.session.as_ref()
     }
 
     pub(crate) fn get(self, key: &Fingerprint) -> Option<Arc<CachedBody>> {

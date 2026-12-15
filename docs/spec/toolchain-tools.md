@@ -202,6 +202,21 @@ data triggers recomputation. Unsafe paths or invalid ownership can still
 fail the request. Failed builds supply no hits. Check and lint perform their
 own analysis. An executable hit supplies no SDK source replay state.
 
+After a project miss, incremental builds can rebind selected checked
+functions from up to two successful builds of the same root. Keep the target
+directory private to trusted local writers. Checksums detect corruption,
+which causes a miss. They do not authenticate a writer. Each root can own
+a `sessions.bin` with two bounded records (at most 32 MiB each) and a
+separate ownership claim. The manifest commits before session replacement.
+An interrupted replacement may lose reuse. A verified delivery remains
+available. Cleanup checks the claim even for a damaged session.
+
+For example, editing the value returned by a helper can leave the caller's
+checked body valid. Changing the helper signature can invalidate all bodies
+in the capture. The build still acquires current sources, binds declarations,
+checks unsupported bodies, plans concrete demands and verifies the result.
+Partial reuse reports a built root. Only a complete verified hit is fresh.
+
 ## Native execution options
 
 With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact

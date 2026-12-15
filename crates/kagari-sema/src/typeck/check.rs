@@ -23,7 +23,7 @@ use crate::{
         body::BodyChecker,
         check::{
             body_bounds::function_bounds,
-            body_memo::{BodyMemo, project_diagnostics},
+            body_memo::{BodyMemo, DiskBody, project_diagnostics},
             callable_contracts::CallableContracts,
             constants::{ConstValidationInputs, validate_const_initializers},
             initializer_diagnostics::record_initializer_diagnostics,
@@ -33,6 +33,7 @@ use crate::{
         const_budget::ConstBudget,
         const_eval, constraints,
         diagnostics::anchor_items,
+        queries::Recorder,
         state::TypeCheckState,
         table::TypeTable,
         trait_solver::BoundScope,
@@ -732,6 +733,7 @@ pub(crate) fn check_bodies_controlled(
             .iter()
             .any(|diagnostic| diagnostic.severity == Severity::Error);
         let mut memo = BodyMemo::new(body_reuse);
+        let session = memo.session(lowered);
         let arena = lowered.module.nodes.arena();
         for function in &lowered.module.headers.functions {
             cancel.check()?;
@@ -770,6 +772,26 @@ pub(crate) fn check_bodies_controlled(
                 #[cfg(test)]
                 memo.count_hit();
                 continue;
+            }
+            let indexes = TypeIndexes {
+                aggregates,
+                imported_functions,
+                declarations,
+                cancel,
+                signatures: body_signatures,
+                top_level_index: &top_level_index,
+                const_values: Some(&const_values),
+            };
+            let disk = DiskBody::new(session, key, lowered, owner);
+            if shared_valid
+                && let Some(disk) = &disk
+                && disk.restore(indexes, names, &mut type_table)?
+            {
+                memo.record(disk.key, lowered, owner, &type_table, &[]);
+                continue;
+            }
+            if let Some(session) = session {
+                session.checked();
             }
             #[cfg(test)]
             body_compute_checkpoint();
@@ -820,20 +842,14 @@ pub(crate) fn check_bodies_controlled(
                 let mut checker = BodyChecker::new(
                     lowered,
                     names,
-                    TypeIndexes {
-                        aggregates,
-                        imported_functions,
-                        declarations,
-                        cancel,
-                        signatures: body_signatures,
-                        top_level_index: &top_level_index,
-                        const_values: Some(&const_values),
-                    },
+                    indexes,
                     &mut diagnostics,
                     &mut type_table,
                     &typed_function.name,
                     body_output.clone(),
                 );
+                let recorder = disk.as_ref().map(|_| Recorder::default());
+                checker.record_reads(recorder.as_ref());
                 checker.set_async(function.is_async);
                 let body_ty = checker.solve_body(body, &mut env, Some(&body_output));
                 checker.finish()?;
@@ -902,6 +918,14 @@ pub(crate) fn check_bodies_controlled(
                 if let Some((key, before)) = key.zip(before)
                     && ptr::eq(before.as_ref(), type_table.signature_facts())
                 {
+                    if shared_valid
+                        && local_valid
+                        && body_diagnostics.is_empty()
+                        && let Some(disk) = disk
+                        && let Some(reads) = recorder.and_then(Recorder::finish)
+                    {
+                        disk.save(reads, &type_table, cancel)?;
+                    }
                     memo.record(key, lowered, owner, &type_table, body_diagnostics);
                 }
                 if !shared_valid && local_valid {

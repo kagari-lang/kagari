@@ -54,7 +54,7 @@ impl<'a> BodyChecker<'a> {
             let DeclarationId::Definition(id) = &variant.id else {
                 return None;
             };
-            let variant = self.aggregates.variant(id)?;
+            let variant = self.queries().variant(id)?;
             return Some((variant.owner.clone(), variant.name.clone()));
         }
         let member = self.names.qualified_member(expr)?;
@@ -625,7 +625,7 @@ impl<'a> BodyChecker<'a> {
             };
 
             let Some(expected) = self
-                .aggregates
+                .queries()
                 .field(field)
                 .map(|field| self.normalize_header(&field.ty.substitute(&substitution)))
             else {

@@ -5,6 +5,7 @@ use super::{
     SemanticReuse, SignatureReuse,
     declarations::ModuleEntry,
     full::{AnalysisPolicy, analyze_parsed},
+    persistence::BodySession,
     semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
     signatures::{SignatureFacts, SignedModule, prepare_signatures},
 };
@@ -57,6 +58,7 @@ pub(super) struct ProjectData {
     modules: BTreeMap<FileId, ModuleEntry>,
     signatures: OnceLock<SignatureFacts>,
     cache: SemanticCache,
+    session: Option<BodySession>,
 }
 
 impl ProjectData {
@@ -66,6 +68,7 @@ impl ProjectData {
         graph: ModuleGraph,
         modules: BTreeMap<FileId, ModuleEntry>,
         cache: SemanticCache,
+        session: Option<BodySession>,
     ) -> Self {
         Self {
             inputs,
@@ -74,6 +77,7 @@ impl ProjectData {
             modules,
             signatures: OnceLock::new(),
             cache,
+            session,
         }
     }
 
@@ -88,6 +92,7 @@ impl ProjectData {
         let cache = workspace_key(&self.modules, self.sources.packages(), &self.inputs, cancel)?
             .map(|key| WorkspaceCache {
                 cache: self.cache.clone(),
+                session: self.session.clone(),
                 key,
             });
         let (facts, pending) = prepare_signatures(&self.graph, &self.modules, cache, cancel)?;
@@ -169,9 +174,10 @@ impl ProjectView {
         graph: ModuleGraph,
         modules: BTreeMap<FileId, ModuleEntry>,
         cache: SemanticCache,
+        session: Option<BodySession>,
     ) -> Self {
         Self(Arc::new(ProjectData::new(
-            inputs, sources, graph, modules, cache,
+            inputs, sources, graph, modules, cache, session,
         )))
     }
 

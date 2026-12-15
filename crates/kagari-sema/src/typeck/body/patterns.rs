@@ -4,7 +4,7 @@
 
 use crate::{
     resolver::resolved::{ResolvedName, project_name},
-    typeck::{BodyTypeEnv, body::BodyChecker, scalar::ScalarValue},
+    typeck::{BodyTypeEnv, body::BodyChecker, queries::SemaQueries, scalar::ScalarValue},
     typed_imports::types::aliases::{CanonicalAlias, resolved_alias},
     types::TyExt,
 };
@@ -287,8 +287,8 @@ impl<'a> BodyChecker<'a> {
                 if !has_rest {
                     let resolved_fields = identities.iter().cloned().collect::<HashSet<_>>();
                     let missing = self
-                        .aggregates
-                        .structure(&owner.declaration)
+                        .queries()
+                        .struct_signature(&owner.declaration)
                         .expect("struct signature catalog")
                         .fields
                         .iter()
@@ -343,7 +343,7 @@ impl<'a> BodyChecker<'a> {
             {
                 return Some(self.normalize_header(&alias.target));
             }
-            let enumeration = self.aggregates.enumeration(&variant.owner)?;
+            let enumeration = self.queries().enum_signature(&variant.owner)?;
             return Some(Ty::enumeration(NominalTy {
                 declaration: variant.owner.clone(),
                 arguments: vec![expected.clone(); enumeration.generic_params.len()],
@@ -366,7 +366,7 @@ impl<'a> BodyChecker<'a> {
             )),
             PatternKind::Struct { path, .. } => {
                 let declaration = self.resolve_struct_id(path)?;
-                let structure = self.aggregates.structure(&declaration)?;
+                let structure = self.queries().struct_signature(&declaration)?;
                 Some(Ty::structure(NominalTy {
                     declaration,
                     arguments: vec![expected.clone(); structure.generic_params.len()],
@@ -421,7 +421,7 @@ impl<'a> BodyChecker<'a> {
                     &target,
                     self.declarations.names().source_unit(),
                 )? {
-                    ResolvedName::Const(id) => self.const_values?.get(&id).cloned(),
+                    ResolvedName::Const(id) => self.queries().local_constant(id).cloned(),
                     _ => None,
                 }
             }),

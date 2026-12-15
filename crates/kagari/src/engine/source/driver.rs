@@ -1,5 +1,7 @@
 //! One admission and lowering for every output of a checked source request.
 
+pub mod incremental;
+
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
 use kagari_compiler::{
@@ -9,7 +11,7 @@ use kagari_compiler::{
 use kagari_exec::{exec_types::named::NamedDeclaration, updates::DemandEnvelope};
 use kagari_mir::program::VerifiedMirProgram;
 use kagari_package::snapshot::ProgramInputs;
-use kagari_sema::db::ProjectView;
+use kagari_sema::db::{ProjectView, persistence::BodySession};
 use kagari_source::{
     source::SourceFile,
     source_database::{SourceLayer, SourceSnapshot},
@@ -44,6 +46,7 @@ pub struct Driver<'a> {
     observer: Option<&'a dyn CompileObserver>,
     discovery_parsed: bool,
     jobs: Option<NonZeroUsize>,
+    bodies: Option<&'a BodySession>,
 }
 
 impl<'a> Driver<'a> {
@@ -52,6 +55,7 @@ impl<'a> Driver<'a> {
             observer,
             discovery_parsed: false,
             jobs: None,
+            bodies: None,
         }
     }
 
@@ -89,7 +93,7 @@ impl<'a> Driver<'a> {
     ) -> CompileResult<ProjectView> {
         let mut db = session.analysis.borrow_mut();
         let before = self.observer.map(|_| db.source_cache_stats());
-        let snapshot = db.snapshot(source, cancel);
+        let snapshot = db.snapshot_with_session(source, self.bodies, cancel);
         // Per-document parsing and HIR lowering interleave during preparation.
         // Only report actual work, after giving up the session's exclusive borrow.
         if let Some(before) = before {

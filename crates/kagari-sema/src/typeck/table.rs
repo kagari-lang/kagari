@@ -902,6 +902,7 @@ pub(crate) fn match_implementation_header(
 }
 
 mod body_references;
+pub(crate) mod persistent;
 pub mod propagation;
 
 impl TypeTable {

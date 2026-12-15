@@ -15,20 +15,21 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+use serde::{Deserialize, Serialize};
 use std::{borrow::Borrow, collections::HashMap, hash::Hash, iter, marker::PhantomData};
 
 /// A root constructor only: applied arguments and constraints still require matching.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum TypeHead {
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) enum TypeHead<Name = DefinitionId> {
     Builtin(BuiltinType),
-    Nominal(DefinitionId),
+    Nominal(Name),
     Array,
     Tuple(u32),
     Function(u32),
     Range(RangeKind),
 }
 
-pub(super) fn type_head(ty: &Ty) -> Option<TypeHead> {
+pub(crate) fn type_head(ty: &Ty) -> Option<TypeHead> {
     Some(match ty.kind() {
         TyKind::Builtin(kind) => TypeHead::Builtin(*kind),
         TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::NativeObject(ty) | TyKind::Trait(ty) => {
@@ -439,14 +440,19 @@ impl<'a> CatalogView<'a> {
         cancel: &'probe CancellationToken,
     ) -> impl Iterator<Item = Result<&'a InherentMethodSignature, Cancelled>> + use<'a, 'probe>
     {
+        self.methods_for_head(type_head(receiver), cancel)
+    }
+
+    pub(crate) fn methods_for_head<'probe>(
+        &'probe self,
+        head: Option<TypeHead>,
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<&'a InherentMethodSignature, Cancelled>> + use<'a, 'probe>
+    {
         let candidates = &self.indexes.candidates;
         checked(
             &candidates.methods,
-            inherent_refs(
-                &candidates.methods,
-                &candidates.method_buckets,
-                type_head(receiver),
-            ),
+            inherent_refs(&candidates.methods, &candidates.method_buckets, head),
             &self.filter,
             || cancel.check(),
         )
@@ -477,14 +483,19 @@ impl<'a> CatalogView<'a> {
         cancel: &'probe CancellationToken,
     ) -> impl Iterator<Item = Result<(&'a DefinitionId, &'a InherentConstSignature), Cancelled>>
     + use<'a, 'probe> {
+        self.consts_for_head(type_head(receiver), cancel)
+    }
+
+    pub(crate) fn consts_for_head<'probe>(
+        &'probe self,
+        head: Option<TypeHead>,
+        cancel: &'probe CancellationToken,
+    ) -> impl Iterator<Item = Result<(&'a DefinitionId, &'a InherentConstSignature), Cancelled>>
+    + use<'a, 'probe> {
         let candidates = &self.indexes.candidates;
         checked(
             &candidates.consts,
-            inherent_refs(
-                &candidates.consts,
-                &candidates.const_buckets,
-                type_head(receiver),
-            ),
+            inherent_refs(&candidates.consts, &candidates.const_buckets, head),
             &self.filter,
             || cancel.check(),
         )

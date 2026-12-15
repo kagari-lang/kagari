@@ -455,6 +455,20 @@ program. The default SDK driver checks serially. Workers share the frozen
 view and prepared signatures. The caller retains the session. Diagnostics
 follow the checked program's logical order regardless of worker completion.
 
+For an artifact and optional local compiler records, use
+[Driver::build_package](../../crates/kagari/src/engine/source/driver/incremental.rs).
+Pass `None` to bypass persistent queries. Otherwise supply `QueryInputs`
+with the compiler build, target and effective codegen settings hashed
+into `toolchain` and up to two prior generations for this root, newest
+first. Use only records from a trusted local compiler store. The returned
+generation belongs to this successful product. Publish it alongside the
+delivery and retain its bytes for the next request. The counts cover
+actual checks and rebound records for acquired packages. They exclude
+installed providers and in-memory memo hits. The SDK also binds the
+provider environment and limits, and rechecks recorded query dependencies.
+A rejected record falls back to ordinary compilation. These records are
+unsuitable for importing libraries or updating a live installation.
+
 ### Independent libraries
 
 Use [StandaloneCapture](../../crates/kagari/src/engine/source/standalone.rs)

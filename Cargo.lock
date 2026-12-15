@@ -623,6 +623,7 @@ dependencies = [
  "kagari-bytecode",
  "kagari-codegen-cranelift",
  "kagari-exec",
+ "kagari-package",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",
@@ -867,6 +868,7 @@ dependencies = [
 name = "kagari-sema"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "blake3",
  "kagari-base",
  "kagari-core-source",

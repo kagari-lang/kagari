@@ -100,7 +100,7 @@ impl<'a> BodyChecker<'a> {
                 Ok(available) => {
                     for mut bound in available {
                         let declared = bound.clone();
-                        if let Some(contract) = self.aggregates.trait_(&bound.declaration) {
+                        if let Some(contract) = self.queries().trait_signature(&bound.declaration) {
                             for member in contract.associated_types.keys() {
                                 if !contract.associated_type_parameters.contains_key(member) {
                                     bound.associated_types.entry(member.clone()).or_insert_with(
@@ -431,7 +431,7 @@ impl<'a> BodyChecker<'a> {
                     let span = self.lowered.module.expr_span(expr);
                     if !item.source.unit.matches(self.lowered, &self.names.catalog) {
                         let Some(constant) = self.queries().const_value(&id) else {
-                            let reason = if self.const_values.is_none() {
+                            let reason = if self.queries.inputs.const_values.is_none() {
                                 "cross-module references in constant initializers are not supported"
                             } else {
                                 "the declaring module has no valid checked initializer"
@@ -625,7 +625,7 @@ impl<'a> BodyChecker<'a> {
         }
         let mut candidates = Vec::new();
         for interface in trait_types {
-            if let Some(contract) = self.aggregates.trait_(&interface.declaration) {
+            if let Some(contract) = self.queries().trait_signature(&interface.declaration) {
                 for method in &contract.methods {
                     if method.name == *name
                         && method
@@ -677,7 +677,7 @@ impl<'a> BodyChecker<'a> {
             return Some(Ty::error());
         }
         let method = self
-            .aggregates
+            .queries()
             .trait_method(&candidates[0].0)
             .expect("catalog method")
             .clone();
@@ -697,8 +697,8 @@ impl<'a> BodyChecker<'a> {
         };
         let interface = &interface;
         let trait_contract = self
-            .aggregates
-            .trait_(&interface.declaration)
+            .queries()
+            .trait_signature(&interface.declaration)
             .expect("catalog trait");
         let mut substitution: TypeSubstitution = trait_contract
             .generic_params

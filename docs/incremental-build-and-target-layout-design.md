@@ -760,6 +760,43 @@ previously failed lookup, distinct adapter parents and shifted source anchors.
 Verify corrupt session fallback and cold-equivalent warnings and runtime
 locations. Measure Compact regeneration before deciding on fragment reuse.
 
+**Checked body checkpoint.** Follow the Rust query design cited in
+[selective persistence](#selective-red-green-persistence). Compare portable
+result fingerprints in first-read order. Promote successful hits into the
+next generation so an unchanged body survives successive edits. Kagari has
+no complete per-query dependency graph for trait solving and elaboration.
+Keep an additional conservative declaration and participation key for
+the entire capture, plus body-visible constant prerequisites. An unchanged
+header inventory can survive a helper implementation edit. A new candidate
+can invalidate more than the body that would actually select it.
+
+The selected cache stores only fully representable, successfully checked
+functions with no diagnostics or shared signature mutations. Fresh
+acquisition, current name resolution and declaration preparation precede
+lookup. Function identity and relative expression positions replace arena
+IDs. Reject missing or inconsistent anchors, unfamiliar tables and failed
+bindings. A cold computation must round-trip the entire body table before
+publication. Unsupported cases, including warning evidence, still run the
+ordinary checker. Check and lint retain their own analysis paths.
+
+The project store owns two local generations per root, separate from
+executable verification. Load them only after an exact miss. The SDK
+binds the running toolchain, selected root, provider evidence and limits.
+These records are private to a trusted compiler store, never exchange
+artifacts. A writer commits the build manifest first. A crash before
+the optional session replacement can forgo reuse without invalidating the
+delivery.
+
+The [SDK test](../crates/kagari/src/engine/source/driver/incremental/tests.rs)
+checks six functions on the first build. Editing a helper and shifting
+unchanged code reuses five, checks one and emits the same application
+as a clean build. A signature mismatch reports E0204 and a broken seal
+forces checking. Owner tests cover negative lookups, changed buckets,
+retargeted calls and cancellation. The CLI samples concurrent publication,
+a diamond edit, blocked dependents and Host replacement. The
+[benchmark](../benchmarks/examples/incremental/main.rs) compares empty
+and prepopulated queries against independent fresh compilations.
+
 ## 8. Measurement and scope
 
 Measure fresh CLI processes separately from long-lived editor, UI and

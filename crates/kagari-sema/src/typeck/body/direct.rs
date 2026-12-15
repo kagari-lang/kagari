@@ -1,7 +1,7 @@
 //! Try body checking without non-local inference, then commit or retry as a unit.
 
 use super::{BodyChecker, CheckingMode, solving::InferenceRoot};
-use crate::typeck::{BodyTypeEnv, TypeIndexes, state::TypeCheckState};
+use crate::typeck::{BodyTypeEnv, state::TypeCheckState};
 use kagari_types::ty::Ty;
 use smallvec::SmallVec;
 use std::mem;
@@ -60,20 +60,13 @@ impl BodyChecker<'_> {
         let mut trial = BodyChecker::new(
             self.lowered,
             self.names,
-            TypeIndexes {
-                aggregates: self.aggregates,
-                imported_functions: self.imported_functions,
-                declarations: self.declarations,
-                cancel: self.cancel,
-                signatures: self.signatures,
-                top_level_index: self.top_level_index,
-                const_values: self.const_values,
-            },
+            self.queries.inputs,
             &mut diagnostics,
             &mut work,
             self.function_name,
             self.expected_return.clone(),
         );
+        trial.record_reads(self.queries.recorder);
         trial.mode = CheckingMode::Direct;
         trial.async_body = self.async_body;
         let ty = trial.infer_root(root, &mut working_env, expected);

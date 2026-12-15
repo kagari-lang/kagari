@@ -3,7 +3,7 @@
 use super::{
     MANIFEST, OWNER, TAG, check, claim, decode, digest, epoch, failure,
     manifest::{Generation, Owner},
-    read, valid_digest,
+    read, sessions, valid_digest,
 };
 use crate::{
     CliError,
@@ -22,6 +22,7 @@ use std::{
 struct Removal {
     manifests: Vec<PathBuf>,
     exports: Vec<PathBuf>,
+    sessions: Vec<PathBuf>,
     claims: Vec<PathBuf>,
     objects: BTreeSet<PathBuf>,
     pinned: BTreeSet<PathBuf>,
@@ -89,6 +90,7 @@ pub(super) fn remove(
     for path in plan
         .manifests
         .into_iter()
+        .chain(plan.sessions)
         .chain(plan.exports)
         .chain(objects)
         .chain(plan.claims)
@@ -147,6 +149,13 @@ impl Removal {
             }
         }
         if selected {
+            if let Some(receipt) = sessions::receipt(scope, &key)? {
+                let path = scope.join(sessions::NAME);
+                if file(&path)? {
+                    self.sessions.push(path);
+                }
+                self.claims.push(receipt);
+            }
             let export = owner.export(scope);
             if file(&export)? {
                 let hash = digest(&read(&export, MAX_FILE_BYTES)?);

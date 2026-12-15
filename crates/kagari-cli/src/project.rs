@@ -15,7 +15,10 @@ use crate::{
     report::Report,
     toolchain::Toolchain,
 };
-use kagari::engine::source::{SourceSession, driver::Profile};
+use kagari::engine::source::{
+    SourceSession,
+    driver::{Profile, incremental::QueryInputs},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
@@ -159,19 +162,37 @@ fn run_from(
             .package_fingerprint(inputs, cancel)
             .map_err(embedding_error)?;
         let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
-        ticket.build(input, output.as_deref(), reuse, cancel, || {
+        ticket.build(input, output.as_deref(), reuse, cancel, |previous| {
             let driver = unit.driver().with_jobs(jobs);
-            let checked = driver
-                .compile_package(&session, inputs, cancel)
+            let options = args.script.options(cancel);
+            let queries = reuse.then(|| QueryInputs {
+                toolchain: *toolchain
+                    .key(
+                        "kagari CLI package queries v1",
+                        inputs.root().family.name(),
+                        args.script,
+                        kind.extension(),
+                        options.retain_source,
+                        cancel,
+                    )
+                    .finalize()
+                    .as_bytes(),
+                previous,
+            });
+            let product = driver
+                .build_package(&session, inputs, options, queries)
                 .map_err(embedding_error)?;
-            if checked.package_fingerprint() != Some(&package) {
+            if product.fingerprint != package {
                 return Err(CliError::message(
                     1,
                     "compiler inputs changed during project build",
                 ));
             }
-            let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
-            Delivery::project(inputs, &artifact, kind, cancel)
+            let delivery = Delivery::project(inputs, &product.artifact, kind, cancel)?;
+            Ok((
+                delivery,
+                product.generation.map(|generation| generation.bytes),
+            ))
         })
     });
     Ok(())

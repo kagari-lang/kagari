@@ -91,6 +91,7 @@ pub(crate) fn check_file(
         .map_err(embedding_error)
 }
 
+#[cfg(any(test, feature = "aot"))]
 pub(crate) fn export_artifact(
     driver: Driver<'_>,
     checked: &CheckedModule,

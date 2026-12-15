@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+bincode.workspace = true
 blake3 = "1"
+serde.workspace = true
 kagari-base.workspace = true
 kagari-hir.workspace = true
 kagari-source.workspace = true
@@ -20,5 +22,4 @@ kagari-hir = { workspace = true, features = ["test-support"] }
 kagari-core-source.workspace = true
 kagari-std-source.workspace = true
 rstest.workspace = true
-serde.workspace = true
 serde_json = "1"

@@ -6,7 +6,7 @@ use crate::{
     builtin::surface,
     language::{semantics as traits, semantics::callable_signature},
     typeck::{
-        BodyTypeEnv, body::BodyChecker, completion, table::CallTarget,
+        BodyTypeEnv, body::BodyChecker, completion, queries::SemaQueries, table::CallTarget,
         trait_solver::BODY_SEARCH_LIMITS,
     },
     types::{TyExt, TypeSubstitution},
@@ -317,7 +317,7 @@ impl<'a> BodyChecker<'a> {
                 .into_iter()
                 .find(|bound| bound.satisfies(&requested))
         })?;
-        let contract = self.aggregates.trait_(&interface.declaration)?;
+        let contract = self.queries().trait_signature(&interface.declaration)?;
         let method = contract.methods.first()?;
         let mut substitution: TypeSubstitution = contract
             .generic_params
@@ -347,8 +347,8 @@ impl<'a> BodyChecker<'a> {
     ) -> Option<Ty> {
         let (interface, result) = self.select_operator(ty, requested, env)?;
         let method = self
-            .aggregates
-            .trait_(&interface.declaration)?
+            .queries()
+            .trait_signature(&interface.declaration)?
             .methods
             .first()?
             .id

@@ -1,0 +1,153 @@
+//! Optional query hints inside a validated root scope. Each frame carries a
+//! generation digest, its own checksum and a bounded opaque compiler payload.
+//! A claim independent of the bytes permits repair even after truncation.
+
+use super::{Ticket, check, claim, failure, install, read};
+use crate::{
+    CliError,
+    publication::Staged,
+    storage::{directory, file},
+};
+use blake3::{Hash, Hasher};
+use kagari_base::cancellation::CancellationToken;
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+pub(super) const NAME: &str = "sessions.bin";
+const LIMIT: usize = 32 * 1024 * 1024;
+const HEADER: usize = 4 + 32 + 32;
+const COUNT: usize = 2;
+
+impl Ticket<'_> {
+    pub(super) fn sessions(&self, cancel: &CancellationToken) -> Result<Vec<Vec<u8>>, CliError> {
+        let _guard = self.target.store.read(cancel)?;
+        self.require_current()?;
+        let scope = self.owner.scope()?;
+        let mut previous = Vec::new();
+        if receipt(&self.dir, &scope)?.is_some() {
+            visit(&self.dir, &scope, cancel, |_, bytes| {
+                previous.push(bytes);
+                true
+            })?;
+        }
+        Ok(previous)
+    }
+}
+
+pub(super) fn receipt(dir: &Path, scope: &str) -> Result<Option<PathBuf>, CliError> {
+    let claims = dir.join("claims");
+    let path = claims.join(NAME);
+    if !directory(&claims, false)? || !file(&path)? {
+        return Ok(None);
+    }
+    if read(&path, 64)? != claim(scope, NAME).as_bytes() {
+        return Err(failure("invalid query session ownership claim"));
+    }
+    Ok(Some(path))
+}
+
+fn checksum(
+    scope: &str,
+    generation: &[u8],
+    bytes: &[u8],
+    cancel: &CancellationToken,
+) -> Result<Hash, CliError> {
+    let mut hash = Hasher::new_derive_key("kagari managed query session");
+    hash.update(scope.as_bytes()).update(generation);
+    for chunk in bytes.chunks(64 * 1024) {
+        check(cancel)?;
+        hash.update(chunk);
+    }
+    Ok(hash.finalize())
+}
+
+/// Visit newest first. A broken payload cannot invalidate another complete
+/// frame. A broken length or truncated tail ends the usable prefix.
+fn visit(
+    dir: &Path,
+    scope: &str,
+    cancel: &CancellationToken,
+    mut accept: impl FnMut(&[u8; HEADER], Vec<u8>) -> bool,
+) -> Result<(), CliError> {
+    let path = dir.join(NAME);
+    if !file(&path)? {
+        return Ok(());
+    }
+    let Ok(mut input) = File::open(path) else {
+        return Ok(());
+    };
+    let mut remaining = input.metadata().map_err(failure)?.len();
+    if remaining > (COUNT * (HEADER + LIMIT)) as u64 {
+        return Ok(());
+    }
+    for _ in 0..COUNT {
+        check(cancel)?;
+        let mut header = [0; HEADER];
+        if input.read_exact(&mut header).is_err() {
+            break;
+        }
+        let len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        if len > LIMIT || (HEADER + len) as u64 > remaining {
+            break;
+        }
+        remaining -= (HEADER + len) as u64;
+        let mut bytes = vec![0; len];
+        for chunk in bytes.chunks_mut(64 * 1024) {
+            check(cancel)?;
+            if input.read_exact(chunk).is_err() {
+                return Ok(());
+            }
+        }
+        if checksum(scope, &header[4..36], &bytes, cancel)?.as_bytes() == &header[36..]
+            && !accept(&header, bytes)
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Read the first distinct predecessor under the writer lock. A concurrent
+/// repair can refresh its session without changing the manifest revision.
+pub(super) fn stage(
+    dir: &Path,
+    scope: &str,
+    generation: Hash,
+    blob: Vec<u8>,
+    cancel: &CancellationToken,
+) -> Result<Option<Staged>, CliError> {
+    if blob.len() > LIMIT {
+        return Ok(None);
+    }
+    let path = dir.join(NAME);
+    if receipt(dir, scope)?.is_none() {
+        if file(&path)? {
+            // Never adopt a caller's file under the reserved name.
+            return Ok(None);
+        }
+        install(
+            &dir.join("claims").join(NAME),
+            claim(scope, NAME).as_bytes(),
+        )?;
+    }
+    let seal = checksum(scope, generation.as_bytes(), &blob, cancel)?;
+    let mut bytes = Vec::with_capacity(HEADER + blob.len());
+    bytes.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(generation.as_bytes());
+    bytes.extend_from_slice(seal.as_bytes());
+    bytes.extend_from_slice(&blob);
+    drop(blob);
+    visit(dir, scope, cancel, |header, previous| {
+        if &header[4..36] == generation.as_bytes() {
+            return true;
+        }
+        bytes.extend_from_slice(header);
+        bytes.extend_from_slice(&previous);
+        false
+    })?;
+    check(cancel)?;
+    Staged::write(&path, &bytes).map(Some)
+}

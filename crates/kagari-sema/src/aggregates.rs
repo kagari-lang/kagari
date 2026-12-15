@@ -40,7 +40,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-mod candidates;
+pub(crate) mod candidates;
 mod convenience;
 pub mod implementations;
 mod interfaces;

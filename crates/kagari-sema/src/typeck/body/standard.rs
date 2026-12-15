@@ -8,6 +8,7 @@ use crate::{
         BodyTypeEnv,
         body::{BodyChecker, ClosureReturn},
         completion, generic_match,
+        queries::SemaQueries,
         table::{
             CallTarget, ResolvedCall,
             propagation::{Propagation, ResolvedPropagation},
@@ -248,7 +249,7 @@ impl BodyChecker<'_> {
             self.propagation_bound_error(site, &ty, "checked Try/FromResidual signatures".into());
             return Ty::error();
         }
-        let Some(enumeration) = self.aggregates.enumeration(&control_flow) else {
+        let Some(enumeration) = self.queries().enum_signature(&control_flow) else {
             return Ty::error();
         };
         let Some(break_variant) = enumeration
@@ -358,8 +359,8 @@ impl BodyChecker<'_> {
             _ => return None,
         };
         let [success, failure] = self
-            .aggregates
-            .enumeration(&input.declaration)?
+            .queries()
+            .enum_signature(&input.declaration)?
             .variants
             .as_slice()
         else {
@@ -453,7 +454,7 @@ impl BodyChecker<'_> {
         interface: &NominalTy,
         name: &str,
     ) -> Option<ResolvedCall> {
-        let contract = self.aggregates.trait_(&interface.declaration)?;
+        let contract = self.queries().trait_signature(&interface.declaration)?;
         let method = contract.methods.iter().find(|method| method.name == name)?;
         let mut substitution: TypeSubstitution = contract
             .generic_params

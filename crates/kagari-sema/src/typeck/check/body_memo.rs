@@ -2,14 +2,20 @@
 
 use crate::{
     DiagnosticBuffer,
-    db::semantic_cache::{BodyReuse, CachedBody, Fingerprint, SemanticHash},
+    db::{
+        persistence::BodySession,
+        semantic_cache::{BodyReuse, CachedBody, Fingerprint, SemanticHash},
+    },
     declarations::Declarations,
-    resolver::resolved::ResolvedName,
+    resolver::resolved::{ResolvedName, ResolvedNames},
     typeck::{
+        TypeIndexes,
         diagnostics::owner_item,
-        table::{BodyCheckResult, TypeTable},
+        queries::Reads,
+        table::{BodyCheckResult, TypeTable, persistent},
     },
 };
+use bincode::{DefaultOptions, Options};
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_hir::{
     collections::HashMap,
@@ -35,6 +41,12 @@ impl<'a> BodyMemo<'a> {
             enclosing: HashMap::default(),
             pending: Vec::new(),
         }
+    }
+
+    pub(super) fn session(&self, lowered: &LoweredModule) -> Option<&'a BodySession> {
+        self.reuse?
+            .session()
+            .filter(|session| session.contains(lowered.source.module_identity().package()))
     }
 
     pub(super) fn key(
@@ -177,4 +189,98 @@ pub(super) fn project_diagnostics(
         diagnostics.push(diagnostic.project(&lowered.module, owner));
     }
     Ok(())
+}
+
+// One trusted local generation is bound to its compiler and provider domain.
+// Match the workspace, constant prerequisites, owner and structural body key
+// before following recorded query edges. A miss leaves the type table alone.
+pub(super) struct DiskBody<'a> {
+    session: &'a BodySession,
+    pub(super) key: Fingerprint,
+    lowered: &'a LoweredModule,
+    owner: BodyOwner,
+}
+
+impl<'a> DiskBody<'a> {
+    pub(super) fn new(
+        session: Option<&'a BodySession>,
+        key: Option<Fingerprint>,
+        lowered: &'a LoweredModule,
+        owner: BodyOwner,
+    ) -> Option<Self> {
+        Some(Self {
+            session: session?,
+            key: key?,
+            lowered,
+            owner,
+        })
+    }
+
+    pub(super) fn restore(
+        &self,
+        indexes: TypeIndexes<'_>,
+        names: &ResolvedNames,
+        table: &mut TypeTable,
+    ) -> Result<bool, Cancelled> {
+        let Some(mut bytes) = self.session.candidate(&self.key) else {
+            return Ok(false);
+        };
+        let Ok(reads) = DefaultOptions::new()
+            .with_limit(bytes.len() as u64)
+            .deserialize_from::<_, Reads>(&mut bytes)
+        else {
+            return Ok(false);
+        };
+        if !reads.validate(indexes)? {
+            return Ok(false);
+        }
+        let cancel = indexes.cancel;
+        let Some(facts) = persistent::decode(
+            bytes,
+            self.lowered,
+            self.owner,
+            names,
+            indexes.declarations,
+            cancel,
+        )?
+        else {
+            return Ok(false);
+        };
+        if !facts.is_valid()
+            || !facts.diagnostics().is_empty()
+            || !table.bind_body(
+                self.lowered.module.nodes.arena(),
+                self.owner,
+                &Arc::new(facts),
+                cancel,
+            )?
+        {
+            return Ok(false);
+        }
+        self.session.promote(self.key);
+        Ok(true)
+    }
+
+    pub(super) fn save(
+        &self,
+        reads: Reads,
+        table: &TypeTable,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let Some(body) = table.body(self.owner) else {
+            return Ok(());
+        };
+        let Some(facts) = persistent::encode(body, self.lowered, self.owner, cancel)? else {
+            return Ok(());
+        };
+        let Ok(mut bytes) = DefaultOptions::new()
+            .with_limit(256 * 1024)
+            .serialize(&reads)
+        else {
+            return Ok(());
+        };
+        bytes.extend_from_slice(&facts);
+        self.session.record(self.key, bytes);
+        Ok(())
+    }
 }

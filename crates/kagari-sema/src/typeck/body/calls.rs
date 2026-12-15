@@ -54,14 +54,7 @@ impl<'a> BodyChecker<'a> {
                     return None;
                 };
                 // The lexical resolution above already checked access to this identity.
-                self.imported_functions
-                    .target(&id)
-                    .map(SourceFunction::from)
-                    .or_else(|| {
-                        self.aggregates
-                            .inherent_method_by_id(&id)
-                            .map(SourceFunction::from)
-                    })
+                self.queries().source_function(&id)
             })
             .or_else(|| self.associated_function(callee).map(SourceFunction::from))
         {
@@ -218,7 +211,7 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let mut selected = None;
-        for method in self.aggregates.inherent_methods_for(&ty, self.cancel) {
+        for method in self.queries().inherent_methods(&ty, self.cancel) {
             let method = method.ok()?;
             if method.function.name != member
                 || !method.visibility.allows(
@@ -355,7 +348,7 @@ impl<'a> BodyChecker<'a> {
                 .clone(),
             _ => return None,
         };
-        let method = self.aggregates.inherent_method_by_id(&declaration)?;
+        let method = self.queries().inherent_method_by_id(&declaration)?;
         members::inherent_substitution(self.aggregates, method, &alias.target, self.cancel)
     }
 
@@ -385,10 +378,10 @@ impl<'a> BodyChecker<'a> {
         let CallTarget::TraitMethod { method, interface } = &call.target else {
             return;
         };
-        let Some(method) = self.aggregates.trait_method(method) else {
+        let Some(method) = self.queries().trait_method(method) else {
             return;
         };
-        let Some(owner) = self.aggregates.trait_(&method.owner) else {
+        let Some(owner) = self.queries().trait_signature(&method.owner) else {
             return;
         };
         let mut substitution: TypeSubstitution = owner
@@ -480,8 +473,8 @@ impl<'a> BodyChecker<'a> {
                         || Protocol::from_definition(&trait_type.declaration).is_some())
                 {
                     let trait_name = self
-                        .aggregates
-                        .trait_(&trait_type.declaration)
+                        .queries()
+                        .trait_signature(&trait_type.declaration)
                         .map(|contract| contract.declaration.name.clone())
                         .or_else(|| trait_type.declaration.name().map(str::to_owned))
                         .unwrap_or_default();

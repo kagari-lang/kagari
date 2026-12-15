@@ -28,7 +28,14 @@ impl SemanticDb {
         let mut diagnostics = BTreeMap::new();
         let (graph, modules) =
             self.prepare_declarations(&sources, Some(&mut diagnostics), cancel)?;
-        let data = ProjectData::new(self.inputs(), sources, graph, modules, Default::default());
+        let data = ProjectData::new(
+            self.inputs(),
+            sources,
+            graph,
+            modules,
+            Default::default(),
+            None,
+        );
         Ok(DiagnosticView(data.collect_diagnostics(
             |_| true,
             diagnostics,

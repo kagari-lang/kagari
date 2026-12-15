@@ -42,7 +42,7 @@ impl Ticket<'_> {
         Ok(Some(result))
     }
 
-    fn require_current(&self) -> Result<(), CliError> {
+    pub(super) fn require_current(&self) -> Result<(), CliError> {
         if epoch(&self.target.store)? != self.epoch
             || revision_checked(&self.dir, &self.owner)? != self.predecessor
         {

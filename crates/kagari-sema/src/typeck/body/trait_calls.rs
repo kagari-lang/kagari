@@ -7,6 +7,7 @@ use crate::{
         body::BodyChecker,
         generic_match,
         members::MethodTraitScope,
+        queries::SemaQueries,
         trait_solver::BODY_SEARCH_LIMITS,
         ty::{self, TypeContext, resolve_type_in},
     },
@@ -160,7 +161,7 @@ impl BodyChecker<'_> {
         name: &str,
         expected: Option<&Ty>,
     ) -> Option<Ty> {
-        let contract = self.aggregates.trait_(&interface.declaration)?;
+        let contract = self.queries().trait_signature(&interface.declaration)?;
         let method = contract.methods.iter().find(|method| {
             method.name == name
                 && !method
@@ -231,7 +232,7 @@ impl BodyChecker<'_> {
                 .find(|bound| bound.satisfies(interface))
                 .or_else(|| self.prove_declared_call_interface(callee, receiver, interface, env))
                 .or_else(|| {
-                    let contract = self.aggregates.trait_(&interface.declaration)?;
+                    let contract = self.queries().trait_signature(&interface.declaration)?;
                     if contract.conversion_adapter.is_none()
                         && Protocol::from_definition(&contract.id).is_none()
                     {

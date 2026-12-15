@@ -6,6 +6,7 @@ mod diagnostics;
 mod error_boundaries;
 mod full;
 mod input_fingerprint;
+pub mod persistence;
 mod recency;
 pub(crate) mod recovery;
 pub(crate) mod semantic_cache;
@@ -32,6 +33,7 @@ use kagari_source::{
     source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
 use kagari_syntax::parser::ParseLimits;
+use persistence::BodySession;
 use semantic_cache::SemanticCache;
 use source_cache::SourceCache;
 use std::{
@@ -183,6 +185,17 @@ impl SemanticDb {
         sources: SourceSnapshot,
         cancel: &CancellationToken,
     ) -> Result<ProjectView, AnalysisError> {
+        self.snapshot_with_session(sources, None, cancel)
+    }
+
+    /// As [Self::snapshot], with a caller-owned generation of checked body
+    /// candidates for this view only. The session never becomes replay state.
+    pub fn snapshot_with_session(
+        &mut self,
+        sources: SourceSnapshot,
+        session: Option<&BodySession>,
+        cancel: &CancellationToken,
+    ) -> Result<ProjectView, AnalysisError> {
         let (graph, modules) = self.prepare_declarations(&sources, None, cancel)?;
         #[cfg(test)]
         checkpoint(Checkpoint::Publish);
@@ -193,6 +206,7 @@ impl SemanticDb {
             graph,
             modules,
             self.semantic_cache.clone(),
+            session.cloned(),
         ))
     }
 }

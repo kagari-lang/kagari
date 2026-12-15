@@ -4,7 +4,7 @@
 use crate::{
     aggregates::VariantSignature,
     declarations::DeclarationId,
-    typeck::{BodyTypeEnv, body::BodyChecker},
+    typeck::{BodyTypeEnv, body::BodyChecker, queries::SemaQueries},
     types::TyExt,
 };
 use kagari_hir::hir::{
@@ -27,14 +27,14 @@ impl BodyChecker<'_> {
             .get(&pattern)
             .and_then(|name| self.declarations.resolved_variant(name))
             .and_then(|declaration| match &declaration.id {
-                DeclarationId::Definition(id) => self.aggregates.variant(id),
+                DeclarationId::Definition(id) => self.queries().variant(id),
                 _ => None,
             });
         imported.or_else(|| {
             let (owner, name) = path.owner_and_member()?;
             let owner = self.resolve_enum_id(owner)?;
-            self.aggregates
-                .enumeration(&owner)?
+            self.queries()
+                .enum_signature(&owner)?
                 .variants
                 .iter()
                 .find(|variant| variant.name == name)
@@ -66,8 +66,8 @@ impl BodyChecker<'_> {
             }
             let slots = variant.named_slots(fields.iter().map(|f| f.name), rest)?;
             let enumeration = self
-                .aggregates
-                .enumeration(&owner.declaration)
+                .queries()
+                .enum_signature(&owner.declaration)
                 .expect("checked enum owner");
             let substitution = enumeration
                 .generic_params
@@ -131,8 +131,8 @@ impl BodyChecker<'_> {
             return;
         };
         let enumeration = self
-            .aggregates
-            .enumeration(&variant.owner)
+            .queries()
+            .enum_signature(&variant.owner)
             .expect("checked variant owner");
         let arguments = match expected.kind() {
             TyKind::Enum(nominal) if nominal.declaration == variant.owner => &nominal.arguments,
