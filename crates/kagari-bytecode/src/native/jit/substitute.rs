@@ -174,7 +174,7 @@ impl Projection<'_> {
             return None;
         }
         let first_out = caller.refs.len() as u32;
-        let (refs, scalars) = callee.param_counts();
+        let (refs, scalars) = self.program.user_inputs(id);
         if snapshot.is_some_and(|(_, count)| refs != 0 || scalars != count) {
             return None;
         }
@@ -386,11 +386,7 @@ impl Projection<'_> {
     ) -> Option<InlineBody> {
         let callee = self.program.function(function)?;
         let code = self.program.instructions(function)?;
-        let entry = self
-            .program
-            .closure_entry(function)
-            .map_or(0, |c| c.entry_pc());
-        let start = code.partition_point(|op| op.start_pc < entry);
+        let start = self.program.flow(function).operations(0).start;
         let op = *code.get(start + usize::from(ordinal))?;
         let module = self.program.owner_module(function)?;
         let mut layouts = Layouts::new(module.index() as u32, self.program.layout(module), callee);
@@ -509,7 +505,7 @@ impl Projection<'_> {
         }
         let caller = self.program.function(self.id)?;
         let callee = self.program.function(target.function)?;
-        let (mut refs, mut scalars) = callee.param_counts();
+        let (mut refs, mut scalars) = self.program.user_inputs(target.function);
         let prefix = target.prefix;
         let captured = match prefix {
             Prefix::None => 0,

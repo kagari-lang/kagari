@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::scalar::ProjectionError;
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
-    verify::{ClosureEntry, ReferenceFact, SelfTailCall, VerifiedCompactProgram},
+    verify::{ReferenceFact, SelfTailCall, VerifiedCompactProgram, flow::VerifiedFlow},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
         hashing::HashInput,
@@ -31,7 +31,6 @@ use kagari_exec::{
     protocol_exec::hashing::ScalarHash,
 };
 use kagari_types::{
-    callable::Signature,
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
@@ -131,18 +130,11 @@ fn project_with(
     check(cancel)?;
     let invalid = || ProjectionError::Function(id);
     let function = program.function(id).ok_or_else(invalid)?;
-    let closure = program.closure_entry(id);
     if function.is_async {
         return Ok(None);
     }
-    // The seal proves each bank's prefix and allocates no slot for Never.
-    let mut param_count = closure.map_or(0, |entry| entry.capture_counts().1);
-    for ty in &function.signature.params {
-        check(cancel)?;
-        if !ty.is_never() && SlotBank::for_value(ty) == SlotBank::Scalar {
-            param_count += 1;
-        }
-    }
+    let flow = program.flow(id);
+    let param_count = flow.inputs[1] as usize;
     let mut slots = Vec::with_capacity(function.scalars.len());
     for slot in &function.scalars {
         check(cancel)?;
@@ -162,8 +154,8 @@ fn project_with(
         .ok_or_else(invalid)?
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
-    let entry_pc = closure.map_or(0, ClosureEntry::entry_pc);
     let mut projection = Projection {
+        flow,
         targets,
         calls,
         managed: Layouts::new(owner.index() as u32, program.layout(owner), function),
@@ -177,7 +169,7 @@ fn project_with(
         id,
         cancel,
     };
-    let Some(blocks) = projection.blocks(entry_pc)? else {
+    let Some(blocks) = projection.blocks()? else {
         return Ok(None);
     };
     check(cancel)?;
@@ -196,20 +188,15 @@ fn check(cancel: &CancellationToken) -> Result<(), ProjectionError> {
     cancel.check().map_err(|_| ProjectionError::Cancelled)
 }
 
-#[derive(Clone, Copy)]
-enum Start {
-    Interior,
-    Unreached,
-    Block(usize),
-}
-
 enum Pending {
     Source(usize),
     Residual(Box<JitBlock>),
 }
 
+/// Dense output numbering in discovery order. Selection can bypass
+/// verified blocks and add a residual switch.
 struct BlockStarts {
-    starts: Vec<Start>,
+    starts: Vec<Option<usize>>,
     pending: VecDeque<Pending>,
     count: usize,
 }
@@ -223,16 +210,17 @@ impl BlockStarts {
     }
 
     fn include(&mut self, index: usize) -> usize {
-        if let Start::Block(block) = self.starts[index] {
+        if let Some(block) = self.starts[index] {
             return block;
         }
         let block = self.schedule(Pending::Source(index));
-        self.starts[index] = Start::Block(block);
+        self.starts[index] = Some(block);
         block
     }
 }
 
 struct Projection<'a> {
+    flow: &'a VerifiedFlow,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
     calls: CallPolicy,
@@ -248,63 +236,10 @@ struct Projection<'a> {
 }
 
 impl Projection<'_> {
-    fn index(&self, pc: usize) -> Result<usize, ProjectionError> {
-        self.code
-            .binary_search_by_key(&pc, |instruction| instruction.start_pc)
-            .map_err(|_| ProjectionError::Function(self.id))
-    }
-
-    fn target(
-        &self,
-        instruction: DecodedInstruction,
-        offset: i64,
-    ) -> Result<usize, ProjectionError> {
-        // The seal admits only logical starts and uses the same base as dispatch.
-        let pc = (instruction.start_pc as i64 + offset) as usize;
-        self.index(pc)
-    }
-
     fn switch(&self, index: u32) -> Result<&SwitchTable, ProjectionError> {
         self.switches
             .get(index as usize)
             .ok_or(ProjectionError::Function(self.id))
-    }
-
-    fn block_starts(&self, entry: usize) -> Result<BlockStarts, ProjectionError> {
-        // Discover explicit targets before lowering, so a back edge can split
-        // what would otherwise look like a straight-line block. This pass does
-        // not lower instructions or decide eligibility.
-        let mut starts = vec![Start::Interior; self.code.len()];
-        for &instruction in &self.code[entry..] {
-            check(self.cancel)?;
-            let mut mark = |offset| -> Result<(), ProjectionError> {
-                starts[self.target(instruction, offset)?] = Start::Unreached;
-                Ok(())
-            };
-            match instruction.operands {
-                Operands::Jump { offset }
-                | Operands::Branch { offset, .. }
-                | Operands::CompareBranch { offset, .. }
-                | Operands::CompareBranchImm { offset, .. }
-                | Operands::ForLoop { offset, .. } => mark(offset)?,
-                Operands::Index { index, .. } if instruction.opcode == Opcode::Switch => {
-                    let table = self.switch(index)?;
-                    mark(i64::from(table.default))?;
-                    for case in &table.cases {
-                        check(self.cancel)?;
-                        mark(i64::from(case.offset))?;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut blocks = BlockStarts {
-            starts,
-            pending: VecDeque::new(),
-            count: 0,
-        };
-        blocks.include(entry);
-        Ok(blocks)
     }
 
     fn binding(&self, op: DecodedInstruction) -> Option<JitInstruction> {
@@ -321,29 +256,34 @@ impl Projection<'_> {
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
-    fn blocks(&mut self, entry_pc: usize) -> Result<Option<Vec<JitBlock>>, ProjectionError> {
-        let mut starts = self.block_starts(self.index(entry_pc)?)?;
-        // IDs are assigned when a reachable edge first names a block. Building
-        // in that order gives dense indices without emitting any dead blocks.
+    fn blocks(&mut self) -> Result<Option<Vec<JitBlock>>, ProjectionError> {
+        let mut starts = BlockStarts {
+            starts: vec![None; self.flow.len()],
+            pending: VecDeque::new(),
+            count: 0,
+        };
+        starts.include(0);
         let mut blocks = Vec::new();
         let mut budget = Budget::new();
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
-            let mut index = match item {
+            let block = match item {
                 Pending::Source(index) => index,
                 Pending::Residual(block) => {
                     blocks.push(*block);
                     continue;
                 }
             };
-            let staged_entry = self.program.staged_entry(self.id, index);
+            let staged_entry = self.flow.staged_entry(block);
             let mut instructions = Vec::new();
-            let terminator = loop {
+            let range = self.flow.operations(block);
+            let edges = self.flow.successors(block);
+            let end = range.end - 1;
+            let explicit = self.terminator(self.code[end], edges, &mut starts)?;
+            let limit = if explicit.is_some() { end } else { range.end };
+            for index in range.start..limit {
                 check(self.cancel)?;
                 let instruction = self.code[index];
-                if let Some(terminator) = self.terminator(instruction, &mut starts)? {
-                    break terminator;
-                }
                 let Some(projected) = self.instruction(instruction)? else {
                     return Ok(None);
                 };
@@ -357,15 +297,11 @@ impl Projection<'_> {
                         instructions.push(binding);
                     }
                 }
-                // Verification requires a next start for every fallthrough.
-                index += 1;
-                if !matches!(starts.starts[index], Start::Interior) {
-                    break ScalarTerminator::Jump {
-                        target: starts.include(index),
-                        poll: None,
-                    };
-                }
-            };
+            }
+            let terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
+                target: starts.include(edges[0] as usize),
+                poll: None,
+            });
             blocks.push(JitBlock {
                 staged_entry,
                 instructions,
@@ -378,25 +314,26 @@ impl Projection<'_> {
     fn terminator(
         &self,
         instruction: DecodedInstruction,
+        edges: &[u32],
         starts: &mut BlockStarts,
     ) -> Result<Option<ScalarTerminator>, ProjectionError> {
         let pc = instruction.start_pc;
-        let target = |offset| self.target(instruction, offset);
-        let fallthrough = || self.index(instruction.next_pc);
-        let mut branch = |condition, invert, offset| -> Result<_, ProjectionError> {
-            let taken = starts.include(target(offset)?);
-            let next = starts.include(fallthrough()?);
+        // Verification orders fallthrough first. Keep the established
+        // taken-first emission order independently of branch polarity.
+        let mut branch = |condition, invert| {
+            let taken = starts.include(edges[1] as usize);
+            let next = starts.include(edges[0] as usize);
             let (yes, no) = if invert { (next, taken) } else { (taken, next) };
-            Ok(ScalarTerminator::Branch { condition, yes, no })
+            ScalarTerminator::Branch { condition, yes, no }
         };
         Ok(Some(match (instruction.opcode, instruction.operands) {
             (
                 Opcode::Jump | Opcode::JumpLong | Opcode::JumpBack | Opcode::JumpBackLong,
-                Operands::Jump { offset },
+                Operands::Jump { .. },
             ) => {
                 let back = matches!(instruction.opcode, Opcode::JumpBack | Opcode::JumpBackLong);
                 ScalarTerminator::Jump {
-                    target: starts.include(target(offset)?),
+                    target: starts.include(edges[0] as usize),
                     poll: back.then_some(pc),
                 }
             }
@@ -405,19 +342,15 @@ impl Projection<'_> {
                 | Opcode::JumpIfTrueLong
                 | Opcode::JumpIfFalse
                 | Opcode::JumpIfFalseLong),
-                Operands::Branch { condition, offset },
+                Operands::Branch { condition, .. },
             ) => branch(
                 ScalarCondition::Truthy(condition),
                 matches!(opcode, Opcode::JumpIfFalse | Opcode::JumpIfFalseLong),
-                offset,
-            )?,
+            ),
             (
                 op @ (Opcode::JumpIfLtI32 | Opcode::JumpIfEqI32),
                 Operands::CompareBranch {
-                    lhs,
-                    rhs,
-                    invert,
-                    offset,
+                    lhs, rhs, invert, ..
                 },
             ) => branch(
                 if op == Opcode::JumpIfEqI32 {
@@ -429,15 +362,11 @@ impl Projection<'_> {
                     }
                 },
                 invert,
-                offset,
-            )?,
+            ),
             (
                 Opcode::JumpIfLtI32Imm,
                 Operands::CompareBranchImm {
-                    lhs,
-                    imm,
-                    invert,
-                    offset,
+                    lhs, imm, invert, ..
                 },
             ) => branch(
                 ScalarCondition::LessI32 {
@@ -445,15 +374,11 @@ impl Projection<'_> {
                     rhs: ScalarOperand::Immediate(imm),
                 },
                 invert,
-                offset,
-            )?,
+            ),
             (
                 opcode,
                 Operands::ForLoop {
-                    index,
-                    limit,
-                    step,
-                    offset,
+                    index, limit, step, ..
                 },
             ) => ScalarTerminator::ForLoop {
                 predicate: opcode
@@ -464,21 +389,21 @@ impl Projection<'_> {
                 index,
                 limit,
                 step,
-                back: starts.include(target(offset)?),
-                exit: starts.include(fallthrough()?),
+                back: starts.include(edges[1] as usize),
+                exit: starts.include(edges[0] as usize),
             },
             (Opcode::Switch, Operands::Index { reg, index }) => {
                 let switch = self.switch(index)?;
-                let default = target(i64::from(switch.default))?;
+                let default = edges[0] as usize;
                 let mut cases = Vec::with_capacity(switch.cases.len());
                 let mut low = (i32::MAX, usize::MAX);
-                for case in &switch.cases {
+                for (case, &target) in switch.cases.iter().zip(&edges[1..]) {
                     check(self.cancel)?;
                     let key = case
                         .choice
                         .scalar_bits()
                         .ok_or(ProjectionError::Function(self.id))?;
-                    let start = target(i64::from(case.offset))?;
+                    let start = target as usize;
                     low = low.min((key as i32, start));
                     cases.push((key, start));
                 }
@@ -526,26 +451,34 @@ impl Projection<'_> {
 
     // Recognize just the assignments performed on this edge. A different
     // predecessor is free to enter at the original load, copy or jump.
-    fn row(&self, mut i: usize, starts: &BlockStarts) -> Option<([u32; 2], usize, i32)> {
-        let (dst, bits) = self.constant(self.code[i])?;
-        i += 1;
+    fn row(&self, block: usize) -> Option<([u32; 2], usize, i32)> {
+        let mut ops = self.flow.operations(block);
+        let (dst, bits) = self.constant(self.code[ops.next()?])?;
         let mut outputs = [dst, dst];
-        if matches!(starts.starts[i], Start::Interior)
-            && let (Opcode::MoveScalar, Operands::Ab { a, b }) =
-                (self.code[i].opcode, self.code[i].operands)
+        if !ops.is_empty()
+            && let DecodedInstruction {
+                opcode: Opcode::MoveScalar,
+                operands: Operands::Ab { a, b },
+                ..
+            } = self.code[ops.start]
             && b == dst
         {
             outputs[1] = a;
-            i += 1;
+            ops.start += 1;
         }
-        let op = self.code[i];
-        let target = match (op.opcode, op.operands) {
-            (Opcode::Jump | Opcode::JumpLong, Operands::Jump { offset }) => {
-                self.target(op, offset).ok()?
-            }
-            _ if !matches!(starts.starts[i], Start::Interior) => i,
-            _ => return None,
+        let [edge] = *self.flow.successors(block) else {
+            return None;
         };
+        let mut target = edge as usize;
+        let jump = |i: usize| matches!(self.code[i].opcode, Opcode::Jump | Opcode::JumpLong);
+        if ops.is_empty() {
+            // A second predecessor may target the jump itself.
+            if jump(self.flow.operations(target).start) {
+                target = self.flow.successors(target)[0] as usize;
+            }
+        } else if ops.len() != 1 || !jump(ops.start) {
+            return None;
+        }
         Some((outputs, target, bits as i32))
     }
 
@@ -561,7 +494,7 @@ impl Projection<'_> {
         if cases.len() < 2 || self.slots[slot as usize] != ValueType::I32 {
             return Ok(None);
         }
-        let Some((dst, join, _)) = self.row(first, starts) else {
+        let Some((dst, join, _)) = self.row(first) else {
             return Ok(None);
         };
         if self.slots[dst[0] as usize] != ValueType::I32 {
@@ -570,7 +503,7 @@ impl Projection<'_> {
         // A window of n lanes for n distinct signed keys never wraps past
         // MAX. An outlier implies a hole. Only a proven default may fill it.
         let fill = self
-            .row(default, starts)
+            .row(default)
             .filter(|&(out, next, _)| (out, next) == (dst, join))
             .map(|(_, _, bits)| bits);
         let mut values = vec![fill.unwrap_or_default(); cases.len()];
@@ -585,7 +518,7 @@ impl Projection<'_> {
                 other.push((key, start));
                 continue;
             }
-            let Some((out, end, bits)) = self.row(start, starts) else {
+            let Some((out, end, bits)) = self.row(start) else {
                 return Ok(None);
             };
             if (out, end) != (dst, join) {
@@ -600,7 +533,7 @@ impl Projection<'_> {
         // switch keeps the same edge costs and fallback in every backend.
         // The residual switch observes the same window as the original
         // default. Other paths into that default can only widen this fact.
-        let staged_entry = self.program.staged_entry(self.id, default);
+        let staged_entry = self.flow.staged_entry(default);
         let mut default = starts.include(default);
         if !other.is_empty() {
             for (_, start) in &mut other {
@@ -686,12 +619,14 @@ impl Projection<'_> {
                     CallTarget::Helper(target)
                 };
                 if !self.managed_staging {
-                    let signature = &self
-                        .program
-                        .function(FunctionRef::new(target as usize))
-                        .ok_or(ProjectionError::Function(self.id))?
-                        .signature;
-                    return self.scalar_call(pc, binding, scalar_base, result, signature);
+                    let (_, count) = self.program.user_inputs(FunctionRef::new(target as usize));
+                    return Ok(Some(self.scalar_call(
+                        pc,
+                        binding,
+                        scalar_base,
+                        result,
+                        count,
+                    )));
                 }
                 banked_call(pc, binding, ref_base, scalar_base, result)
             }
@@ -711,7 +646,13 @@ impl Projection<'_> {
                         .native_import(self.id, import)
                         .ok_or(ProjectionError::Function(self.id))?
                         .signature;
-                    return self.scalar_call(pc, binding, scalar_base, result, signature);
+                    return Ok(Some(self.scalar_call(
+                        pc,
+                        binding,
+                        scalar_base,
+                        result,
+                        signature.params.len(),
+                    )));
                 }
                 banked_call(pc, binding, ref_base, scalar_base, result)
             }
@@ -772,22 +713,11 @@ impl Projection<'_> {
         target: CallTarget,
         scalar_base: u32,
         result: ResultSlot,
-        signature: &Signature,
-    ) -> Result<Option<JitInstruction>, ProjectionError> {
-        // The seal checked the bases and result against this concrete signature.
-        if !signature.result.is_never() && scalar_type(&signature.result).is_none() {
-            return Ok(None);
-        }
-        for ty in &signature.params {
-            check(self.cancel)?;
-            if scalar_type(ty).is_none() {
-                return Ok(None);
-            }
-        }
-        if matches!(result, ResultSlot::Ref(_)) {
-            return Ok(None);
-        }
-        let count = signature.params.len();
+        count: usize,
+    ) -> JitInstruction {
+        // The caller has neither local nor outgoing roots. Verification has
+        // already matched every inhabited argument and the result to those
+        // banks. Unit and Never returns have no physical destination.
         let base = if count == 0 {
             0
         } else {
@@ -798,7 +728,7 @@ impl Projection<'_> {
                 .self_tail_calls
                 .binary_search_by_key(&pc, |site| site.call_pc)
                 .is_ok();
-        Ok(Some(JitInstruction::Call(CallSite {
+        JitInstruction::Call(CallSite {
             pc,
             target,
             args: CallArgs::Snapshot {
@@ -807,7 +737,7 @@ impl Projection<'_> {
                 self_tail,
             },
             result: destination(result),
-        })))
+        })
     }
 }
 

@@ -1354,6 +1354,57 @@ mixed closure targets, recursion and actor reuse. Three SDK cases ran
 with cancellation too. Structure, workspace fmt and all-target Clippy
 passed. The full backend and target matrix remains in CI.
 
+### NA01 verified control flow
+
+For a closure with two captures and a loop back to word 2, the first
+two declarations initialize its incoming values once. The backedge
+enters executable block zero with new definitions. The verifier already
+resolved this edge at a logical word start. The projector used to scan
+the body for leaders, repeat the target arithmetic and binary searches,
+and walk signatures again to classify argument banks.
+
+[Seal](../crates/kagari-bytecode/src/verify/flow.rs) the reachable
+instruction ranges, ordered successor indices, root staging and ingress
+counts while the verifier still owns the complete flow. Reuse its
+ordinal index to compact reachable blocks. A switch records the default
+before its case targets. Multiple edges to one block remain distinct.
+[Projection](../crates/kagari-bytecode/src/native/jit.rs) owns only
+the output order and any residual blocks after selection. It reads
+exact word PCs from the original instructions. Release the flow with
+the seal. No graph reaches KBC, Runtime dispatch or an interpreter frame.
+
+Use the [array preparation protocol](#na01-array-use-facts) on the same
+Mac with the bytecode library from fd9f7099d (unchanged at f4f5a4f86).
+Time 150 operations per sample on small inputs and 20 above 20,000
+bytes. Median µs per operation including drop, four alternating pairs.
+
+| Stripped input | Decode and verify before → after | Inline projection before → after |
+| --- | ---: | ---: |
+| Equal lengths | 98.63 → 99.38 | 2.80 → 2.28 |
+| Storage | 371.94 → 376.18 | 7.70 → 6.43 |
+| CD | 24,514.21 → 24,507.13 | 152.14 → 130.34 |
+| Havlak | 13,060.80 → 13,062.22 | 107.92 → 93.94 |
+| 193 sites | 842.72 → 848.32 | 55.42 → 41.69 |
+
+All 14 AWFY inputs together retained 74,504 additional seal bytes
+(15,500,701 → 15,575,205). Retained projection stayed at 954,853 bytes.
+At 193 sites the seal grew by 8,788 bytes and incremental projection
+peak fell by 12,400 bytes. Verification dominates total preparation.
+No execution speedup is inferred. Both policies produced identical
+full structural dumps across all 14 AWFY inputs, the five array probes
+and the 192/193/256-site controls. Interpreter and JIT agreed on all
+five array probes including the late fault. Fifteen projection tests
+including the strengthened closure backedge, three async verification
+cases and six SDK cases passed. Structure, workspace fmt and all-target
+Clippy passed. Full platform, backend and feature coverage remains in CI.
+
+**From scratch** keep one admitted control graph and let native
+transformations own their new edges. The next missing facts are ordered
+window operands and complete local definitions, including hidden writes.
+Preserve them before any stage removal or branch folding. A projected
+instruction index cannot identify an original operation after fusion.
+The existing recovery paths and SSA acceptance remain open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

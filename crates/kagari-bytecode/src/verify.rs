@@ -1,7 +1,7 @@
 //! Independent admission for compact executable products.
 
 pub(super) mod closures;
-mod flow;
+pub(crate) mod flow;
 pub mod inline;
 pub mod layout;
 mod liveness;
@@ -212,8 +212,7 @@ pub struct VerifiedCompactProgram {
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
     reference_facts: Vec<(u32, u32, ReferenceFact)>,
-    // Sparse exceptional block entries. Projection consumes these before linking.
-    staged_entries: Vec<(u32, u32, u32)>,
+    flow: Vec<flow::VerifiedFlow>,
     owners: Vec<ModuleRef>,
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
@@ -301,7 +300,7 @@ impl VerifiedCompactProgram {
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
         let mut reference_facts = Vec::new();
-        let mut staged_entries = Vec::new();
+        let mut flow = Vec::with_capacity(program.functions.len());
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
@@ -316,12 +315,7 @@ impl VerifiedCompactProgram {
                     .into_iter()
                     .map(|(pc, usage)| (index as u32, pc, usage)),
             );
-            staged_entries.extend(
-                verified
-                    .staged
-                    .into_iter()
-                    .map(|(start, end)| (index as u32, start, end)),
-            );
+            flow.push(verified.flow);
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
             park_liveness.push(verified.park_liveness);
@@ -354,7 +348,7 @@ impl VerifiedCompactProgram {
             decoded,
             known_receivers,
             reference_facts,
-            staged_entries,
+            flow,
             owners,
             vtable_abis,
             closures,
@@ -363,11 +357,17 @@ impl VerifiedCompactProgram {
         })
     }
 
-    pub(crate) fn staged_entry(&self, id: FunctionRef, start: usize) -> u32 {
-        let key = (id.index() as u32, start as u32);
-        self.staged_entries
-            .binary_search_by_key(&key, |&(function, index, _)| (function, index))
-            .map_or(0, |i| self.staged_entries[i].2)
+    pub(crate) fn flow(&self, id: FunctionRef) -> &flow::VerifiedFlow {
+        &self.flow[id.index()]
+    }
+
+    /// Verified user argument counts by bank. Captures precede the arguments.
+    pub(crate) fn user_inputs(&self, id: FunctionRef) -> (usize, usize) {
+        let [refs, scalars] = self.flow(id).inputs;
+        let (r, s) = self
+            .closure_entry(id)
+            .map_or((0, 0), ClosureEntry::capture_counts);
+        (refs as usize - r, scalars as usize - s)
     }
 
     pub(crate) fn reference_fact(&self, id: FunctionRef, pc: u32) -> Option<ReferenceFact> {
