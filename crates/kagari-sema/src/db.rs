@@ -2,6 +2,7 @@
 
 mod body;
 pub(crate) mod declarations;
+mod diagnostics;
 mod error_boundaries;
 mod full;
 mod input_fingerprint;

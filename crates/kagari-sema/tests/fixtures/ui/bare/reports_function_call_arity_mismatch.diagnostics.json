@@ -3,7 +3,8 @@
     "code": "E0215",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 57,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "call arity mismatch in `answer`: expected 0 arguments, found 1",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 57,
       "path": "test.kg",

@@ -89,6 +89,8 @@ pub struct DiagnosticRecord {
     pub message: String,
     pub notes: Vec<String>,
     pub labels: Vec<DiagnosticLabel>,
+    pub helps: Vec<String>,
+    pub suggestions: Vec<Suggestion>,
 }
 
 impl DiagnosticRecord {
@@ -96,35 +98,48 @@ impl DiagnosticRecord {
         self.span
             .into_iter()
             .chain(self.labels.iter().map(|label| label.span))
+            .chain(
+                self.suggestions
+                    .iter()
+                    .flat_map(Suggestion::edits)
+                    .map(|edit| edit.span),
+            )
     }
 
     /// Binds a language diagnostic to the captured source that produced its ranges.
     /// Invalid ranges become spanless; consumers must still validate identity and
     /// revision before looking up excerpts in another retained source collection.
-    pub fn from_diagnostic(diagnostic: Diagnostic, source: &SourceFile) -> Self {
+    pub fn from_diagnostic(diagnostic: &Diagnostic, source: &SourceFile) -> Self {
         let span = diagnostic.span.and_then(|span| source.span(span));
         Self::bind(diagnostic, span)
     }
 
     /// Preserve a typed cause from a stage without a verifiable source origin.
-    pub fn without_source(diagnostic: Diagnostic) -> Self {
+    pub fn without_source(diagnostic: &Diagnostic) -> Self {
         Self::bind(diagnostic, None)
     }
 
-    fn bind(diagnostic: Diagnostic, span: Option<FileSpan>) -> Self {
+    fn bind(diagnostic: &Diagnostic, span: Option<FileSpan>) -> Self {
         let spec = diagnostic.kind.spec();
+        let mut notes = Vec::new();
+        if diagnostic.span.is_some() && span.is_none() {
+            notes.push("the original source location is unavailable".into());
+        }
         Self {
             severity: diagnostic.severity,
             code: spec.code.as_str().to_owned(),
             slug: Some(spec.slug),
             span,
             message: diagnostic.kind.to_string(),
-            notes: Vec::new(),
+            notes,
+            helps: Vec::new(),
+            suggestions: Vec::new(),
             labels: span
                 .into_iter()
                 .map(|span| DiagnosticLabel {
                     span,
-                    message: "primary".to_owned(),
+                    style: LabelStyle::Primary,
+                    message: String::new(),
                 })
                 .collect(),
         }
@@ -135,5 +150,119 @@ impl DiagnosticRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticLabel {
     pub span: FileSpan,
+    pub style: LabelStyle,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LabelStyle {
+    Primary,
+    Secondary,
+}
+
+/// Presentation rights for a source in the current analysis environment.
+/// A generated signature can explain a requirement but has no authored site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticSource {
+    Editable,
+    ReadOnly,
+    Generated,
+}
+
+/// The producer's confidence in a proposed change. Consumers must still
+/// validate the current document versions and editing rights before applying it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applicability {
+    MachineApplicable,
+    MaybeIncorrect,
+    HasPlaceholders,
+    Unspecified,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    pub span: FileSpan,
+    pub replacement: String,
+}
+
+/// One alternative. Apply every edit in this group together or none of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub message: String,
+    pub applicability: Applicability,
+    edits: Vec<TextEdit>,
+}
+
+impl Suggestion {
+    /// Keep producer order. Reject empty, reversed, mixed-revision or
+    /// overlapping edits and ambiguous insertions at the same start.
+    /// Text bounds and UTF-8 boundaries require the target snapshot.
+    pub fn new(
+        message: String,
+        edits: Vec<TextEdit>,
+        applicability: Applicability,
+    ) -> Option<Self> {
+        if edits.is_empty() {
+            return None;
+        }
+        let mut spans = edits.iter().map(|edit| edit.span).collect::<Vec<_>>();
+        spans.sort_unstable_by_key(|span| (span.file, span.range.start));
+        if spans.iter().any(|span| span.range.start > span.range.end)
+            || spans.windows(2).any(|pair| {
+                let (left, right) = (pair[0], pair[1]);
+                left.file == right.file
+                    && (left.revision != right.revision
+                        || left.range.end > right.range.start
+                        || left.range.start == right.range.start)
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            message,
+            applicability,
+            edits,
+        })
+    }
+
+    /// The nonempty group of edits in authored order.
+    pub fn edits(&self) -> &[TextEdit] {
+        &self.edits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::Revision;
+    use kagari_base::span::Span;
+
+    #[test]
+    fn suggestion_edits_keep_producer_order_and_require_unambiguous_ranges() {
+        let file = FileId::fresh();
+        let edit = |start, end| TextEdit {
+            span: FileSpan {
+                file,
+                revision: Revision(1),
+                range: Span { start, end },
+            },
+            replacement: "x".into(),
+        };
+        let group =
+            |edits| Suggestion::new("replace".into(), edits, Applicability::MachineApplicable);
+        let mut stale = edit(3, 4);
+        stale.span.revision = Revision(2);
+        for invalid in [
+            vec![],
+            vec![edit(4, 2)],
+            vec![edit(2, 4), edit(0, 3)],
+            vec![edit(1, 1), edit(1, 1)],
+            vec![edit(1, 3), edit(1, 1)],
+            vec![edit(1, 2), stale],
+        ] {
+            assert!(group(invalid).is_none());
+        }
+        let ordered = vec![edit(2, 4), edit(0, 2), edit(4, 4)];
+        assert_eq!(group(ordered.clone()).unwrap().edits(), ordered);
+    }
 }

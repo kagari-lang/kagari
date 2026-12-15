@@ -1109,6 +1109,15 @@ impl TypeTable {
         self.bodies.get(id)?.places.get(id.index())
     }
 
+    /// Borrow the selected definition without projecting local slots or cloning substitutions.
+    pub(super) fn call_definition(&self, id: ExprId) -> Option<&DefinitionId> {
+        match &self.bodies.get(id)?.calls.get(&id.relative())?.target {
+            CallTarget::Function(id) | CallTarget::SourceFunction(id) => Some(id),
+            CallTarget::TraitMethod { method, .. } => Some(method),
+            CallTarget::Value | CallTarget::TerminatingCallee => None,
+        }
+    }
+
     /// Returns the recorded selected callable and applied signature, or `None` when no such fact was recorded.
     pub fn call_resolution(&self, id: ExprId) -> Option<ResolvedCall> {
         Some(self.project_call(id, self.bodies.get(id)?.calls.get(&id.relative())?))

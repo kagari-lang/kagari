@@ -1,11 +1,23 @@
 use std::fmt::{self, Display, Formatter};
 
-use kagari_base::span::Span;
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
     Warning,
+}
+
+/// The parameter selected by checking, independent of any source revision.
+/// Resolve its declaration in the snapshot that presents the diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterOrigin {
+    /// Canonical identity of the selected function or method.
+    pub definition: DefinitionId,
+    /// Zero-based position in the declaration, including any receiver.
+    pub ordinal: usize,
+    /// Display type of a known receiver for a signature without authored source.
+    pub receiver: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +206,9 @@ pub enum DiagnosticKind {
         parameter_name: String,
         expected: String,
         found: String,
+        origin: Option<Box<ParameterOrigin>>,
+        /// An unquoted decimal spelling checked against the expected integer type.
+        numeric_replacement: Option<String>,
     },
     StandardConstraintNotSatisfied {
         type_name: String,
@@ -527,6 +542,7 @@ impl Display for DiagnosticKind {
                 parameter_name,
                 expected,
                 found,
+                ..
             } => write!(
                 f,
                 "argument type mismatch for parameter `{parameter_name}` in `{function_name}`: expected `{expected}`, found `{found}`"

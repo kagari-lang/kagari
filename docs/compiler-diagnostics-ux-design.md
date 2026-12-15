@@ -634,9 +634,35 @@ SDK and AOT CLI checks passed. Splitting the program limit tests by ownership
 resolved the structure check's size finding. Both moved tests and all four
 local gates passed. The workspace test suite and platform matrix remain CI-only.
 
-Next add typed labels, actions and cross-file evidence, including report
-retention for secondary locations and edits. The renderer, editor and
-source-free acceptance cases below remain open.
+The detached record now carries [typed labels and edit groups](spec/error-reporting.md#source-tool-diagnostics).
+A report retains physical sources reached only by edits as well. The CLI
+preserves alternatives, rejects an unavailable group as a unit and uses
+label styles for primary deduplication. Strict producer and CLI fixtures
+check the [extended schema](testing.md#parserhir-expectations).
+
+E0204 stores the selected definition and original parameter ordinal. A
+callee can move while the caller's body stays cached. Storing a callee span
+in that cache would then show stale text. The [projection](../crates/kagari-sema/src/db/diagnostics.rs)
+rebinds against the current declaration inventory without rechecking the
+callee. A generated NI01 method such as `game::combat::Player::spend`
+contributes a signature note and keeps the caller location. SDK registration
+identifies generated modules independently of the display path. Authored
+native declarations still have sites. Only a proven plain decimal spelling
+within the selected integer type's range offers a caller-side replacement,
+subject to current document ownership and text validation.
+
+Local tests checked warm and cold parameter projection after moving a
+callee, equal display names across two packages, NI01 Host evidence,
+bounded integer edits, edit-only source lifetimes and conflicting changes.
+The parser and semantic UI cases, affected type-checking regressions and
+CLI wire, process and rendering samples passed after correcting the
+interpolation witness to include the standard Display implementation.
+Structure, formatting, workspace Clippy and whitespace checks passed.
+Full workspace tests and platform coverage remain with CI.
+
+Next extend evidence to the remaining first-wave producers. The richer human
+renderer, short output, summary and exit behavior, editor publication and
+actions, and lint replay acceptance remain open.
 
 1. Extend the detached record and bind primary, related and edit locations at
    the producer handoff. Implement the first-wave cases in §3.2.

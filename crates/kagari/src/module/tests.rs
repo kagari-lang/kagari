@@ -260,6 +260,24 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
     );
 
     let source = include_str!("../../tests/fixtures/sdk/host-methods.kgr");
+    let bad_call = source.replace("p.spend([2, 4])", "p.spend(false)");
+    let Err(failure) = engine.compile(&bad_call) else {
+        panic!("expected an invalid Host method argument");
+    };
+    let report = failure.diagnostics().expect("Host argument error");
+    let [record] = report.records() else {
+        panic!("expected one rejected argument, got {report:?}");
+    };
+    assert_eq!(record.code, "E0204");
+    assert_eq!(report.excerpt(record.span.unwrap()), Some("false"));
+    assert_eq!(record.labels.len(), 1, "no generated declaration site");
+    assert!(
+        record
+            .notes
+            .iter()
+            .any(|note| note.contains("game::combat::Player::spend") && note.contains("i32")),
+        "{record:?}"
+    );
     let program = engine.load_bytes(&engine.export_bytes(source)?)?;
     let spend = program.bind_scoped::<Player, (), i32>("spend")?;
     let send = program.bind_scoped::<Player, (), i32>("send")?;

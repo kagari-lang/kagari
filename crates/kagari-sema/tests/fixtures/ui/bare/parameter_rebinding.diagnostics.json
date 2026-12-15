@@ -3,7 +3,8 @@
     "code": "E0217",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 33,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "invalid assignment target: function parameters are `val` bindings and cannot be reassigned",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 33,
       "path": "test.kg",

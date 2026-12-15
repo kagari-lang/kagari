@@ -3,7 +3,8 @@
     "code": "E0229",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 24,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "return type mismatch in function `foo`: expected `i32`, found `bool`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 24,
       "path": "test.kg",

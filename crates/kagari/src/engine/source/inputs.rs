@@ -18,6 +18,7 @@ use kagari_exec::source::MAX_SOURCE_BYTES;
 use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
 use kagari_source::{
     identity::FileId,
+    presentation::DiagnosticSource,
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
@@ -113,6 +114,22 @@ impl CheckedInputs {
     fn database(&self, cancel: &CancellationToken) -> CompileResult<SourceDatabase> {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         SourceDatabase::new(self.environment().source_root()).map_err(Into::into)
+    }
+
+    pub(super) fn diagnostic_source(&self, file: &SourceFile) -> DiagnosticSource {
+        if self
+            .source_providers
+            .providers
+            .is_generated(file.module_identity())
+        {
+            DiagnosticSource::Generated
+        } else if self.is_foundation_document(file)
+            || file.module_identity().package() != self.root.package()
+        {
+            DiagnosticSource::ReadOnly
+        } else {
+            DiagnosticSource::Editable
+        }
     }
 
     fn is_foundation_document(&self, file: &SourceFile) -> bool {
@@ -853,13 +870,13 @@ mod tests {
                         key: "host://app".into(),
                         display_name: "src/lib.kgr".into(),
                         module: root.clone(),
-                        text: "pub fn answer() -> i32 { rules::value() }".into(),
+                        text: "pub fn answer() -> i32 { rules::value(42) }".into(),
                     },
                     CapturedSource {
                         key: "host://rules".into(),
                         display_name: "src/lib.kgr".into(),
                         module: dep,
-                        text: "pub fn value() -> i32 { 42 }".into(),
+                        text: "pub fn value(count: i32) -> i32 { count }".into(),
                     },
                 ],
                 packages,
@@ -880,6 +897,37 @@ mod tests {
             2
         );
         assert!(rebuilt.package_inputs().is_none());
+
+        let invalid = checked
+            .inputs()
+            .with_edits(
+                &[SourceEdit::Document {
+                    file,
+                    text: r#"pub fn answer() -> i32 { rules::value("42") }"#.into(),
+                }],
+                &cancel,
+            )
+            .unwrap();
+        let error = invalid.recheck(&cancel).unwrap_err();
+        let report = error.diagnostics().expect("cross-package argument error");
+        let [record] = report.records() else {
+            panic!("{report:?}")
+        };
+        assert_eq!(record.code, "E0204");
+        let [argument, parameter] = record.labels.as_slice() else {
+            panic!("{record:?}")
+        };
+        assert_ne!(argument.span.file, parameter.span.file);
+        for span in [argument.span, parameter.span] {
+            assert_eq!(report.source(span).unwrap().name(), "src/lib.kgr");
+        }
+        assert_eq!(report.excerpt(argument.span), Some(r#""42""#));
+        assert_eq!(report.excerpt(parameter.span), Some("count: i32"));
+        let [suggestion] = record.suggestions.as_slice() else {
+            panic!("{record:?}")
+        };
+        assert_eq!(suggestion.edits()[0].span, argument.span);
+
         assert!(matches!(
             checked.inputs().with_edits(
                 &[SourceEdit::Replace {

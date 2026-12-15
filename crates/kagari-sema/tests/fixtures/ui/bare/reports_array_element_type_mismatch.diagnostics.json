@@ -3,7 +3,8 @@
     "code": "E0221",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 28,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "array element type mismatch: expected `i32`, found `bool`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 28,
       "path": "test.kg",

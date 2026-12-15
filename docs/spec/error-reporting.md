@@ -144,12 +144,21 @@ retain script objects or execution leases.
 
 ## Source-tool diagnostics
 
-`kagari-source::presentation::DiagnosticRecord` owns detached source diagnostics:
-severity, stable code, optional slug, message, revision-qualified `FileSpan` when available, secondary
-labels and notes. HIR and the SDK convert their errors at this boundary. The CLI
-renderer only needs these records and retained source text, never an analysis
-object or runtime. It validates file identity, revision, bounds and UTF-8 positions
-before rendering an excerpt; unavailable locations remain explicit.
+`kagari-source::presentation::DiagnosticRecord` owns the severity, stable code,
+optional slug, message, optional revision-qualified `FileSpan`, styled labels,
+notes, help and suggested edits. The primary label shares the diagnostic span.
+A secondary label may refer to another file. An empty label message requests
+an underline alone. The renderer validates identity, revision, bounds and UTF-8
+positions against retained source text. Unavailable locations stay explicit.
+
+For example, when `buy("42")` expects an `i32`, E0204 points to `"42"` and
+identifies the selected parameter. The checker retains the selected definition
+and parameter ordinal. The current snapshot supplies the location even after
+an edit above the declaration. A generated Host declaration gets a signature
+note instead of a location. A plain decimal string in range can offer `42` as
+a `MaybeIncorrect` edit on an editable caller. The user decides whether to use
+it. Each suggestion is an independent alternative whose edits belong together.
+Validate all affected documents and revisions again before applying one.
 
 Each language diagnostic selects a registered rule from its typed cause.
 The [registry](../../crates/kagari-source/src/error_codes.rs) supplies the

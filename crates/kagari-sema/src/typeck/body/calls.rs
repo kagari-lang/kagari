@@ -23,12 +23,19 @@ use kagari_hir::hir::{
     expr::{ExprKind, ExprList},
     ids::ExprId,
 };
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, ParameterOrigin};
 use kagari_types::{
     language::Protocol,
     ty::{Ty, TyKind},
 };
 use std::{fmt::Display, iter};
+
+/// A checked call and its parameter slot before filtering implicit receivers.
+pub(super) struct SelectedParameter<'a> {
+    pub(super) call: ExprId,
+    pub(super) ordinal: usize,
+    pub(super) receiver: Option<&'a Ty>,
+}
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn infer_function_call_type(
@@ -95,9 +102,9 @@ impl<'a> BodyChecker<'a> {
                     self.check_arg_type(
                         "closure",
                         &format!("arg{index}"),
-                        ty.clone(),
-                        index,
-                        &arguments,
+                        ty,
+                        arguments.get(index),
+                        None,
                     );
                 }
                 return result.as_ref().clone();
@@ -112,9 +119,9 @@ impl<'a> BodyChecker<'a> {
                     self.check_arg_type(
                         "callable",
                         &format!("arg{index}"),
-                        ty.clone(),
-                        index,
-                        &arguments,
+                        ty,
+                        arguments.get(index),
+                        None,
                     );
                 }
                 return result.as_ref().clone();
@@ -323,8 +330,14 @@ impl<'a> BodyChecker<'a> {
                 .call_resolution(call_expr)
                 .is_some_and(|call| call.receiver.is_some()),
         );
-        let signature =
-            self.check_function_arguments(function, &substitution, callee, &arg_tys, implicit);
+        let signature = self.check_function_arguments(
+            function,
+            &substitution,
+            call_expr,
+            callee,
+            &arg_tys,
+            implicit,
+        );
         self.record_applied_signature(call_expr, signature)
     }
 
@@ -488,6 +501,7 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         function: &impl CallableSignature,
         substitution: &TypeSubstitution,
+        call: ExprId,
         callee: ExprId,
         arg_tys: &[(ExprId, Ty)],
         implicit: usize,
@@ -504,11 +518,25 @@ impl<'a> BodyChecker<'a> {
             );
         }
         let signature = self.apply_callable_signature(function, substitution);
+        let mut receiver = None;
         for (index, ((name, _), ty)) in parameters.zip(&signature.params).enumerate() {
             if self.interrupted() {
                 break;
             }
-            self.check_arg_type(function.name(), name, ty.clone(), index, arg_tys);
+            if index == 0 && name == "self" {
+                receiver = Some(ty);
+            }
+            self.check_arg_type(
+                function.name(),
+                name,
+                ty,
+                arg_tys.get(index),
+                Some(SelectedParameter {
+                    call,
+                    ordinal: index,
+                    receiver,
+                }),
+            );
         }
         signature
     }
@@ -517,11 +545,11 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         function_name: &str,
         parameter_name: &str,
-        expected: Ty,
-        index: usize,
-        args: &[(ExprId, Ty)],
+        expected: &Ty,
+        argument: Option<&(ExprId, Ty)>,
+        parameter: Option<SelectedParameter<'_>>,
     ) {
-        let Some((arg_expr, found)) = args.get(index) else {
+        let Some((arg_expr, found)) = argument else {
             return;
         };
         let Ok(completes) = completion::expr_can_complete(
@@ -536,14 +564,27 @@ impl<'a> BodyChecker<'a> {
         if !completes {
             return;
         }
-        self.constrain_types(&expected, found);
-        if found.conflicts_with(&expected) {
+        self.constrain_types(expected, found);
+        if found.conflicts_with(expected) {
+            let numeric_replacement = self.unquoted_integer(*arg_expr, found, expected);
+            let origin = parameter.and_then(|parameter| {
+                let definition = self.type_table.call_definition(parameter.call)?;
+                Some(Box::new(ParameterOrigin {
+                    definition: definition.clone(),
+                    ordinal: parameter.ordinal,
+                    receiver: parameter
+                        .receiver
+                        .map(|ty| self.declarations.display_type(ty)),
+                }))
+            });
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::ArgumentTypeMismatch {
                     function_name: function_name.to_owned(),
                     parameter_name: parameter_name.to_owned(),
-                    expected: self.declarations.display_type(&expected),
+                    expected: self.declarations.display_type(expected),
                     found: self.declarations.display_type(found),
+                    origin,
+                    numeric_replacement,
                 })
                 .with_span(self.lowered.module.expr_span(*arg_expr)),
             );

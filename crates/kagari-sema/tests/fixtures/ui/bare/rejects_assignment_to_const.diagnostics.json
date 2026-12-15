@@ -3,7 +3,8 @@
     "code": "E0217",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 51,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "invalid assignment target: `const` item cannot be reassigned",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 51,
       "path": "test.kg",

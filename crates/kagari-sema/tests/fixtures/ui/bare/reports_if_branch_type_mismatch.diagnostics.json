@@ -3,7 +3,8 @@
     "code": "E0309",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 46,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "if branch type mismatch: expected `i32`, found `bool`; supply a result type for interface conversion",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 46,
       "path": "test.kg",

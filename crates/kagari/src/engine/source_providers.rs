@@ -34,6 +34,8 @@ mod standard;
 #[derive(Debug, Clone)]
 pub(super) struct InstalledBundle {
     owners: BTreeSet<PackageId>,
+    // Rendered Host declarations are semantic inputs without authored source sites.
+    generated: BTreeSet<ModuleIdentity>,
     pub(super) aliases: BTreeMap<String, PackageId>,
     pub(super) prelude: Option<ModuleIdentity>,
 }
@@ -109,6 +111,9 @@ impl SourceProviders {
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let mut bundle = self.bundled.clone();
+        bundle
+            .generated
+            .extend(source.files().map(|file| file.module_identity().clone()));
         for package in source.package_ids() {
             if !bundle.owners.insert(package.clone())
                 || bundle
@@ -285,6 +290,10 @@ impl SourceProviders {
 
     pub(super) fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
+    }
+
+    pub(super) fn is_generated(&self, module: &ModuleIdentity) -> bool {
+        self.bundled.generated.contains(module)
     }
 
     pub(super) fn owns_package(&self, package: &PackageId) -> bool {

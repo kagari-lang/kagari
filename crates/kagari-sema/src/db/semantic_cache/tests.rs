@@ -18,6 +18,7 @@ use kagari_hir::{
 use kagari_source::{
     diagnostic::{Diagnostic, DiagnosticKind},
     package::PackageScope,
+    presentation::{Applicability, DiagnosticSource, LabelStyle},
     source_database::{SourceDatabase, SourceLayer},
 };
 use kagari_types::{
@@ -500,6 +501,88 @@ fn participation_changes_invalidate_even_unchanged_bodies() {
             file.names().imports.participation_fingerprint()
         );
     }
+}
+
+#[test]
+fn cached_argument_evidence_follows_the_current_parameter_site() {
+    let mut sources = SourceDatabase::default();
+    let provider =
+        include_str!("../../../tests/fixtures/analysis/incremental/argument_provider.kgr");
+    let client = include_str!("../../../tests/fixtures/analysis/incremental/argument_client.kgr");
+    let callee = insert_import_test_source(&mut sources, "provider", provider);
+    let caller = insert_import_test_source(&mut sources, "client", client);
+    let mut db = SemanticDb::default();
+    let project = snapshot(&mut db, &sources);
+    let project_record = |view: &ProjectView, client_access: DiagnosticSource| {
+        let diagnostics = view.diagnostics(caller, &Default::default()).unwrap();
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("{diagnostics:?}")
+        };
+        view.diagnostic_record(caller, diagnostic, |source| {
+            if source.id() == caller {
+                client_access
+            } else {
+                DiagnosticSource::ReadOnly
+            }
+        })
+    };
+    let original = project_record(&project, DiagnosticSource::Editable);
+    assert_eq!(original.code, "E0204");
+    let [primary, secondary] = original.labels.as_slice() else {
+        panic!("{original:?}")
+    };
+    assert_eq!(primary.style, LabelStyle::Primary);
+    assert_eq!(Some(primary.span), original.span);
+    assert_eq!(primary.span.file, caller);
+    assert_eq!(
+        &client[primary.span.range.start..primary.span.range.end],
+        r#""42""#
+    );
+    assert_eq!(secondary.style, LabelStyle::Secondary);
+    assert_eq!(secondary.span.file, callee);
+    assert_eq!(
+        &provider[secondary.span.range.start..secondary.span.range.end],
+        "count: i32"
+    );
+    let [suggestion] = original.suggestions.as_slice() else {
+        panic!("{original:?}")
+    };
+    assert_eq!(suggestion.applicability, Applicability::MaybeIncorrect);
+    let [edit] = suggestion.edits() else {
+        panic!("{suggestion:?}")
+    };
+    assert_eq!(edit.span, primary.span);
+    assert_eq!(edit.replacement, "42");
+    assert!(
+        project_record(&project, DiagnosticSource::ReadOnly)
+            .suggestions
+            .is_empty()
+    );
+
+    let prefix = "// moved\n";
+    sources
+        .set(
+            "mem://provider",
+            format!("{prefix}{provider}"),
+            SourceLayer::Overlay,
+        )
+        .unwrap();
+    let before = db.semantic_cache.hits();
+    let moved = snapshot(&mut db, &sources);
+    let record = project_record(&moved, DiagnosticSource::Editable);
+    assert!(db.semantic_cache.hits().bodies > before.bodies);
+    let cold = snapshot(&mut SemanticDb::default(), &sources);
+    assert_eq!(record, project_record(&cold, DiagnosticSource::Editable));
+    let new_site = record.labels[1].span;
+    assert_eq!(
+        new_site.range.start,
+        secondary.span.range.start + prefix.len()
+    );
+    assert_ne!(new_site.revision, secondary.span.revision);
+    assert_eq!(
+        original,
+        project_record(&project, DiagnosticSource::Editable)
+    );
 }
 
 #[test]

@@ -3,7 +3,8 @@
     "code": "E0224",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 20,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "cannot infer generic argument `T` for `push`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 20,
       "path": "test.kg",
@@ -24,7 +27,8 @@
     "code": "E0215",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 20,
           "path": "test.kg",
@@ -34,6 +38,8 @@
     ],
     "message": "call arity mismatch in `push`: expected 2 arguments, found 1",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 20,
       "path": "test.kg",
@@ -45,16 +51,28 @@
     "code": "E0204",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "expected `Vec<<error>>`, found `[i32]`",
         "span": {
           "end": 24,
           "path": "test.kg",
           "start": 21
         }
+      },
+      {
+        "style": "secondary",
+        "message": "parameter `self` expects `Vec<<error>>`",
+        "span": {
+          "end": 1934,
+          "path": "kagari-std:///std/collections/sequence/vec.kgr",
+          "start": 1930
+        }
       }
     ],
     "message": "argument type mismatch for parameter `self` in `push`: expected `Vec<<error>>`, found `[i32]`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 24,
       "path": "test.kg",

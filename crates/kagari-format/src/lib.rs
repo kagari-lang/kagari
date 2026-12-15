@@ -154,7 +154,6 @@ fn parse_input(
             parsed
                 .diagnostics()
                 .iter()
-                .cloned()
                 .map(|diagnostic| DiagnosticRecord::from_diagnostic(diagnostic, source))
                 .collect(),
         ));

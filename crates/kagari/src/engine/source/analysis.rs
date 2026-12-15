@@ -11,20 +11,9 @@ use crate::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::imports::ModuleOrderError;
-use kagari_sema::{
-    db::{ModuleView, ProjectView},
-    program::ProgramCheckError,
-};
-use kagari_source::{
-    diagnostic::Diagnostic,
-    identity::FileId,
-    presentation::{DiagnosticRecord, DiagnosticReport},
-};
+use kagari_sema::{db::ProjectView, program::ProgramCheckError};
+use kagari_source::{identity::FileId, presentation::DiagnosticReport};
 use std::sync::Arc;
-
-fn diagnostic_record(diagnostic: Diagnostic, file: ModuleView<'_>) -> DiagnosticRecord {
-    DiagnosticRecord::from_diagnostic(diagnostic, file.source())
-}
 
 /// A recoverable root analysis under the engine's sealed native declarations.
 /// Retains the same facts for optional tools and strict checking; changing tool
@@ -95,10 +84,9 @@ impl SourceAnalysis {
                     let records = records
                         .into_iter()
                         .map(|record| {
-                            diagnostic_record(
-                                record.diagnostic,
-                                snapshot.module(record.file).expect("checked module"),
-                            )
+                            snapshot.diagnostic_record(record.file, &record.diagnostic, |source| {
+                                self.inputs.diagnostic_source(source)
+                            })
                         })
                         .collect();
                     EmbeddingError::Diagnostics {
@@ -119,13 +107,15 @@ impl SourceAnalysis {
                         .module_graph()
                         .node(&module)
                         .expect("failed graph node");
-                    let file = snapshot.module(node.file).expect("graph source");
                     let diagnostics = node
                         .imports
                         .diagnostics
                         .iter()
-                        .cloned()
-                        .map(|diagnostic| diagnostic_record(diagnostic, file))
+                        .map(|diagnostic| {
+                            snapshot.diagnostic_record(node.file, diagnostic, |source| {
+                                self.inputs.diagnostic_source(source)
+                            })
+                        })
                         .collect();
                     EmbeddingError::Diagnostics {
                         report: DiagnosticReport::capture(diagnostics, |id| snapshot.source(id)),

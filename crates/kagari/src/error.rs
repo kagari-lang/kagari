@@ -145,8 +145,8 @@ impl EmbeddingError {
         }
         if let MirLoweringError::Diagnostic(diagnostic) = error {
             let record = match source {
-                Some(source) => DiagnosticRecord::from_diagnostic(*diagnostic, source),
-                None => DiagnosticRecord::without_source(*diagnostic),
+                Some(source) => DiagnosticRecord::from_diagnostic(&diagnostic, source),
+                None => DiagnosticRecord::without_source(&diagnostic),
             };
             let report = DiagnosticReport::capture(vec![record], |id| {
                 let source = source?;

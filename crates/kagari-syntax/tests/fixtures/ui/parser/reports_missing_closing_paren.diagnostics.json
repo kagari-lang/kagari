@@ -7,9 +7,12 @@
     "labels": [
       {
         "span": { "path": "test.kg", "start": 16, "end": 17 },
-        "message": "primary"
+        "style": "primary",
+        "message": ""
       }
     ],
-    "notes": []
+    "notes": [],
+    "helps": [],
+    "suggestions": []
   }
 ]

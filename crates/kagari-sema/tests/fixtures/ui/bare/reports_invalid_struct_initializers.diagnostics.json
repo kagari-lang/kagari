@@ -3,7 +3,8 @@
     "code": "E0218",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 82,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "assignment type mismatch: expected `i32`, found `bool`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 82,
       "path": "test.kg",
@@ -24,7 +27,8 @@
     "code": "E0222",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 88,
           "path": "test.kg",
@@ -34,6 +38,8 @@
     ],
     "message": "invalid struct initializer for `Point`: unknown field `z`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 88,
       "path": "test.kg",
@@ -45,7 +51,8 @@
     "code": "E0222",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 94,
           "path": "test.kg",
@@ -55,6 +62,8 @@
     ],
     "message": "invalid struct initializer for `Point`: duplicate field `x`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 94,
       "path": "test.kg",
@@ -66,7 +75,8 @@
     "code": "E0222",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 96,
           "path": "test.kg",
@@ -76,6 +86,8 @@
     ],
     "message": "invalid struct initializer for `Point`: missing field `y`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 96,
       "path": "test.kg",

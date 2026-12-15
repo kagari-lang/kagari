@@ -3,7 +3,8 @@
     "code": "E0108",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 24,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "ambiguous declaration `foo`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 24,
       "path": "test.kg",

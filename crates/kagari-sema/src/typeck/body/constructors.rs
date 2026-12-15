@@ -310,9 +310,9 @@ impl<'a> BodyChecker<'a> {
                 self.check_arg_type(
                     &name,
                     &format!("payload[{index}]"),
-                    expected.substitute(&substitution),
-                    index,
-                    &actual,
+                    &expected.substitute(&substitution),
+                    actual.get(index),
+                    None,
                 );
             }
         } else {

@@ -3,7 +3,8 @@
     "code": "E0061",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 30,
           "path": "locals.kgr",
@@ -13,6 +14,8 @@
     ],
     "message": "cannot execute visibility on a local function yet",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 30,
       "path": "locals.kgr",

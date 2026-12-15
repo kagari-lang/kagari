@@ -142,23 +142,51 @@ fn rejects_heap_backed_const_types() {
 
 #[test]
 fn reports_function_call_argument_type_mismatch() {
-    let fixture = Fixture::new(
-        include_str!(
-            "../../../tests/fixtures/ui/bare/reports_function_call_argument_type_mismatch.kgr"
-        ),
-        "test.kg",
-        Environment::Bare,
+    let source = include_str!(
+        "../../../tests/fixtures/ui/bare/reports_function_call_argument_type_mismatch.kgr"
     );
-    let diagnostics = fixture.result().diagnostics();
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.kind
-            == DiagnosticKind::ArgumentTypeMismatch {
-                function_name: "add_one".to_string(),
-                parameter_name: "value".to_string(),
-                expected: "i32".to_string(),
-                found: "bool".to_string(),
-            }
-    }));
+    let source = source.replace("add_one(true)", "val n = 1; add_one(true)");
+    for (argument, actual, replacement) in [
+        ("true", "bool", None),
+        (r#""100""#, "String", Some("100")),
+        (r#""-2147483648""#, "String", Some("-2147483648")),
+        (r#""2147483648""#, "String", None),
+        (r#""\u{31}""#, "String", None),
+        (r#""{n}""#, "String", None),
+    ] {
+        let text = source.replace("true", argument);
+        // Interpolating n requires the standard Display implementation for i32.
+        let environment = if argument == r#""{n}""# {
+            Environment::Standard
+        } else {
+            Environment::Bare
+        };
+        let fixture = Fixture::new(&text, "test.kg", environment);
+        let diagnostics = fixture.result().diagnostics();
+        assert_eq!(diagnostics.len(), 1, "{argument}: {diagnostics:?}");
+        let DiagnosticKind::ArgumentTypeMismatch {
+            function_name,
+            parameter_name,
+            expected,
+            found,
+            origin: Some(origin),
+            numeric_replacement,
+        } = &diagnostics[0].kind
+        else {
+            panic!("{argument}: {diagnostics:?}");
+        };
+        assert_eq!(function_name, "add_one");
+        assert_eq!(parameter_name, "value");
+        assert_eq!(expected, "i32");
+        assert_eq!(found, actual);
+        assert_eq!(origin.definition.module(), fixture.file().identity());
+        assert_eq!(origin.definition.name(), Some("add_one"));
+        assert_eq!(origin.ordinal, 0);
+        assert!(origin.receiver.is_none());
+        let span = diagnostics[0].span.unwrap();
+        assert_eq!(&text[span.start..span.end], argument);
+        assert_eq!(numeric_replacement.as_deref(), replacement, "{argument}");
+    }
 }
 
 #[test]
@@ -476,15 +504,16 @@ fn map_contains_key_argument() {
         Environment::Standard,
     );
     let diagnostics = fixture.result().diagnostics();
-    assert!(diagnostics.iter().any(|diagnostic| {
-        diagnostic.kind
-            == DiagnosticKind::ArgumentTypeMismatch {
-                function_name: "contains_key".to_owned(),
-                parameter_name: "key".to_owned(),
-                expected: "String".to_owned(),
-                found: "i32".to_owned(),
-            }
-    }));
+    assert!(diagnostics.iter().any(|diagnostic| matches!(
+        &diagnostic.kind,
+        DiagnosticKind::ArgumentTypeMismatch {
+            function_name, parameter_name, expected, found, origin: Some(origin), numeric_replacement: None,
+        } if function_name == "contains_key" && parameter_name == "key"
+            && expected == "String" && found == "i32"
+            && origin.definition.name() == Some("contains_key")
+            && origin.ordinal == 1
+            && origin.receiver.as_deref() == Some("HashMap<String, i32>")
+    )), "{diagnostics:?}");
 }
 
 #[test]

@@ -14,6 +14,7 @@ enum Fault {
     DuplicateField,
     MissingField(&'static str),
     MissingLabelLocation,
+    EmptySuggestion,
     WrongType,
     InvalidRange,
     Revision,
@@ -39,6 +40,7 @@ enum Fault {
 #[case::missing_nullable_location(Fault::MissingField("location"))]
 #[case::missing_nullable_slug(Fault::MissingField("slug"))]
 #[case::missing_label_location(Fault::MissingLabelLocation)]
+#[case::empty_suggestion(Fault::EmptySuggestion)]
 #[case::wrong_field_type(Fault::WrongType)]
 #[case::invalid_source_range(Fault::InvalidRange)]
 #[case::wrong_revision(Fault::Revision)]
@@ -52,13 +54,13 @@ enum Fault {
     "/location",
     &["path", "revision", "byte_start", "byte_end", "start", "end"]
 ))]
-#[case::positional_label(Fault::PositionalObject("/labels/0", &["location", "message"]))]
+#[case::positional_label(Fault::PositionalObject("/labels/0", &["location", "style", "message"]))]
 #[case::duplicate_type(Fault::DuplicateType)]
 #[case::duplicate_summary_field(Fault::DuplicateSummaryField)]
 #[case::unknown_summary_field(Fault::UnknownSummaryField)]
 #[case::positional_diagnostic_record(Fault::PositionalRecord(
     0,
-    &["type", "context", "code", "slug", "severity", "message", "location", "labels", "notes"]
+    &["type", "context", "code", "slug", "severity", "message", "location", "labels", "notes", "helps", "suggestions"]
 ))]
 #[case::positional_summary_record(Fault::PositionalRecord(
     1,
@@ -173,6 +175,11 @@ fn rejects_invalid_expectations(#[case] fault: Fault) {
                 Fault::MissingField(name) => {
                     records[0].as_object_mut().unwrap().remove(name);
                 }
+                Fault::EmptySuggestion => {
+                    records[0]["suggestions"] = json!([{
+                        "message": "edit a name", "applicability": "unspecified", "edits": []
+                    }]);
+                }
                 Fault::WrongType => records[0]["location"]["revision"] = json!("1"),
                 Fault::InvalidRange => records[0]["location"]["byte_start"] = json!(100),
                 Fault::Revision => records[0]["location"]["revision"] = json!(2),
@@ -214,7 +221,13 @@ fn path_mapping_preserves_messages_notes_and_physical_text() {
         .collect();
     expected[0]["message"] = json!("/root/script.kgr \\ arbitrary text\r\n");
     expected[0]["notes"] = json!(["/root/script.kgr \\ not a path field"]);
+    expected[0]["suggestions"] = json!([{
+        "message": "edit a name",
+        "applicability": "maybe_incorrect",
+        "edits": [{"location": expected[0]["location"], "replacement": "/root/script.kgr"}]
+    }]);
     let mut actual = expected.clone();
+    actual[0]["suggestions"][0]["edits"][0]["location"]["path"] = json!("/root/script.kgr");
     actual[0]["location"]["path"] = json!("/root/script.kgr");
     wire::compare(&encode(&actual), &encode(&expected), "/root", &source, 0).unwrap();
     actual[0]["message"] = json!("$FIXTURE/script.kgr \\ arbitrary text\r\n");

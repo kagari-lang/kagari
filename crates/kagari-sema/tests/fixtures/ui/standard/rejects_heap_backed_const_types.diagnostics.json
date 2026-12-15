@@ -3,7 +3,8 @@
     "code": "E0212",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 73,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "invalid const initializer in const `PAIR`: const type `(i32, i32)` is heap-backed; const supports value types only",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 73,
       "path": "test.kg",
@@ -24,7 +27,8 @@
     "code": "E0212",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 117,
           "path": "test.kg",
@@ -34,6 +38,8 @@
     ],
     "message": "invalid const initializer in const `VALUES`: const type `Vec<i32>` is heap-backed; const supports value types only",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 117,
       "path": "test.kg",
@@ -45,7 +51,8 @@
     "code": "E0212",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 160,
           "path": "test.kg",
@@ -55,6 +62,8 @@
     ],
     "message": "invalid const initializer in const `POINT`: const type `Point` is heap-backed; const supports value types only",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 160,
       "path": "test.kg",

@@ -3,7 +3,8 @@
     "code": "E0061",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 41,
           "path": "locals.kgr",
@@ -13,6 +14,8 @@
     ],
     "message": "cannot execute function declarations in constant initializers yet",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 41,
       "path": "locals.kgr",
@@ -24,7 +27,8 @@
     "code": "E0212",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 46,
           "path": "locals.kgr",
@@ -34,6 +38,8 @@
     ],
     "message": "invalid const initializer in const `N`: unsupported const initializer expression",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 46,
       "path": "locals.kgr",

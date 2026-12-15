@@ -11,7 +11,7 @@ use crate::{
 use kagari_source::{
     diagnostic::{Diagnostic, Severity},
     identity::FileId,
-    presentation::DiagnosticRecord,
+    presentation::{DiagnosticRecord, DiagnosticSource},
     source::SourceFile,
     source_database::SourceSnapshot,
 };
@@ -22,6 +22,19 @@ pub(super) enum Environment {
     Standard,
 }
 
+impl Environment {
+    pub(super) fn capture(self, text: &str, logical_name: &str) -> (SourceSnapshot, FileId) {
+        let source = Arc::new(SourceFile::new(logical_name, text));
+        let root = source.id();
+        let captured = SourceSnapshot::single_file(source);
+        let captured = match self {
+            Self::Bare => captured,
+            Self::Standard => with_standard_sources(captured),
+        };
+        (captured, root)
+    }
+}
+
 pub(super) struct Fixture {
     captured: SourceSnapshot,
     snapshot: ProjectView,
@@ -30,13 +43,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new(text: &str, logical_name: &str, environment: Environment) -> Self {
-        let source = Arc::new(SourceFile::new(logical_name, text));
-        let root = source.id();
-        let captured = SourceSnapshot::single_file(source);
-        let captured = match environment {
-            Environment::Bare => captured,
-            Environment::Standard => with_standard_sources(captured),
-        };
+        let (captured, root) = environment.capture(text, logical_name);
         let snapshot = SemanticDb::default()
             .snapshot(captured.clone(), &Default::default())
             .expect("UI analysis preparation must succeed, not become a source diagnostic");
@@ -62,6 +69,7 @@ impl Fixture {
             self.result().diagnostics(),
             self.file().source(),
             &self.captured,
+            &self.snapshot,
         )
     }
 
@@ -69,7 +77,7 @@ impl Fixture {
         let expected_path = path.with_extension("diagnostics.json");
         let text = fs::read_to_string(&expected_path)
             .unwrap_or_else(|error| panic!("{}: {error}", expected_path.display()));
-        let sources = [self.file().source()];
+        let sources = self.captured.files().map(Arc::as_ref).collect::<Vec<_>>();
         let expected = read_expectations(&text, &sources)
             .unwrap_or_else(|error| panic!("{}: {error}", expected_path.display()));
         let records = self.records().expect("source-bound final HIR diagnostics");
@@ -90,6 +98,7 @@ pub(super) fn bind_records(
     diagnostics: &[Diagnostic],
     source: &SourceFile,
     captured: &SourceSnapshot,
+    snapshot: &ProjectView,
 ) -> Result<Vec<DiagnosticRecord>, String> {
     let owner = captured
         .file(source.id())
@@ -114,7 +123,13 @@ pub(super) fn bind_records(
                     Ok(span)
                 })
                 .transpose()?;
-            let record = DiagnosticRecord::from_diagnostic(diagnostic.clone(), source);
+            let record = snapshot.diagnostic_record(source.id(), diagnostic, |file| {
+                if file.id() == source.id() {
+                    DiagnosticSource::Editable
+                } else {
+                    DiagnosticSource::ReadOnly
+                }
+            });
             if record.span != bound {
                 return Err("HIR diagnostic lost its source-bound location".into());
             }

@@ -3,10 +3,13 @@
 use crate::{CliError, explain};
 use clap::ValueEnum;
 use kagari_source::{
-    diagnostic::Severity, identity::FileSpan, line_index::PositionEncoding,
-    presentation::DiagnosticRecord, source::SourceFile,
+    diagnostic::Severity,
+    identity::FileSpan,
+    line_index::PositionEncoding,
+    presentation::{Applicability, DiagnosticRecord, LabelStyle},
+    source::SourceFile,
 };
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::to_writer;
 use std::{
     fmt::Write as _,
@@ -20,7 +23,7 @@ pub(crate) enum MessageFormat {
     Json,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct Location {
     path: String,
     revision: u64,
@@ -32,7 +35,7 @@ pub(crate) struct Location {
     excerpt: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct Position {
     line: usize,
     column: usize,
@@ -41,7 +44,29 @@ struct Position {
 #[derive(Debug, Serialize)]
 struct Label {
     location: Option<Location>,
+    #[serde(serialize_with = "label_style")]
+    style: LabelStyle,
     message: String,
+}
+
+fn label_style<S: Serializer>(style: &LabelStyle, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(match style {
+        LabelStyle::Primary => "primary",
+        LabelStyle::Secondary => "secondary",
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct Edit {
+    location: Location,
+    replacement: String,
+}
+
+#[derive(Debug, Serialize)]
+struct Suggestion {
+    message: String,
+    applicability: &'static str,
+    edits: Vec<Edit>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,6 +81,8 @@ pub(crate) struct Record {
     location: Option<Location>,
     labels: Vec<Label>,
     notes: Vec<String>,
+    helps: Vec<String>,
+    suggestions: Vec<Suggestion>,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,23 +131,61 @@ impl Report {
         diagnostic: DiagnosticRecord,
         source: impl Fn(FileSpan) -> Option<&'a SourceFile>,
     ) {
-        let mut notes = diagnostic.notes;
-        let mut locate = |span| {
-            let result = source(span).and_then(|source| location(span, source));
-            if result.is_none() {
-                notes.push("source location unavailable: retained source identity, revision or range does not match".into());
-            }
-            result
-        };
-        let primary = diagnostic.span.and_then(&mut locate);
+        let locate = |span| source(span).and_then(|source| location(span, source));
+        let primary = diagnostic.span.and_then(locate);
+        let mut unavailable = diagnostic.span.is_some() && primary.is_none();
         let labels = diagnostic
             .labels
             .into_iter()
-            .map(|label| Label {
-                location: locate(label.span),
-                message: label.message,
+            .map(|label| {
+                let location = match label.style {
+                    LabelStyle::Primary if Some(label.span) == diagnostic.span => primary.clone(),
+                    LabelStyle::Primary => None,
+                    LabelStyle::Secondary => locate(label.span),
+                };
+                unavailable |= location.is_none();
+                Label {
+                    location,
+                    style: label.style,
+                    message: label.message,
+                }
             })
             .collect();
+        let mut notes = diagnostic.notes;
+        if unavailable {
+            notes.push("source location unavailable: retained source identity, revision or range does not match".into());
+        }
+        let mut suggestions = Vec::new();
+        for suggestion in diagnostic.suggestions {
+            // A replacement in one document may depend on every other edit.
+            let edits = suggestion
+                .edits()
+                .iter()
+                .map(|edit| {
+                    Some(Edit {
+                        location: locate(edit.span)?,
+                        replacement: edit.replacement.clone(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>();
+            let Some(edits) = edits else {
+                notes.push(format!(
+                    "omitted suggestion `{}` because an edit location is unavailable",
+                    suggestion.message
+                ));
+                continue;
+            };
+            suggestions.push(Suggestion {
+                message: suggestion.message,
+                applicability: match suggestion.applicability {
+                    Applicability::MachineApplicable => "machine_applicable",
+                    Applicability::MaybeIncorrect => "maybe_incorrect",
+                    Applicability::HasPlaceholders => "has_placeholders",
+                    Applicability::Unspecified => "unspecified",
+                },
+                edits,
+            });
+        }
         self.records.push(Record {
             kind: "diagnostic",
             context: context.into(),
@@ -134,6 +199,8 @@ impl Report {
             location: primary,
             labels,
             notes,
+            helps: diagnostic.helps,
+            suggestions,
         });
     }
 
@@ -148,6 +215,8 @@ impl Report {
             location: None,
             labels: Vec::new(),
             notes: Vec::new(),
+            helps: Vec::new(),
+            suggestions: Vec::new(),
         });
     }
 
@@ -260,24 +329,37 @@ fn human(record: &Record) -> String {
         let _ = write!(text, " ({})", record.context);
     }
     if let Some(location) = &record.location {
-        render_location(&mut text, location, "primary");
+        let message = record
+            .labels
+            .iter()
+            .find(|label| label.style == LabelStyle::Primary && label.location.is_some())
+            .map_or("", |label| label.message.as_str());
+        render_location(&mut text, location, '^', message);
     }
     for label in &record.labels {
         if let Some(location) = &label.location {
-            if label.message != "primary" {
-                render_location(&mut text, location, &label.message);
+            if label.style == LabelStyle::Secondary {
+                render_location(&mut text, location, '-', &label.message);
             }
-        } else {
+        } else if !label.message.is_empty() {
             let _ = write!(text, "\n  = {} (location unavailable)", label.message);
         }
     }
     for note in &record.notes {
         let _ = write!(text, "\n  = {note}");
     }
+    for help in record.helps.iter().chain(
+        record
+            .suggestions
+            .iter()
+            .map(|suggestion| &suggestion.message),
+    ) {
+        let _ = write!(text, "\n  = help: {help}");
+    }
     text
 }
 
-fn render_location(text: &mut String, location: &Location, label: &str) {
+fn render_location(text: &mut String, location: &Location, marker: char, label: &str) {
     let mut column = 0;
     let mut expanded = String::new();
     let mut caret = 0;
@@ -296,26 +378,35 @@ fn render_location(text: &mut String, location: &Location, label: &str) {
     }
     let _ = write!(
         text,
-        "\n  --> {}:{}:{}\n   | {expanded}\n   | {}^ {label}",
+        "\n  --> {}:{}:{}\n   | {expanded}\n   | {}{marker}",
         location.path,
         location.start.line + 1,
         location.start.column + 1,
         " ".repeat(caret)
     );
+    if !label.is_empty() {
+        let _ = write!(text, " {label}");
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use kagari_base::span::Span;
-    use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+    use kagari_source::{
+        diagnostic::{Diagnostic, DiagnosticKind},
+        presentation::{
+            DiagnosticLabel, DiagnosticReport, Suggestion as SourceSuggestion, TextEdit,
+        },
+    };
+    use serde_json::json;
 
     #[test]
     fn rendering_uses_retained_revision_without_hir_or_process_ids() {
         let source = SourceFile::new("unicode.kgr", "// π\r\n\tbroken\n");
         let diagnostic =
             Diagnostic::error(DiagnosticKind::UnexpectedToken).with_span(Span::new(8, 14));
-        let mut record = DiagnosticRecord::from_diagnostic(diagnostic, &source);
+        let mut record = DiagnosticRecord::from_diagnostic(&diagnostic, &source);
         let mut report = Report::new("check");
         report.source_diagnostic("app", record.clone(), &source);
         let json = serde_json::to_value(&report.records[0]).unwrap();
@@ -323,6 +414,7 @@ mod tests {
         assert_eq!(json["location"]["start"]["column"], 1);
         assert!(json["location"].get("file").is_none());
         assert!(human(&report.records[0]).contains("    broken"));
+        let mut details = record.clone();
         record.span.as_mut().unwrap().revision.0 += 1;
         record.labels.clear();
         report.source_diagnostic("app", record, &source);
@@ -345,5 +437,76 @@ mod tests {
             serde_json::to_string(&report.records[1]).unwrap(),
             include_str!("../tests/fixtures/report/unavailable.json")
         );
+
+        let other = SourceFile::new("other.kgr", "value");
+        let secondary = other.span(Span::new(0, 5)).unwrap();
+        details.labels[0].message = "unknown name".into();
+        details.labels.push(DiagnosticLabel {
+            style: LabelStyle::Secondary,
+            span: secondary,
+            message: "primary".into(),
+        });
+        details.helps.push("check both names".into());
+        let rename = |second| {
+            vec![
+                TextEdit {
+                    span: details.span.unwrap(),
+                    replacement: "item".into(),
+                },
+                TextEdit {
+                    span: second,
+                    replacement: "item".into(),
+                },
+            ]
+        };
+        let mut stale = secondary;
+        stale.revision.0 += 1;
+        details.suggestions = vec![
+            SourceSuggestion::new(
+                "stale rename".into(),
+                rename(stale),
+                Applicability::MachineApplicable,
+            )
+            .unwrap(),
+            SourceSuggestion::new(
+                "rename both".into(),
+                rename(secondary),
+                Applicability::MaybeIncorrect,
+            )
+            .unwrap(),
+        ];
+        let retained = DiagnosticReport::capture(vec![details], |id| {
+            [&source, &other]
+                .into_iter()
+                .find(|file| file.origin_id() == id)
+        });
+        report.diagnostic("app", retained.records()[0].clone(), |span| {
+            retained.source(span)
+        });
+        let rendered = &report.records[2];
+        let json = serde_json::to_value(rendered).unwrap();
+        let related = &json["labels"][1];
+        assert_eq!(related["style"], "secondary");
+        assert_eq!(related["location"]["path"], "other.kgr");
+        assert_eq!(json["helps"], json!(["check both names"]));
+        assert_eq!(
+            json["suggestions"],
+            json!([{
+                "message": "rename both",
+                "applicability": "maybe_incorrect",
+                "edits": [
+                    {"location": json["location"], "replacement": "item"},
+                    {"location": related["location"], "replacement": "item"}
+                ]
+            }])
+        );
+        assert!(json["notes"][0].as_str().unwrap().contains("stale rename"));
+        let text = human(rendered);
+        assert_eq!(text.matches("--> unicode.kgr:").count(), 1);
+        assert!(text.contains("^ unknown name"));
+        assert!(text.contains("- primary"));
+        assert!(text.contains("help: check both names"));
+        assert!(text.contains("help: rename both"));
+        assert!(!text.contains("help: stale rename"));
     }
 }

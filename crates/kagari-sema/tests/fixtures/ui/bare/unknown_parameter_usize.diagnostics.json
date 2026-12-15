@@ -3,7 +3,8 @@
     "code": "E0113",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 19,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "unknown parameter type `usize` in function `foo`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 19,
       "path": "test.kg",

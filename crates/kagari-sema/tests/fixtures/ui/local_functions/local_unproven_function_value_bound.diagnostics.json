@@ -3,7 +3,8 @@
     "code": "E0225",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 76,
           "path": "locals.kgr",
@@ -13,6 +14,8 @@
     ],
     "message": "type `f32` does not satisfy `Hash`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 76,
       "path": "locals.kgr",

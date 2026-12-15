@@ -395,7 +395,7 @@ mod tests {
     use super::*;
     use crate::{
         diagnostic::{Diagnostic, DiagnosticKind},
-        presentation::{DiagnosticRecord, DiagnosticReport},
+        presentation::{Applicability, DiagnosticRecord, DiagnosticReport, Suggestion, TextEdit},
     };
 
     #[test]
@@ -419,18 +419,36 @@ mod tests {
         view.add_copy(local, authored.clone(), Span::new(3, 8))
             .unwrap();
         let diagnostic = Diagnostic::error(DiagnosticKind::UnexpectedToken).with_span(local);
-        let record = DiagnosticRecord::from_diagnostic(diagnostic, &view);
+        let mut record = DiagnosticRecord::from_diagnostic(&diagnostic, &view);
         let span = record.span.unwrap();
+        let related = SourceFile::new("consumer.kgr", "read(value)");
+        let edit_site = related.span(Span::new(5, 10)).unwrap();
+        let edit = |span| TextEdit {
+            span,
+            replacement: "count".into(),
+        };
+        record.suggestions.push(
+            Suggestion::new(
+                "rename both occurrences".into(),
+                vec![edit(span), edit(edit_site)],
+                Applicability::MaybeIncorrect,
+            )
+            .unwrap(),
+        );
         let report = DiagnosticReport::capture(vec![record], |id| {
-            view.copied_sources().find(|source| source.id() == id)
+            view.copied_sources()
+                .chain([&related])
+                .find(|source| source.id() == id)
         });
-        drop((authored, view));
+        drop((authored, view, related));
         assert!(generated_text.upgrade().is_none());
         let reader = report.clone();
         drop(report);
         assert!(authored_text.upgrade().is_some());
         assert_eq!(reader.source(span).unwrap().name(), "input.kgr");
         assert_eq!(reader.excerpt(span), Some("value"));
+        assert_eq!(reader.source(edit_site).unwrap().name(), "consumer.kgr");
+        assert_eq!(reader.excerpt(edit_site), Some("value"));
         for (start, end) in [(1, 3), (5, 4), (8, 9)] {
             assert!(
                 reader

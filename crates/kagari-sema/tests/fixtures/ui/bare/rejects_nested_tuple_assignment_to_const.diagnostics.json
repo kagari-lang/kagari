@@ -3,7 +3,8 @@
     "code": "E0212",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 53,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "invalid const initializer in const `ROOT`: const type `((i32, bool), bool)` is heap-backed; const supports value types only",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 53,
       "path": "test.kg",
@@ -24,7 +27,8 @@
     "code": "E0217",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 81,
           "path": "test.kg",
@@ -34,6 +38,8 @@
     ],
     "message": "invalid assignment target: assignment target type could not be resolved",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 81,
       "path": "test.kg",

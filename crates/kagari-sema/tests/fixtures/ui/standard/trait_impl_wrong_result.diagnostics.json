@@ -3,7 +3,8 @@
     "code": "E0228",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 160,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "trait method `Display.show` mismatch: return type expected `String`, found `i32`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 160,
       "path": "test.kg",

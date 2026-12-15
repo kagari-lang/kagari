@@ -68,10 +68,7 @@ fn parser_records(
             {
                 return Err(format!("invalid raw parser span: {span:?}"));
             }
-            Ok(DiagnosticRecord::from_diagnostic(
-                diagnostic.clone(),
-                source,
-            ))
+            Ok(DiagnosticRecord::from_diagnostic(diagnostic, source))
         })
         .collect()
 }
@@ -136,7 +133,7 @@ fn invalid_raw_parser_spans_cannot_become_anonymous() {
     let source = common::source("π");
     let diagnostic = Diagnostic::error(DiagnosticKind::ExpectedBlockEnd).with_span(Span::new(1, 2));
     assert!(
-        DiagnosticRecord::from_diagnostic(diagnostic.clone(), &source)
+        DiagnosticRecord::from_diagnostic(&diagnostic, &source)
             .span
             .is_none()
     );

@@ -85,7 +85,7 @@ fn project_into(
             for diagnostic in diagnostics {
                 report.source_diagnostic(
                     member,
-                    DiagnosticRecord::from_diagnostic(diagnostic.clone(), source),
+                    DiagnosticRecord::from_diagnostic(diagnostic, source),
                     source,
                 );
             }

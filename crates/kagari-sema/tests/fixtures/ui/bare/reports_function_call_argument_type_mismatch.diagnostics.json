@@ -3,16 +3,28 @@
     "code": "E0204",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "expected `i32`, found `bool`",
         "span": {
           "end": 81,
           "path": "test.kg",
           "start": 77
         }
+      },
+      {
+        "style": "secondary",
+        "message": "parameter `value` expects `i32`",
+        "span": {
+          "end": 22,
+          "path": "test.kg",
+          "start": 12
+        }
       }
     ],
     "message": "argument type mismatch for parameter `value` in `add_one`: expected `i32`, found `bool`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 81,
       "path": "test.kg",

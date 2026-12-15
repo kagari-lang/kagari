@@ -3,7 +3,8 @@
     "code": "E0114",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 43,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "unknown trait `Missing`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 43,
       "path": "test.kg",

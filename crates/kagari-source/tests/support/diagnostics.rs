@@ -8,11 +8,14 @@
 //! This is test-only data, not a serialization API, renderer or global UI runner.
 
 use kagari_source::{
-    diagnostic::Severity, identity::FileSpan, presentation::DiagnosticRecord, source::SourceFile,
+    diagnostic::Severity,
+    identity::FileSpan,
+    presentation::{Applicability, DiagnosticRecord, LabelStyle},
+    source::SourceFile,
 };
 use serde::{
     Deserialize, Deserializer,
-    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{Error, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 use std::{fmt, marker::PhantomData};
 
@@ -28,6 +31,9 @@ pub struct ExpectedRecord {
     #[serde(deserialize_with = "required_objects")]
     labels: Vec<ExpectedLabel>,
     notes: Vec<String>,
+    helps: Vec<String>,
+    #[serde(deserialize_with = "required_objects")]
+    suggestions: Vec<ExpectedSuggestion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -62,7 +68,45 @@ struct ExpectedSpan {
 struct ExpectedLabel {
     #[serde(deserialize_with = "required_object")]
     span: ExpectedSpan,
+    #[serde(deserialize_with = "label_style")]
+    style: LabelStyle,
     message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedSuggestion {
+    message: String,
+    #[serde(deserialize_with = "applicability")]
+    applicability: Applicability,
+    #[serde(deserialize_with = "required_objects")]
+    edits: Vec<ExpectedEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedEdit {
+    #[serde(deserialize_with = "required_object")]
+    span: ExpectedSpan,
+    replacement: String,
+}
+
+fn label_style<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LabelStyle, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "primary" => Ok(LabelStyle::Primary),
+        "secondary" => Ok(LabelStyle::Secondary),
+        value => Err(D::Error::custom(format!("unknown label style: {value}"))),
+    }
+}
+
+fn applicability<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Applicability, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "machine_applicable" => Ok(Applicability::MachineApplicable),
+        "maybe_incorrect" => Ok(Applicability::MaybeIncorrect),
+        "has_placeholders" => Ok(Applicability::HasPlaceholders),
+        "unspecified" => Ok(Applicability::Unspecified),
+        value => Err(D::Error::custom(format!("unknown applicability: {value}"))),
+    }
 }
 
 fn required_primary<'de, D>(deserializer: D) -> Result<Option<ExpectedSpan>, D::Error>
@@ -126,10 +170,32 @@ pub fn read_expectations(
         .map(|object| object.0)
         .collect::<Vec<_>>();
     for record in &records {
+        let mut primary_labels = record
+            .labels
+            .iter()
+            .filter(|label| label.style == LabelStyle::Primary);
+        if let Some(label) = primary_labels.next()
+            && (Some(&label.span) != record.primary.as_ref() || primary_labels.next().is_some())
+        {
+            return Err("expected at most one primary label at the primary span".into());
+        }
+        if record
+            .suggestions
+            .iter()
+            .any(|suggestion| suggestion.edits.is_empty())
+        {
+            return Err("expected at least one edit per suggestion".into());
+        }
         for span in record
             .primary
             .iter()
             .chain(record.labels.iter().map(|label| &label.span))
+            .chain(
+                record
+                    .suggestions
+                    .iter()
+                    .flat_map(|suggestion| suggestion.edits.iter().map(|edit| &edit.span)),
+            )
         {
             let mut matching = sources.iter().filter(|source| source.name() == span.path);
             let source = matching
@@ -173,11 +239,34 @@ pub fn project_records(
                     .map(|label| {
                         Ok(ExpectedLabel {
                             span: project_span(label.span, sources)?,
+                            style: label.style,
                             message: label.message.clone(),
                         })
                     })
                     .collect::<Result<_, String>>()?,
                 notes: record.notes.clone(),
+                helps: record.helps.clone(),
+                suggestions: record
+                    .suggestions
+                    .iter()
+                    .map(|suggestion| {
+                        let edits = suggestion
+                            .edits()
+                            .iter()
+                            .map(|edit| {
+                                Ok(ExpectedEdit {
+                                    span: project_span(edit.span, sources)?,
+                                    replacement: edit.replacement.clone(),
+                                })
+                            })
+                            .collect::<Result<_, String>>()?;
+                        Ok(ExpectedSuggestion {
+                            message: suggestion.message.clone(),
+                            applicability: suggestion.applicability,
+                            edits,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?,
             })
         })
         .collect()

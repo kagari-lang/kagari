@@ -37,7 +37,7 @@ pub(crate) fn syntax_only(path: &Path, format: MessageFormat) -> Result<(), CliE
             failed |= diagnostic.severity == Severity::Error;
             report.source_diagnostic(
                 source.name(),
-                DiagnosticRecord::from_diagnostic(diagnostic.clone(), &source),
+                DiagnosticRecord::from_diagnostic(diagnostic, &source),
                 &source,
             );
         }
@@ -227,7 +227,7 @@ fn project_into(
                     for diagnostic in diagnostics {
                         report.source_diagnostic(
                             member,
-                            DiagnosticRecord::from_diagnostic(diagnostic.clone(), source),
+                            DiagnosticRecord::from_diagnostic(diagnostic, source),
                             source,
                         );
                     }

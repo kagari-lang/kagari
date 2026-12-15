@@ -3,7 +3,8 @@
     "code": "E0218",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 35,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "assignment type mismatch: expected `i32`, found `bool`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 35,
       "path": "test.kg",

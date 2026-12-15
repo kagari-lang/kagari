@@ -3,7 +3,8 @@
     "code": "E0227",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 68,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "trait `Pair` cannot be used as an interface type: method `same` is not interface-compatible",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 68,
       "path": "test.kg",

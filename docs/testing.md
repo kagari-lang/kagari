@@ -118,9 +118,11 @@ The JSON root is an **ordered array** of full producer records:
 
 | Object | Required fields |
 | --- | --- |
-| Diagnostic | `code` (string), `severity` (`error` or `warning`), `primary` (span object or explicit `null`), `message` (string), `labels` (ordered label array), `notes` (ordered string array) |
+| Diagnostic | `code` (string), `severity` (`error` or `warning`), `primary` (span object or explicit `null`), `message` (string), `labels` (ordered label array), `notes` and `helps` (ordered string arrays), `suggestions` (ordered alternatives) |
 | Span | `path` (logical source name), `start`, `end` (nonnegative zero-based, end-exclusive UTF-8 byte offsets) |
-| Label | `span` (span object), `message` (string) |
+| Label | `span` (span object), `style` (`primary` or `secondary`), `message` (string, possibly empty) |
+| Suggestion | `message`, `applicability` (`machine_applicable`, `maybe_incorrect`, `has_placeholders` or `unspecified`), `edits` (nonempty ordered array) |
+| Edit | `span` (span object), `replacement` (string) |
 
 All fields are required, including nullable `primary` and empty arrays. Unknown or
 duplicate fields, wrong/null types, positional arrays in place of objects, trailing

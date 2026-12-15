@@ -6,7 +6,7 @@ use crate::{
     aggregates::implementations::ImplementationSearchError,
     typeck::{
         BodyTypeEnv, applications, associated_consts,
-        body::BodyChecker,
+        body::{BodyChecker, calls::SelectedParameter},
         completion, generic_match, members,
         queries::SemaQueries,
         table::{
@@ -341,8 +341,14 @@ impl<'a> BodyChecker<'a> {
         let mut all_args = Vec::with_capacity(arg_tys.len() + 1);
         all_args.push((receiver, receiver_ty));
         all_args.extend(arg_tys);
-        let signature =
-            self.check_function_arguments(&function, &substitution, callee, &all_args, 1);
+        let signature = self.check_function_arguments(
+            &function,
+            &substitution,
+            call_expr,
+            callee,
+            &all_args,
+            1,
+        );
         Some(self.record_applied_signature(call_expr, signature))
     }
 
@@ -744,11 +750,11 @@ impl<'a> BodyChecker<'a> {
         let params = method
             .params
             .iter()
-            .filter(|param| param.name != "self")
-            .collect::<Vec<_>>();
+            .enumerate()
+            .filter(|(_, param)| param.name != "self");
         let param_types = params
-            .iter()
-            .map(|param| {
+            .clone()
+            .map(|(_, param)| {
                 self.normalize_header(
                     &param
                         .ty
@@ -831,26 +837,30 @@ impl<'a> BodyChecker<'a> {
             })
             .collect();
         self.check_generic_call_bounds(method_generics, &method_bounds, &substitution, env, callee);
-        if params.len() != arg_tys.len() {
+        if param_types.len() != arg_tys.len() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CallArityMismatch {
                     function_name: name.clone(),
-                    expected: params.len(),
+                    expected: param_types.len(),
                     found: arg_tys.len(),
                 })
                 .with_span(self.lowered.module.expr_span(callee)),
             );
         }
-        for (index, param) in params.iter().enumerate() {
+        for (index, (ordinal, param)) in params.enumerate() {
             if self.interrupted() {
                 return Some(Ty::unknown());
             }
             self.check_arg_type(
                 name,
                 &param.name,
-                self.normalize_header(&param_types[index].substitute(&substitution)),
-                index,
-                &arg_tys,
+                &self.normalize_header(&param_types[index].substitute(&substitution)),
+                arg_tys.get(index),
+                proven.then_some(SelectedParameter {
+                    call: call_expr,
+                    ordinal,
+                    receiver: receiver.map(|_| &self_ty),
+                }),
             );
         }
 

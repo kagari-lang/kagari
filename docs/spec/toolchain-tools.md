@@ -317,8 +317,13 @@ renderer require neither HIR objects nor a runtime. See [diagnostic ownership](e
 JSON output is newline-delimited objects on stdout, ending with one summary.
 Every diagnostic includes `slug`, which is null for lints and operational
 errors. Diagnostics also have `type`, `context` (selected root), `code`, `severity`, `message`,
-nullable `location`, `labels` and `notes`. Labels contain nullable `location` and
-`message`. Locations contain slash-normalized display `path`, `revision`,
+nullable `location` and ordered arrays `labels`, `notes`, `helps` and `suggestions`.
+Labels contain nullable `location`, `style` (`primary` or `secondary`) and `message`.
+A suggestion has a `message`, an `applicability` of `machine_applicable`,
+`maybe_incorrect`, `has_placeholders` or `unspecified` and a nonempty array
+of `edits`. Each edit has a validated `location` and a `replacement` string.
+If any location fails validation, the entire alternative is omitted with a note.
+Locations contain slash-normalized display `path`, `revision`,
 `byte_start`, `byte_end`, and `start`/`end` objects with `line` and `column`.
 Ranges are end-exclusive; lines and UTF-8 byte columns are zero-based. No
 process-local file ID is serialized. A missing/stale revision or invalid range

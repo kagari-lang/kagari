@@ -3,7 +3,8 @@
     "code": "E0108",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 40,
           "path": "locals.kgr",
@@ -13,6 +14,8 @@
     ],
     "message": "ambiguous declaration `inner`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 40,
       "path": "locals.kgr",

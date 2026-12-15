@@ -104,10 +104,7 @@ fn complete(capture: ProgramCapture, cancel: &CancellationToken) -> Result<Progr
                 sources.insert(source.id(), source);
                 for diagnostic in diagnostics {
                     cancel.check()?;
-                    records.push(DiagnosticRecord::from_diagnostic(
-                        diagnostic.clone(),
-                        source,
-                    ));
+                    records.push(DiagnosticRecord::from_diagnostic(diagnostic, source));
                 }
             }
         }

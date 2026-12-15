@@ -3,7 +3,8 @@
     "code": "E0312",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 17,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "`break` used outside of a loop",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 17,
       "path": "test.kg",
@@ -24,7 +27,8 @@
     "code": "E0313",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 27,
           "path": "test.kg",
@@ -34,6 +38,8 @@
     ],
     "message": "`continue` used outside of a loop",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 27,
       "path": "test.kg",

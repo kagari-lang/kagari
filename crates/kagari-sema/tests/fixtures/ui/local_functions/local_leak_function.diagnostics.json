@@ -3,7 +3,8 @@
     "code": "E0101",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 47,
           "path": "locals.kgr",
@@ -13,6 +14,8 @@
     ],
     "message": "unknown name `inner`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 47,
       "path": "locals.kgr",

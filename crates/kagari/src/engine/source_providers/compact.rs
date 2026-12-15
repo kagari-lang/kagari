@@ -27,6 +27,7 @@ impl SourceProviders {
         let (source, evidence) = project_core(embedded_core(cancel)?, cancel)?;
         let bundle = InstalledBundle {
             owners: source.package_ids(),
+            generated: Default::default(),
             aliases: Default::default(),
             prelude: None,
         };

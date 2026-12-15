@@ -1,0 +1,3 @@
+pub fn buy(count: i32) -> i32 {
+    count
+}

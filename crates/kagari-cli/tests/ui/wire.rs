@@ -59,34 +59,77 @@ fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Locatio
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Style {
+    Primary,
+    Secondary,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Label {
     #[serde(deserialize_with = "nullable")]
     location: Option<Location>,
+    style: Style,
     message: String,
 }
 
-fn labels<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Label>, D::Error> {
-    Vec::<Object<Label>>::deserialize(deserializer)
-        .map(|labels| labels.into_iter().map(|label| label.0).collect())
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Applicability {
+    MachineApplicable,
+    MaybeIncorrect,
+    HasPlaceholders,
+    Unspecified,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    #[serde(deserialize_with = "object")]
+    location: Location,
+    replacement: String,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Suggestion {
+    message: String,
+    applicability: Applicability,
+    #[serde(deserialize_with = "objects")]
+    edits: Vec<Edit>,
+}
+
+fn objects<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    Vec::<Object<T>>::deserialize(deserializer)
+        .map(|items| items.into_iter().map(|item| item.0).collect())
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Diagnostic {
+    context: String,
+    code: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    slug: Option<String>,
+    severity: String,
+    message: String,
+    #[serde(deserialize_with = "nullable")]
+    location: Option<Location>,
+    #[serde(deserialize_with = "objects")]
+    labels: Vec<Label>,
+    notes: Vec<String>,
+    helps: Vec<String>,
+    #[serde(deserialize_with = "objects")]
+    suggestions: Vec<Suggestion>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Record {
-    Diagnostic {
-        context: String,
-        code: String,
-        #[serde(deserialize_with = "Deserialize::deserialize")]
-        slug: Option<String>,
-        severity: String,
-        message: String,
-        #[serde(deserialize_with = "nullable")]
-        location: Option<Location>,
-        #[serde(deserialize_with = "labels")]
-        labels: Vec<Label>,
-        notes: Vec<String>,
-    },
+    Diagnostic(Box<Diagnostic>),
     Summary {
         command: String,
         succeeded: usize,
@@ -127,53 +170,58 @@ fn validate(records: &[Record], source: &str, exit: i32) -> Result<(), String> {
         return Err("wrong command, summary exit or missing diagnostic".into());
     }
     let source = SourceFile::new("script.kgr", source);
-    let check = |location: &Option<Location>| -> Result<(), String> {
-        if let Some(location) = location {
-            if location.path != "$FIXTURE/script.kgr" || location.revision != 1 {
-                return Err("unexpected source path or revision".into());
-            }
-            if source
-                .text()
-                .get(location.byte_start..location.byte_end)
-                .is_none()
-            {
-                return Err("invalid source byte range".into());
-            }
-            for (byte, expected) in [
-                (location.byte_start, &location.start),
-                (location.byte_end, &location.end),
-            ] {
-                let actual = source
-                    .position(byte, PositionEncoding::Utf8)
-                    .ok_or("invalid source position")?;
-                if (actual.line, actual.character) != (expected.line, expected.column) {
-                    return Err("source position does not match byte range".into());
-                }
+    let check = |location: &Location| -> Result<(), String> {
+        if location.path != "$FIXTURE/script.kgr" || location.revision != 1 {
+            return Err("unexpected source path or revision".into());
+        }
+        if source
+            .text()
+            .get(location.byte_start..location.byte_end)
+            .is_none()
+        {
+            return Err("invalid source byte range".into());
+        }
+        for (byte, expected) in [
+            (location.byte_start, &location.start),
+            (location.byte_end, &location.end),
+        ] {
+            let actual = source
+                .position(byte, PositionEncoding::Utf8)
+                .ok_or("invalid source position")?;
+            if (actual.line, actual.character) != (expected.line, expected.column) {
+                return Err("source position does not match byte range".into());
             }
         }
         Ok(())
     };
     for record in diagnostics {
-        let Record::Diagnostic {
-            context,
-            code,
-            severity,
-            location,
-            labels,
-            ..
-        } = record
-        else {
+        let Record::Diagnostic(diagnostic) = record else {
             return Err("summary before the final record".into());
         };
-        if context != "script.kgr"
-            || code.is_empty()
-            || !matches!(severity.as_str(), "error" | "warning")
+        if diagnostic.context != "script.kgr"
+            || diagnostic.code.is_empty()
+            || !matches!(diagnostic.severity.as_str(), "error" | "warning")
         {
             return Err("invalid diagnostic context/code/severity".into());
         }
-        check(location)?;
-        for label in labels {
-            check(&label.location)?;
+        if let Some(location) = &diagnostic.location {
+            check(location)?;
+        }
+        for label in &diagnostic.labels {
+            if let Some(location) = &label.location {
+                if label.style == Style::Primary && Some(location) != diagnostic.location.as_ref() {
+                    return Err("primary label differs from diagnostic location".into());
+                }
+                check(location)?;
+            }
+        }
+        for suggestion in &diagnostic.suggestions {
+            if suggestion.edits.is_empty() {
+                return Err("empty suggestion".into());
+            }
+            for edit in &suggestion.edits {
+                check(&edit.location)?;
+            }
         }
     }
     Ok(())
@@ -181,23 +229,22 @@ fn validate(records: &[Record], source: &str, exit: i32) -> Result<(), String> {
 
 fn map_paths(records: &mut [Record], root: &str) -> Result<(), String> {
     let expected = format!("{root}/script.kgr");
-    let map = |location: &mut Option<Location>| -> Result<(), String> {
-        if let Some(location) = location {
-            if location.path != expected {
-                return Err(format!("unreviewed diagnostic path: {:?}", location.path));
-            }
-            location.path = "$FIXTURE/script.kgr".into();
-        }
-        Ok(())
-    };
     for record in records {
-        if let Record::Diagnostic {
-            location, labels, ..
-        } = record
-        {
-            map(location)?;
-            for label in labels {
-                map(&mut label.location)?;
+        if let Record::Diagnostic(diagnostic) = record {
+            let labels = diagnostic
+                .labels
+                .iter_mut()
+                .filter_map(|label| label.location.as_mut());
+            let edits = diagnostic
+                .suggestions
+                .iter_mut()
+                .flat_map(|suggestion| &mut suggestion.edits)
+                .map(|edit| &mut edit.location);
+            for location in diagnostic.location.iter_mut().chain(labels).chain(edits) {
+                if location.path != expected {
+                    return Err(format!("unreviewed diagnostic path: {:?}", location.path));
+                }
+                location.path = "$FIXTURE/script.kgr".into();
             }
         }
     }
