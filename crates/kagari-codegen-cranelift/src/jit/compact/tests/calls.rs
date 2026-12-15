@@ -62,9 +62,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
         [JitBody {
             arguments: Some(Box::new(ScalarArguments {
                 types: vec![I32, I32, I32, F64, Bool, Bool],
-                captures: vec![(32, 5), (33, 0), (34, 1), (35, 3), (36, 4)],
                 transfers: vec![(1, 0, 2), (2, 1, 2)],
-                calls: vec![(call_pc, 0..3)],
                 operands: vec![2, 3, 4],
             })),
             overflow: Default::default(),
@@ -80,7 +78,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                         // A base of zero would read this decoy instead of the first argument.
                         Stage {
                             pc: 32,
-                            outgoing: 0,
+                            value: 5,
                             src: 2,
                         },
                     ],
@@ -94,7 +92,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                     staged_entry: 0,
                     instructions: vec![Stage {
                         pc: 33,
-                        outgoing: 1,
+                        value: 0,
                         src: 0,
                     }],
                     terminator: Jump {
@@ -108,7 +106,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                         Constant { dst: 0, bits: 23 },
                         Stage {
                             pc: 34,
-                            outgoing: 1,
+                            value: 1,
                             src: 0,
                         },
                     ],
@@ -124,19 +122,19 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                         Constant { dst: 0, bits: 19 },
                         Stage {
                             pc: 35,
-                            outgoing: 2,
+                            value: 3,
                             src: 1,
                         },
                         Stage {
                             pc: 36,
-                            outgoing: 3,
+                            value: 4,
                             src: 2,
                         },
                         Call(CallSite {
                             pc: call_pc,
                             target: CallTarget::Native(0),
                             args: CallArgs::Snapshot {
-                                base: 1,
+                                inputs: ScalarSnapshot { base: 1, first: 0 },
                                 count: 3,
                                 self_tail: false,
                             },
@@ -423,9 +421,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
         [JitBody {
             arguments: Some(Box::new(ScalarArguments {
                 types: vec![F64, F64, I32],
-                captures: vec![(call_pc - 3, 0), (call_pc - 2, 1), (call_pc - 1, 2)],
                 transfers: vec![],
-                calls: vec![(call_pc, 0..3)],
                 operands: vec![0, 1, 2],
             })),
             overflow: Default::default(),
@@ -462,24 +458,24 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                         },
                         Stage {
                             pc: call_pc - 3,
-                            outgoing: 0,
+                            value: 0,
                             src: 1,
                         },
                         Stage {
                             pc: call_pc - 2,
-                            outgoing: 1,
+                            value: 1,
                             src: 0,
                         },
                         Stage {
                             pc: call_pc - 1,
-                            outgoing: 2,
+                            value: 2,
                             src: 2,
                         },
                         Call(CallSite {
                             pc: call_pc,
                             target: CallTarget::Current(0),
                             args: CallArgs::Snapshot {
-                                base: 0,
+                                inputs: ScalarSnapshot { base: 0, first: 0 },
                                 count: 3,
                                 self_tail: true,
                             },

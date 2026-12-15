@@ -17,7 +17,7 @@ use crate::{
     verify::{
         ReferenceFact, SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
-        operands::{Operation, Outgoing, Slot},
+        operands::{Operation, Slot},
     },
     word::{
         DecodedInstruction, Opcode, Operands,
@@ -34,7 +34,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
-        ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -332,12 +332,11 @@ impl Projection<'_> {
         }
         self.arguments.resolve(
             self.flow,
-            self.code,
+            &mut blocks,
             self.slots,
             &starts.starts,
             self.cancel,
         )?;
-        self.arguments.remove_unused(&mut blocks, self.cancel)?;
         Ok(Some(blocks))
     }
 
@@ -612,12 +611,11 @@ impl Projection<'_> {
                 if self.managed_staging {
                     JitInstruction::StageBank { dst: a, src: b }
                 } else {
-                    let Outgoing::Move(Slot::Scalar(outgoing)) = operation.outgoing else {
-                        return Err(ProjectionError::Function(self.id));
-                    };
+                    // The original ordinal is the definition identity
+                    // until argument projection assigns dense value IDs.
                     JitInstruction::Stage {
                         pc,
-                        outgoing: outgoing.into(),
+                        value: index,
                         src: b,
                     }
                 }
@@ -716,8 +714,11 @@ impl Projection<'_> {
                     .binary_search_by_key(&pc, |site| site.call_pc)
                     .is_ok();
             CallArgs::Snapshot {
-                base: inputs.first().copied().and_then(Slot::scalar).unwrap_or(0),
-                count: inputs.len() as u32,
+                inputs: ScalarSnapshot {
+                    base: inputs.first().copied().and_then(Slot::scalar).unwrap_or(0),
+                    first: self.arguments.operands,
+                },
+                count: inputs.len() as u16,
                 self_tail,
             }
         };

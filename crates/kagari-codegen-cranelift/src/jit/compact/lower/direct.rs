@@ -67,19 +67,19 @@ impl BodyLowering<'_> {
             &site.sources,
             site.params[0].into(),
             site.bases,
-            site.snapshot,
+            site.snapshot.map(|inputs| inputs.base),
         )?;
         let result = match site.result {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
         };
-        if let Some(offset) = site.snapshot {
+        if let Some(inputs) = site.snapshot {
             if site.sources.is_empty() {
-                self.spill_arguments(site.pc, offset as usize, site.params[1].into(), cancel)?;
+                self.spill_arguments(inputs, site.params[1].into(), cancel)?;
             }
             self.call(
                 site.pc,
-                offset,
+                inputs.base,
                 usize::from(site.params[1]),
                 result,
                 false,
@@ -359,10 +359,10 @@ impl BodyLowering<'_> {
             && site.sources.is_empty()
             && !(site.snapshot.is_some() && target.words.is_some())
         {
-            if let Some(first) = site.snapshot {
-                self.spill_arguments(site.pc, first as usize, site.params[1].into(), cancel)?;
+            if let Some(inputs) = site.snapshot {
+                self.spill_arguments(inputs, site.params[1].into(), cancel)?;
                 let stack = self.calls.stack(&mut self.builder);
-                let offset = i32::try_from(u64::from(first) * 8)
+                let offset = i32::try_from(u64::from(inputs.base) * 8)
                     .map_err(|_| internal_error("direct snapshot offset"))?;
                 self.builder.ins().stack_addr(self.pointer, stack, offset)
             } else {
@@ -432,12 +432,14 @@ impl BodyLowering<'_> {
         if usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE {
             return Err(internal_error("invalid direct scalar extent"));
         }
-        let snapshot =
-            if target.words.is_some() && site.snapshot.is_some() && site.sources.is_empty() {
-                Some(self.arguments(site.pc, arity)?)
-            } else {
-                None
-            };
+        let snapshot = if target.words.is_some()
+            && site.sources.is_empty()
+            && let Some(inputs) = site.snapshot
+        {
+            Some(self.arguments(inputs, arity)?)
+        } else {
+            None
+        };
         let mut sources = site.sources.iter();
         for bank in 0..2 {
             let prefix = captures[bank];

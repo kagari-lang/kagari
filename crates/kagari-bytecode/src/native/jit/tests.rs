@@ -27,7 +27,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, JitInstruction, JitSlot, ScalarOperand, ScalarTerminator,
+        CallArgs, CallSite, CallTarget, InlineArgs, JitInstruction, JitSlot, ScalarOperand,
+        ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -45,24 +46,26 @@ fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() 
     let mut fixture = Fixture::new();
     let ty = Ty::builtin(I32);
     let mut body = |name| {
-        let mut f = fixture.script(0, name, vec![ty.clone()], ty.clone());
-        f.scalars = vec![SlotType::Value(ty.clone())];
+        let mut f = fixture.script(0, name, vec![ty.clone(); 2], ty.clone());
+        f.scalars = vec![SlotType::Value(ty.clone()); 2];
         f
     };
     let mut caller = body("caller");
     let small = body("small");
     let mut large = body("large");
     large.max_out_scalars = 64;
-    caller.max_out_scalars = 1;
+    caller.max_out_scalars = 2;
     // Exhaust substitution on the same leaf, then call a body whose cold
     // outgoing window does not fit the current physical scalar stage.
     for target in (0..256).map(|_| 1).chain([2]) {
-        caller.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 1, b: 0 });
+        // Both planners must use declaration order, not move order.
+        caller.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
+        caller.emit(Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 1 });
         caller.emit(
             Opcode::CallDirect,
             Operands::CallDirect {
                 ref_base: 0,
-                scalar_base: 1,
+                scalar_base: 2,
                 result: ResultSlot::Scalar(0),
                 target,
             },
@@ -85,12 +88,19 @@ fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() 
         match op {
             JitInstruction::Inline(site) => {
                 assert_eq!(site.target, CallTarget::Current(1));
+                assert!(matches!(
+                    site.args,
+                    InlineArgs::Snapshot {
+                        sources: [1, 0, ..],
+                        count: 2
+                    }
+                ));
                 expanded += 1;
             }
             JitInstruction::Direct(site) => {
                 assert_eq!(site.target, 1);
                 assert_eq!(site.result, JitSlot::Scalar(0));
-                assert_eq!(&*site.sources, &[0]);
+                assert_eq!(&*site.sources, &[1, 0]);
                 private += 1;
             }
             JitInstruction::Call(site) => ordinary.push(*site),
@@ -106,11 +116,14 @@ fn jit_projection_retains_ordinary_targets_when_expansion_or_staging_runs_out() 
     assert_eq!(
         ordinary.last(),
         Some(&CallSite {
-            pc: 256 * 3 + 1,
+            pc: 256 * 4 + 2,
             target: CallTarget::Current(2),
             args: CallArgs::Snapshot {
-                base: 0,
-                count: 1,
+                inputs: ScalarSnapshot {
+                    base: 0,
+                    first: 2 * (ordinary.len() as u32 - 1)
+                },
+                count: 2,
                 self_tail: false
             },
             result: JitSlot::Scalar(0),
@@ -161,14 +174,14 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         [
             JitInstruction::Stage {
                 pc: 0,
-                outgoing: 1,
+                value: 0,
                 src: 0
             },
             JitInstruction::Call(CallSite {
                 pc: 1,
                 target: CallTarget::Native(0),
                 args: CallArgs::Snapshot {
-                    base: 1,
+                    inputs: ScalarSnapshot { base: 1, first: 0 },
                     count: 1,
                     self_tail: false
                 },
@@ -176,14 +189,14 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
             }),
             JitInstruction::Stage {
                 pc: 3,
-                outgoing: 0,
+                value: 1,
                 src: 0
             },
             JitInstruction::Call(CallSite {
                 pc: 4,
                 target: CallTarget::Current(0),
                 args: CallArgs::Snapshot {
-                    base: 0,
+                    inputs: ScalarSnapshot { base: 0, first: 1 },
                     count: 1,
                     self_tail: true
                 },
@@ -443,11 +456,20 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         panic!("expected folded switch");
     };
     let args = body.arguments.unwrap();
-    let [(0, first), (7, other)] = args.captures[..] else {
-        panic!("missing the original or replacement argument");
+    let capture = |pc| {
+        body.blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .find_map(|op| match *op {
+                JitInstruction::Stage {
+                    pc: origin, value, ..
+                } if pc == origin => Some(value),
+                _ => None,
+            })
+            .expect("original or replacement argument")
     };
+    let (first, other) = (capture(0), capture(7));
     assert_ne!(first, other);
-    assert_eq!(args.calls, [(10, 0..1)]);
     assert!(matches!(
         body.blocks[select.target].instructions.as_slice(),
         [

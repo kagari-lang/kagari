@@ -9,6 +9,7 @@ use kagari_exec::{
         JitInstruction::{Call, Numeric, Stage},
         JitSlot, ScalarArguments,
         ScalarOperand::Slot,
+        ScalarSnapshot,
         ScalarTerminator::Return,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
@@ -30,8 +31,6 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         Some(JitBody {
             arguments: Some(Box::new(ScalarArguments {
                 types: vec![F64],
-                captures: vec![(8, 0)],
-                calls: vec![(9, 0..1)],
                 operands: vec![0],
                 transfers: vec![],
             })),
@@ -54,14 +53,17 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                     // Escaping the high end of the stage area requires a real large frame.
                     Stage {
                         pc: 8,
-                        outgoing: 1023,
+                        value: 0,
                         src: 0,
                     },
                     Call(CallSite {
                         pc: 9,
                         target: CallTarget::Native(0),
                         args: CallArgs::Snapshot {
-                            base: 1023,
+                            inputs: ScalarSnapshot {
+                                base: 1023,
+                                first: 0,
+                            },
                             count: 1,
                             self_tail: false,
                         },

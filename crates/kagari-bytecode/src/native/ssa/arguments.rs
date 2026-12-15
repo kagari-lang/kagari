@@ -5,7 +5,6 @@ use super::{Graph, Place, Value, check};
 use crate::{
     native::scalar::ProjectionError,
     verify::{flow::VerifiedFlow, operands::Slot},
-    word::DecodedInstruction,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -18,6 +17,7 @@ use std::collections::HashMap;
 pub(in crate::native) struct Sites {
     pub(in crate::native) block: usize,
     pub(in crate::native) stages: usize,
+    pub(in crate::native) operands: u32,
     calls: Vec<usize>,
     redirected: HashMap<usize, Vec<u32>>,
     pub(in crate::native) output: Option<Box<ScalarArguments>>,
@@ -29,6 +29,8 @@ impl Sites {
     pub(in crate::native) fn call(&mut self, at: usize, args: CallArgs, deferred: usize) {
         if let CallArgs::Snapshot { count, .. } = args {
             if deferred == 0 && count != 0 {
+                // The verifier bounds the sum of window operands.
+                self.operands += u32::from(count);
                 self.calls.push(at);
             }
             self.stages -= deferred;
@@ -53,27 +55,28 @@ impl Sites {
         Ok(())
     }
 
-    /// Unused positions and overwritten moves cannot trap or publish
-    /// state. Their source expressions are separate operations and stay.
-    pub(in crate::native) fn remove_unused(
+    /// Assign dense IDs only to demanded moves. A discarded move
+    /// has no effect, and its source expression stays in the block.
+    fn assign(
         &self,
         blocks: &mut [JitBlock],
+        ids: &HashMap<usize, usize>,
         cancel: &CancellationToken,
     ) -> Result<(), ProjectionError> {
-        let live = self
-            .output
-            .as_ref()
-            .map_or(&[][..], |out| out.captures.as_slice());
-        if live.len() == self.stages {
+        if self.stages == 0 {
             return Ok(());
         }
         for block in blocks {
             check(cancel)?;
-            block.instructions.retain(|op| match op {
-                JitInstruction::Stage { pc, .. } => {
-                    live.binary_search_by_key(pc, |&(origin, _)| origin).is_ok()
-                }
-                _ => true,
+            block.instructions.retain_mut(|op| {
+                let JitInstruction::Stage { value, .. } = op else {
+                    return true;
+                };
+                let Some(&id) = ids.get(value) else {
+                    return false;
+                };
+                *value = id;
+                true
             });
         }
         Ok(())
@@ -82,13 +85,13 @@ impl Sites {
     pub(in crate::native) fn resolve(
         &mut self,
         flow: &VerifiedFlow,
-        code: &[DecodedInstruction],
+        blocks: &mut [JitBlock],
         slots: &[ValueType],
         starts: &[Option<usize>],
         cancel: &CancellationToken,
     ) -> Result<(), ProjectionError> {
         if self.calls.is_empty() {
-            return Ok(());
+            return self.assign(blocks, &HashMap::new(), cancel);
         }
         let edges = |block: usize| {
             if starts[block].is_none() {
@@ -101,7 +104,6 @@ impl Sites {
         let graph = Graph::new(flow, Place::window, edges, cancel)?;
         let mut builder = Builder {
             graph,
-            code,
             slots,
             starts,
             incoming: Vec::new(),
@@ -110,8 +112,7 @@ impl Sites {
             inputs: Vec::new(),
             output: ScalarArguments {
                 types: Vec::with_capacity(self.stages),
-                captures: Vec::with_capacity(self.stages),
-                calls: Vec::with_capacity(self.calls.len()),
+                operands: Vec::with_capacity(self.operands as usize),
                 ..ScalarArguments::default()
             },
         };
@@ -121,7 +122,6 @@ impl Sites {
         let mut pending = Vec::new();
         for &at in &self.calls {
             check(cancel)?;
-            let begin = builder.output.operands.len();
             let block = flow.containing(at);
             for &slot in flow.operands.arguments(at).expect("verified call inputs") {
                 check(cancel)?;
@@ -135,18 +135,13 @@ impl Sites {
                 };
                 builder.output.operands.push(id);
             }
-            builder
-                .output
-                .calls
-                .push((code[at].start_pc, begin..builder.output.operands.len()));
         }
         pending.sort_unstable();
         for (slot, block, operand) in pending {
             builder.output.operands[operand] = builder.parameter(block, slot, cancel)?;
         }
         let mut output = builder.output;
-        output.calls.sort_unstable_by_key(|&(pc, _)| pc);
-        output.captures.sort_unstable();
+        self.assign(blocks, &builder.captures, cancel)?;
         output.transfers.sort_unstable();
         self.output = Some(Box::new(output));
         Ok(())
@@ -155,7 +150,6 @@ impl Sites {
 
 struct Builder<'a> {
     graph: Graph<'a>,
-    code: &'a [DecodedInstruction],
     slots: &'a [ValueType],
     starts: &'a [Option<usize>],
     incoming: Vec<Option<(Slot, usize)>>,
@@ -173,7 +167,6 @@ impl Builder<'_> {
             };
             let id = self.output.types.len();
             self.output.types.push(self.slots[src as usize]);
-            self.output.captures.push((self.code[at].start_pc, id));
             id
         })
     }

@@ -2,7 +2,6 @@
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     ffi::{c_int, c_void},
-    ops::Range,
     ptr,
     sync::Arc,
 };
@@ -41,15 +40,12 @@ pub struct JitBody {
 }
 
 /// Values for the surviving scalar calls in one body. Value IDs index
-/// `types`. Tables are ordered by the source PC or predecessor block.
+/// `types`. Moves carry their definition and calls index `operands` directly.
 /// Physical window offsets belong to the call's recovery adapter.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ScalarArguments {
     pub types: Vec<ValueType>,
-    /// (move word PC, value ID) at the original evaluation point.
-    pub captures: Vec<(usize, usize)>,
-    /// (call word PC, range in `operands`), in declaration order per call.
-    pub calls: Vec<(usize, Range<usize>)>,
+    /// Value IDs in declaration order for each surviving snapshot.
     pub operands: Vec<usize>,
     /// (projected predecessor, input ID, successor parameter ID).
     pub transfers: Vec<(usize, usize, usize)>,
@@ -152,11 +148,10 @@ pub enum JitInstruction {
         dst: u32,
         src: u32,
     },
-    /// Evaluate a scalar argument at its original word PC. The relative
-    /// outgoing index describes the verified use, independent of placement.
+    /// Capture the local in a body-local SSA value at the original PC.
     Stage {
         pc: usize,
-        outgoing: u32,
+        value: usize,
         src: u32,
     },
     /// An ordinary verified call, independent of private entry or expansion.
@@ -202,7 +197,6 @@ impl JitInstruction {
         block: &[JitInstruction],
         bases: [u32; 2],
         counts: [usize; 2],
-        snapshot: Option<u32>,
         scratch: &'a mut [u32],
     ) -> Option<&'a [u32]> {
         let count = counts[0].checked_add(counts[1])?;
@@ -213,14 +207,11 @@ impl JitInstruction {
         slots.fill(u32::MAX);
         for op in &block[block.len().checked_sub(count)?..] {
             let (bank, dst, src) = match *op {
-                JitInstruction::CopyRoot { dst, src } if snapshot.is_none() => (0, dst, src),
-                JitInstruction::StageBank { dst, src } if snapshot.is_none() => (1, dst, src),
-                JitInstruction::Stage { outgoing, src, .. } if snapshot.is_some() => {
-                    (1, outgoing, src)
-                }
+                JitInstruction::CopyRoot { dst, src } => (0, dst, src),
+                JitInstruction::StageBank { dst, src } => (1, dst, src),
                 _ => return None,
             };
-            let i = dst.checked_sub(snapshot.unwrap_or(bases[bank]))? as usize;
+            let i = dst.checked_sub(bases[bank])? as usize;
             if i >= counts[bank] {
                 return None;
             }
@@ -313,13 +304,23 @@ pub enum CallTarget {
     Interface { receiver: u32, contract: u32 },
 }
 
+/// Evaluated inputs and the independent storage required for recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScalarSnapshot {
+    /// Start in the body's ordered operands when using evaluated values.
+    /// A deferred source list supplies the complete input instead.
+    pub first: u32,
+    /// Relative offset in the outgoing scalar window for physical adapters.
+    pub base: u32,
+}
+
 /// Evaluated argument windows in the verified caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallArgs {
     /// Relative to the outgoing scalar window. Only the verifier certifies restarts.
     Snapshot {
-        base: u32,
-        count: u32,
+        inputs: ScalarSnapshot,
+        count: u16,
         self_tail: bool,
     },
     /// Absolute reference and scalar bases. The receiver is separate.
@@ -353,9 +354,8 @@ pub struct DirectCall {
     pub pc: usize,
     pub target: usize,
     pub result: JitSlot,
-    /// Relative scalar offset on the native caller stack. None selects
-    /// both prepared banks of the current frame.
-    pub snapshot: Option<u32>,
+    /// None selects both prepared banks of the current frame.
+    pub snapshot: Option<ScalarSnapshot>,
     /// Complete adjacent argument copies, roots first, otherwise empty.
     pub sources: Box<[u32]>,
     pub bases: [u32; 2],

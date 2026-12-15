@@ -25,7 +25,7 @@ use kagari_exec::{
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
         InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity, JitVmCtx,
-        PollSite, ScalarArguments, ScalarTerminator,
+        PollSite, ScalarArguments, ScalarSnapshot, ScalarTerminator,
     },
 };
 use std::{
@@ -145,26 +145,25 @@ pub(super) fn fits(builder: &mut FunctionBuilder<'_>, balance: ir::Value) -> ir:
 impl BodyLowering<'_> {
     pub(super) fn capture_argument(
         &mut self,
-        pc: usize,
+        id: usize,
         src: u32,
     ) -> Result<(), BackendCompileError> {
         let ssa = self
             .calls
             .ssa
             .ok_or_else(|| internal_error("missing scalar arguments"))?;
-        let at = ssa
-            .captures
-            .binary_search_by_key(&pc, |&(origin, _)| origin)
-            .map_err(|_| internal_error("missing argument definition"))?;
-        let id = ssa.captures[at].1;
-        let value = self.read_as(src, ssa.types[id])?;
+        let ty = *ssa
+            .types
+            .get(id)
+            .ok_or_else(|| internal_error("unknown argument definition"))?;
+        let value = self.read_as(src, ty)?;
         self.builder.def_var(self.calls.values[id], value);
         Ok(())
     }
 
     pub(super) fn arguments(
         &self,
-        pc: usize,
+        snapshot: ScalarSnapshot,
         count: usize,
     ) -> Result<Range<usize>, BackendCompileError> {
         if count == 0 {
@@ -174,15 +173,12 @@ impl BodyLowering<'_> {
             .calls
             .ssa
             .ok_or_else(|| internal_error("missing scalar arguments"))?;
-        let at = ssa
-            .calls
-            .binary_search_by_key(&pc, |&(origin, _)| origin)
-            .map_err(|_| internal_error("missing scalar call arguments"))?;
-        let range = &ssa.calls[at].1;
-        if range.len() != count {
-            return Err(internal_error("incorrect scalar argument count"));
-        }
-        Ok(range.clone())
+        let first = snapshot.first as usize;
+        let end = first
+            .checked_add(count)
+            .filter(|&end| end <= ssa.operands.len())
+            .ok_or_else(|| internal_error("incorrect scalar argument range"))?;
+        Ok(first..end)
     }
 
     pub(super) fn argument_bits(&mut self, operand: usize) -> ir::Value {
@@ -194,15 +190,14 @@ impl BodyLowering<'_> {
 
     pub(super) fn spill_arguments(
         &mut self,
-        pc: usize,
-        base: usize,
+        snapshot: ScalarSnapshot,
         count: usize,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        for (i, operand) in self.arguments(pc, count)?.enumerate() {
+        for (i, operand) in self.arguments(snapshot, count)?.enumerate() {
             check_cancel(cancel)?;
             let bits = self.argument_bits(operand);
-            self.store_argument(base + i, bits)?;
+            self.store_argument(snapshot.base as usize + i, bits)?;
         }
         Ok(())
     }

@@ -3,7 +3,11 @@
 use super::{DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
 use crate::{
     program::{CompactTarget, CompactVTable, SlotBank},
-    verify::{ReferenceFact, inline::terminal_store},
+    verify::{
+        ReferenceFact,
+        inline::terminal_store,
+        operands::{Outgoing, Slot},
+    },
     word::{Opcode, Operands},
 };
 use kagari_exec::{
@@ -40,6 +44,16 @@ impl Budget {
     }
 }
 
+/// A scalar copy group is an operand fact shared by expansion and
+/// private-call planning. Its availability does not select a target.
+#[derive(Clone, Copy)]
+struct Site<'a> {
+    index: usize,
+    call: CallSite,
+    block: &'a [JitInstruction],
+    adjacent: Option<[u16; InlineCall::MAX_ARGS]>,
+}
+
 impl Projection<'_> {
     pub(super) fn plan_call(
         &self,
@@ -48,7 +62,21 @@ impl Projection<'_> {
         block: &[JitInstruction],
         budget: &mut Budget,
     ) -> (JitInstruction, usize) {
-        if let Some(site) = self.inline_call(index, call, block, &mut budget.expansion) {
+        let adjacent = match call.args {
+            CallArgs::Snapshot {
+                inputs,
+                count,
+                self_tail: false,
+            } => self.adjacent(block, inputs.base, count.into()),
+            _ => None,
+        };
+        let site = Site {
+            index,
+            call,
+            block,
+            adjacent,
+        };
+        if let Some(site) = self.inline_call(site, &mut budget.expansion) {
             let deferred = match &site.args {
                 InlineArgs::Snapshot { count, .. } => usize::from(*count),
                 InlineArgs::Banks(args) => args.sources.len(),
@@ -62,12 +90,12 @@ impl Projection<'_> {
                 JitInstruction::Inline(Box::new(site)),
                 deferred + constructor,
             )
-        } else if let Some(direct) = self.direct_call(index, call, block, None) {
+        } else if let Some(direct) = self.direct_call(site, None) {
             let count = direct.sources.len();
             (JitInstruction::Direct(Box::new(direct)), count)
         } else if budget.dispatch > 0
             && !self.targets.closures.is_empty()
-            && let Some(group) = self.dispatch(index, call, block, budget.dispatch)
+            && let Some(group) = self.dispatch(site, budget.dispatch)
         {
             budget.dispatch -= group.len();
             let count = group[0].sources.len();
@@ -77,14 +105,8 @@ impl Projection<'_> {
         }
     }
 
-    fn dispatch(
-        &self,
-        index: usize,
-        call: CallSite,
-        block: &[JitInstruction],
-        remaining: usize,
-    ) -> Option<Box<[DirectCall]>> {
-        let CallTarget::Closure(receiver) = call.target else {
+    fn dispatch(&self, site: Site<'_>, remaining: usize) -> Option<Box<[DirectCall]>> {
+        let CallTarget::Closure(receiver) = site.call.target else {
             return None;
         };
         let ty = self.program.function(self.id)?.refs[receiver as usize].semantic_type();
@@ -103,18 +125,18 @@ impl Projection<'_> {
         }
         let group: Vec<_> = ids
             .iter()
-            .filter_map(|&id| self.direct_call(index, call, block, Some(id)))
+            .filter_map(|&id| self.direct_call(site, Some(id)))
             .collect();
         (!group.is_empty()).then(|| group.into_boxed_slice())
     }
 
-    fn direct_call(
-        &self,
-        index: usize,
-        call: CallSite,
-        block: &[JitInstruction],
-        candidate: Option<u32>,
-    ) -> Option<DirectCall> {
+    fn direct_call(&self, site: Site<'_>, candidate: Option<u32>) -> Option<DirectCall> {
+        let Site {
+            index,
+            call,
+            block,
+            adjacent,
+        } = site;
         if EXECUTION_CANCELLATION
             || !cfg!(all(target_pointer_width = "64", target_endian = "little"))
         {
@@ -123,10 +145,10 @@ impl Projection<'_> {
         let (ref_base, scalar_base, snapshot) = match call.args {
             CallArgs::Banks { refs, scalars } => (refs, scalars, None),
             CallArgs::Snapshot {
-                base,
+                inputs,
                 self_tail: false,
                 ..
-            } => (0, self.slots.len() as u32 + base, Some(base)),
+            } => (0, self.slots.len() as u32 + inputs.base, Some(inputs)),
             CallArgs::Snapshot {
                 self_tail: true, ..
             } => return None,
@@ -177,7 +199,13 @@ impl Projection<'_> {
         )?;
         JitCapacity::demand(1, 1, [rend, send])?;
         let bases = [r, s];
-        let sources = defer(block, bases, [refs, scalars], snapshot).unwrap_or_default();
+        let sources = match snapshot {
+            Some(_) => {
+                adjacent.map(|slots| slots[..scalars].iter().copied().map(u32::from).collect())
+            }
+            None => defer(block, bases, [refs, scalars]),
+        }
+        .unwrap_or_default();
         if captures.is_some() && sources.len() != refs + scalars {
             return None;
         }
@@ -199,13 +227,13 @@ impl Projection<'_> {
         })
     }
 
-    fn inline_call(
-        &self,
-        index: usize,
-        call: CallSite,
-        block: &[JitInstruction],
-        budget: &mut usize,
-    ) -> Option<InlineCall> {
+    fn inline_call(&self, site: Site<'_>, budget: &mut usize) -> Option<InlineCall> {
+        let Site {
+            index,
+            call,
+            block,
+            adjacent,
+        } = site;
         if *budget == 0 {
             return None;
         }
@@ -232,12 +260,15 @@ impl Projection<'_> {
                 return None;
             }
             let (args, slots) = match call.args {
-                CallArgs::Snapshot { base, count, .. } => {
+                CallArgs::Snapshot { inputs, count, .. } => {
                     if ends[0] != 0 {
                         return None;
                     }
-                    let args = snapshot(block, base, count as usize)?;
-                    (args, base.checked_add(ends[1])?)
+                    let args = InlineArgs::Snapshot {
+                        sources: adjacent?,
+                        count: count as u8,
+                    };
+                    (args, inputs.base.checked_add(ends[1])?)
                 }
                 CallArgs::Banks { refs, scalars } => {
                     self.bank_args(index, [refs, scalars], target, ends, block)?
@@ -509,8 +540,7 @@ impl Projection<'_> {
             .iter()
             .map(|slot| scalar_type(slot.semantic_type()))
             .collect::<Option<Box<[_]>>>()?;
-        let sources =
-            defer(block, [ref_base, scalar_base], [refs, scalars], None).unwrap_or_default();
+        let sources = defer(block, [ref_base, scalar_base], [refs, scalars]).unwrap_or_default();
         let args = BankArgs {
             root_sources: if sources.is_empty() { 0 } else { refs as u8 },
             sources,
@@ -533,37 +563,42 @@ fn placement(users: usize, wire: u32, locals: u32, extent: u32) -> Option<(u32, 
     Some((base, end))
 }
 
-/// A branch into a later stage would have split this block.
-fn snapshot(block: &[JitInstruction], base: u32, count: usize) -> Option<InlineArgs> {
-    if count > InlineCall::MAX_ARGS {
-        return None;
-    }
-    let mut sources = [0; InlineCall::MAX_ARGS];
-    let stages = &block[block.len().checked_sub(count)?..];
-    for (index, stage) in stages.iter().enumerate() {
-        let JitInstruction::Stage { outgoing, src, .. } = *stage else {
-            return None;
-        };
-        if outgoing != base + index as u32 {
-            return None;
+impl Projection<'_> {
+    /// A branch into a later move splits this block. Deferral is valid
+    /// when the suffix supplies the whole window with no duplicate or
+    /// intervening write. Declaration order need not match move order.
+    fn adjacent(
+        &self,
+        block: &[JitInstruction],
+        base: u32,
+        count: usize,
+    ) -> Option<[u16; InlineCall::MAX_ARGS]> {
+        let mut sources = [0; InlineCall::MAX_ARGS];
+        let inputs = sources.get_mut(..count)?;
+        inputs.fill(u16::MAX);
+        for stage in &block[block.len().checked_sub(count)?..] {
+            let JitInstruction::Stage { value, src, .. } = *stage else {
+                return None;
+            };
+            let Outgoing::Move(Slot::Scalar(offset)) =
+                self.flow.operands.operations[value].outgoing
+            else {
+                return None;
+            };
+            let source = inputs.get_mut(u32::from(offset).checked_sub(base)? as usize)?;
+            if *source != u16::MAX {
+                return None;
+            }
+            *source = src.try_into().ok()?;
         }
-        sources[index] = src.try_into().ok()?;
+        Some(sources)
     }
-    Some(InlineArgs::Snapshot {
-        sources,
-        count: count as u8,
-    })
 }
 
 /// Keep the local sources with the projected call for exact replay.
-fn defer(
-    block: &[JitInstruction],
-    bases: [u32; 2],
-    counts: [usize; 2],
-    snapshot: Option<u32>,
-) -> Option<Box<[u32]>> {
+fn defer(block: &[JitInstruction], bases: [u32; 2], counts: [usize; 2]) -> Option<Box<[u32]>> {
     let mut scratch = [0; InlineCall::MAX_ARGS];
-    JitInstruction::copied_inputs(block, bases, counts, snapshot, &mut scratch).map(Into::into)
+    JitInstruction::copied_inputs(block, bases, counts, &mut scratch).map(Into::into)
 }
 
 /// Admission still covers both calls and their resource demands. On a fast getter

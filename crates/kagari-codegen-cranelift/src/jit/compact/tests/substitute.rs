@@ -185,7 +185,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         pc: 3,
         target: 0,
         result: JitSlot::Empty,
-        snapshot: Some(0),
+        snapshot: Some(ScalarSnapshot { base: 0, first: 0 }),
         sources: Box::new([0]),
         bases: [0, 1],
         params: [0, 1],
@@ -339,8 +339,6 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             arguments: (outgoing_scalars != 0).then(|| {
                 Box::new(ScalarArguments {
                     types: vec![I32],
-                    captures: vec![(pc - 4, 0)],
-                    calls: vec![(pc - 2, 0..1)],
                     operands: vec![0],
                     transfers: vec![],
                 })
@@ -368,7 +366,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             vec![
                 Stage {
                     pc: pc - 2,
-                    outgoing: 0,
+                    value: 0,
                     src: 0,
                 },
                 Constant { dst: 0, bits: 0 },
@@ -377,7 +375,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
                     pc,
                     target,
                     result: JitSlot::Scalar(0),
-                    snapshot: Some(0),
+                    snapshot: Some(ScalarSnapshot { base: 0, first: 0 }),
                     sources: Box::new([]),
                     bases: [0, 1],
                     params: [0, 1],
