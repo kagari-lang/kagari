@@ -325,6 +325,16 @@ Check/lint may report incomplete roots and continue independent complete roots,
 without publishing a lock for a partially acquired request. Manifest/resolution
 failure is still request-wide.
 
+Project build and run require complete capture for every selected root
+before publishing the lock or compiling anything. If a required source is
+missing, all selected roots count as incomplete for build. After acquisition
+a local compilation or publication failure affects only its root. For example,
+if `admin` fails type checking and `app` succeeds, a workspace build reports
+one failed and one successful root, lists the new `app` product and exits
+with status 1. No earlier `admin` product appears in that report. Cancellation
+stops admission of remaining roots. The [output contract](toolchain-tools.md#output-contracts)
+defines product and diagnostic ordering.
+
 The workspace loader's `MemberDiscovery::Declared` policy selects explicit workspace
 members/default-members and the root package without importing implicit local path
 dependencies. Formatting uses this policy; ordinary resolution uses

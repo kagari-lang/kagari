@@ -185,7 +185,10 @@ and diagnostics to stderr. It rejects `--check` with stdin. Check, lint, build
 and `kgc` support `--message-format human|short|json`. Run accepts human and
 short diagnostics during compilation. These commands accept `--color auto|always|never`,
 `--progress auto|always|never` and `--quiet` (also `-q`).
-Formatting and inspection keep their own output options. `check --syntax-only`
+For human or short diagnostics, `--error-limit N` defaults to 30. Zero shows
+every collected error. An explicit limit conflicts with JSON, which always
+reports every collected diagnostic. Formatting and inspection keep their
+own output options. `check --syntax-only`
 requires one `.kgr` file and reports parser diagnostics without resolving imports,
 installing providers or checking types. Rule help loads no project or engine.
 These tools reject execution/JIT/output options. There is no autofix mode.
@@ -410,6 +413,19 @@ Root-dependent diagnostics remain separate. Spanless IO/cancellation errors use 
 same envelope. `errors` and `warnings` count diagnostic records after applying the
 requested lint policy. One root can have several diagnostics. A denied warning
 counts once as an error and an allowed finding contributes to neither total.
+Apply the display limit after sorting, once per invocation across all
+roots. Denied lints consume the error budget. Warnings, operational errors,
+cancellation and [collection truncation](error-reporting.md#diagnostic-recovery-and-collection)
+notices remain visible. A final omission notice counts undisplayed collected
+errors, even in quiet or short output. Filtering never changes compilation,
+eligibility, counts or exit status.
+
+JSON summaries include `errors_by_code` and `warnings_by_code`, objects mapping
+each observed code to the number of findings at that final severity. The
+boolean `truncated` means a producer exceeded its diagnostic collection
+budget. In that case the totals cover the collected records only. A display
+limit never sets this flag.
+
 The summary counts selected roots for check, lint and build. A single
 standalone compilation counts once even with several outputs. Formatting
 counts captured files. Incomplete formatting operations and discovery are separate,
@@ -418,7 +434,7 @@ Messages and excerpts are human text; codes and structured positions identify th
 machine-readable finding. For a successful standalone check:
 
 ```json
-{"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"errors":0,"warnings":0,"exit_code":0}
+{"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"errors":0,"warnings":0,"errors_by_code":{},"warnings_by_code":{},"truncated":false,"exit_code":0}
 ```
 
 The summary's `exit_code` matches the process result. Argument parsing errors occur

@@ -45,12 +45,26 @@ pub(crate) struct OutputOptions {
     #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
     pub progress: Progress,
 
+    /// Maximum errors to display across all roots (default 30, zero for all).
+    #[arg(long, value_name = "N")]
+    pub error_limit: Option<usize>,
+
     /// Suppress routine status output while keeping diagnostics and machine records.
     #[arg(short, long)]
     pub quiet: bool,
 }
 
 impl OutputOptions {
+    pub(crate) fn validate(self) -> Result<Self, Error> {
+        if self.message_format == MessageFormat::Json && self.error_limit.is_some() {
+            return Err(Error::raw(
+                ErrorKind::ArgumentConflict,
+                "--error-limit cannot be used with --message-format json, which reports all collected diagnostics",
+            ));
+        }
+        Ok(self)
+    }
+
     pub(crate) fn text_only(self, command: &str) -> Result<Self, Error> {
         if self.message_format == MessageFormat::Json {
             return Err(Error::raw(
@@ -510,7 +524,7 @@ impl Cli {
         Ok(Self {
             command,
             jit: false,
-            output,
+            output: output.validate()?,
         })
     }
 }

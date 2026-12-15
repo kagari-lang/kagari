@@ -52,7 +52,7 @@
     "labels": [
       {
         "style": "primary",
-        "message": "expected `Vec<<error>>`, found `[i32]`",
+        "message": "expected `Vec<_>`, found `[i32]`",
         "span": {
           "end": 24,
           "path": "test.kg",
@@ -61,7 +61,7 @@
       },
       {
         "style": "secondary",
-        "message": "parameter `self` expects `Vec<<error>>`",
+        "message": "parameter `self` expects `Vec<_>`",
         "span": {
           "end": 1934,
           "path": "kagari-std:///std/collections/sequence/vec.kgr",

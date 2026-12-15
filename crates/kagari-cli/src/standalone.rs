@@ -126,6 +126,10 @@ impl Emit {
 
 pub(super) fn compiler() -> (Result<(), CliError>, OutputOptions) {
     let request = Compiler::try_parse_from(env::args_os()).unwrap_or_else(|error| error.exit());
+    request
+        .diagnostics
+        .validate()
+        .unwrap_or_else(|error| error.exit());
     (request.run(), request.diagnostics)
 }
 

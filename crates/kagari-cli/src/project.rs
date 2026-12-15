@@ -9,17 +9,20 @@ use crate::{
     args::{OutputOptions, ProjectAction, ProjectArgs},
     compact, embedding_error,
     progress::Request,
-    report::Report,
+    report::{Report, product::Product},
 };
+use kagari::engine::source::driver::Driver;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
     error::PackageError,
     filesystem::FilesystemSources,
     lock::ResolutionOptions,
     manifest::MANIFEST_NAME,
-    project::{ProjectInputs, ProjectOptions},
+    project::{ProjectDiscovery, ProjectOptions},
+    snapshot::{ProgramCapture, ProgramInputs},
     workspace::MemberSelection,
 };
+use kagari_source::presentation::DiagnosticRecord;
 use std::{
     env, fs,
     io::{self, ErrorKind},
@@ -40,11 +43,15 @@ pub(crate) fn run(
         },
         options,
     );
-    let mut report = Report::new("build");
+    let mut report = Report::new(if matches!(action, ProjectAction::Run) {
+        "run"
+    } else {
+        "build"
+    });
     let result = env::current_dir()
         .map_err(io_error)
         .and_then(|cwd| run_from(action, args, jit, &cwd, &request, &mut report));
-    if matches!(action, ProjectAction::Run) {
+    if matches!(action, ProjectAction::Run) && report.summary.incomplete == 0 {
         if result.is_err() {
             request.finish()?;
         }
@@ -69,92 +76,188 @@ fn run_from(
     report: &mut Report,
 ) -> Result<(), CliError> {
     let cancel = &request.cancel;
-    request.selecting();
-    let (source, directory) = locate(&args, cwd)?;
-    let options = ProjectOptions {
-        selection: if args.workspace {
-            MemberSelection::Workspace
-        } else if args.packages.is_empty() {
-            MemberSelection::Default
-        } else {
-            MemberSelection::Names(args.packages)
-        },
-        resolution: ResolutionOptions {
-            locked: args.locked,
-            offline: args.offline,
-        },
-        ..Default::default()
-    };
-    request.resolving();
-    let project =
-        ProjectInputs::load(&source, &directory, &options, cancel).map_err(package_error)?;
-    if project.programs().is_empty() {
-        return Err(CliError::message(2, "no packages selected"));
-    }
+    let acquired = Acquisition::load(&args, cwd, request)?;
+    let project = &acquired.project;
+    let total = project.roots.len();
     if (matches!(
         action,
         ProjectAction::Run | ProjectAction::Build(ArtifactKind::Application)
     ) || args.output.is_some())
-        && project.programs().len() != 1
+        && total != 1
     {
         return Err(CliError::message(
             2,
             "run, --app and --output require exactly one selected package; use -p NAME",
         ));
     }
-    project
-        .lockfile()
-        .publish(
-            &source,
-            &project.workspace().directory,
-            options.resolution,
-            cancel,
-        )
-        .map_err(package_error)?;
-    let workspace = source.root().join(&project.workspace().directory);
+    // No selected root may publish against a partially captured workspace.
+    if !project.is_complete() {
+        report.summary.incomplete += total;
+        for (member, capture) in &project.roots {
+            if capture.program.is_none() {
+                incomplete(
+                    report,
+                    project.graph.members()[member].family.name(),
+                    capture,
+                    "module discovery is incomplete; no selected root was compiled",
+                );
+            }
+        }
+        return Ok(());
+    }
+    acquired.publish_lock(request)?;
     let session = compact::source_session(cancel)?;
-    let output = args.output.map(|path| cwd.join(path));
-    let total = project.programs().len();
-    request.plan(total);
-    for (index, inputs) in project.programs().values().enumerate() {
+    let mut roots = project
+        .roots
+        .values()
+        .map(|capture| capture.program.as_ref().expect("complete project capture"));
+    let ProjectAction::Build(kind) = action else {
+        let inputs = roots.next().expect("one selected root");
         let name = inputs.root().family.name();
-        let unit = request.unit(index, name);
+        request.plan(1);
+        let unit = request.unit(0, name);
         let driver = unit.driver();
+        let program = driver
+            .compile_package(&session, inputs, cancel)
+            .map_err(embedding_error)
+            .and_then(|checked| compact::prepare_run(driver, &checked, args.script, jit, cancel));
+        unit.finish(program.is_ok());
+        return compact::run_prepared(program, request, name);
+    };
+    let workspace = acquired.workspace();
+    let output = args.output.map(|path| cwd.join(path));
+    build_roots(roots, request, report, |driver, inputs| {
         let checked = driver
             .compile_package(&session, inputs, cancel)
-            .map_err(embedding_error);
-        let ProjectAction::Build(kind) = action else {
-            let program = checked.and_then(|checked| {
-                compact::prepare_run(driver, &checked, args.script, jit, cancel)
-            });
-            unit.finish(program.is_ok());
-            return compact::run_prepared(program, request, name);
-        };
-        let result = checked.and_then(|checked| {
-            let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
-            report.products.push(output::build(
-                &workspace,
-                output.as_deref(),
-                inputs,
-                checked
-                    .package_fingerprint()
-                    .expect("checked package inputs"),
-                &artifact,
-                kind,
-                cancel,
-            )?);
-            Ok(())
-        });
-        let success = result.is_ok();
-        unit.finish(success);
+            .map_err(embedding_error)?;
+        let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
+        output::build(
+            &workspace,
+            output.as_deref(),
+            inputs,
+            checked
+                .package_fingerprint()
+                .expect("checked package inputs"),
+            &artifact,
+            kind,
+            cancel,
+        )
+    });
+    Ok(())
+}
+
+fn build_roots<'a>(
+    roots: impl ExactSizeIterator<Item = &'a ProgramInputs>,
+    request: &Request,
+    report: &mut Report,
+    mut build: impl FnMut(Driver<'_>, &ProgramInputs) -> Result<Product, CliError>,
+) {
+    let total = roots.len();
+    request.plan(total);
+    for (index, inputs) in roots.enumerate() {
+        if request.cancel.check().is_err() {
+            report.summary.incomplete += total - index;
+            report.operational("", "KG_CANCELLED", "build cancelled");
+            break;
+        }
+        let name = inputs.root().family.name();
+        let unit = request.unit(index, name);
+        let result = build(unit.driver(), inputs);
+        unit.finish(result.is_ok());
+        let cancelled = request.cancel.check().is_err();
+        let failed = result.is_err();
+        let result = result.map(|product| report.products.push(product));
         report.built(name, result);
-        report.flush_root(request, index + 1 < total && success);
-        if !success || cancel.check().is_err() {
+        report.flush_root(request, index + 1 < total && !cancelled);
+        if failed && cancelled {
             report.summary.incomplete += total - index - 1;
             break;
         }
     }
-    Ok(())
+}
+
+/// Capture once. The command chooses whether incomplete inputs block all roots.
+pub(crate) struct Acquisition {
+    source: FilesystemSources,
+    resolution: ResolutionOptions,
+    pub project: ProjectDiscovery,
+}
+
+impl Acquisition {
+    pub fn load(args: &ProjectArgs, cwd: &Path, request: &Request) -> Result<Self, CliError> {
+        request.selecting();
+        let (source, directory) = locate(args, cwd)?;
+        let options = ProjectOptions {
+            selection: if args.workspace {
+                MemberSelection::Workspace
+            } else if args.packages.is_empty() {
+                MemberSelection::Default
+            } else {
+                MemberSelection::Names(args.packages.clone())
+            },
+            resolution: ResolutionOptions {
+                locked: args.locked,
+                offline: args.offline,
+            },
+            ..Default::default()
+        };
+        request.resolving();
+        let project = ProjectDiscovery::load(&source, &directory, &options, &request.cancel)
+            .map_err(package_error)?;
+        if project.roots.is_empty() {
+            return Err(CliError::message(2, "no packages selected"));
+        }
+        Ok(Self {
+            source,
+            resolution: options.resolution,
+            project,
+        })
+    }
+
+    pub fn workspace(&self) -> PathBuf {
+        self.source.root().join(&self.project.workspace.directory)
+    }
+
+    pub fn publish_lock(&self, request: &Request) -> Result<(), CliError> {
+        if self.project.is_complete() {
+            self.project
+                .lock
+                .publish(
+                    &self.source,
+                    &self.project.workspace.directory,
+                    self.resolution,
+                    &request.cancel,
+                )
+                .map_err(package_error)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn incomplete(
+    report: &mut Report,
+    member: &str,
+    capture: &ProgramCapture,
+    reason: &str,
+) {
+    for discovery in capture.discoveries.values() {
+        for (source, diagnostics) in discovery.diagnostics() {
+            for diagnostic in diagnostics {
+                report.source_diagnostic(
+                    member,
+                    DiagnosticRecord::from_diagnostic(diagnostic, source),
+                    source,
+                );
+            }
+        }
+        for error in discovery.errors() {
+            report.operational(member, "KG_INPUT", error.to_string());
+        }
+    }
+    for error in &capture.errors {
+        report.operational(member, "KG_INPUT", error.to_string());
+    }
+    report.operational(member, "KG_INPUT_INCOMPLETE", reason);
 }
 
 /// The CLI admits explicitly declared local inputs on the invoking filesystem

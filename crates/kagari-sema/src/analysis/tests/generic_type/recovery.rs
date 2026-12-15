@@ -1,34 +1,84 @@
 use super::*;
-use crate::tests::{analyze_with_standard, common::definition};
+use crate::{
+    db::SemanticDb,
+    tests::{analyze_with_standard, common::definition, with_standard_sources},
+};
 use kagari_base::identity::{DefinitionKind, ModuleIdentity};
 use kagari_hir::hir::expr::ExprKind;
-use kagari_source::diagnostic::DiagnosticKind;
-use kagari_source::source::SourceFile;
+use kagari_source::{
+    diagnostic::DiagnosticKind, presentation::DiagnosticSource, source::SourceFile,
+    source_database::SourceSnapshot,
+};
 use kagari_types::ty::{NominalTy, Ty, TyKind};
+use std::sync::Arc;
 
 #[test]
 fn recovery_members_do_not_hide_independent_argument_mismatches() {
-    for (actual, mismatch) in [
-        ("(missing, true)", true),
-        ("(missing, 2)", false),
-        ("(true, missing)", true),
-        ("(1, missing)", false),
+    let mut db = SemanticDb::default();
+    let cancel = Default::default();
+    for (actual, names, mismatch) in [
+        ("(missing, true)", &["missing"][..], Some("true")),
+        ("(missing, 2)", &["missing"], None),
+        ("(true, missing)", &["missing"], Some("true")),
+        ("(1, missing)", &["missing"], None),
+        (
+            "(missing, other_missing)",
+            &["missing", "other_missing"],
+            None,
+        ),
+        ("(missing, missing)", &["missing", "missing"], None),
+        ("(true, false)", &[], Some("(true, false)")),
     ] {
-        let source = SourceFile::new(
+        let source = Arc::new(SourceFile::new(
             "partial-conflict.kgr",
             format!("fn take(value: (i32, i32)) {{}} fn bad() {{ take({actual}); }}"),
+        ));
+        let inputs = with_standard_sources(SourceSnapshot::single_file(source.clone()));
+        let view = db.snapshot(inputs, &cancel).unwrap();
+        let analysis = view.module(source.id()).unwrap().analyze(&cancel).unwrap();
+        let mut unknowns = Vec::new();
+        let mut conflicts = Vec::new();
+        for diagnostic in analysis.diagnostics() {
+            let span = diagnostic.span.expect("authored expression");
+            let text = &source.text()[span.start..span.end];
+            match &diagnostic.kind {
+                DiagnosticKind::UnknownName { name } => {
+                    assert_eq!(text, name, "{actual}");
+                    unknowns.push((span, text));
+                }
+                DiagnosticKind::ArgumentTypeMismatch { .. } => {
+                    conflicts.push(text);
+                    if text != actual {
+                        let whole = diagnostic.related().unwrap();
+                        assert_eq!(&source.text()[whole.start..whole.end], actual);
+                        let record = view.diagnostic_record(source.id(), diagnostic, |_| {
+                            DiagnosticSource::Editable
+                        });
+                        assert!(record.labels[0].message.contains("for the whole argument"));
+                        assert_eq!(
+                            record.labels[1].message,
+                            "parameter `value` expects `(i32, i32)`"
+                        );
+                    }
+                }
+                _ => panic!("unexpected diagnostic for {actual}: {diagnostic:?}"),
+            }
+        }
+        assert!(
+            unknowns
+                .windows(2)
+                .all(|pair| pair[0].0.end <= pair[1].0.start),
+            "{actual}"
         );
-        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
-        assert_eq!(
-            analysis
-                .diagnostics()
+        assert!(
+            unknowns
                 .iter()
-                .any(|d| matches!(d.kind, DiagnosticKind::ArgumentTypeMismatch { .. })),
-            mismatch,
-            "{actual}: {:?}",
-            analysis.diagnostics()
+                .map(|(_, text)| *text)
+                .eq(names.iter().copied()),
+            "{actual}: {unknowns:?}"
         );
-        assert!(analysis.into_codegen().is_err());
+        assert_eq!(conflicts, mismatch.as_slice(), "{actual}");
+        assert!(analysis.clone().into_codegen().is_err());
     }
 }
 
@@ -586,10 +636,7 @@ fn constructor_mismatch_diagnostics_use_finalized_recovery_substitutions() {
                 _ => None,
             })
             .expect("known i32/bool conflict survives recovery");
-        assert_eq!(
-            mismatch, "(i32, HashMap<<error>, <error>>)",
-            "{initializer}"
-        );
+        assert_eq!(mismatch, "(i32, HashMap<_, _>)", "{initializer}");
         assert!(analysis.into_codegen().is_err());
     }
 }

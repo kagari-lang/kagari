@@ -1,8 +1,15 @@
 //! Required checks and recoverable acquisition reporting share existing SDK analysis.
 
 use crate::{
-    CliError, args::ProjectArgs, compact::source_session, embedding_error, progress::Request,
-    project::locate, read_source, report::Report, tool_config::ToolConfig,
+    CliError,
+    args::ProjectArgs,
+    compact::source_session,
+    embedding_error,
+    progress::Request,
+    project::{Acquisition, incomplete},
+    read_source,
+    report::Report,
+    tool_config::ToolConfig,
 };
 use kagari::{
     engine::source::{
@@ -12,12 +19,6 @@ use kagari::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{LintError, lint, policy::Policy};
-use kagari_package::{
-    error::PackageError,
-    lock::ResolutionOptions,
-    project::{ProjectDiscovery, ProjectOptions},
-    workspace::MemberSelection,
-};
 use kagari_source::{diagnostic::Severity, presentation::DiagnosticRecord};
 use kagari_syntax::parser::{ParseOptions, parse};
 use std::path::Path;
@@ -174,46 +175,16 @@ fn project_into(
     request: &Request,
 ) -> Result<(), CliError> {
     let cancel = &request.cancel;
-    request.selecting();
-    let (source, directory) = locate(args, cwd)?;
-    let options = ProjectOptions {
-        selection: if args.workspace {
-            MemberSelection::Workspace
-        } else if args.packages.is_empty() {
-            MemberSelection::Default
-        } else {
-            MemberSelection::Names(args.packages.clone())
-        },
-        resolution: ResolutionOptions {
-            locked: args.locked,
-            offline: args.offline,
-        },
-        ..Default::default()
-    };
-    request.resolving();
-    let project = ProjectDiscovery::load(&source, &directory, &options, cancel)
-        .map_err(|error| CliError::message(1, error.to_string()))?;
-    let workspace = source.root().join(&project.workspace.directory);
+    let acquired = Acquisition::load(args, cwd, request)?;
+    let project = &acquired.project;
+    let workspace = acquired.workspace();
     let config = ToolConfig::load(&workspace)?;
     let policy = policy.map(|policy| {
         let mut policy = policy.clone();
         config.lint.apply(&mut policy);
         policy
     });
-    if project.roots.is_empty() {
-        return Err(CliError::message(2, "no packages selected"));
-    }
-    if project.is_complete() {
-        project
-            .lock
-            .publish(
-                &source,
-                &project.workspace.directory,
-                options.resolution,
-                cancel,
-            )
-            .map_err(|error| CliError::message(1, error.to_string()))?;
-    }
+    acquired.publish_lock(request)?;
     let session = source_session(cancel)?;
     let total = project.roots.len();
     request.plan(total);
@@ -233,26 +204,10 @@ fn project_into(
             );
         } else {
             report.summary.incomplete += 1;
-            for discovery in capture.discoveries.values() {
-                for (source, diagnostics) in discovery.diagnostics() {
-                    for diagnostic in diagnostics {
-                        report.source_diagnostic(
-                            member,
-                            DiagnosticRecord::from_diagnostic(diagnostic, source),
-                            source,
-                        );
-                    }
-                }
-                for error in discovery.errors() {
-                    acquisition_error(report, member, error);
-                }
-            }
-            for error in &capture.errors {
-                acquisition_error(report, member, error);
-            }
-            report.operational(
+            incomplete(
+                report,
                 member,
-                "KG_INPUT_INCOMPLETE",
+                capture,
                 "module discovery is incomplete; this root was not checked",
             );
         }
@@ -264,10 +219,6 @@ fn project_into(
         }
     }
     Ok(())
-}
-
-fn acquisition_error(report: &mut Report, context: &str, error: &PackageError) {
-    report.operational(context, "KG_INPUT", error.to_string());
 }
 
 fn semantic_error(report: &mut Report, context: &str, error: &EmbeddingError) {

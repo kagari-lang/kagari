@@ -23,6 +23,7 @@ use kagari_source::{
 use serde::{Serialize, Serializer};
 use serde_json::to_writer;
 use std::{
+    collections::BTreeMap,
     io::{self, Write},
     sync::Arc,
 };
@@ -91,6 +92,8 @@ struct Suggestion {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Record {
+    #[serde(skip)]
+    limited: bool,
     #[serde(rename = "type")]
     kind: &'static str,
     context: String,
@@ -115,20 +118,70 @@ pub(crate) struct Summary {
     pub incomplete: usize,
     errors: usize,
     warnings: usize,
+    errors_by_code: BTreeMap<String, usize>,
+    warnings_by_code: BTreeMap<String, usize>,
+    truncated: bool,
     pub exit_code: u8,
 }
 
 impl Summary {
-    fn observe(&mut self, severity: Severity) -> &'static str {
-        match severity {
-            Severity::Error => {
-                self.errors += 1;
-                "error"
+    fn observe(&mut self, severity: Severity, code: &str) -> &'static str {
+        let (name, total, counts) = match severity {
+            Severity::Error => ("error", &mut self.errors, &mut self.errors_by_code),
+            Severity::Warning => ("warning", &mut self.warnings, &mut self.warnings_by_code),
+        };
+        *total += 1;
+        *counts.entry(code.to_owned()).or_default() += 1;
+        name
+    }
+
+    fn write_counts(&self, output: &mut dyn Write, omitted: usize) -> io::Result<()> {
+        for (name, count, by_code) in [
+            ("Errors", self.errors, &self.errors_by_code),
+            ("Warnings", self.warnings, &self.warnings_by_code),
+        ] {
+            if count > 1 || (count > 0 && (self.truncated || omitted > 0)) {
+                let mut codes: Vec<_> = by_code.iter().collect();
+                codes.sort_by(|(_, a), (_, b)| b.cmp(a));
+                write!(output, "{name} by code: ")?;
+                for (index, (code, count)) in codes.into_iter().enumerate() {
+                    if index > 0 {
+                        write!(output, ", ")?;
+                    }
+                    write!(output, "{} ({count})", human::escape(code))?;
+                }
+                writeln!(output)?;
             }
-            Severity::Warning => {
-                self.warnings += 1;
-                "warning"
-            }
+        }
+        writeln!(
+            output,
+            "{} error{}, {} warning{}",
+            self.errors,
+            if self.errors == 1 { "" } else { "s" },
+            self.warnings,
+            if self.warnings == 1 { "" } else { "s" }
+        )
+    }
+}
+
+/// This budget applies after sorting. It spans all live batches in one request.
+#[derive(Default)]
+struct DisplayBudget {
+    shown: usize,
+    omitted: usize,
+}
+
+impl DisplayBudget {
+    fn admit(&mut self, record: &Record, limit: usize) -> bool {
+        if !record.limited || limit == 0 {
+            return true;
+        }
+        if self.shown < limit {
+            self.shown += 1;
+            true
+        } else {
+            self.omitted += 1;
+            false
         }
     }
 }
@@ -136,6 +189,7 @@ impl Summary {
 pub(crate) struct Report {
     records: Vec<Record>,
     flushed: usize,
+    budget: DisplayBudget,
     pub products: Vec<Product>,
     pub summary: Summary,
 }
@@ -145,6 +199,7 @@ impl Report {
         Self {
             records: Vec::new(),
             flushed: 0,
+            budget: DisplayBudget::default(),
             products: Vec::new(),
             summary: Summary {
                 kind: "summary",
@@ -154,6 +209,9 @@ impl Report {
                 incomplete: 0,
                 errors: 0,
                 warnings: 0,
+                errors_by_code: BTreeMap::new(),
+                warnings_by_code: BTreeMap::new(),
+                truncated: false,
                 exit_code: 0,
             },
         }
@@ -242,12 +300,14 @@ impl Report {
                 edits,
             });
         }
+        self.summary.truncated |= diagnostic.truncated;
         self.records.push(Record {
+            limited: diagnostic.severity == Severity::Error && !diagnostic.truncated,
+            severity: self.summary.observe(diagnostic.severity, &diagnostic.code),
             kind: "diagnostic",
             context: context.into(),
             code: diagnostic.code,
             slug: diagnostic.slug,
-            severity: self.summary.observe(diagnostic.severity),
             message: diagnostic.message,
             location: primary,
             labels,
@@ -263,7 +323,8 @@ impl Report {
             context: context.into(),
             code: code.into(),
             slug: None,
-            severity: self.summary.observe(Severity::Error),
+            limited: false,
+            severity: self.summary.observe(Severity::Error, code),
             message: message.into(),
             location: None,
             labels: Vec::new(),
@@ -371,12 +432,20 @@ impl Report {
     }
 
     fn write_records(
-        &self,
+        &mut self,
         output: &mut dyn Write,
         screen: Terminal,
         options: OutputOptions,
     ) -> io::Result<()> {
+        let limit = if self.summary.command == "fmt" {
+            0
+        } else {
+            options.error_limit.unwrap_or(30)
+        };
         for record in &self.records[self.flushed..] {
+            if !self.budget.admit(record, limit) {
+                continue;
+            }
             let line = match options.message_format {
                 MessageFormat::Short => short(record, screen.color),
                 MessageFormat::Human => human::render(record, screen.width, screen.color),
@@ -387,21 +456,21 @@ impl Report {
         Ok(())
     }
 
-    fn write_terminal(&self, request: &Request, show_summary: bool) -> io::Result<()> {
+    fn write_terminal(&mut self, request: &Request, show_summary: bool) -> io::Result<()> {
         request.shell.batch(false, |output, screen| {
             self.write_records(output, screen, request.options)?;
+            let omitted = self.budget.omitted;
+            if omitted>0 {
+                writeln!(output,"{omitted} more error{} omitted (use --error-limit 0 to show all collected errors)",if omitted==1 {""} else {"s"})?;
+            }
+            if self.summary.truncated {
+                writeln!(output,"Diagnostic collection was truncated. Counts include only collected findings and more may exist.")?;
+            }
             if request.options.quiet || request.options.message_format == MessageFormat::Short {
                 return Ok(());
             }
             if self.summary.command != "fmt" {
-                let errors = self.summary.errors;
-                let warnings = self.summary.warnings;
-                writeln!(
-                    output,
-                    "{errors} error{}, {warnings} warning{}",
-                    if errors == 1 { "" } else { "s" },
-                    if warnings == 1 { "" } else { "s" },
-                )?;
+                self.summary.write_counts(output,omitted)?;
             }
             if show_summary {
                 writeln!(
@@ -535,6 +604,44 @@ mod tests {
 
     fn render(record: &Record) -> String {
         human::render(record, 100, false)
+    }
+
+    #[test]
+    fn display_limits_span_roots_and_preserve_real_collection_notices() {
+        let mut report = Report::new("check");
+        let mut output = Vec::new();
+        let options = OutputOptions {
+            message_format: MessageFormat::Short,
+            error_limit: Some(1),
+            ..Default::default()
+        };
+        let screen = terminal::detect(&io::stderr(), options);
+        let diagnostic = Diagnostic::error(DiagnosticKind::UnexpectedToken);
+        report.diagnostic("app", DiagnosticRecord::without_source(&diagnostic), |_| {
+            None
+        });
+        report.write_records(&mut output, screen, options).unwrap();
+        report.flushed = report.records.len();
+        let depth = Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
+            resource: "depth",
+            limit: 2,
+        });
+        report.diagnostic("tool", DiagnosticRecord::without_source(&depth), |_| None);
+        assert!(!report.summary.truncated);
+        let limit = Diagnostic::truncation("semantic diagnostics", 1);
+        report.diagnostic("tool", DiagnosticRecord::without_source(&limit), |_| None);
+        report.operational("tool", "KG_INPUT", "missing input");
+        report.sort_pending();
+        report.write_records(&mut output, screen, options).unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.lines().count(), 3, "{output}");
+        assert!(output.contains("semantic diagnostics") && output.contains("KG_INPUT"));
+        assert!(!output.contains("depth"));
+        assert_eq!(report.budget.omitted, 1);
+        let summary = serde_json::to_value(&report.summary).unwrap();
+        assert_eq!(summary["errors_by_code"]["E0503"], 2);
+        assert_eq!(summary["errors"], 4);
+        assert_eq!(summary["truncated"], true);
     }
 
     #[test]

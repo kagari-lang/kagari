@@ -4,7 +4,7 @@ use crate::{
     checking,
     compact::runtime_engine,
     progress::Request,
-    project::locate,
+    project::{Acquisition, build_roots, locate},
     report::{Report, product::Product},
 };
 use kagari_base::cancellation::CancellationToken;
@@ -367,4 +367,33 @@ fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
     assert_eq!(report.summary.failed, 1);
     assert_eq!(report.summary.succeeded, 1);
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
+}
+
+#[test]
+fn cancellation_after_admission_stops_the_remaining_roots() {
+    let directory = fixture();
+    let args = ProjectArgs {
+        workspace: true,
+        ..Default::default()
+    };
+    let request = Request::new("Building", Default::default());
+    let acquired = Acquisition::load(&args, &directory, &request).unwrap();
+    let mut report = Report::new("build");
+    let mut admitted = Vec::new();
+    let roots = acquired
+        .project
+        .roots
+        .values()
+        .map(|capture| capture.program.as_ref().unwrap());
+    build_roots(roots, &request, &mut report, |_, inputs| {
+        admitted.push(inputs.root().family.name().to_owned());
+        request.cancel.cancel();
+        Err(CliError::message(1, "cancelled during compilation"))
+    });
+    assert_eq!(admitted, ["app"]);
+    assert_eq!(report.summary.incomplete, 2);
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.succeeded, 0);
+    assert!(report.products.is_empty());
+    assert!(report.has_diagnostic("KG_BUILD", "cancelled during compilation"));
 }

@@ -27,6 +27,8 @@ enum Fault {
     PositionalRecord(usize, &'static [&'static str]),
     DuplicateType,
     DuplicateSummaryField,
+    DuplicateCode,
+    WrongCode,
     UnknownSummaryField,
 }
 
@@ -57,6 +59,8 @@ enum Fault {
 #[case::positional_label(Fault::PositionalObject("/labels/0", &["location", "style", "message"]))]
 #[case::duplicate_type(Fault::DuplicateType)]
 #[case::duplicate_summary_field(Fault::DuplicateSummaryField)]
+#[case::duplicate_code(Fault::DuplicateCode)]
+#[case::wrong_code_with_correct_total(Fault::WrongCode)]
 #[case::unknown_summary_field(Fault::UnknownSummaryField)]
 #[case::positional_diagnostic_record(Fault::PositionalRecord(
     0,
@@ -64,7 +68,7 @@ enum Fault {
 ))]
 #[case::positional_summary_record(Fault::PositionalRecord(
     1,
-    &["type", "command", "succeeded", "failed", "incomplete", "errors", "warnings", "exit_code"]
+    &["type", "command", "succeeded", "failed", "incomplete", "errors", "warnings", "errors_by_code", "warnings_by_code", "truncated", "exit_code"]
 ))]
 fn rejects_invalid_expectations(#[case] fault: Fault) {
     let project = Project::new();
@@ -86,7 +90,10 @@ fn rejects_invalid_expectations(#[case] fault: Fault) {
             fs::remove_file(project.0.join("unused-binding.warn-json.exit")).unwrap()
         }
         Fault::Orphan => fs::write(project.0.join("orphan.stderr"), b"").unwrap(),
-        Fault::DuplicateField | Fault::DuplicateType | Fault::DuplicateSummaryField => {
+        Fault::DuplicateField
+        | Fault::DuplicateType
+        | Fault::DuplicateSummaryField
+        | Fault::DuplicateCode => {
             let (field, duplicate) = match fault {
                 Fault::DuplicateField => ("\"code\":", "\"code\":\"forged\",\"code\":"),
                 Fault::DuplicateType => (
@@ -96,6 +103,10 @@ fn rejects_invalid_expectations(#[case] fault: Fault) {
                 Fault::DuplicateSummaryField => {
                     ("\"exit_code\":0", "\"exit_code\":0,\"exit_code\":0")
                 }
+                Fault::DuplicateCode => (
+                    "\"unused_binding\":1",
+                    "\"unused_binding\":1,\"unused_binding\":1",
+                ),
                 _ => unreachable!(),
             };
             let text = std::str::from_utf8(&bytes).unwrap();
@@ -172,6 +183,7 @@ fn rejects_invalid_expectations(#[case] fault: Fault) {
             match other {
                 Fault::UnknownField => records[0]["unexpected"] = json!(true),
                 Fault::UnknownSummaryField => records[1]["unexpected"] = json!(true),
+                Fault::WrongCode => records[1]["warnings_by_code"] = json!({"unused_parameter": 1}),
                 Fault::MissingField(name) => {
                     records[0].as_object_mut().unwrap().remove(name);
                 }

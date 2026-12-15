@@ -59,6 +59,11 @@ impl DiagnosticReport {
         &self.0.records
     }
 
+    /// A producer omitted diagnostics. The number omitted is unknown.
+    pub fn is_truncated(&self) -> bool {
+        self.records().iter().any(|record| record.truncated)
+    }
+
     /// Resolve a physical location only against its own revision and valid UTF-8 range.
     pub fn source(&self, span: FileSpan) -> Option<&SourceFile> {
         let source = self.0.sources.get(&span.file)?;
@@ -85,6 +90,8 @@ pub struct DiagnosticRecord {
     pub code: String,
     /// Compiler rule slug. Lints and operational reports use their own codes.
     pub slug: Option<&'static str>,
+    /// This record announces that the producer stopped collecting findings.
+    pub truncated: bool,
     pub span: Option<FileSpan>,
     pub message: String,
     pub notes: Vec<String>,
@@ -129,6 +136,7 @@ impl DiagnosticRecord {
             severity: diagnostic.severity,
             code: spec.code.as_str().to_owned(),
             slug: Some(spec.slug),
+            truncated: diagnostic.is_truncation(),
             span,
             message: diagnostic.kind.to_string(),
             notes,

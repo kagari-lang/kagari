@@ -1940,16 +1940,16 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-DX04 is active. The [embedding API](spec/embedding-api.md) owns Value,
-Native and Host behavior. The [diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan)
-and [incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
-designs own the remaining phases. JIT optimization has a separate owner.
+IB02 is active. The [embedding API](spec/embedding-api.md) owns Value,
+Native and Host behavior. [Source diagnostics](spec/error-reporting.md#source-tool-diagnostics)
+and [CLI output](spec/toolchain-tools.md#output-contracts) define the current
+reporting contracts. The [incremental build plan](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
+owns the remaining phases. JIT optimization has a separate owner.
 
-| Order | Phases | Handoff |
-| --- | --- | --- |
-| 1 | DX04 | Complete recovery, diagnostic limits and independent root reporting before persistent products. |
-| 2 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
-| 3 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
+1. IB02 → IB03 commit complete generations and reuse exact builds with
+   current report evidence. Preserve each SDK caller's source contract.
+2. IB04 → IB05 → IB06 exchange library units and Host contracts, schedule
+   participating dependencies, then persist selected checked bodies and MIR.
 
 The [driver](spec/embedding-api.md#explicit-source-requests) reports single-root stages. Verify cache replay and
 blocked dependency reporting when IB03 and IB05 respectively supply those paths.

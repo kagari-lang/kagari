@@ -165,6 +165,8 @@ fn semantic_diagnostic_budget_invalidates_cached_results_without_changing_old_sn
         .unwrap()
         .diagnostics();
     assert_eq!(diagnostics.len(), 2);
+    assert!(!diagnostics[0].is_truncation());
+    assert!(diagnostics[1].is_truncation());
     assert!(matches!(
         diagnostics[1].kind,
         DiagnosticKind::CompileLimitExceeded {

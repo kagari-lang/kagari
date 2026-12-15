@@ -18,6 +18,7 @@ fn secondary(location: Location, message: &str) -> Label {
 
 fn diagnostic(primary: Location) -> Record {
     Record {
+        limited: true,
         kind: "diagnostic",
         context: String::new(),
         code: "E0204".into(),

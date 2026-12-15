@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Active in the joint rollout.** IB01 passed focused local acceptance. DX04 is active. The
+> **Active in the joint rollout.** IB01 passed focused local acceptance. IB02 is active. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
@@ -223,7 +223,7 @@ Use the [provider contract](spec/embedding-api.md#registered-module-identity)
 for in-memory requests. IB04 defines the external encoding, export and
 bounded validation of those same facts. A directory of editor `.kgr` files
 cannot supply the contract. Preserve the resolved signature and parameter
-names for [diagnostics without source](compiler-diagnostics-ux-design.md#source-locations).
+names for [diagnostics without source](spec/error-reporting.md#source-tool-diagnostics).
 Validate optional display origins independently of semantic reuse.
 
 Give `kg check`, `kg lint` and `kg build` one project selection path for
@@ -251,7 +251,7 @@ Preserve `kg build FILE.kgr`, `kg run FILE.kgr` and `kg check FILE.kgr`.
 `kgc` accepts one explicit root and follows declared modules within its
 approved source root. It performs no workspace, lockfile or implicit library
 search. `--single-file` keeps the existing isolated source semantics.
-Use the shared [diagnostic options](compiler-diagnostics-ux-design.md#33-cli-rendering-and-output)
+Use the shared [diagnostic options](spec/toolchain-tools.md#output-contracts)
 for `--color`, `--message-format` and `--error-limit`.
 
 ```text
@@ -356,7 +356,7 @@ Stable exports, including `server.kapp` for application builds, are individually
 replaceable copies. Refresh them under the lock only while their generation
 is current. Report an export failure separately and allow retry without
 recompilation. Multi-file readers must never combine independently refreshed
-names. Follow the [build outcome rules](compiler-diagnostics-ux-design.md#build-outcomes)
+names. Follow the [build outcome rules](spec/toolchain-tools.md#output-contracts)
 for post-commit errors. Keep the committed set available, return failure for
 an unsuccessful requested write and allow retry without publishing stale
 paths. A successful build commit and a successful live reload are separate
@@ -476,18 +476,22 @@ on reuse. Retain this extra cache only if measured benefit justifies it.
   publish a complete generation atomically. Never delete or silently replace
   a caller-supplied unit or Host contract. Missing required explicit inputs
   fail even with a warm cache.
-- **Reports.** Follow [diagnostic replay](compiler-diagnostics-ux-design.md#diagnostic-replay)
+- **Reports.** Follow [diagnostic replay](spec/error-reporting.md#diagnostic-recovery-and-collection)
   on full hits and reused bodies. Store evidence before lint filtering,
   including scope inputs, or rerun the relevant lint analysis. Reproject
   `BodyAnchor` through the current `BodySourceMap`. Check every related
   source, label and suggested edit.
   Recompute unsafe evidence and apply the current policy once for commands
   that request lints. A filtered report cannot recover a suppressed finding.
-- **Progress.** Follow the [observer contract](compiler-diagnostics-ux-design.md#34-progress-ownership-and-incremental-reuse).
+- **Progress.** Follow the [observer contract](spec/embedding-api.md#explicit-source-requests).
   `BuildObserver` reports workspace decisions. `CompileObserver` reports work
   within a unit. Join them by request-local unit key. Give each unit one
-  terminal outcome. After strict capture, skip only blocked dependents and
-  continue independent roots under the [workspace failure rules](compiler-diagnostics-ux-design.md#workspace-failures).
+  terminal outcome (`Built`, `Fresh`, `Failed`, `Skipped` or `Cancelled`).
+  Partial reuse is a decision within a unit. Keep progress and display
+  limits outside cache identity. Distinguish the blocked unit from the
+  selected root it leaves incomplete. Identify the blocking failure.
+  After strict capture, skip only blocked dependents and
+  continue independent roots under the [workspace failure rules](spec/packages.md#graph-resolution-and-locking).
 - **Hot reload.** Preserve [complete closure comparison](spec/packages.md#build-inputs-and-updates)
   in `PackageBuildSet::changes_since`. An embedded session may share compatible
   cache data while using its own captured inputs, provider environment and
@@ -510,7 +514,7 @@ discards source replay, even with attached source. Never implement a source
 cache hit by calling that entrypoint. If cached bytes lack the required
 facts or instances, resume the normal source path. Commit the next replay
 context with the installation. A stale base, cancellation or rejection
-leaves the old context intact. A [failed candidate report](compiler-diagnostics-ux-design.md#sdk-snapshots-and-failed-reloads)
+leaves the old context intact. A [failed candidate report](spec/embedding-api.md#source-reports)
 retains its own text independently of later successful updates or eviction.
 
 ## 7. Proposed implementation and acceptance
@@ -553,8 +557,11 @@ overrides in either order after source deletion. Missing files still count
 as incomplete input. SDK tests cover cancellation before capture and after
 lowering, source replacement, provider selection and replay. CLI project
 and lint regressions and all local gates passed. Other platforms and full
-workspace validation remain with CI. Build JSON and display budgets follow
-in DX03 and DX04. Managed publication and reuse begin in IB02 and IB03.
+workspace validation remain with CI. The [diagnostics handoff](spec/toolchain-tools.md#output-contracts)
+now includes build products, separate root and diagnostic counts, collection
+truncation and display limits. The [workspace case](../crates/kagari-cli/tests/toolchain.rs)
+exercises strict missing inputs and an independent successful build after
+an earlier failure. Reuse that scenario for committed generations and hits.
 
 ### IB02 — Managed output generations
 

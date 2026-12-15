@@ -202,3 +202,32 @@ overrides and warning promotion to that same evidence. For example, a CLI
 override can reveal a suppressed finding without rerunning analysis.
 Invalid source policy remains an error on every replay. Recapture on changes
 to the selection, source revisions or analysis inputs.
+
+## Diagnostic recovery and collection
+
+Type checking suppresses conclusions that depend on a failed fact. For
+`fn take(value: (i32, i32)) {}`, `take((missing, 2))` reports the missing
+name. In `take((missing, true))`, the second element independently conflicts
+with `i32`. Both diagnostics survive. A single conflicting member of an
+equal-length tuple receives the primary underline. The whole-argument label
+keeps the known structure, displaying recovery holes as `_`. Several conflicts
+retain the enclosing tuple range. Two unresolved names produce separate
+errors. In `missing.foo().bar()`, the unresolved receiver alone cannot
+justify further missing-method errors. Retain neighboring types, resolutions
+and completion facts without admitting erroneous code for execution.
+
+Semantic analysis keeps up to 1,000 semantic diagnostics by default. On
+overflow it appends a limit notice, then attaches parser diagnostics.
+Parser and semantic collection limits mark the notice with
+`DiagnosticRecord.truncated`. Other limits such as nesting depth can share
+the same error code without setting the flag. The notice establishes that
+more findings may exist, with no estimate of their number. The
+[CLI display limit](toolchain-tools.md#output-contracts) is independent.
+
+Replayed reports require the same checked inputs, diagnostic schema and
+validated source identity for every referenced document. Reproject related
+labels and edit ranges against the captured revisions, including a changed
+callee even if the caller text did not change. Recompute evidence if any
+required mapping is missing, stale or ambiguous. Never persist process-local
+file IDs, rendered text or live analysis objects. Retain or recompute lint
+inputs before policy and apply the current policy once per relevant context.

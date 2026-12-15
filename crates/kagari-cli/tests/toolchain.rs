@@ -976,12 +976,12 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     let project = Project::new();
     project.write(
         "Kagari.toml",
-        "[workspace]\nmembers=['app','broken']\ndefault-members=['app']",
+        "[workspace]\nmembers=['admin','app']\ndefault-members=['app']",
     );
     project.write("app/Kagari.toml", "[package]\nname='app'\nversion='1.0.0'");
     project.write(
-        "broken/Kagari.toml",
-        "[package]\nname='broken'\nversion='1.0.0'",
+        "admin/Kagari.toml",
+        "[package]\nname='admin'\nversion='1.0.0'",
     );
     project.write(
         "Kagari.tools.toml",
@@ -993,8 +993,24 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         "app/src/child.kgr",
         "pub fn value()->i32{40}// keep this comment\n",
     );
+    // Strict build acquisition cannot publish even the complete app root.
+    project.write("admin/src/lib.kgr", "mod missing;");
+    let build = ["build", "--workspace", "--message-format", "json"];
+    let incomplete = project.run(&build);
+    assert_eq!(incomplete.status.code(), Some(1), "{incomplete:?}");
+    let reported = wire::report(&incomplete, "build", [0, 0, 2]);
+    assert!(reported.artifacts.is_empty());
+    assert!(
+        reported
+            .diagnostics
+            .iter()
+            .any(|d| d.context == "admin" && d.code == "KG_INPUT_INCOMPLETE")
+    );
+    assert!(!project.0.join("Kagari.lock").exists());
+    assert!(!project.0.join("target/kagari/programs").exists());
+
     project.write(
-        "broken/src/lib.kgr",
+        "admin/src/lib.kgr",
         "fn broken()->i32{true} fn healthy(){val unused=1;}",
     );
     let input = FilesystemSources::new(&project.0).unwrap();
@@ -1051,7 +1067,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
                 let span = diagnostic.span.expect("authored error location");
                 let source = report.source(span).expect("retained workspace source");
                 let path = source.name().replace('\\', "/");
-                assert!(path.ends_with("/broken/src/lib.kgr"), "{path}");
+                assert!(path.ends_with("/admin/src/lib.kgr"), "{path}");
                 assert!(
                     errors.iter().any(|record| record.code == diagnostic.code
                         && record.slug.as_deref() == diagnostic.slug
@@ -1072,7 +1088,7 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         wire::report(&lint, "lint", [1, 1, 0])
             .diagnostics
             .iter()
-            .any(|record| record.code == "unused_binding" && record.context == "broken")
+            .any(|record| record.code == "unused_binding" && record.context == "admin")
     );
     assert!(!project.0.join("target/kagari/programs").exists());
 
@@ -1087,15 +1103,15 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     );
     assert!(project.0.join("app.kbc").is_file());
 
-    // The first member has published by the time the second member fails.
-    let mixed = project.run(&["build", "--workspace", "--message-format", "json"]);
+    // With complete inputs, a type error in admin must not block the later app.
+    let mixed = project.run(&build);
     assert_eq!(mixed.status.code(), Some(1), "{mixed:?}");
     let reported = wire::report(&mixed, "build", [1, 1, 0]);
     assert!(
         reported
             .diagnostics
             .iter()
-            .any(|d| d.context == "broken" && d.code == "E0229")
+            .any(|d| d.context == "admin" && d.code == "E0229")
     );
     let [app] = reported.artifacts.as_slice() else {
         panic!("{reported:?}")

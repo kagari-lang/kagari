@@ -146,7 +146,10 @@ CLI sources pair with explicit mode-specific `.stdout`, `.stderr` and `.exit`
 expectations, including empty stderr for failing JSON reports. Tests run
 the actual `kg` binary. Compare human streams byte-for-byte. JSON mode validates
 one complete object per line, with all public fields, ordered diagnostics/labels,
-terminal summary and process status; it is not reduced to the parser/HIR schema.
+terminal summary and process status. Independently tally emitted records by
+final severity and code. Check build products after diagnostics, including
+the order of dependency paths. Compare the collected JSON set with unlimited
+short output when exercising a human display limit.
 Object key order is not a field-value contract, while separate serialization tests
 may deliberately assert exact bytes. Top-level and nested positional substitutes,
 unknown/duplicate/missing fields and malformed summaries fail.

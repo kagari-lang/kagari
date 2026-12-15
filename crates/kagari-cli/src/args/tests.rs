@@ -108,6 +108,7 @@ fn diagnostic_output_options(
             message_format,
             color,
             progress,
+            error_limit: None,
             quiet,
         }
     );

@@ -227,11 +227,17 @@ fn erroneous_calls_and_indices_never_enter_codegen() {
 
 #[test]
 fn unresolved_operands_report_the_original_name_error() {
-    let analysis =
-        analyze_with_standard(&SourceFile::new("bad", "fn main() -> i32 { missing + 1 }"))
-            .expect("installed declaration analysis");
-    assert_eq!(analysis.diagnostics().len(), 1);
-    assert!(
-        matches!(&analysis.diagnostics()[0].kind, DiagnosticKind::UnknownName { name } if name == "missing")
-    );
+    for expression in ["missing + 1", "missing.foo().bar()"] {
+        let source = SourceFile::new("bad", format!("fn main() -> i32 {{ {expression} }}"));
+        let analysis = analyze_with_standard(&source).expect("installed declaration analysis");
+        let [diagnostic] = analysis.diagnostics() else {
+            panic!("{expression}: {:?}", analysis.diagnostics());
+        };
+        assert!(
+            matches!(&diagnostic.kind, DiagnosticKind::UnknownName { name } if name == "missing")
+        );
+        let span = diagnostic.span.unwrap();
+        assert_eq!(&source.text()[span.start..span.end], "missing");
+        assert!(analysis.into_codegen().is_err());
+    }
 }

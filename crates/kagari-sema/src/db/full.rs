@@ -9,7 +9,7 @@ use crate::{
     typeck::{BodyInputs, check::check_bodies_controlled, const_budget::ConstLimits},
 };
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_source::diagnostic::Diagnostic;
 use std::sync::Arc;
 
 fn analyze_prepared(
@@ -93,12 +93,10 @@ pub(super) fn analyze_parsed(
         analyzed
             .diagnostics
             .truncate(policy.max_semantic_diagnostics);
-        analyzed
-            .diagnostics
-            .push(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
-                resource: "semantic diagnostics",
-                limit: policy.max_semantic_diagnostics,
-            }));
+        analyzed.diagnostics.push(Diagnostic::truncation(
+            "semantic diagnostics",
+            policy.max_semantic_diagnostics,
+        ));
     }
     analyzed.diagnostics.extend(parsed.diagnostics().cloned());
     cancel.check()?;

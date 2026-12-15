@@ -53,7 +53,7 @@ struct Environment {
     ci: bool,
 }
 
-fn detect(stderr: &io::Stderr, options: OutputOptions) -> Terminal {
+pub(super) fn detect(stderr: &io::Stderr, options: OutputOptions) -> Terminal {
     let screen = stderr.is_terminal().then(|| probe(stderr));
     let environment = Environment {
         no_color: no_color(),

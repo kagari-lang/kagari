@@ -239,15 +239,14 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   cover actor data, callback lifetimes and owned resources. See the
   [embedding API](spec/embedding-api.md) for current behavior and
   [Host interop measurements](../benchmarks/README.md#host-interop) for costs.
-- [Compiler diagnostics and build progress](compiler-diagnostics-ux-design.md)
-  covers short compiler codes, `kg explain`, revision-bound SDK, CLI and LSP
-  reports and deterministic machine output. DX03–DX04 add workspace and
-  compiler progress observers. DX03 is active.
+- [Compiler diagnostics](spec/error-reporting.md#source-tool-diagnostics)
+  cover stable codes, source revisions and recovery. See [CLI output](spec/toolchain-tools.md#output-contracts)
+  for progress, error limits, products and deterministic JSON reports.
 - [Incremental builds, target layout and the kgc compiler](incremental-build-and-target-layout-design.md)
   proposes a shared driver, atomic publication under `target/kagari/` and
   cross-process reuse of complete roots. Later phases cover independent library
   units, explicit Host contracts, package scheduling and reuse of checked bodies
-  and MIR. The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler) is available. IB02 follows DX04. See the [shared sequence and acceptance
+  and MIR. The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler) is available. IB02 is active. See the [shared sequence and acceptance
   scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
   for the interop, diagnostics and build plans.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):

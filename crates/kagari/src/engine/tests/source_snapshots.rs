@@ -444,6 +444,19 @@ fn diagnostics_preserve_source_revisions() {
         .expect("authored source retains its location");
     assert!(snapshot.contains(span));
     assert!(diagnostic.labels.iter().any(|label| label.span == span));
+    engine.set_max_semantic_diagnostics(0);
+    let Err(EmbeddingError::Diagnostics { report: limited }) =
+        engine.compile_snapshot(snapshot.clone(), id, &Default::default())
+    else {
+        panic!("truncated errors must still block compilation");
+    };
+    let [notice] = limited.records() else {
+        panic!("only the semantic collection notice should remain");
+    };
+    assert_eq!(notice.code, "E0503");
+    assert!(notice.span.is_none());
+    assert!(notice.truncated && limited.is_truncated());
+    assert!(!report.is_truncated());
     engine
         .set_source(
             "memory://bad.kgr",
@@ -480,6 +493,7 @@ fn parser_budget_reports_revision_owned_limits_before_codegen() {
         .iter()
         .find(|d| d.code == "E0503")
         .expect("structured parser limit");
+    assert!(limit.truncated && report.is_truncated());
     assert!(source.contains(limit.span.expect("revision-owned position")));
     let facts = engine.analyze(source, &Default::default()).unwrap();
     assert!(
@@ -528,6 +542,7 @@ fn nesting_budget_changes_invalidate_same_revision_analysis() {
         panic!("excessive nesting must be rejected before code generation: {result:?}");
     };
     let limit = report.records().iter().find(|d| d.code == "E0503").unwrap();
+    assert!(!limit.truncated && !report.is_truncated());
     assert!(source.contains(limit.span.unwrap()));
     assert!(before.check_program(id, &Default::default()).is_ok());
     engine.set_parse_limits(Default::default());
@@ -766,6 +781,7 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
     else {
         panic!("limited const reached codegen")
     };
+    assert!(!report.is_truncated());
     assert!(
         report
             .records()

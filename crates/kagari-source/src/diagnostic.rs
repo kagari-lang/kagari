@@ -316,6 +316,8 @@ pub enum Evidence<S = Span> {
     Related(S),
     Field(DefinitionId),
     Spelling(String),
+    /// This collection stopped retaining diagnostics at its producer's budget.
+    Truncated,
     /// Insertion after the final arm or the opening brace of an empty match.
     MatchFallback {
         insertion: S,
@@ -337,6 +339,7 @@ impl<S: Copy> Evidence<S> {
             },
             Self::Field(field) => Evidence::Field(field.clone()),
             Self::Spelling(replacement) => Evidence::Spelling(replacement.clone()),
+            Self::Truncated => Evidence::Truncated,
         })
     }
 
@@ -346,7 +349,7 @@ impl<S: Copy> Evidence<S> {
             | Self::MatchFallback {
                 insertion: site, ..
             } => Some(*site),
-            Self::Field(_) | Self::Spelling(_) => None,
+            Self::Field(_) | Self::Spelling(_) | Self::Truncated => None,
         }
     }
 }
@@ -367,6 +370,19 @@ impl Diagnostic {
             span: None,
             evidence: None,
         }
+    }
+
+    /// Report that a diagnostic collection budget excluded at least one finding.
+    pub fn truncation(resource: &'static str, limit: usize) -> Self {
+        Self {
+            evidence: Some(Box::new(Evidence::Truncated)),
+            ..Self::error(DiagnosticKind::CompileLimitExceeded { resource, limit })
+        }
+    }
+
+    /// Other compilation limits share the code but do not imply lost findings.
+    pub fn is_truncation(&self) -> bool {
+        matches!(self.evidence.as_deref(), Some(Evidence::Truncated))
     }
 
     pub fn with_span(mut self, span: Span) -> Self {

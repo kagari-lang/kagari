@@ -733,9 +733,17 @@ fn diagnostic_projection_checks_geometry_and_module_budget() {
     let truncated = snapshot(&mut db, &sources);
     let hidden = truncated.module(file).unwrap();
     let before = db.semantic_cache.hits();
-    assert!(
-        matches!(hidden.analyze(&cancel).unwrap().diagnostics(), [diagnostic] if matches!(diagnostic.kind, DiagnosticKind::CompileLimitExceeded { resource: "semantic diagnostics", limit: 0 }))
-    );
+    let [notice] = hidden.analyze(&cancel).unwrap().diagnostics() else {
+        panic!("a zero budget must retain only the truncation notice");
+    };
+    assert!(notice.is_truncation());
+    assert!(matches!(
+        notice.kind,
+        DiagnosticKind::CompileLimitExceeded {
+            resource: "semantic diagnostics",
+            limit: 0
+        }
+    ));
     assert_eq!(db.semantic_cache.hits().bodies - before.bodies, 3);
     let wrong = hidden
         .items()
@@ -749,7 +757,8 @@ fn diagnostic_projection_checks_geometry_and_module_budget() {
     );
     assert!(matches!(
         truncated.check_program(file, &cancel),
-        Err(ProgramCheckError::Diagnostics(_))
+        Err(ProgramCheckError::Diagnostics(records))
+            if records.iter().any(|record| record.diagnostic == *notice)
     ));
 }
 

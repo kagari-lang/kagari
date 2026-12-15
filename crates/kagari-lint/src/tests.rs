@@ -129,6 +129,7 @@ fn partial_facts_and_truncation_do_not_authorize_semantic_rules(
     let (_, _, snapshot, root) = analyze(&[("root", &text)], limit);
     assert!(snapshot.check_program(root, &Default::default()).is_err());
     let records = default_records(&snapshot, root);
+    assert!(records.iter().all(|finding| !finding.truncated));
     assert_eq!(codes(&records, "unused_binding"), expected, "{records:?}");
     assert_eq!(
         codes(&records, "non_upper_camel_case"),

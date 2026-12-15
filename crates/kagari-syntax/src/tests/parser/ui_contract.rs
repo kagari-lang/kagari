@@ -235,6 +235,7 @@ fn projection_rejects_uncaptured_stale_and_invalid_primary_label_and_edit_spans(
     let record = DiagnosticRecord {
         code: "ONE".into(),
         slug: None,
+        truncated: false,
         severity: Severity::Error,
         span: Some(span),
         message: "first".into(),
@@ -309,6 +310,7 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
         DiagnosticRecord {
             code: "ONE".into(),
             slug: None,
+            truncated: false,
             severity: Severity::Error,
             span: Some(left),
             message: "first".into(),
@@ -356,6 +358,7 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
         DiagnosticRecord {
             code: "TWO".into(),
             slug: None,
+            truncated: false,
             severity: Severity::Warning,
             span: None,
             message: "second".into(),

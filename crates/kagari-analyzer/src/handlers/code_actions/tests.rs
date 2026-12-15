@@ -46,6 +46,7 @@ impl Example {
             severity: Severity::Error,
             code: "E0204".into(),
             slug: None,
+            truncated: false,
             span: Some(self.primary),
             message: "argument type mismatch".into(),
             labels: vec![DiagnosticLabel {

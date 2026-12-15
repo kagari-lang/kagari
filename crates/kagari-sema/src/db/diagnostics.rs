@@ -94,19 +94,20 @@ impl Projection<'_> {
     ) {
         let kind = &diagnostic.kind;
         if let Some(label) = record.labels.first_mut() {
-            label.message = primary_message(kind);
+            label.message = primary_message(diagnostic);
             if let Some(title) = conflict_title(kind) {
                 record.message = title;
             }
         }
         if let DiagnosticKind::ArgumentTypeMismatch {
-            origin: Some(origin),
+            origin,
             function_name,
             parameter_name,
             expected,
             ..
         } = kind
         {
+            let Some(origin) = origin else { return };
             if let Some(span) = self
                 .project
                 .parameter_span(origin)
@@ -256,8 +257,13 @@ fn conflict_title(kind: &DiagnosticKind) -> Option<String> {
     })
 }
 
-fn primary_message(kind: &DiagnosticKind) -> String {
-    match kind {
+fn primary_message(diagnostic: &Diagnostic) -> String {
+    match &diagnostic.kind {
+        DiagnosticKind::ArgumentTypeMismatch {
+            expected, found, ..
+        } if diagnostic.related().is_some() => {
+            format!("expected `{expected}` for the whole argument, found `{found}`")
+        }
         DiagnosticKind::ArgumentTypeMismatch {
             expected, found, ..
         }

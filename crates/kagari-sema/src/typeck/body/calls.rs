@@ -566,6 +566,7 @@ impl<'a> BodyChecker<'a> {
         }
         self.constrain_types(expected, found);
         if found.conflicts_with(expected) {
+            let site = self.argument_conflict_site(*arg_expr, expected, found);
             let numeric_replacement = self.unquoted_integer(*arg_expr, found, expected);
             let origin = parameter.and_then(|parameter| {
                 let definition = self.type_table.call_definition(parameter.call)?;
@@ -577,18 +578,55 @@ impl<'a> BodyChecker<'a> {
                         .map(|ty| self.declarations.display_type(ty)),
                 }))
             });
-            self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::ArgumentTypeMismatch {
-                    function_name: function_name.to_owned(),
-                    parameter_name: parameter_name.to_owned(),
-                    expected: self.declarations.display_type(expected),
-                    found: self.declarations.display_type(found),
-                    origin,
-                    numeric_replacement,
-                })
-                .with_span(self.lowered.module.expr_span(*arg_expr)),
-            );
+            let mut diagnostic = Diagnostic::error(DiagnosticKind::ArgumentTypeMismatch {
+                function_name: function_name.to_owned(),
+                parameter_name: parameter_name.to_owned(),
+                expected: self.declarations.display_type(expected),
+                found: self.declarations.display_type(found),
+                origin,
+                numeric_replacement,
+            })
+            .with_span(self.lowered.module.expr_span(site));
+            if site != *arg_expr {
+                // The two type spellings describe the complete argument.
+                diagnostic = diagnostic.with_related(self.lowered.module.expr_span(*arg_expr));
+            }
+            self.diagnostics.push(diagnostic);
         }
+    }
+
+    /// Descend only through unambiguous tuple members. A shape mismatch
+    /// or several conflicting members belongs to their enclosing expression.
+    fn argument_conflict_site(
+        &mut self,
+        mut site: ExprId,
+        mut expected: &Ty,
+        mut found: &Ty,
+    ) -> ExprId {
+        let lowered = self.lowered;
+        while let (ExprKind::Tuple(items), TyKind::Tuple(left), TyKind::Tuple(right)) = (
+            lowered.module.expr(site).kind,
+            expected.kind(),
+            found.kind(),
+        ) {
+            if items.len() != left.len() || items.len() != right.len() {
+                break;
+            }
+            let mut conflict = None;
+            for ((item, expected), found) in items.iter().zip(left).zip(right) {
+                if self.interrupted() {
+                    return site;
+                }
+                if found.conflicts_with(expected)
+                    && conflict.replace((item, expected, found)).is_some()
+                {
+                    return site;
+                }
+            }
+            let Some(member) = conflict else { break };
+            (site, expected, found) = member;
+        }
+        site
     }
 
     pub(super) fn finish_inferred_arguments(

@@ -229,7 +229,7 @@ fn partial_annotations_preserve_independent_container_constraint_errors() {
             // inner f32 key independently violate their collection contracts.
             (
                 "HashMap<HashMap<f32, Missing>, i32>",
-                &["HashMap<f32, <error>>", "f32"],
+                &["HashMap<f32, _>", "f32"],
             ),
         ] {
             let text = format!(

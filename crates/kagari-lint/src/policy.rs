@@ -200,6 +200,7 @@ impl Policy {
             severity,
             code: finding.code().into(),
             slug: None,
+            truncated: false,
             span: finding.span,
             message: finding.message.clone(),
             notes: vec![note.into()],

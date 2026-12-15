@@ -577,7 +577,9 @@ the player again.
 SDK source preparation reports [compiler codes, slugs and source revisions](error-reporting.md#source-tool-diagnostics).
 With the `source` feature, call `diagnostics()` on an `Error`, `EmbeddingError`
 or `SourceUpdateError` to borrow a failed candidate's report. Read the ordered
-records with `report.records()`. For a record's `FileSpan`, `report.source(span)`
+records with `report.records()`. Use `report.is_truncated()` to detect
+[collection limits](error-reporting.md#diagnostic-recovery-and-collection).
+For a record's `FileSpan`, `report.source(span)`
 returns the captured source and `report.excerpt(span)` borrows the selected
 text. Both return `None` for unavailable files, other revisions, reversed or
 out-of-bounds ranges and offsets inside a UTF-8 character.
