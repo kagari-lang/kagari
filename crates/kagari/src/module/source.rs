@@ -1,6 +1,6 @@
 //! Derive authored declarations from closed registration facts. Source admission
 //! checks these documents against the independently installed executable records.
-use super::ProviderSpec;
+use super::{ProviderSpec, resolve::Demands};
 use crate::{Error, Result, error::EmbeddingError};
 use kagari_base::{
     cancellation::CancellationToken,
@@ -29,6 +29,7 @@ struct Document<'a> {
 
 pub(super) fn render(
     providers: &[ProviderSpec],
+    demands: &Demands,
     cancel: &CancellationToken,
 ) -> Result<SourceSnapshot> {
     let mut tree = BTreeMap::<ModuleIdentity, Document>::new();
@@ -54,6 +55,7 @@ pub(super) fn render(
         }
         if let Some(spec) = document.provider {
             let mut writer = Writer {
+                demands,
                 owner: &owner,
                 scope,
                 body: &mut body,
@@ -81,6 +83,7 @@ pub(super) fn render(
 }
 
 struct Writer<'a> {
+    demands: &'a Demands,
     owner: &'a ModuleIdentity,
     scope: &'a mut PackageScope,
     body: &'a mut String,
@@ -142,7 +145,21 @@ impl Writer<'_> {
         for field in &def.fields {
             let keyword = if field.mutable { "var" } else { "val" };
             write!(self.body, "    pub {keyword} {}: ", field.name).unwrap();
-            self.ty(&field.ty)?;
+            if let Some(demand) = self
+                .demands
+                .get(&(schema.declaration.clone(), field.name.clone()))
+            {
+                // Use the public re-export, never a private implementation module.
+                let TyKind::Struct(map) = field.ty.kind() else {
+                    return Err(Error::Configuration(format!(
+                        "invalid collection for {demand}"
+                    )));
+                };
+                self.body.push_str(demand.path());
+                self.sequence("<", &map.arguments, ">")?;
+            } else {
+                self.ty(&field.ty)?;
+            }
             self.body.push_str(",\n");
         }
         for variant in &def.variants {

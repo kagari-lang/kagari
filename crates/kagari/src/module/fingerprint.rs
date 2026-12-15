@@ -11,15 +11,18 @@ use kagari_base::{
 };
 use kagari_exec::declarations::{
     TypeDeclaration,
+    collection::CollectionDemand,
     executable::ExecutableModule,
     wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
 };
+use kagari_exec::type_wire::WireType;
 use std::{collections::BTreeSet, fmt::Debug};
 
 /// Module resolution has assigned stable identities and declaration order.
 /// Preserve field, variant and parameter order inside each declaration.
 pub(super) fn registered(
     specs: &[ProviderSpec],
+    demands: &[CollectionDemand],
     cancel: &CancellationToken,
 ) -> CompileResult<[u8; 32]> {
     let mut hasher = Hasher::new_derive_key("kagari registered module contracts v1");
@@ -27,7 +30,71 @@ pub(super) fn registered(
     for spec in specs {
         write_module(&mut hasher, &spec.executable, Some(&spec.dtos), cancel)?;
     }
+    // Script-owned DTO authorizations belong to the source capture only.
+    let registered = demands
+        .iter()
+        .filter(|demand| {
+            specs
+                .binary_search_by(|spec| spec.executable.identity.cmp(demand.owner.module()))
+                .is_ok()
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    write_demands(&mut hasher, &registered, cancel)?;
     Ok(*hasher.finalize().as_bytes())
+}
+
+/// Include both required operations, even when no source body calls them.
+pub(crate) fn write_demands(
+    hasher: &mut Hasher,
+    demands: &[CollectionDemand],
+    cancel: &CancellationToken,
+) -> CompileResult<()> {
+    hasher.update(&(demands.len() as u64).to_le_bytes());
+    for demand in demands {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let error = |error: &dyn Debug| {
+            if cancel.check().is_err() {
+                EmbeddingError::Cancelled
+            } else {
+                EmbeddingError::Source {
+                    message: format!("cannot fingerprint {demand}: {error:?}"),
+                }
+            }
+        };
+        let mut ids = BTreeSet::from([demand.owner.clone()]);
+        for ty in [&demand.collection, &demand.entries] {
+            ty.visit_definition_ids(
+                &mut |id| {
+                    ids.insert(id.clone());
+                    Ok(())
+                },
+                cancel,
+            )
+            .map_err(|e| error(&e))?;
+        }
+        let encoding = PortableDefinitionTable::encode(&ids).map_err(|e| error(&e))?;
+        let owner = encoding.reference(&demand.owner).map_err(|e| error(&e))?;
+        let collection =
+            WireType::encode(&demand.collection, &encoding, cancel).map_err(|e| error(&e))?;
+        let entries =
+            WireType::encode(&demand.entries, &encoding, cancel).map_err(|e| error(&e))?;
+        serialize_into(
+            &mut *hasher,
+            &(
+                &encoding.table,
+                owner,
+                &demand.field,
+                demand.path(),
+                collection,
+                entries,
+                CollectionDemand::CONSTRUCTOR,
+                CollectionDemand::EXPORTER,
+            ),
+        )
+        .map_err(|e| error(&e))?;
+    }
+    Ok(())
 }
 
 /// Authored captures already hash the full source containing Value schemas.

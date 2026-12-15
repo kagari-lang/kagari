@@ -1,7 +1,7 @@
 //! Compilation-owned module states, deterministic delivery and prefix accounting.
 
 use crate::source::{
-    admission::{CheckedCompilation, CheckedModule},
+    admission::CheckedCompilation,
     lower::{
         BoxingProofs, FinishedModule, MirLoweringError, ModuleLowering, ModuleLoweringInputs,
         ModuleLoweringUsage, instances::MirLoweringOptions,
@@ -44,7 +44,7 @@ pub(super) struct FrozenProgram {
 }
 
 pub(super) struct Scheduler<'a> {
-    modules: &'a [CheckedModule<'a>],
+    compilation: &'a CheckedCompilation<'a>,
 
     root: &'a ModuleIdentity,
     options: &'a MirLoweringOptions,
@@ -66,7 +66,7 @@ impl<'a> Scheduler<'a> {
         let inputs = ModuleLoweringInputs::new(compilation, &options.cancel)
             .map_err(|error| lowering_error(root, error, options))?;
         Ok(Self {
-            modules: compilation.modules(),
+            compilation,
             root,
             options,
             inputs,
@@ -111,7 +111,7 @@ impl<'a> Scheduler<'a> {
             let processed = self.process_pending()?;
             self.discovery.scan(
                 &self.states,
-                self.modules,
+                self.compilation,
                 &mut self.requests,
                 &mut self.requirements,
                 self.root,
@@ -132,7 +132,7 @@ impl<'a> Scheduler<'a> {
             }
             if let Some(methods) = self.discovery.close_constructions(
                 &self.states,
-                self.modules,
+                self.compilation.modules(),
                 &mut self.requests,
                 self.root,
                 self.options,
@@ -145,7 +145,7 @@ impl<'a> Scheduler<'a> {
     fn process_pending(&mut self) -> Result<bool, SourceProgramError> {
         let mut available = self.options.clone();
         let mut processed = false;
-        for (index, module) in self.modules.iter().enumerate() {
+        for (index, module) in self.compilation.modules().iter().enumerate() {
             let identity = module.source().module_identity();
             let delta = self
                 .requests
@@ -205,7 +205,7 @@ impl<'a> Scheduler<'a> {
             classifications: Vec::new(),
             source_bodies: Vec::new(),
         };
-        for (source, retained) in self.modules.iter().zip(self.states) {
+        for (source, retained) in self.compilation.modules().iter().zip(self.states) {
             let identity = source.source().module_identity();
             let Some(usage) = retained.usage else {
                 continue;

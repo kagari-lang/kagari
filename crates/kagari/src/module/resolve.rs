@@ -6,6 +6,7 @@ use kagari_base::{
 use kagari_exec::declarations::{
     FnDecl, NativeDeclaration, TypeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
+    collection::CollectionDemand,
     executable::ExecutableModule,
     host::HostCallPolicy,
 };
@@ -42,18 +43,22 @@ pub(super) enum Implementation {
     },
 }
 
+pub(super) type Demands = BTreeMap<(DefinitionId, String), CollectionDemand>;
+
 pub(super) struct TypeIndex {
+    pub(super) demands: Demands,
     declarations: BTreeSet<DefinitionId>,
     pub(super) providers: ProviderIndex,
 }
 
 impl TypeIndex {
     pub fn new(
+        mut providers: ProviderIndex,
         modules: &mut [NativeModule],
         scripts: Vec<DtoAuthorization>,
         cancel: &CancellationToken,
     ) -> Result<(Self, Vec<DtoContract>)> {
-        let mut providers = ProviderIndex::default();
+        let mut demands = Demands::new();
         for module in modules.iter() {
             for native in &module.builder.natives {
                 cancel.check()?;
@@ -64,7 +69,7 @@ impl TypeIndex {
         let mut declarations = BTreeSet::new();
         for module in modules {
             cancel.check()?;
-            module.resolve_values(&mut providers, cancel)?;
+            module.resolve_values(&mut providers, &mut demands, cancel)?;
             if owners
                 .insert(module.root.module(), &module.builder.names)
                 .is_some()
@@ -97,6 +102,7 @@ impl TypeIndex {
             cancel.check()?;
             let graph = (script.prepare)(&script.owner, &providers)?;
             providers.insert(&graph)?;
+            collect_demands(&graph, &mut demands)?;
             for (id, _, _) in graph.declarations() {
                 if owners.contains_key(id.module()) {
                     return Err(Error::Configuration(format!(
@@ -110,6 +116,7 @@ impl TypeIndex {
         Ok((
             Self {
                 declarations,
+                demands,
                 providers,
             },
             dtos,
@@ -152,12 +159,27 @@ impl TypeIndex {
     }
 }
 
+fn collect_demands(graph: &DtoContract, demands: &mut Demands) -> Result<()> {
+    for demand in graph.collection_demands() {
+        let key = (demand.owner.clone(), demand.field.clone());
+        if let Some(previous) = demands.insert(key, demand.clone())
+            && previous != *demand
+        {
+            return Err(Error::Configuration(format!(
+                "conflicting adapter for {demand}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl NativeModule {
     /// Resolve all explicit and implicit Value declarations after indexing
     /// opaque payloads. Only one binder may claim a given graph root.
     fn resolve_values(
         &mut self,
         providers: &mut ProviderIndex,
+        demands: &mut Demands,
         cancel: &CancellationToken,
     ) -> Result<()> {
         let builder = &mut self.builder;
@@ -167,6 +189,7 @@ impl NativeModule {
             let graph = prepare(&self.root, providers)?;
             let already_bound = seen.contains_key(root);
             providers.insert(&graph)?;
+            collect_demands(&graph, demands)?;
             for (id, key, value) in graph.declarations() {
                 cancel.check()?;
                 let name = value.name.as_str();
@@ -234,13 +257,22 @@ impl NativeModule {
             .sort_unstable_by(|a, b| a.declaration.cmp(&b.declaration));
         for item in builder.declarations {
             cancel.check()?;
-            for ty in item
-                .definition
-                .fields
-                .iter()
-                .map(|field| &field.ty)
-                .chain(item.definition.variants.iter().flat_map(|v| &v.payload))
-            {
+            for field in &item.definition.fields {
+                if let Some(demand) = index
+                    .demands
+                    .get(&(item.declaration.clone(), field.name.clone()))
+                {
+                    if field.ty != demand.collection {
+                        return Err(Error::Configuration(format!(
+                            "invalid adapter field for {demand}"
+                        )));
+                    }
+                    index.validate(&demand.entries)?;
+                } else {
+                    index.validate(&field.ty)?;
+                }
+            }
+            for ty in item.definition.variants.iter().flat_map(|v| &v.payload) {
                 index.validate(ty)?;
             }
             spec.declare(item)?;

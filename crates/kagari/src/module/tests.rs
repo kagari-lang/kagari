@@ -129,7 +129,7 @@ fn inventory(multiplier: i32) -> Result<NativeModule> {
         let points = points
             .checked_mul(multiplier)
             .ok_or(NativeFault::Failed("score overflow"))?;
-        Ok(Score {
+        Ok::<_, NativeFault>(Score {
             stats: Stats { points },
         })
     })?;

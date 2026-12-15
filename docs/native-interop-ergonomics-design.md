@@ -731,11 +731,25 @@ as an ordinary array element. The sealed operation checks vacancies before
 allocation, retains the original bank across the allocation poll and copies
 to private storage before publication.
 
-Next bind explicit Value field adapters and retain their operations even
-when script code never mentions them. Carry the checked declaration and
-concrete type arguments into ordinary compiler demand closure. Check the
-retained calls again at installation, including stripped images. Host
-methods and coordinated acceptance remain open.
+[Explicit Value field adapters](spec/embedding-api.md#registered-module-identity)
+now bind the installed Std HashMap. A named field supplies the pair array.
+Registration records the exact library owner and public spelling. A generated
+module receives its Std alias when its package scope is combined with the
+installed provider scopes. The same field demand contributes to the provider
+fingerprint and source capture. Script-owned authorizations only affect
+the latter.
+
+[Rust 1.89's monomorphization collector](https://github.com/rust-lang/rust/blob/1.89.0/compiler/rustc_monomorphize/src/collector.rs#L1319)
+starts from roots selected outside ordinary call traversal. Kagari has a
+separate source-free loader and mutable publications. On the first activation
+of a DTO owner, the compiler resolves the two public script methods and
+queues their concrete applications through ordinary demand closure. The
+installer independently checks each admitted field against public tables
+and the actual named slots. The linked `CollectionCodec` belongs to that code
+lease. Its inner calls use ordinary reentry and select current bodies. No
+source analysis or host authorization is embedded in the executable.
+
+Next implement synchronous Host methods and finish coordinated acceptance.
 
 Local checks covered the module and SDK value cases, including the
 previously failing nested-first registration order, mixed argument banks
@@ -758,8 +772,18 @@ checks empty maps, duplicate replacement and shallow snapshots in source and
 stripped programs with explicit calls. Buffer tests check the physical
 prefix, independent mutation, bounds and vacancies. The refreshed Core
 and Std images passed the generator's freshness check and the SDK inventory
-and Native identity samples. Broader feature and backend coverage remains
-with CI.
+and Native identity samples. The SDK [adapter scenario](../crates/kagari/tests/fixtures/sdk/values/map-adapter.kgr)
+checks installation without Std, input stack exhaustion at the constructor,
+a mixed string and adapted record callback, and source and stripped execution
+without explicit batch calls. A [separate producer](../crates/kagari/tests/fixtures/sdk/values/map-constructor.kgr)
+retains only the constructor. Loading it with a map field proves that a
+missing exporter fails at link time. Compiling with the authorization also
+exercises script-owned conversion across a source reload. Compiler samples
+cover retained native witnesses and the exact provider of a bridge. Runtime
+samples cover reentry, rooted callbacks, trap and unwind cleanup. The SDK
+regression sample caught an ambiguous `Ok(Score)` after registered records
+became eligible for structural `Result`. The callback now identifies its
+`NativeFault` explicitly. Broader feature and backend coverage remains with CI.
 
 - Define the [provider contract](#provider-contract). Check equivalent exports
   across independent installations and registration orders. A change to a

@@ -172,9 +172,33 @@ enclosing fields. A failed output conversion discards the partial Rust
 collection and keeps script effects. See the
 [collection example](../../crates/kagari/tests/fixtures/sdk/values/packed-collections.kgr).
 
+A named `KagariValue` field can opt into the installed
+[`std::collections::HashMap`](collection-access.md) using
+`#[kagari(as = "std::collections::HashMap")]`. Enable `std-collections` and
+select `StdModule::Collections` on the engine. For example, a Rust
+`BTreeMap<i32, i64>` field then appears as a script `HashMap<i32, i64>`.
+The [script](../../crates/kagari/tests/fixtures/sdk/values/map-adapter.kgr)
+can use `get` and `insert` directly. Unannotated fields keep the array
+representation. The adapter accepts a pair-array carrier and follows the
+script map's equality and replacement rules when constructing the map.
+
+The compiler retains the two concrete batch operations whenever the DTO's
+module participates. Installation checks both declarations and executable
+signatures, including when loading stripped bytecode. A matching record
+alone cannot provide a missing exporter. Conversion runs one ordinary
+synchronous script call per field in each direction. Both the collection
+and its temporary array consume a node and a level of nesting. The input
+stage precedes the requested function, though an adapter may already have
+run. Its completed effects survive a later failure. The error retains the
+field path and the failing script location when available.
+
 Module callbacks registered with `func` or `func_with_ctx` accept up to
 eight user arguments. A Native `method` accepts up to six. The injected
 context, cancellation token and receiver do not count toward these limits.
+Use a concrete error type when returning `Result` from a closure. For
+example, `Ok::<_, NativeFault>(score)` selects a fallible callback that
+returns `Score` to the script. An owned `Result<Score, String>` carries the
+script's business result instead.
 
 A context callback using a `NativeRef` can name the shared call lifetime
 explicitly, as in the [module tests](../../crates/kagari/src/module/tests.rs).

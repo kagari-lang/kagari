@@ -1,0 +1,9 @@
+use std::collections::HashMap;
+
+pub struct Ranking {
+    pub var scores: HashMap<i32, i64>,
+}
+
+pub fn build(entries: [(i32, i64)]) -> Ranking {
+    Ranking { scores: HashMap::from_entries(entries) }
+}

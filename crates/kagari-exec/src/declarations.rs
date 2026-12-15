@@ -2,6 +2,7 @@
 
 pub mod applications;
 pub mod callable;
+pub mod collection;
 pub mod executable;
 pub mod host;
 pub mod native;

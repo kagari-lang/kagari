@@ -12,6 +12,12 @@ use kagari::{
     advanced::{CancellationToken, ConversionLimits, ConversionStage},
     prelude::*,
 };
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari::{advanced::InstallError, engine::source::export};
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari_base::identity::ModuleIdentity;
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari_source::source::SourceFile;
 
 #[cfg(feature = "derive")]
 #[derive(Clone, Copy, Debug, NativeType)]
@@ -153,6 +159,109 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
     }
     assert_eq!(actor.call(update, (input, 0))?, expected);
     assert_eq!(actor.call(calls, ())?, 3);
+    Ok(())
+}
+
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+#[test]
+fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari::Result<()> {
+    #[derive(Debug, KagariValue)]
+    #[kagari(path = "game::Ranking")]
+    struct Ranking {
+        #[kagari(as = "std::collections::HashMap")]
+        scores: BTreeMap<i32, i64>,
+    }
+
+    let missing = Engine::builder()
+        .module("game", ModuleBuilder::value_type::<Ranking>)?
+        .build();
+    let Err(Error::Installation(error)) = missing else {
+        panic!("an uninstalled collection adapter must fail during registration");
+    };
+    assert!(matches!(*error, InstallError::DtoCollection { .. }));
+    let message = error.to_string();
+    assert!(message.contains("Ranking.scores"), "{message}");
+    assert!(message.contains("std::collections::HashMap"), "{message}");
+
+    let engine = Engine::builder()
+        .with_std_modules([StdModule::Collections])
+        .module("game", |module| {
+            module.value_type::<Ranking>()?;
+            module.func("award", |name: &str, mut board: Ranking| {
+                assert_eq!(name, "winner");
+                board.scores.insert(9, 14);
+                board
+            })
+        })?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/map-adapter.kgr");
+    let bytes = engine.export_bytes(source)?;
+    let compiled = engine.compile(source)?;
+    let promote = compiled.bind::<(Ranking,), Ranking>("promote")?;
+    let mut constrained = compiled.actor_with_limits(RuntimeLimits {
+        frames: 1,
+        ..RuntimeLimits::default()
+    });
+    let error = constrained
+        .call(
+            promote,
+            (Ranking {
+                scores: BTreeMap::new(),
+            },),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(
+        error.conversion_stage(),
+        Some(ConversionStage::Input { index: 0 })
+    );
+    assert_eq!(
+        error
+            .location()
+            .and_then(|loc| loc.function().declaration.name()),
+        Some("from_entries")
+    );
+    assert!(error.to_string().contains("DTO field scores"), "{error}");
+    for program in [compiled, engine.load_bytes(&bytes)?] {
+        let promote = program.bind::<(Ranking,), Ranking>("promote")?;
+        let input = Ranking {
+            scores: BTreeMap::from([(4, 11), (7, 4_294_967_296)]),
+        };
+        let output = program.actor().call(promote, (input,))?;
+        assert_eq!(
+            output.scores,
+            BTreeMap::from([(4, 11), (7, 4_294_967_297), (8, 4_294_967_298), (9, 14)])
+        );
+    }
+    // An independent producer can supply the identical record and even
+    // construct the map while omitting the exporter needed by the host.
+    let producer = Engine::builder()
+        .with_std_modules([StdModule::Collections])
+        .build()?;
+    let session = producer.source_session(Some("/"))?;
+    let name = "memory:///game/main.kgr";
+    session.bind_module(name, ModuleIdentity::root("game"))?;
+    let script = include_str!("fixtures/sdk/values/map-constructor.kgr");
+    let checked = session.compile_source(SourceFile::new(name, script))?;
+    let incomplete =
+        export(&checked, Default::default())?.to_bytes(&CancellationToken::default())?;
+    let consumer = Engine::builder()
+        .with_std_modules([StdModule::Collections])
+        .authorize_dto::<Ranking>()?
+        .build()?;
+    let Err(Error::Link(error)) = consumer.load_bytes(&incomplete) else {
+        panic!("the exporter is absent from the stripped program");
+    };
+    assert!(
+        matches!(&*error, LinkError::DtoCollection { operation: "to_entries", demand }
+        if demand.field == "scores" && demand.owner.name() == Some("Ranking")),
+        "{error}"
+    );
+    let program = consumer.compile_module("game", script)?.into_shared();
+    let build = program.bind::<(Vec<(i32, i64)>,), Ranking>("build")?;
+    program.reload_source(script)?;
+    let board = program.actor().call(build, (vec![(2, 3), (2, 7)],))?;
+    assert_eq!(board.scores, BTreeMap::from([(2, 7)]));
     Ok(())
 }
 

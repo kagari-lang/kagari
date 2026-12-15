@@ -26,6 +26,7 @@ use super::{
     check_execution_cancel, valid_scalar,
 };
 
+mod adapter;
 mod array;
 mod collections;
 pub(crate) mod derive;

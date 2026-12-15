@@ -17,7 +17,8 @@ use kagari_base::{
 };
 use kagari_core_image as core_image;
 use kagari_exec::declarations::{
-    NativeDeclaration, TypeDeclaration, executable::ExecutableModule, host::HostFieldRef,
+    NativeDeclaration, TypeDeclaration, collection::CollectionDemand, executable::ExecutableModule,
+    host::HostFieldRef,
 };
 use kagari_hir::{collections::HashMap, imports::SourceUnit};
 use kagari_sema::{
@@ -177,6 +178,7 @@ pub struct CheckedCompilation<'a> {
     modules: Vec<CheckedModule<'a>>,
     pub(in crate::source) platform: Platform,
     by_identity: HashMap<&'a ModuleIdentity, usize>,
+    collection_demands: HashMap<usize, Vec<&'a CollectionDemand>>,
 }
 
 impl<'a> CheckedCompilation<'a> {
@@ -303,6 +305,7 @@ impl<'a> CheckedCompilation<'a> {
             modules,
             platform: Platform::Available(BTreeSet::new()),
             by_identity,
+            collection_demands: HashMap::default(),
         })
     }
 
@@ -315,9 +318,40 @@ impl<'a> CheckedCompilation<'a> {
         self
     }
 
+    /// Attach field conversions to their admitted DTO owners. Registrations
+    /// outside this closure are unused. Dormant modules request no conversions
+    /// until the scheduler activates them, including during retained updates.
+    pub fn with_collection_demands(
+        mut self,
+        demands: &'a [CollectionDemand],
+        cancel: &CancellationToken,
+    ) -> Result<Self, AdmissionError> {
+        self.collection_demands.clear();
+        for demand in demands {
+            cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+            if let Some(index) = self.module_index(demand.owner.module()) {
+                self.collection_demands
+                    .entry(index)
+                    .or_default()
+                    .push(demand);
+            }
+        }
+        Ok(self)
+    }
+
+    pub(in crate::source) fn collection_demands(&self, index: usize) -> &[&CollectionDemand] {
+        self.collection_demands
+            .get(&index)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(in crate::source) fn module_index(&self, identity: &ModuleIdentity) -> Option<usize> {
+        self.by_identity.get(identity).copied()
+    }
+
     /// Looks up a module only among the admitted members of this closure.
     pub fn module(&self, identity: &ModuleIdentity) -> Option<&CheckedModule<'a>> {
-        self.modules.get(*self.by_identity.get(identity)?)
+        self.modules.get(self.module_index(identity)?)
     }
 
     /// Rejects stale or foreign source units before using their local addresses.

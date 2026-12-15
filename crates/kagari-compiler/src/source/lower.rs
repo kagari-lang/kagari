@@ -16,7 +16,7 @@ use kagari_base::{
 };
 use kagari_exec::{
     call_contracts::construction::evidence::ConstructionWitness,
-    declarations::NativeDeclaration,
+    declarations::{NativeDeclaration, collection::CollectionDemand},
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
     layout::{EnumLayout, StructLayout},
     native_import::NativeImport,
@@ -70,6 +70,10 @@ pub enum MirLoweringError {
     MissingBinding(&'static str),
     MissingHostDeclaration(DefinitionId),
     MissingHostPassingPolicy(DefinitionId),
+    MissingCollectionOperation {
+        demand: Box<CollectionDemand>,
+        method: &'static str,
+    },
     UnsupportedExpr(&'static str),
     UnsupportedStatement(&'static str),
     InvalidLoopControl,

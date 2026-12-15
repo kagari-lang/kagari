@@ -6,12 +6,16 @@ use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{TypeDef, TypeDefKind};
 use kagari_types::ty::{NominalTy, Ty};
 
-use crate::{code::aggregate::FieldTag, native::binding::NativeFault, vm::Fault};
+use crate::{
+    code::{aggregate::FieldTag, entry::CollectionCodec},
+    native::binding::NativeFault,
+    vm::Fault,
+};
 
 use super::{
     DtoLayout, DtoMember, DtoValue, at_member,
     derive::DtoDefinition,
-    element::{Read, Resolve, Types, Write},
+    element::{Element, Read, Resolve, Types, Write},
     schema::DtoSchemas,
     types::{Codec, Conversion, Decode, Encode, Reference},
 };
@@ -114,6 +118,21 @@ impl DtoWriter<'_, '_, '_> {
             .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
     }
 
+    /// Write one field through its registered batch constructor.
+    pub fn collection<T: Write>(&mut self, name: &str, value: T) -> Result<(), NativeFault> {
+        self.write_collection(name, value)
+            .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
+    }
+
+    fn write_collection<T: Write>(&mut self, name: &str, value: T) -> Result<(), Fault> {
+        let (index, adapter) = self.fields.collection::<T>(name, self.scope)?;
+        if self.children[index].is_some() {
+            return Err(Fault::DtoDuplicateMember);
+        }
+        self.children[index] = Some(adapter.construct(value, self.scope, self.depth)?);
+        Ok(())
+    }
+
     /// Write one exact positional element in an enum payload.
     pub fn element<T: Write>(&mut self, index: usize, value: T) -> Result<(), NativeFault> {
         self.write(index, value)
@@ -155,6 +174,20 @@ impl DtoReader<'_, '_, '_> {
             .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
     }
 
+    /// Read one field through its registered batch exporter.
+    pub fn collection<T: Read>(&mut self, name: &str) -> Result<T, NativeFault> {
+        self.read_collection(name)
+            .map_err(|error| at_member(error, DtoMember::Field(name.into())).into())
+    }
+
+    fn read_collection<T: Read>(&mut self, name: &str) -> Result<T, Fault> {
+        let (index, adapter) = self.fields.collection::<T>(name, self.scope)?;
+        let child = self.children[index]
+            .take()
+            .ok_or(Fault::DtoDuplicateMember)?;
+        adapter.export(child, self.scope, self.depth)
+    }
+
     /// Copy an exact positional element from the captured enum payload.
     pub fn element<T: Read>(&mut self, index: usize) -> Result<T, NativeFault> {
         self.read(index)
@@ -188,6 +221,7 @@ fn member<'a>(
 }
 
 struct Members {
+    owner: Ty,
     tag: FieldTag,
     names: Vec<String>,
     types: Vec<Ty>,
@@ -195,7 +229,7 @@ struct Members {
 }
 
 impl Members {
-    fn new(schema: &TypeDef, ordinal: Option<usize>) -> Result<Self, Fault> {
+    fn new(owner: Ty, schema: &TypeDef, ordinal: Option<usize>) -> Result<Self, Fault> {
         if let Some(ordinal) = ordinal {
             let variant = schema
                 .variants
@@ -205,6 +239,7 @@ impl Members {
                 return Err(Fault::InvalidAggregateLayout);
             }
             Ok(Self {
+                owner,
                 tag: FieldTag::Enum(
                     u16::try_from(ordinal).map_err(|_| Fault::InvalidAggregateLayout)?,
                 ),
@@ -214,6 +249,7 @@ impl Members {
             })
         } else if schema.kind == TypeDefKind::Struct {
             Ok(Self {
+                owner,
                 tag: FieldTag::Struct,
                 names: schema
                     .fields
@@ -235,9 +271,26 @@ impl Members {
             .ok_or(Fault::InvalidAggregateLayout)
     }
 
-    fn layout(&self, ty: Ty, scope: &Conversion<'_, '_>) -> Result<DtoLayout, Fault> {
+    fn collection<T: Element>(
+        &self,
+        name: &str,
+        scope: &Conversion<'_, '_>,
+    ) -> Result<(usize, CollectionCodec), Fault> {
+        let index = self.index(name)?;
+        let adapter = scope
+            .lease
+            .collections
+            .field(&self.owner, name)
+            .ok_or(Fault::InvalidAggregateLayout)?;
+        if self.types[index] != adapter.collection || T::checked(scope)? != adapter.entries {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        Ok((index, adapter.clone()))
+    }
+
+    fn layout(&self, scope: &Conversion<'_, '_>) -> Result<DtoLayout, Fault> {
         DtoLayout::new(
-            ty,
+            self.owner.clone(),
             self.tag,
             self.types.iter().cloned(),
             scope.execution.cancel,
@@ -307,8 +360,8 @@ fn encode_record<T: DtoRecord>(
                 .ok_or(Fault::InvalidAggregateLayout)
         })
         .transpose()?;
-    let fields = Members::new(schema, ordinal)?;
-    let layout = fields.layout(ty, scope)?;
+    let fields = Members::new(ty, schema, ordinal)?;
+    let layout = fields.layout(scope)?;
     let mut writer = DtoWriter {
         scope,
         fields: &fields,
@@ -348,8 +401,8 @@ fn decode_record<T: DtoRecord>(
     let ordinal = (schema.kind == TypeDefKind::Enum)
         .then(|| scope.enum_tag(root, &ty).map(usize::from))
         .transpose()?;
-    let fields = Members::new(schema, ordinal)?;
-    let layout = fields.layout(ty, scope)?;
+    let fields = Members::new(ty, schema, ordinal)?;
+    let layout = fields.layout(scope)?;
     let children = scope
         .snapshot(&layout, value)?
         .into_iter()

@@ -4,6 +4,7 @@ use std::{any::TypeId, collections::BTreeMap};
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{
     TypeDef,
+    collection::CollectionDemand,
     host::{HostCallPolicy, HostFunctionEffects},
     reference::ReferenceAccess,
 };
@@ -112,8 +113,14 @@ impl DtoContract {
     /// Inspect the exact staged declarations without rerunning a user derive.
     pub fn declarations(&self) -> impl Iterator<Item = (&DefinitionId, TypeId, &TypeDef)> {
         self.derived
+            .records
             .iter()
             .map(|(id, carrier, definition)| (id, *carrier, definition))
+    }
+
+    /// Inspect the script operations required by all fields in the staged graph.
+    pub fn collection_demands(&self) -> &[CollectionDemand] {
+        &self.derived.demands
     }
 }
 
@@ -123,9 +130,19 @@ impl DtoContract {
 pub struct ProviderIndex {
     values: BTreeMap<TypeId, DefinitionId>,
     natives: BTreeMap<TypeId, Ty>,
+    collection_targets: BTreeMap<&'static str, DefinitionId>,
 }
 
 impl ProviderIndex {
+    /// Associate an installed collection's public path with its declaring owner.
+    pub fn register_collection(&mut self, path: &'static str, target: DefinitionId) {
+        self.collection_targets.insert(path, target);
+    }
+
+    pub(crate) fn collection(&self, path: &str) -> Option<&DefinitionId> {
+        self.collection_targets.get(path)
+    }
+
     pub fn insert(&mut self, contract: &DtoContract) -> Result<(), InstallError> {
         for (id, key, _) in contract.declarations() {
             if self.values.get(&key).is_some_and(|previous| previous != id) {

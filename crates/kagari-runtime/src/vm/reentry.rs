@@ -144,7 +144,7 @@ fn terminal(mut fault: &Fault) -> bool {
             Fault::NativeCallback(error) => &error.fault,
             Fault::TaskDependency(error) => &error.original.fault,
             Fault::PairBranch(error) => &error.fault,
-            Fault::DtoMember { cause, .. } => cause,
+            Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
             _ => break,
         };
     }

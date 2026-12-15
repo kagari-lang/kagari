@@ -14,12 +14,14 @@ use crate::{
     },
 };
 
-/// Direction of a failed owned conversion relative to script execution.
+/// Direction of a failed owned conversion relative to the requested call.
+/// Collection adapters can execute script in either stage. Completed effects
+/// of those calls survive a later conversion failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConversionStage {
-    /// Zero-based index of the argument that failed before script entry.
+    /// Zero-based index of the argument that failed before the requested call.
     Input { index: usize },
-    /// Decoding failed after the script returned. Its effects are committed.
+    /// Decoding failed after the requested call returned. Its effects are committed.
     Output,
 }
 
@@ -33,7 +35,7 @@ impl ConversionStage {
 }
 
 impl ExecutionError {
-    /// Whether an owned value failed conversion before or after script execution.
+    /// Whether an owned value failed conversion before or after the requested call.
     pub fn conversion_stage(&self) -> Option<ConversionStage> {
         match &self.fault {
             Fault::Conversion { stage, .. } => Some(*stage),

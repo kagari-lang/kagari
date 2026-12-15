@@ -293,6 +293,18 @@ impl Location {
 }
 
 impl ExecutionError {
+    /// A batch adapter runs script during conversion. Keep the outer stage
+    /// and field path while reporting the failing instruction inside the call.
+    fn conversion_location(mut fault: &Fault) -> Option<&Location> {
+        loop {
+            fault = match fault {
+                Fault::Conversion { cause, .. } | Fault::DtoMember { cause, .. } => cause,
+                Fault::NativeCallback(error) => return error.location.as_ref(),
+                _ => return None,
+            };
+        }
+    }
+
     fn at(fault: Fault, fallback: Option<Location>) -> Self {
         match fault {
             Fault::NativeCallback(error) => match Arc::try_unwrap(error) {
@@ -324,8 +336,8 @@ impl ExecutionError {
                 }
             }
             fault => Self {
+                location: Self::conversion_location(&fault).cloned().or(fallback),
                 fault,
-                location: fallback,
             },
         }
     }

@@ -4,7 +4,7 @@ use crate::{
     CompileResult,
     engine::{source::analysis_error, source_bindings::BindingError},
     error::EmbeddingError,
-    module::fingerprint::write_module,
+    module::fingerprint::{write_demands, write_module},
 };
 use bincode::serialize_into;
 use blake3::Hasher;
@@ -13,7 +13,7 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
-use kagari_exec::declarations::executable::ExecutableModule;
+use kagari_exec::declarations::{collection::CollectionDemand, executable::ExecutableModule};
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError,
     program::CheckedProgram,
@@ -61,6 +61,7 @@ pub(super) struct SourceProviders {
     standalone: bool,
     bundled: InstalledBundle,
     evidence: Arc<[ExecutableModule]>,
+    demands: Arc<[CollectionDemand]>,
     fingerprint: [u8; 32],
 }
 
@@ -91,13 +92,20 @@ impl SourceProviders {
         evidence: Vec<ExecutableModule>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
-        self.merge(source, evidence, self.bundled.clone(), cancel)
+        self.merge(
+            source,
+            evidence,
+            self.bundled.clone(),
+            self.demands.clone(),
+            cancel,
+        )
     }
 
     pub(super) fn install(
         &self,
         source: SourceSnapshot,
         evidence: Vec<ExecutableModule>,
+        demands: Vec<CollectionDemand>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let mut bundle = self.bundled.clone();
@@ -113,7 +121,7 @@ impl SourceProviders {
                 });
             }
         }
-        self.merge(source, evidence, bundle, cancel)
+        self.merge(source, evidence, bundle, demands.into(), cancel)
     }
 
     /// Export the frozen documents reached through host-facing aliases.
@@ -134,6 +142,7 @@ impl SourceProviders {
         source: SourceSnapshot,
         mut evidence: Vec<ExecutableModule>,
         bundled: InstalledBundle,
+        demands: Arc<[CollectionDemand]>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let mut scopes = self.packages.scopes().clone();
@@ -152,6 +161,29 @@ impl SourceProviders {
             }
         }
 
+        // Only the merged environment contains both the generated provider
+        // and Std. Do not grant a dependency to a script-owned DTO or change
+        // the captured scope of a previously installed package.
+        for demand in demands.iter() {
+            let owner = demand.owner.module().package();
+            if !self.is_bundled(owner)
+                && bundled.owners.contains(owner)
+                && let Some(scope) = scopes.get_mut(owner)
+            {
+                let (alias, _) = demand.path().split_once("::").expect("registered path");
+                let target = demand.provider().package();
+                if bundled.aliases.get(alias) != Some(target)
+                    || scope
+                        .dependency_aliases
+                        .insert(alias.into(), target.clone())
+                        .is_some_and(|prior| prior != *target)
+                {
+                    return Err(EmbeddingError::Source {
+                        message: format!("conflicting collection provider for {demand}"),
+                    });
+                }
+            }
+        }
         let mut roots = self.roots.clone();
         for file in source.files() {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -201,12 +233,13 @@ impl SourceProviders {
             standalone: true,
             bundled,
         };
-        Self::new(capture, evidence.into(), cancel).map(Arc::new)
+        Self::new(capture, evidence.into(), demands, cancel).map(Arc::new)
     }
 
     fn new(
         capture: ProviderCapture,
         evidence: Arc<[ExecutableModule]>,
+        demands: Arc<[CollectionDemand]>,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         let ProviderCapture {
@@ -244,6 +277,7 @@ impl SourceProviders {
             standalone,
             bundled,
             evidence,
+            demands,
         };
         providers.fingerprint = fingerprint(&providers, cancel)?;
         Ok(providers)
@@ -403,8 +437,13 @@ impl SourceProviders {
                 evidence.push((owner, &self.evidence[index]));
             }
         }
-        CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel)
-            .map(|checked| checked.with_bundled_platform(&self.bundled.owners))
+        CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel).and_then(
+            |checked| {
+                checked
+                    .with_bundled_platform(&self.bundled.owners)
+                    .with_collection_demands(&self.demands, cancel)
+            },
+        )
     }
 }
 
@@ -461,6 +500,7 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
     for module in providers.evidence.iter() {
         write_module(&mut hasher, module, None, cancel)?;
     }
+    write_demands(&mut hasher, &providers.demands, cancel)?;
     check()?;
     Ok(*hasher.finalize().as_bytes())
 }

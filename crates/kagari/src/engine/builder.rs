@@ -12,9 +12,16 @@ use crate::{
     program::Limits,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::{self, CompactProviders, ConversionLimits};
+#[cfg(feature = "std-collections")]
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_runtime::{
+    compact::{self, CompactProviders, ConversionLimits},
+    native::provider::ProviderIndex,
+};
 #[cfg(feature = "std-io")]
 use kagari_stdlib::io;
+#[cfg(feature = "std-collections")]
+use kagari_stdlib::namespaces;
 #[cfg(feature = "std-modules")]
 use kagari_stdlib::{
     portable::{self, InstallationOptions},
@@ -209,7 +216,22 @@ impl EngineBuilder {
         };
         #[cfg(not(feature = "std-modules"))]
         let providers = CompactProviders::core(cancel);
+        let index = ProviderIndex::default();
+        #[cfg(feature = "std-collections")]
+        let index = {
+            let mut index = index;
+            if self.selection.contains(StdModule::Collections) {
+                let owner = DefinitionId::root(namespaces::type_owner("HashMap"))
+                    .expect("standard collections owner");
+                let target = owner
+                    .child(DefinitionKind::Struct, "HashMap", 0)
+                    .expect("standard map declaration");
+                index.register_collection("std::collections::HashMap", target);
+            }
+            index
+        };
         let installed = module::install(
+            index,
             providers.map_err(|error| EmbeddingError::Registration { error })?,
             self.modules,
             self.dtos,
@@ -230,8 +252,8 @@ impl EngineBuilder {
         #[cfg(feature = "source")]
         let (providers, registered_modules) = if let Some(source) = installed.source {
             (
-                providers.install(source.snapshot, source.evidence, cancel)?,
-                Some(source.fingerprint),
+                providers.install(source.snapshot, source.evidence, source.demands, cancel)?,
+                source.fingerprint,
             )
         } else {
             (providers, None)

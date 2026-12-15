@@ -112,7 +112,7 @@ impl SourceProviders {
             standalone: false,
             bundled,
         };
-        Self::new(capture, evidence.into(), cancel).map(Arc::new)
+        Self::new(capture, evidence.into(), Arc::default(), cancel).map(Arc::new)
     }
 }
 

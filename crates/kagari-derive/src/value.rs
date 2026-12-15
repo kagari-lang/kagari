@@ -1,8 +1,8 @@
 //! Generated converters reuse the runtime's checked scoped struct/variant helpers.
-use crate::support::{Support, parse_type_name};
+use crate::support::{Support, parse_type_name, split_path};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Attribute, Data, DeriveInput, Error, Fields, Result, ext::IdentExt, token};
+use syn::{Attribute, Data, DeriveInput, Error, Fields, LitStr, Result, ext::IdentExt, token};
 
 pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let support = Support::resolve()?;
@@ -48,13 +48,20 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             let mut encoders = Vec::new();
             let mut decoders = Vec::new();
             for field in &fields.named {
-                reject_attributes(&field.attrs)?;
                 let member = field.ident.as_ref().expect("named field");
                 let name = member.unraw().to_string();
                 let ty = &field.ty;
-                schemas.push(quote! { (#name, registration.field::<#ty>()?) });
-                encoders.push(quote! { fields.field(#name, self.#member)?; });
-                decoders.push(quote! { #member: fields.field::<#ty>(#name)? });
+                if let Some(path) = collection_path(&field.attrs)? {
+                    schemas.push(
+                        quote! { (#name, registration.collection::<Self, #ty>(#name, #path)?) },
+                    );
+                    encoders.push(quote! { fields.collection(#name, self.#member)?; });
+                    decoders.push(quote! { #member: fields.collection::<#ty>(#name)? });
+                } else {
+                    schemas.push(quote! { (#name, registration.field::<#ty>()?) });
+                    encoders.push(quote! { fields.field(#name, self.#member)?; });
+                    decoders.push(quote! { #member: fields.field::<#ty>(#name)? });
+                }
             }
             (
                 quote! { Struct },
@@ -172,6 +179,30 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             }
         }
     })
+}
+
+fn collection_path(attributes: &[Attribute]) -> Result<Option<LitStr>> {
+    let mut path = None;
+    for attribute in attributes {
+        if attribute.path().is_ident("serde") {
+            return Err(Error::new_spanned(
+                attribute,
+                "KagariValue fields require KagariSchema and the explicit Serde adapter for serialization attributes",
+            ));
+        }
+        if attribute.path().is_ident("kagari") {
+            attribute.parse_nested_meta(|meta| {
+                if !meta.path.is_ident("as") || path.is_some() {
+                    return Err(meta.error("expected a single collection path using `as`"));
+                }
+                let target = meta.value()?.parse::<LitStr>()?;
+                split_path(&target, &target.value(), None)?;
+                path = Some(target);
+                Ok(())
+            })?;
+        }
+    }
+    Ok(path)
 }
 
 fn reject_attributes(attributes: &[Attribute]) -> Result<()> {

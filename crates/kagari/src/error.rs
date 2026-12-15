@@ -146,7 +146,12 @@ impl EmbeddingError {
         }
         Self::Compilation {
             phase: CompilationPhase::MirLowering,
-            message: format!("{error:?}"),
+            message: match error {
+                MirLoweringError::MissingCollectionOperation { demand, method } => {
+                    format!("missing or incompatible collection operation `{method}` for {demand}")
+                }
+                _ => format!("{error:?}"),
+            },
         }
     }
 }

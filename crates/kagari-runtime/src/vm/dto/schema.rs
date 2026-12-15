@@ -5,7 +5,7 @@ use std::{any::TypeId, collections::BTreeMap};
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_bytecode::program::CompactModule;
 use kagari_exec::{
-    declarations::{TypeDeclaration, TypeDef, TypeDefKind},
+    declarations::{TypeDeclaration, TypeDef, TypeDefKind, collection::CollectionDemand},
     exec_types::PublicItem,
 };
 
@@ -27,6 +27,7 @@ struct Schema {
     carrier: TypeId,
     data_type: Option<TypeId>,
     definition: TypeDef,
+    collections: BTreeMap<String, CollectionDemand>,
 }
 
 impl DtoSchemas {
@@ -37,6 +38,12 @@ impl DtoSchemas {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.declarations.is_empty()
+    }
+
+    pub(crate) fn demands(&self) -> impl Iterator<Item = &CollectionDemand> {
+        self.declarations
+            .values()
+            .flat_map(|schema| schema.collections.values())
     }
 
     pub(crate) fn bind<T: 'static>(
@@ -65,6 +72,7 @@ impl DtoSchemas {
                 carrier: TypeId::of::<T>(),
                 data_type: None,
                 definition: contract.definition,
+                collections: BTreeMap::new(),
             },
         );
         true
@@ -85,10 +93,20 @@ impl DtoSchemas {
         derived: DerivedSchemas,
     ) -> Result<(), InstallError> {
         let mut staged = Self::default();
-        for (id, data_type, definition) in derived {
+        let mut by_owner = BTreeMap::<_, BTreeMap<_, _>>::new();
+        for demand in derived.demands {
+            let fields = by_owner.entry(demand.owner.clone()).or_default();
+            if let Some(previous) = fields.insert(demand.field.clone(), demand) {
+                return Err(InstallError::DtoSchema(previous.owner));
+            }
+        }
+        for (id, data_type, definition) in derived.records {
+            let collections = by_owner.remove(&id).unwrap_or_default();
             if id != *root
                 && self.declarations.get(&id).is_some_and(|record| {
-                    record.data_type == Some(data_type) && record.definition == definition
+                    record.data_type == Some(data_type)
+                        && record.definition == definition
+                        && record.collections == collections
                 })
             {
                 continue;
@@ -110,8 +128,12 @@ impl DtoSchemas {
                     carrier,
                     data_type: Some(data_type),
                     definition,
+                    collections,
                 },
             );
+        }
+        if let Some((owner, _)) = by_owner.pop_first() {
+            return Err(InstallError::DtoSchema(owner));
         }
         self.declarations.extend(staged.declarations);
         self.targets.extend(staged.targets);

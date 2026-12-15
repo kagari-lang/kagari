@@ -81,6 +81,16 @@ pub enum InstallError {
     #[error("invalid or duplicate DTO schema {0:?}")]
     DtoSchema(DefinitionId),
 
+    #[error(
+        "collection adapter {path} for DTO {}.{field} in {} requires a registered provider and an array of key/value pairs",
+        .owner.name().unwrap_or("<unnamed>"), .owner.module()
+    )]
+    DtoCollection {
+        owner: DefinitionId,
+        field: &'static str,
+        path: &'static str,
+    },
+
     #[error("cannot register Host declaration {declaration:?}: {source}")]
     Host {
         declaration: DefinitionId,

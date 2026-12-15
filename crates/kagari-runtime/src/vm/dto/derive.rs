@@ -3,7 +3,7 @@
 use std::{any::TypeId, collections::BTreeMap, iter};
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind};
+use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind, collection::CollectionDemand};
 use kagari_types::{
     declaration::VariantDef,
     language::binding,
@@ -121,15 +121,19 @@ pub struct DtoRegistration<'a> {
     owner: &'a DefinitionId,
     providers: &'a ProviderIndex,
     drafts: BTreeMap<DefinitionId, Draft>,
-    depth: usize,
+    active: Vec<TypeId>,
 }
 
 struct Draft {
     data_type: TypeId,
     body: Option<TypeDef>,
+    demands: Vec<CollectionDemand>,
 }
 
-pub(crate) type DerivedSchemas = Vec<(DefinitionId, TypeId, TypeDef)>;
+pub(crate) struct DerivedSchemas {
+    pub(crate) records: Vec<(DefinitionId, TypeId, TypeDef)>,
+    pub(crate) demands: Vec<CollectionDemand>,
+}
 
 impl<'a> DtoRegistration<'a> {
     pub(crate) fn prepare<T: DtoDefinition>(
@@ -143,22 +147,22 @@ impl<'a> DtoRegistration<'a> {
             owner,
             providers,
             drafts: BTreeMap::new(),
-            depth: 0,
+            active: Vec::new(),
         };
         if registration.target::<T>()? != *target {
             return Err(InstallError::DtoSchema(target.clone()));
         }
         registration.dependency::<T>()?;
-        registration
-            .drafts
-            .into_iter()
-            .map(|(id, draft)| {
-                let definition = draft
-                    .body
-                    .ok_or_else(|| InstallError::DtoSchema(id.clone()))?;
-                Ok((id, draft.data_type, definition))
-            })
-            .collect()
+        let mut records = Vec::with_capacity(registration.drafts.len());
+        let mut demands = Vec::new();
+        for (id, draft) in registration.drafts {
+            let definition = draft
+                .body
+                .ok_or_else(|| InstallError::DtoSchema(id.clone()))?;
+            records.push((id, draft.data_type, definition));
+            demands.extend(draft.demands);
+        }
+        Ok(DerivedSchemas { records, demands })
     }
 
     /// Include the ordinary schema of a named owned field or payload.
@@ -171,7 +175,7 @@ impl<'a> DtoRegistration<'a> {
             }
             return Ok(T::KIND.ty(id));
         }
-        if self.depth >= 64 || self.drafts.len() >= 4_096 {
+        if self.active.len() >= 64 || self.drafts.len() >= 4_096 {
             return Err(InstallError::DtoSchema(id));
         }
         self.drafts.insert(
@@ -179,22 +183,65 @@ impl<'a> DtoRegistration<'a> {
             Draft {
                 data_type,
                 body: None,
+                demands: Vec::new(),
             },
         );
-        self.depth += 1;
+        self.active.push(data_type);
         let body = T::dto_shape(self);
-        self.depth -= 1;
+        self.active.pop();
         let body = body?.definition(T::NAME);
-        if T::KIND.identity() != body.kind.definition_kind() {
+        let draft = self.drafts.get_mut(&id).expect("staged DTO header");
+        if T::KIND.identity() != body.kind.definition_kind()
+            || draft.demands.iter().any(|demand| {
+                !body
+                    .fields
+                    .iter()
+                    .any(|field| field.name == demand.field && field.ty == demand.collection)
+            })
+        {
             return Err(InstallError::DtoSchema(id));
         }
-        self.drafts.get_mut(&id).expect("staged DTO header").body = Some(body);
+        draft.body = Some(body);
         Ok(T::KIND.ty(id))
     }
 
     /// Include the exact declared type produced by a Rust field carrier.
     pub fn field<T: DtoFieldType>(&mut self) -> Result<Ty, InstallError> {
         T::dto_field_type(self)
+    }
+
+    /// Select a registered script collection for a named field. Its Rust
+    /// carrier supplies the packed entries for both conversion operations.
+    pub fn collection<O: DtoDefinition, T: DtoFieldType>(
+        &mut self,
+        field: &'static str,
+        path: &'static str,
+    ) -> Result<Ty, InstallError> {
+        let owner = self.target::<O>()?;
+        if self.active.last() != Some(&TypeId::of::<O>()) {
+            return Err(InstallError::DtoSchema(owner));
+        }
+        let target = self.providers.collection(path).cloned().ok_or_else(|| {
+            InstallError::DtoCollection {
+                owner: owner.clone(),
+                field,
+                path,
+            }
+        })?;
+        let entries = self.field::<T>()?;
+        let demand = CollectionDemand::new(owner.clone(), field, path, target, entries)
+            .ok_or_else(|| InstallError::DtoCollection {
+                owner: owner.clone(),
+                field,
+                path,
+            })?;
+        let draft = self.drafts.get_mut(&owner).expect("active DTO header");
+        if draft.demands.iter().any(|prior| prior.field == field) {
+            return Err(InstallError::DtoSchema(owner));
+        }
+        let ty = demand.collection.clone();
+        draft.demands.push(demand);
+        Ok(ty)
     }
 
     /// Describe a Serde field using the reviewed owned representation subset.

@@ -17,6 +17,8 @@ use kagari_base::{
     identifier::{is_identifier, is_package_alias},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+#[cfg(feature = "source")]
+use kagari_exec::declarations::collection::CollectionDemand;
 use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     executable::ExecutableModule,
@@ -359,10 +361,12 @@ pub(crate) struct Installation {
 pub(crate) struct RegisteredSource {
     pub(crate) snapshot: SourceSnapshot,
     pub(crate) evidence: Vec<ExecutableModule>,
-    pub(crate) fingerprint: [u8; 32],
+    pub(crate) fingerprint: Option<[u8; 32]>,
+    pub(crate) demands: Vec<CollectionDemand>,
 }
 
 pub(crate) fn install(
+    index: ProviderIndex,
     providers: CompactProviders,
     mut modules: Vec<NativeModule>,
     dtos: Vec<DtoAuthorization>,
@@ -370,7 +374,7 @@ pub(crate) fn install(
 ) -> Result<Installation> {
     cancel.check()?;
     modules.sort_by(|a, b| a.root.cmp(&b.root));
-    let (index, dtos) = TypeIndex::new(&mut modules, dtos, cancel)?;
+    let (index, dtos) = TypeIndex::new(index, &mut modules, dtos, cancel)?;
     let mut bindings = Vec::new();
     let mut callbacks = Vec::new();
     let mut specs = Vec::new();
@@ -379,13 +383,15 @@ pub(crate) fn install(
         specs.push(module.resolve(&index, &mut bindings, &mut callbacks, cancel)?);
     }
     #[cfg(feature = "source")]
-    let source = if specs.is_empty() {
+    let source = if specs.is_empty() && index.demands.is_empty() {
         None
     } else {
-        Some((
-            source::render(&specs, cancel)?,
-            fingerprint::registered(&specs, cancel)?,
-        ))
+        let snapshot = source::render(&specs, &index.demands, cancel)?;
+        let demands = index.demands.into_values().collect::<Vec<_>>();
+        let fingerprint = (!specs.is_empty())
+            .then(|| fingerprint::registered(&specs, &demands, cancel))
+            .transpose()?;
+        Some((snapshot, fingerprint, demands))
     };
     let evidence = specs
         .into_iter()
@@ -407,7 +413,8 @@ pub(crate) fn install(
     Ok(Installation {
         engine,
         #[cfg(feature = "source")]
-        source: source.map(|(snapshot, fingerprint)| RegisteredSource {
+        source: source.map(|(snapshot, fingerprint, demands)| RegisteredSource {
+            demands,
             snapshot,
             evidence,
             fingerprint,
