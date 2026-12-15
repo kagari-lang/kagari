@@ -112,10 +112,31 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     let [entry, base, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, base case, and recursive block");
     };
+    let JitInstruction::Constant { dst: index, .. } = entry.instructions[0] else {
+        panic!("expected the zero index");
+    };
+    let ScalarTerminator::Branch {
+        condition: ScalarCondition::Truthy(comparison),
+        yes: 1,
+        no: 2,
+    } = entry.terminator
+    else {
+        panic!("expected a branch on the string comparison");
+    };
+    // Both consumers after the read see its result, while the constructor
+    // captures the ingress value before that same local was overwritten.
+    let [0, loaded, 1, recursive_input, 1] = body.scalars.operands[..] else {
+        panic!("expected constructor, tuple and recursive operands in declaration order");
+    };
+    assert_eq!(loaded, recursive_input);
+    definitions(&body, [0, 1, index, loaded, comparison], [0, 1, 3, 0, 2]);
     assert_eq!(
         entry.instructions,
         [
-            JitInstruction::Constant { dst: 3, bits: 0 },
+            JitInstruction::Constant {
+                dst: index,
+                bits: 0
+            },
             JitInstruction::CopyRoot { dst: 4, src: 0 },
             JitInstruction::Construct(Constructor {
                 pc: 3,
@@ -137,7 +158,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 pc: 5,
                 kind: ArrayKind::I32,
                 receiver: 2,
-                index: 3,
+                index,
                 transfer: Transfer::WriteScalar(0),
             },
             JitInstruction::Array {
@@ -145,10 +166,10 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 pc: 6,
                 kind: ArrayKind::I32,
                 receiver: 2,
-                index: 3,
-                transfer: Transfer::ReadScalar(0),
+                index,
+                transfer: Transfer::ReadScalar(loaded),
             },
-            effect(7, [Some(0), Some(1)], None),
+            effect(7, [Some(loaded), Some(1)], None),
             effect(8, [Some(1), None], None),
             // Only r3 has one constructor. Capture its count on success.
             JitInstruction::BindArrayLength {
@@ -160,7 +181,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 pc: 9,
                 kind: ArrayKind::Ref,
                 receiver: 3,
-                index: 3,
+                index,
                 transfer: Transfer::WriteRoot(1),
             },
             JitInstruction::Array {
@@ -168,12 +189,12 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 pc: 10,
                 kind: ArrayKind::Ref,
                 receiver: 3,
-                index: 3,
+                index,
                 transfer: Transfer::ReadRoot(4),
             },
             JitInstruction::Equal {
                 pc: 11,
-                dst: 2,
+                dst: comparison,
                 left: 4,
                 right: 0,
                 text: true,
@@ -200,12 +221,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     );
     // Interleaved and reversed moves retain declaration order in each bank.
     assert_eq!(site.sources.as_ref(), [4, 1]);
-    let operands = body.arguments.as_ref().unwrap();
-    assert_eq!(
-        [0, 1, 2, 3, 4].map(|i| operands.local(i).unwrap()),
-        [0, 0, 1, 0, 1]
-    );
-    assert_ne!(operands.operands[0], operands.operands[1]);
     assert_eq!(
         recursive.terminator,
         ScalarTerminator::Return {
@@ -245,7 +260,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     let inline = project(&program, FunctionRef::new(0), Inline, &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!(inline.arguments, body.arguments);
+    assert_eq!(inline.scalars, body.scalars);
     assert_eq!(inline.blocks[0].instructions, entry.instructions);
     assert_eq!(inline.blocks[1].instructions, base.instructions);
 }

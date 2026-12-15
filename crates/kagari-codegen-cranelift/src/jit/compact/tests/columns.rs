@@ -8,7 +8,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
         [0, 1].map(|id| {
             let (low, lo, hi) = inputs[id];
             JitBody {
-                arguments: None,
+                scalars: scalars(&[0, 0, 1, 1]),
                 overflow: Default::default(),
                 slots: vec![I32, I32],
                 param_count: 1,
@@ -22,7 +22,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
                         terminator: Select(Box::new(Selection {
                             slot: 0,
                             low,
-                            dst: [0, 1],
+                            dst: [1, 2],
                             target: 1,
                             default: 2,
                             site: (id, 0),
@@ -37,13 +37,13 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
                                 domain: IntegerType::I32,
                                 op: IntegerBinaryOp::Add,
                             },
-                            dst: 1,
-                            lhs: Slot(0),
-                            rhs: Some(Slot(1)),
+                            dst: 3,
+                            lhs: Slot(1),
+                            rhs: Some(Slot(2)),
                         }],
                         terminator: Return {
                             pc: 15,
-                            value: JitSlot::Scalar(1),
+                            value: JitSlot::Scalar(3),
                         },
                     },
                     JitBlock {

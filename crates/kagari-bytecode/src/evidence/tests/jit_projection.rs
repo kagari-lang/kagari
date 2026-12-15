@@ -28,8 +28,8 @@ use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
-        ScalarSnapshot, ScalarTerminator, ScalarValue,
+        CallArgs, CallSite, CallTarget, EdgeArgument, JitBody, JitInstruction, JitSlot,
+        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     numeric_exec::{
         NumericConversion,
@@ -49,6 +49,22 @@ use kagari_types::{
     },
     ty::Ty,
 };
+
+// Different definitions may share a recovery slot, never an SSA identity.
+fn definitions<const N: usize>(body: &JitBody, mut ids: [u32; N], homes: [u16; N]) {
+    assert_eq!(ids.map(|id| body.scalars.homes[id as usize]), homes);
+    ids.sort_unstable();
+    assert!(ids.windows(2).all(|pair| pair[0] != pair[1]), "{ids:?}");
+}
+
+fn edge(from: u32, to: u32, parameter: u32, value: u32) -> EdgeArgument {
+    EdgeArgument {
+        from,
+        to,
+        parameter,
+        value,
+    }
+}
 
 #[test]
 fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
@@ -167,58 +183,68 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
     let [block] = body.blocks.as_slice() else {
         panic!("expected one straight-line block");
     };
-    assert!(matches!(
+    let [
+        JitInstruction::Constant {
+            dst: wide,
+            bits: I64_BITS,
+        },
+        JitInstruction::Numeric {
+            pc: 2,
+            op:
+                ScalarOperation::Integer {
+                    domain: IntegerType::I64,
+                    op: IntegerBinaryOp::Add,
+                },
+            dst: sum,
+            lhs: ScalarOperand::Slot(1),
+            rhs: Some(ScalarOperand::Slot(addend)),
+        },
+        JitInstruction::Constant {
+            dst: negative,
+            bits: 0xffff_ffff_ffff_fff9,
+        },
+        JitInstruction::Numeric {
+            pc: 4,
+            op:
+                ScalarOperation::Integer {
+                    domain: IntegerType::I32,
+                    op: IntegerBinaryOp::Sub,
+                },
+            dst: difference,
+            lhs: ScalarOperand::Slot(4),
+            rhs: Some(ScalarOperand::Immediate(-3)),
+        },
+        JitInstruction::Constant {
+            dst: nan,
+            bits: NAN_BITS,
+        },
+        JitInstruction::Numeric {
+            pc: 6,
+            op: ScalarOperation::FloatMul(FloatType::F64),
+            dst: product,
+            lhs: ScalarOperand::Slot(3),
+            rhs: Some(ScalarOperand::Slot(factor)),
+        },
+        JitInstruction::Copy { dst: result, src },
+    ] = block.instructions[..]
+    else {
+        panic!("expected the original carriers, bits and arithmetic sites");
+    };
+    definitions(
+        &body,
+        [
+            0, 1, 2, 3, 4, wide, sum, negative, difference, nan, product, result,
+        ],
+        [0, 1, 2, 3, 4, 5, 5, 6, 6, 7, 7, 3],
+    );
+    assert_eq!((addend, factor, src), (wide, nan, product));
+    assert_eq!(
         block.terminator,
         ScalarTerminator::Return {
             pc: 9,
-            value: JitSlot::Scalar(3)
+            value: JitSlot::Scalar(result)
         }
-    ));
-    assert!(matches!(
-        block.instructions.as_slice(),
-        [
-            JitInstruction::Constant {
-                dst: 5,
-                bits: I64_BITS
-            },
-            JitInstruction::Numeric {
-                pc: 2,
-                op: ScalarOperation::Integer {
-                    domain: IntegerType::I64,
-                    op: IntegerBinaryOp::Add
-                },
-                dst: 5,
-                lhs: ScalarOperand::Slot(1),
-                rhs: Some(ScalarOperand::Slot(5))
-            },
-            JitInstruction::Constant {
-                dst: 6,
-                bits: 0xffff_ffff_ffff_fff9
-            },
-            JitInstruction::Numeric {
-                pc: 4,
-                op: ScalarOperation::Integer {
-                    domain: IntegerType::I32,
-                    op: IntegerBinaryOp::Sub
-                },
-                dst: 6,
-                lhs: ScalarOperand::Slot(4),
-                rhs: Some(ScalarOperand::Immediate(-3))
-            },
-            JitInstruction::Constant {
-                dst: 7,
-                bits: NAN_BITS
-            },
-            JitInstruction::Numeric {
-                pc: 6,
-                op: ScalarOperation::FloatMul(FloatType::F64),
-                dst: 7,
-                lhs: ScalarOperand::Slot(3),
-                rhs: Some(ScalarOperand::Slot(7))
-            },
-            JitInstruction::Copy { dst: 3, src: 7 },
-        ]
-    ));
+    );
     let caller = project(&program, FunctionRef::new(1), Canonical, &cancel)
         .unwrap()
         .unwrap();
@@ -374,9 +400,17 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
-    let args = body.arguments.unwrap();
-    assert_eq!(args.operands, [0]);
-    assert_eq!(args.values, [ScalarValue::Local(0)]);
+    let [argument] = body.scalars.operands[..] else {
+        panic!("expected the direct call result as the only helper argument");
+    };
+    let ScalarTerminator::Return {
+        pc: 7,
+        value: JitSlot::Scalar(result),
+    } = body.blocks[0].terminator
+    else {
+        panic!("expected the scalar helper result");
+    };
+    definitions(&body, [argument, result], [0, 1]);
     let [block] = body.blocks.as_slice() else {
         panic!("expected one straight-line block");
     };
@@ -389,24 +423,17 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
                 target: CallTarget::Helper(2),
                 args: CallArgs{ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:258,count:1}},
                 self_tail:false,
-                result: JitSlot::Scalar(1)
+                result: JitSlot::Scalar(hash_result)
             }),
         ]
-        if site.pc == 0 && site.target == 1 && site.captures.is_none()
-            && site.sources.is_empty() && site.result == JitSlot::Scalar(0)
+        if *hash_result == result && site.pc == 0 && site.target == 1 && site.captures.is_none()
+            && site.sources.is_empty() && site.result == JitSlot::Scalar(argument)
             && site.args == (CallArgs{ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:257,count:0}})
-    ));
-    assert!(matches!(
-        block.terminator,
-        ScalarTerminator::Return {
-            pc: 7,
-            value: JitSlot::Scalar(1)
-        }
     ));
     let mixed = project(&program, FunctionRef::new(1), Canonical, &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!(mixed.arguments.as_deref(), Some(args.as_ref()));
+    assert_eq!(mixed.scalars, body.scalars);
     assert_eq!(
         mixed.blocks[0].instructions,
         [
@@ -416,7 +443,10 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
                 dst: 0,
                 index: 0,
             },
-            JitInstruction::Constant { dst: 0, bits: 7 },
+            JitInstruction::Constant {
+                dst: argument,
+                bits: 7
+            },
             JitInstruction::Call(CallSite {
                 pc: 3,
                 target: CallTarget::Helper(2),
@@ -430,7 +460,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
                     }
                 },
                 self_tail: false,
-                result: JitSlot::Scalar(1)
+                result: JitSlot::Scalar(result)
             }),
         ]
     );
@@ -512,43 +542,33 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     let [_, _, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, base case, and recursive block");
     };
+    let ScalarTerminator::Return {
+        pc: 5,
+        value: JitSlot::Scalar(result),
+    } = recursive.terminator
+    else {
+        panic!("expected the fallback return");
+    };
+    definitions(&body, [0, 1, result], [0, 1, 1]);
+    assert_eq!(body.scalars.operands[..], [0, 1]);
     assert_eq!(
         recursive.instructions,
-        [
-            JitInstruction::Stage {
-                pc: 1,
-                value: 0,
-                src: 0
+        [JitInstruction::Call(CallSite {
+            pc: 3,
+            target: CallTarget::Current(0),
+            args: CallArgs {
+                ref_base: 0,
+                roots: 0,
+                scalars: ScalarSnapshot {
+                    first: 0,
+                    base: 2,
+                    count: 2
+                }
             },
-            JitInstruction::Stage {
-                pc: 2,
-                value: 1,
-                src: 1
-            },
-            JitInstruction::Call(CallSite {
-                pc: 3,
-                target: CallTarget::Current(0),
-                args: CallArgs {
-                    ref_base: 0,
-                    roots: 0,
-                    scalars: ScalarSnapshot {
-                        first: 0,
-                        base: 2,
-                        count: 2
-                    }
-                },
-                self_tail: true,
-                result: JitSlot::Scalar(1)
-            }),
-        ]
+            self_tail: true,
+            result: JitSlot::Scalar(result)
+        })]
     );
-    assert!(matches!(
-        recursive.terminator,
-        ScalarTerminator::Return {
-            pc: 5,
-            value: JitSlot::Scalar(1)
-        }
-    ));
 
     // A branch into the same fallback return revokes tail eligibility even
     // though the direct self-call and adjacent return remain byte-for-byte equal.
@@ -567,13 +587,27 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
     let [_, ret, recursive] = body.blocks.as_slice() else {
         panic!("expected entry, shared return, and recursive block");
     };
-    assert!(matches!(
-        recursive.instructions.last(),
-        Some(JitInstruction::Direct(site))
-            if site.pc == 3 && site.target == 0 && site.captures.is_none()
-                && site.sources.is_empty() && site.result == JitSlot::Scalar(1)
-                && site.args == (CallArgs{ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:2,count:2}})
-    ));
+    let [JitInstruction::Direct(site)] = recursive.instructions.as_slice() else {
+        panic!("expected the non-tail direct call");
+    };
+    let JitSlot::Scalar(result) = site.result else {
+        panic!("expected a scalar result")
+    };
+    assert_eq!((site.pc, site.target, site.captures), (3, 0, None));
+    assert!(site.sources.is_empty());
+    assert_eq!(
+        site.args,
+        CallArgs {
+            ref_base: 0,
+            roots: 0,
+            scalars: ScalarSnapshot {
+                first: 0,
+                base: 2,
+                count: 2
+            }
+        }
+    );
+    assert_eq!(body.scalars.operands[..], [0, 1]);
     assert!(matches!(
         recursive.terminator,
         ScalarTerminator::Jump {
@@ -581,13 +615,18 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
             poll: None
         }
     ));
-    assert!(matches!(
-        ret.terminator,
-        ScalarTerminator::Return {
-            pc: 5,
-            value: JitSlot::Scalar(1)
-        }
-    ));
+    let ScalarTerminator::Return {
+        pc: 5,
+        value: JitSlot::Scalar(merged),
+    } = ret.terminator
+    else {
+        panic!("expected the shared return");
+    };
+    definitions(&body, [0, 1, result, merged], [0, 1, 1, 1]);
+    assert_eq!(
+        body.scalars.transfers[..],
+        [edge(0, 1, merged, 1), edge(2, 1, merged, result)]
+    );
 }
 
 #[test]
@@ -695,62 +734,83 @@ fn jit_projection_uses_shared_numeric_domains_for_narrow_and_specialized_ops() {
     let [block] = body.blocks.as_slice() else {
         panic!("expected one numeric block");
     };
-    assert!(matches!(
-        block.instructions.as_slice(),
-        [
-            JitInstruction::Constant { dst: 0, bits: 240 },
-            JitInstruction::Constant { dst: 1, bits: 4 },
-            JitInstruction::Constant {
-                dst: 2,
-                bits: 0x8000_0000
-            },
-            JitInstruction::Numeric {
-                pc: 3,
-                dst: 0,
-                op: ScalarOperation::BitXor(IntegerType::U8),
-                lhs: ScalarOperand::Slot(0),
-                rhs: Some(ScalarOperand::Slot(0)),
-            },
-            JitInstruction::Numeric {
-                pc: 5,
-                dst: 0,
-                op: ScalarOperation::Shift {
+    let [
+        JitInstruction::Constant {
+            dst: byte,
+            bits: 240,
+        },
+        JitInstruction::Constant {
+            dst: count,
+            bits: 4,
+        },
+        JitInstruction::Constant {
+            dst: float,
+            bits: 0x8000_0000,
+        },
+        JitInstruction::Numeric {
+            pc: 3,
+            dst: xor,
+            op: ScalarOperation::BitXor(IntegerType::U8),
+            lhs: ScalarOperand::Slot(x),
+            rhs: Some(ScalarOperand::Slot(y)),
+        },
+        JitInstruction::Numeric {
+            pc: 5,
+            dst: shift,
+            op:
+                ScalarOperation::Shift {
                     kind: ShiftKind::Right(IntegerType::U8),
-                    count_domain: IntegerType::U32
+                    count_domain: IntegerType::U32,
                 },
-                lhs: ScalarOperand::Slot(0),
-                rhs: Some(ScalarOperand::Slot(1)),
-            },
-            JitInstruction::Numeric {
-                pc: 7,
-                dst: 3,
-                op: ScalarOperation::FloatToInteger {
+            lhs: ScalarOperand::Slot(shifted),
+            rhs: Some(ScalarOperand::Slot(amount)),
+        },
+        JitInstruction::Numeric {
+            pc: 7,
+            dst: converted,
+            op:
+                ScalarOperation::FloatToInteger {
                     source: FloatType::F32,
-                    target: IntegerType::I16
+                    target: IntegerType::I16,
                 },
-                lhs: ScalarOperand::Slot(2),
-                rhs: None,
-            },
-            JitInstruction::Numeric {
-                pc: 9,
-                dst: 3,
-                op: ScalarOperation::IntegerNeg(IntegerType::I16),
-                lhs: ScalarOperand::Slot(3),
-                rhs: None,
-            },
-            JitInstruction::Constant { dst: 4, .. },
-            JitInstruction::Numeric {
-                pc: 12,
-                dst: 4,
-                op: ScalarOperation::Integer {
+            lhs: ScalarOperand::Slot(source),
+            rhs: None,
+        },
+        JitInstruction::Numeric {
+            pc: 9,
+            dst: negated,
+            op: ScalarOperation::IntegerNeg(IntegerType::I16),
+            lhs: ScalarOperand::Slot(negand),
+            rhs: None,
+        },
+        JitInstruction::Constant { dst: negative, .. },
+        JitInstruction::Numeric {
+            pc: 12,
+            dst: remainder,
+            op:
+                ScalarOperation::Integer {
                     domain: IntegerType::I32,
-                    op: IntegerBinaryOp::Rem
+                    op: IntegerBinaryOp::Rem,
                 },
-                lhs: ScalarOperand::Slot(4),
-                rhs: Some(ScalarOperand::Immediate(3)),
-            },
-        ]
-    ));
+            lhs: ScalarOperand::Slot(dividend),
+            rhs: Some(ScalarOperand::Immediate(3)),
+        },
+    ] = block.instructions[..]
+    else {
+        panic!("expected the verified domains, constants and arithmetic sites");
+    };
+    definitions(
+        &body,
+        [
+            byte, count, float, xor, shift, converted, negated, negative, remainder,
+        ],
+        [0, 1, 2, 0, 0, 3, 3, 4, 4],
+    );
+    assert_eq!((x, y, shifted, amount), (byte, byte, xor, count));
+    assert_eq!((source, negand, dividend), (float, converted, negative));
+    assert!(
+        matches!(block.terminator, ScalarTerminator::Return {value: JitSlot::Scalar(id), ..} if id == negated)
+    );
 }
 
 #[test]
@@ -835,55 +895,76 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
     let [entry, header, ret, compare, immediate, back, step] = body.blocks.as_slice() else {
         panic!("expected only the seven reachable blocks");
     };
-    assert_eq!(entry.instructions.len(), 2);
-    assert!(matches!(
+    let [
+        JitInstruction::Constant {
+            dst: initial,
+            bits: 0,
+        },
+        JitInstruction::Constant {
+            dst: limit,
+            bits: 10,
+        },
+    ] = entry.instructions[..]
+    else {
+        panic!("expected the initial index and limit");
+    };
+    assert_eq!(
         entry.terminator,
         ScalarTerminator::Jump {
             target: 1,
             poll: None
         }
-    ));
-    assert!(matches!(
-        header.instructions.as_slice(),
-        [JitInstruction::Numeric { pc: 5, .. }]
-    ));
-    assert!(matches!(
+    );
+    let [
+        JitInstruction::Numeric {
+            pc: 5,
+            dst: condition,
+            lhs: ScalarOperand::Slot(index),
+            rhs: Some(ScalarOperand::Slot(bound)),
+            ..
+        },
+    ] = header.instructions[..]
+    else {
+        panic!("expected the loop comparison");
+    };
+    assert_eq!(bound, limit);
+    assert_eq!(
         header.terminator,
         ScalarTerminator::Branch {
-            condition: ScalarCondition::Truthy(2),
+            condition: ScalarCondition::Truthy(condition),
             yes: 3,
             no: 2
         }
-    ));
-    assert!(matches!(
+    );
+    assert_eq!(
         ret.terminator,
         ScalarTerminator::Return {
             pc: 16,
-            value: JitSlot::Scalar(0)
+            value: JitSlot::Scalar(index)
         }
-    ));
-    assert!(matches!(
+    );
+    assert_eq!(
         compare.terminator,
         ScalarTerminator::Branch {
             condition: ScalarCondition::LessI32 {
-                lhs: 0,
-                rhs: ScalarOperand::Slot(1)
+                lhs: index,
+                rhs: ScalarOperand::Slot(limit)
             },
             yes: 4,
-            no: 2,
+            no: 2
         }
-    ));
-    assert!(matches!(
+    );
+    assert_eq!(
         immediate.terminator,
         ScalarTerminator::Branch {
             condition: ScalarCondition::LessI32 {
-                lhs: 0,
+                lhs: index,
                 rhs: ScalarOperand::Immediate(-3)
             },
             yes: 5,
-            no: 6,
+            no: 6
         }
-    ));
+    );
     assert!(matches!(
         back.terminator,
         ScalarTerminator::Jump {
@@ -891,18 +972,43 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
             poll: Some(14)
         }
     ));
-    assert!(matches!(
-        step.terminator,
-        ScalarTerminator::ForLoop {
-            predicate: LoopPredicate::Less,
-            pc: 12,
-            index: 0,
-            limit: 1,
-            step: -2,
-            back: 1,
-            exit: 5
-        }
-    ));
+    let ScalarTerminator::ForLoop {
+        predicate: LoopPredicate::Less,
+        pc: 12,
+        index: prior,
+        next,
+        limit: bound,
+        step: -2,
+        back: 1,
+        exit: 5,
+    } = step.terminator
+    else {
+        panic!("expected the fused step");
+    };
+    assert_eq!((prior, bound), (index, limit));
+    // The poll block merges the unmodified index with the step's exit.
+    let carried = body
+        .scalars
+        .transfers
+        .iter()
+        .find(|x| x.from == 5 && x.to == 1 && x.parameter == index)
+        .unwrap()
+        .value;
+    definitions(
+        &body,
+        [initial, limit, condition, index, next, carried],
+        [0, 1, 2, 0, 0, 0],
+    );
+    assert_eq!(
+        body.scalars.transfers[..],
+        [
+            edge(0, 1, index, initial),
+            edge(4, 5, carried, index),
+            edge(5, 1, index, carried),
+            edge(6, 1, index, next),
+            edge(6, 5, carried, next),
+        ]
+    );
 }
 
 #[test]
@@ -960,33 +1066,50 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     let [entry, loop_body, exit] = body.blocks.as_slice() else {
         panic!("expected the loop target to split entry");
     };
-    assert!(matches!(
-        entry.instructions.as_slice(),
-        [JitInstruction::Constant { dst: 256, bits: 7 }]
-    ));
-    assert!(matches!(
+    let [
+        JitInstruction::Constant {
+            dst: initial,
+            bits: 7,
+        },
+    ] = entry.instructions[..]
+    else {
+        panic!("expected a wide index definition");
+    };
+    assert_eq!(
         entry.terminator,
         ScalarTerminator::Jump {
             target: 1,
             poll: None
         }
-    ));
-    assert!(matches!(
-        loop_body.instructions.as_slice(),
-        [JitInstruction::Constant { dst: 0, bits: 7 }]
-    ));
-    assert!(matches!(
-        loop_body.terminator,
-        ScalarTerminator::ForLoop {
-            predicate: LoopPredicate::Less,
-            pc: 3,
-            index: 256,
-            limit: 0,
-            step: 3,
-            back: 1,
-            exit: 2
-        }
-    ));
+    );
+    let [
+        JitInstruction::Constant {
+            dst: bound,
+            bits: 7,
+        },
+    ] = loop_body.instructions[..]
+    else {
+        panic!("expected the limit in the loop body");
+    };
+    let ScalarTerminator::ForLoop {
+        predicate: LoopPredicate::Less,
+        pc: 3,
+        index,
+        next,
+        limit,
+        step: 3,
+        back: 1,
+        exit: 2,
+    } = loop_body.terminator
+    else {
+        panic!("expected the wide fused step");
+    };
+    assert_eq!(bound, limit);
+    definitions(&body, [initial, limit, index, next], [256, 0, 256, 256]);
+    assert_eq!(
+        body.scalars.transfers[..],
+        [edge(0, 1, index, initial), edge(1, 1, index, next)]
+    );
     assert!(matches!(
         exit.instructions.as_slice(),
         [JitInstruction::Direct(site)]

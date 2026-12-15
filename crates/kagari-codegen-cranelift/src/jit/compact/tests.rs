@@ -17,13 +17,13 @@ use kagari_exec::{
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        CallArgs, CallTarget, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity,
-        JitEntryFn,
-        JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StaticRoot},
-        JitSlot, JitVmCtx, PollSite, ScalarArguments,
+        CallArgs, CallTarget, EdgeArgument, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody,
+        JitCapacity, JitEntryFn,
+        JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StaticRoot},
+        JitSlot, JitVmCtx, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
-        ScalarSnapshot,
+        ScalarSnapshot, ScalarSsa,
         ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
         ScalarTrap,
     },
@@ -35,6 +35,27 @@ use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::{array, ffi::c_void, mem, ptr, sync::Mutex};
 
 const UNWRITTEN: u64 = 0xfeed_face_feed_face;
+
+fn scalars(homes: &[u16]) -> ScalarSsa {
+    ScalarSsa {
+        homes: homes.into(),
+        ..ScalarSsa::default()
+    }
+}
+
+fn edge(from: u32, to: u32, parameter: u32, value: u32) -> EdgeArgument {
+    EdgeArgument {
+        from,
+        to,
+        parameter,
+        value,
+    }
+}
+
+// Two inputs, then the index parameter and updated index in home zero.
+fn loop_inputs(back: u32) -> Box<[EdgeArgument]> {
+    Box::new([edge(back, 0, 2, 3), edge(EdgeArgument::ENTRY, 0, 2, 0)])
+}
 
 struct PollTrace {
     sites: Vec<usize>,
@@ -225,7 +246,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         &mut owner,
         [
             JitBody {
-                arguments: None,
+                scalars: ScalarSsa::default(),
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
@@ -242,7 +263,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
-                arguments: None,
+                scalars: scalars(&[0]),
                 overflow: Default::default(),
                 slots: vec![I64],
                 param_count: 1,
@@ -259,7 +280,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
-                arguments: None,
+                scalars: ScalarSsa::default(),
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
@@ -312,7 +333,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
         &mut owner,
         [
             JitBody {
-                arguments: None,
+                scalars: scalars(&[0, 1, 0]),
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
@@ -327,18 +348,18 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                             domain: IntegerType::I64,
                             op: IntegerBinaryOp::Add,
                         },
-                        dst: 0,
+                        dst: 2,
                         lhs: Slot(0),
                         rhs: Some(Slot(1)),
                     }],
                     terminator: Return {
                         pc: 12,
-                        value: JitSlot::Scalar(0),
+                        value: JitSlot::Scalar(2),
                     },
                 }],
             },
             JitBody {
-                arguments: None,
+                scalars: scalars(&[0, 1, 2, 3, 2, 2, 2, 2]),
                 overflow: Default::default(),
                 slots: vec![F64, F64, F64, F64],
                 param_count: 2,
@@ -356,40 +377,40 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                         Numeric {
                             pc: 4,
                             op: ScalarOperation::FloatSub(FloatType::F64),
-                            dst: 2,
+                            dst: 4,
                             lhs: Slot(2),
                             rhs: Some(Slot(1)),
                         },
                         Numeric {
                             pc: 5,
                             op: ScalarOperation::FloatMul(FloatType::F64),
-                            dst: 2,
-                            lhs: Slot(2),
+                            dst: 5,
+                            lhs: Slot(4),
                             rhs: Some(Slot(3)),
                         },
                         Numeric {
                             pc: 6,
                             op: ScalarOperation::FloatAdd(FloatType::F64),
-                            dst: 2,
-                            lhs: Slot(2),
+                            dst: 6,
+                            lhs: Slot(5),
                             rhs: Some(Slot(3)),
                         },
                         Numeric {
                             pc: 7,
                             op: ScalarOperation::FloatRem(FloatType::F64),
-                            dst: 2,
-                            lhs: Slot(2),
+                            dst: 7,
+                            lhs: Slot(6),
                             rhs: Some(Slot(3)),
                         },
                     ],
                     terminator: Return {
                         pc: 8,
-                        value: JitSlot::Scalar(2),
+                        value: JitSlot::Scalar(7),
                     },
                 }],
             },
             JitBody {
-                arguments: None,
+                scalars: scalars(&[0, 1]),
                 overflow: Default::default(),
                 slots: vec![I32, I64],
                 param_count: 1,
@@ -447,15 +468,15 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
         (11, IntegerBinaryOp::Mul, 3),
     ];
     let mut instructions = vec![];
-    for (pc, op, immediate) in operations {
+    for (i, (pc, op, immediate)) in operations.into_iter().enumerate() {
         instructions.push(Numeric {
             pc,
             op: ScalarOperation::Integer {
                 domain: IntegerType::I32,
                 op,
             },
-            dst: 0,
-            lhs: Slot(0),
+            dst: i as u32 + 1,
+            lhs: Slot(i as u32),
             rhs: Some(Immediate(immediate)),
         });
     }
@@ -463,7 +484,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: None,
+            scalars: scalars(&[0; 4]),
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
@@ -475,7 +496,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
                 instructions,
                 terminator: Return {
                     pc: 12,
-                    value: JitSlot::Scalar(0),
+                    value: JitSlot::Scalar(3),
                 },
             }],
         }],
@@ -503,7 +524,10 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         &mut owner,
         [
             JitBody {
-                arguments: None,
+                scalars: ScalarSsa {
+                    transfers: loop_inputs(0),
+                    ..scalars(&[0, 1, 0, 0])
+                },
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
@@ -517,7 +541,8 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         terminator: ForLoop {
                             predicate: LoopPredicate::Less,
                             pc: 4,
-                            index: 0,
+                            index: 2,
+                            next: 3,
                             limit: 1,
                             step: 1,
                             back: 0,
@@ -529,13 +554,16 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         instructions: vec![],
                         terminator: Return {
                             pc: 6,
-                            value: JitSlot::Scalar(0),
+                            value: JitSlot::Scalar(3),
                         },
                     },
                 ],
             },
             JitBody {
-                arguments: None,
+                scalars: ScalarSsa {
+                    transfers: Box::new([edge(0, 0, 1, 2), edge(EdgeArgument::ENTRY, 0, 1, 0)]),
+                    ..scalars(&[0; 3])
+                },
                 overflow: Default::default(),
                 slots: vec![I32],
                 param_count: 1,
@@ -549,8 +577,9 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         terminator: ForLoop {
                             predicate: LoopPredicate::Less,
                             pc: 8,
-                            index: 0,
-                            limit: 0,
+                            index: 1,
+                            next: 2,
+                            limit: 2,
                             step: -1,
                             back: 0,
                             exit: 1,
@@ -561,7 +590,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         instructions: vec![],
                         terminator: Return {
                             pc: 10,
-                            value: JitSlot::Scalar(0),
+                            value: JitSlot::Scalar(2),
                         },
                     },
                 ],
@@ -614,7 +643,10 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: None,
+            scalars: ScalarSsa {
+                transfers: loop_inputs(2),
+                ..scalars(&[0, 1, 0, 0])
+            },
             overflow: Default::default(),
             slots: vec![I32, Bool],
             param_count: 2,
@@ -627,7 +659,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     instructions: vec![],
                     terminator: Branch {
                         condition: LessI32 {
-                            lhs: 0,
+                            lhs: 2,
                             rhs: Immediate(0),
                         },
                         yes: 1,
@@ -651,8 +683,8 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                             domain: IntegerType::I32,
                             op: IntegerBinaryOp::Add,
                         },
-                        dst: 0,
-                        lhs: Slot(0),
+                        dst: 3,
+                        lhs: Slot(2),
                         rhs: Some(Immediate(1)),
                     }],
                     terminator: Jump {
@@ -665,7 +697,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     instructions: vec![],
                     terminator: Return {
                         pc: 33,
-                        value: JitSlot::Scalar(0),
+                        value: JitSlot::Scalar(2),
                     },
                 },
                 JitBlock {
@@ -714,7 +746,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: None,
+            scalars: scalars(&[0]),
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,

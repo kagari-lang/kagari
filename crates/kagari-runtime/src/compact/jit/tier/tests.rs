@@ -2,8 +2,8 @@ use super::*;
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{
-        EdgeArgument, JitBlock, JitEntry, JitSlot, JitVmCtx, ScalarArguments, ScalarValue,
-        Selection,
+        CallArgs, CallSite, CallTarget, EdgeArgument, JitBlock, JitEntry, JitSlot, JitVmCtx,
+        ScalarSnapshot, ScalarSsa, Selection,
     },
 };
 use std::sync::atomic::AtomicUsize;
@@ -50,7 +50,7 @@ unsafe impl JitPreparation for UnitCompiler {
 
 fn empty() -> JitBody {
     JitBody {
-        arguments: None,
+        scalars: ScalarSsa::default(),
         overflow: Default::default(),
         slots: vec![],
         param_count: 0,
@@ -110,51 +110,91 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
 }
 
 #[test]
-fn variable_sized_switch_and_scalar_slots_consume_the_same_budget() {
+fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
     let mut body = empty();
     body.slots.push(ValueType::I32);
-    body.blocks[0].terminator = ScalarTerminator::Switch {
-        slot: 0,
-        cases: vec![(0, 0), (2, 0)],
-        default: 0,
-    };
-    assert_eq!(charge(&body, 4), Some(0));
-    assert_eq!(charge(&body, 3), None);
+    body.param_count = 1;
+    body.scalars.homes = Box::new([0]);
+    body.blocks.insert(
+        0,
+        JitBlock {
+            staged_entry: 0,
+            instructions: vec![],
+            terminator: ScalarTerminator::Switch {
+                slot: 0,
+                cases: vec![(0, 1), (2, 1)],
+                default: 1,
+            },
+        },
+    );
+    assert_eq!(charge(&body, 6), Some(0));
+    assert_eq!(charge(&body, 5), None);
 
-    // A single lookup still carries every row into this compilation.
+    // A hit writes the same home twice. Both definitions and every row count.
+    body.scalars.homes = Box::new([0; 3]);
+    body.blocks.insert(
+        1,
+        JitBlock {
+            staged_entry: 0,
+            instructions: vec![],
+            terminator: ScalarTerminator::Jump {
+                target: 2,
+                poll: None,
+            },
+        },
+    );
     body.blocks[0].terminator = ScalarTerminator::Select(Box::new(Selection {
         slot: 0,
         low: -1,
-        dst: [0; 2],
-        target: 0,
-        default: 0,
+        dst: [1, 2],
+        target: 1,
+        default: 2,
         site: (0, 0),
         values: vec![i32::MAX; WORK_LIMIT].into_boxed_slice(),
     }));
     assert_eq!(charge(&body, WORK_LIMIT), None);
-    assert_eq!(charge(&body, WORK_LIMIT + 2), Some(0));
+    assert_eq!(charge(&body, WORK_LIMIT + 7), Some(0));
 
-    // Two captures supply one block parameter used by a call.
-    body.arguments = Some(Box::new(ScalarArguments {
-        values: vec![ScalarValue::Captured(ValueType::I32); 3],
-        transfers: vec![
-            EdgeArgument {
-                from: 1,
-                to: 3,
-                parameter: 2,
-                value: 0,
+    // Two edges supply a single parameter to one call with one operand.
+    body.scalars.homes = Box::new([0; 4]);
+    body.scalars.transfers = Box::new([
+        EdgeArgument {
+            from: 0,
+            to: 2,
+            parameter: 3,
+            value: 0,
+        },
+        EdgeArgument {
+            from: 1,
+            to: 2,
+            parameter: 3,
+            value: 2,
+        },
+    ]);
+    body.scalars.operands = Box::new([3]);
+    body.outgoing_scalars = 1;
+    body.blocks[2]
+        .instructions
+        .push(JitInstruction::Call(CallSite {
+            pc: 3,
+            self_tail: false,
+            target: CallTarget::Native(0),
+            args: CallArgs {
+                scalars: ScalarSnapshot {
+                    first: 0,
+                    base: 1,
+                    count: 1,
+                },
+                ..CallArgs::default()
             },
-            EdgeArgument {
-                from: 2,
-                to: 3,
-                parameter: 2,
-                value: 1,
-            },
-        ],
-        operands: vec![2],
-    }));
-    assert_eq!(charge(&body, WORK_LIMIT + 7), None);
-    assert_eq!(charge(&body, WORK_LIMIT + 8), Some(0));
+            result: JitSlot::Empty,
+        }));
+    body.blocks[2].terminator = ScalarTerminator::Return {
+        pc: 4,
+        value: JitSlot::Empty,
+    };
+    assert_eq!(charge(&body, WORK_LIMIT + 11), None);
+    assert_eq!(charge(&body, WORK_LIMIT + 12), Some(0));
 }
 
 #[test]

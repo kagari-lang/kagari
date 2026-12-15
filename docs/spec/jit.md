@@ -227,8 +227,9 @@ Neither proof permits assuming an ordinary field or an enum tag is fixed.
 A scalar-only argument captures its value at the original move, even if
 a later operand overwrites the source. Preserve the selected value
 through joins. All scalar call plans use the same ordered definition
-IDs. A complete group of adjacent moves may use the passing locals
-directly. A private register entry can take the values directly. A pointer
+IDs as ordinary scalar operations. An outgoing move aliases the evaluated
+definition, regardless of intervening work. An expansion or private
+register entry can take the values directly. A pointer
 entry needs contiguous words. The Runtime path receives the original
 call-site word PC and a native-stack scalar snapshot, including when
 private admission fails. For calls in bodies with reference slots or

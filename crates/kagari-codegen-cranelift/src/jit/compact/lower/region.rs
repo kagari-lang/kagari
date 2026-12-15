@@ -4,7 +4,6 @@
 use super::{
     BodyLowering,
     flow::{Edge, Flow},
-    scalar_type,
 };
 use crate::{
     internal_error,
@@ -143,26 +142,27 @@ impl<'a> BodyLowering<'a> {
             }
             root_vars.insert(index as u32, v);
         }
-        let mut slots = Vec::with_capacity(body.slots.len());
-        for (index, &ty) in body.slots.iter().enumerate() {
-            let var = self.builder.declare_var(scalar_type(ty)?);
-            if let Some(&bits) = scalar_prefix.get(index) {
-                let value = self.unpack_scalar(ty, bits)?;
-                self.builder.def_var(var, value);
-            } else if let Some(operand) = snapshot.next() {
+        let flow = Flow::new(&mut self.builder, body, cancel)?;
+        for index in 0..body.param_count {
+            let (ty, var) = flow.value(index as u32)?;
+            let value = if let Some(&bits) = scalar_prefix.get(index) {
+                self.unpack_scalar(ty, bits)?
+            } else {
+                let operand = snapshot
+                    .next()
+                    .ok_or_else(|| internal_error("missing expanded scalar parameter"))?;
                 let (actual, value) = self.argument(operand)?;
                 if actual != ty {
                     return Err(internal_error("mismatched expanded parameter type"));
                 }
-                self.builder.def_var(var, value);
-            }
-            slots.push((ty, var));
+                value
+            };
+            self.builder.def_var(var, value);
         }
-        let flow = Flow::new(&mut self.builder, body, cancel)?;
         let destination = match site.result {
             JitSlot::Empty => Destination::Unit,
             JitSlot::Scalar(dst) => {
-                let (ty, var) = self.slot(dst)?;
+                let (ty, var) = self.flow.value(dst)?;
                 Destination::Scalar(ty, var)
             }
             JitSlot::Root(dst) => Destination::Root(dst, self.builder.declare_var(self.pointer)),
@@ -171,14 +171,12 @@ impl<'a> BodyLowering<'a> {
         let lengths = mem::replace(&mut self.array_lengths, lengths);
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
-        let slots = mem::replace(&mut self.slots, slots);
         let flow = mem::replace(&mut self.flow, flow);
         self.region_body(body, miss, order, destination, defer_entry, cancel)?;
         self.region = parent;
         self.array_lengths = lengths;
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
-        self.slots = slots;
         self.flow = flow;
         if let Destination::Root(dst, var) = destination {
             let word = self.builder.use_var(var);
@@ -198,10 +196,11 @@ impl<'a> BodyLowering<'a> {
     ) -> Result<(), BackendCompileError> {
         let join = self.builder.create_block();
         let mut prefix = 0;
-        self.builder.ins().jump(self.flow.blocks[0], &[]);
+        self.entry()?;
         for (index, successor) in block_order(body, order) {
             let block = &body.blocks[index];
-            self.builder.switch_to_block(self.flow.blocks[index]);
+            self.flow
+                .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             if matches!(block.terminator, ScalarTerminator::Trap { .. }) {
                 self.builder.ins().jump(miss, &[]);
                 continue;

@@ -436,6 +436,10 @@ impl VerifiedFlow {
         self.blocks.len()
     }
 
+    pub(crate) fn jumps_to_entry(&self) -> bool {
+        self.targets.contains(&0)
+    }
+
     /// Containing block of a reachable executable instruction.
     pub(crate) fn containing(&self, ordinal: usize) -> usize {
         self.blocks

@@ -40,14 +40,13 @@ impl Budget {
     }
 }
 
-/// Adjacent inputs permit expansion. All call plans retain the same
+/// All call plans retain the same
 /// scalar snapshot, even if the caller exhausts its expansion budget.
 #[derive(Clone, Copy)]
 struct Site<'a> {
     index: usize,
     call: CallSite,
     block: &'a [JitInstruction],
-    adjacent: bool,
 }
 
 impl Projection<'_> {
@@ -56,15 +55,9 @@ impl Projection<'_> {
         index: usize,
         call: CallSite,
         block: &[JitInstruction],
-        adjacent: bool,
         budget: &mut Budget,
     ) -> (JitInstruction, usize) {
-        let site = Site {
-            index,
-            call,
-            block,
-            adjacent,
-        };
+        let site = Site { index, call, block };
         if self.calls == CallPolicy::Inline
             && let Some(site) = self.inline_call(site, &mut budget.expansion)
         {
@@ -195,17 +188,12 @@ impl Projection<'_> {
     }
 
     fn inline_call(&self, site: Site<'_>, budget: &mut usize) -> Option<InlineCall> {
-        let Site {
-            index,
-            call,
-            block,
-            adjacent,
-        } = site;
+        let Site { index, call, block } = site;
         if *budget == 0 {
             return None;
         }
         let result = call.scalar_result();
-        if !self.has_roots && (!adjacent || result.is_none()) {
+        if call.self_tail || (!self.has_roots && result.is_none()) {
             return None;
         }
         let site = self.select_call(index, call.target, |target| {
@@ -269,7 +257,7 @@ impl Projection<'_> {
         let args = direct_sources(args)?;
         let root = *args.sources.get(receiver as usize)?;
         let before = &block[..block.len().checked_sub(args.sources.len())?];
-        if let Some(src) = stored_scalar(before.last()?, root, layout, |i| self.arguments.local(i))
+        if let Some(src) = stored_scalar(before.last()?, root, layout, |i| self.scalars.operand(i))
         {
             return Some(InlineBody::Forward { src, result });
         }

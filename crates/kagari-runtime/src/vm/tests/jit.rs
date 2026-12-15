@@ -34,7 +34,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx, PollSite,
-        ScalarTerminator, ScalarTrap,
+        ScalarSsa, ScalarTerminator, ScalarTrap,
     },
     native_import::{NativeImport, binding_id},
     updates::{BodyClassification, SourceRecord},
@@ -132,7 +132,10 @@ unsafe impl JitPreparation for ScalarShim {
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
         let expected = JitBody {
-            arguments: None,
+            scalars: ScalarSsa {
+                homes: Box::new([0]),
+                ..ScalarSsa::default()
+            },
             overflow: Default::default(),
             slots: vec![ValueType::I32],
             param_count: 1,
@@ -662,9 +665,8 @@ unsafe impl JitPreparation for ForLoopFaultShim {
         if !body.is_some_and(|body| {
             body.param_count == 2
                 && body.slots.starts_with(&[ValueType::I32, ValueType::I32])
-
                 && body.blocks.iter().any(|block| {
-                    matches!(block.terminator, ScalarTerminator::ForLoop { pc, step: 1, .. } if pc == self.pc)
+                    matches!(block.terminator, ScalarTerminator::ForLoop { pc, step: 1, .. } if pc as usize == self.pc)
                 })
         }) {
             return Err(JitPreparationError::Compile(
@@ -951,7 +953,10 @@ unsafe impl JitPreparation for BranchIdentityShim {
         assert_eq!(
             projected,
             Some(&JitBody {
-                arguments: None,
+                scalars: ScalarSsa {
+                    homes: Box::new([0, 1]),
+                    ..ScalarSsa::default()
+                },
                 overflow: Default::default(),
                 slots: vec![ValueType::I32, ValueType::I32],
                 param_count: 1,

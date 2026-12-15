@@ -160,7 +160,7 @@ impl Solver {
                     }
                     continue;
                 }
-                Value::Selected(pred) => {
+                Value::Selected(pred, _) => {
                     let ScalarTerminator::Select(table) = &graph.blocks[pred].terminator else {
                         unreachable!("selection result")
                     };

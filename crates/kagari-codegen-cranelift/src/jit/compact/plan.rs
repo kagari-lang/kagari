@@ -16,7 +16,7 @@ use kagari_exec::{
     jit::{
         Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, InlineArgs, InlineBody,
         InlineCall, InstalledOp, JitBody, JitCapacity, JitInstruction, ScalarPrimitive,
-        ScalarSnapshot, ScalarTerminator, Transfer,
+        ScalarTerminator, Transfer,
     },
 };
 use std::{iter, slice};
@@ -316,8 +316,7 @@ pub(super) fn prepare(
                 // Runtime grants no private machine credit with cancellation.
                 // An expansion takes no machine credit and would skip its poll.
                 let route = if !EXECUTION_CANCELLATION
-                    && let Some(demand) =
-                        qualify(bodies, body, site, MAX_LEVELS, true, &mut budget, None)
+                    && let Some(demand) = qualify(bodies, site, MAX_LEVELS, true, &mut budget, None)
                     && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
                 {
                     remaining = budget;
@@ -366,15 +365,8 @@ pub(super) fn prepare(
             let mut budget = remaining;
             let plan = &mut plans[i];
             if let Some(path) = Path::choose(bodies, site, budget)
-                && let Some(demand) = qualify(
-                    bodies,
-                    body,
-                    site,
-                    MAX_LEVELS,
-                    true,
-                    &mut budget,
-                    Some(&path),
-                )
+                && let Some(demand) =
+                    qualify(bodies, site, MAX_LEVELS, true, &mut budget, Some(&path))
                 && !demand.has_loop
                 && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
             {
@@ -599,19 +591,8 @@ struct Demand {
     banks: [u32; 2],
 }
 
-/// Expanded bodies own their locals, but have no physical argument stage.
-fn local_inputs(body: &JitBody, inputs: ScalarSnapshot) -> bool {
-    (0..inputs.count).all(|i| {
-        body.arguments
-            .as_deref()
-            .and_then(|args| args.local(inputs.first as usize + usize::from(i)))
-            .is_some()
-    })
-}
-
 fn qualify(
     bodies: &[Option<JitBody>],
-    caller: &JitBody,
     site: &DirectCall,
     levels: usize,
     can_commit: bool,
@@ -619,17 +600,15 @@ fn qualify(
     path: Option<&Path>,
 ) -> Option<Demand> {
     let body = bodies.get(site.target)?.as_ref()?;
-    // Only the local prefix is replicated in full. Captures and
-    // parameters are created on demand in the expanded body.
+    // Each expansion declares one variable per scalar definition.
+    // Scalar arguments already name the caller's evaluated definitions.
     if levels == 0
         || usize::from(site.extents[0]) > REGION_VARIABLES
-        || body.slots.len() > REGION_VARIABLES
+        || body.scalars.homes.len() > REGION_VARIABLES
     {
         return None;
     }
-    if site.sources.len() != usize::from(site.args.roots)
-        || !local_inputs(caller, site.args.scalars)
-    {
+    if site.sources.len() != usize::from(site.args.roots) {
         return None;
     }
     let mut demand = Demand {
@@ -699,7 +678,6 @@ fn qualify(
                 | JitInstruction::Copy { .. }
                 | JitInstruction::CopyRoot { .. }
                 | JitInstruction::Numeric { .. }
-                | JitInstruction::Stage { .. }
                 // These operations read only carriers and immutable tags.
                 // A guard can still miss before committing this block.
                 | JitInstruction::Enum { .. }
@@ -761,18 +739,11 @@ fn qualify(
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {
-                    qualify(bodies, body, child, levels - 1, terminal, budget, path)?
+                    qualify(bodies, child, levels - 1, terminal, budget, path)?
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
                 {
-                    let inputs = match &child.args {
-                        InlineArgs::Snapshot(inputs) => *inputs,
-                        InlineArgs::Banks(args) => args.inputs.scalars,
-                    };
-                    if !local_inputs(body, inputs) {
-                        return None;
-                    }
                     match &child.body {
                         InlineBody::Scalar { value, .. } => {
                             // The instruction itself already paid for one step.
@@ -831,7 +802,6 @@ fn infallible_suffix<'a>(
                     JitInstruction::Constant { .. }
                     | JitInstruction::Copy { .. }
                     | JitInstruction::CopyRoot { .. }
-                    | JitInstruction::Stage { .. }
                     | JitInstruction::Equal { text: false, .. }
                     | JitInstruction::Enum {
                         operation: EnumOp::Construct { .. },
