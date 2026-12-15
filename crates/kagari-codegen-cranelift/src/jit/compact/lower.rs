@@ -13,7 +13,7 @@ use self::{
 };
 use super::{
     abi, check_cancel,
-    plan::{self, Inputs, Plan},
+    plan::{self, Expansion, Inputs, Plan},
 };
 use crate::internal_error;
 use cranelift_codegen::{
@@ -65,6 +65,7 @@ pub(super) fn define_linked(
     if body.param_count > body.slots.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
+    let expansion = plan.expansion;
     let declared = plan.core;
     let target = module.target_config();
     let pointer = target.pointer_type();
@@ -135,12 +136,11 @@ pub(super) fn define_linked(
         error,
     };
     lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
-    let expanded = lower.direct_calls.expanded;
     lower.builder.finalize(target);
     let analyzed = ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
     if analyzed && symbol.is_none() {
-        optimize_managed(body, expanded, &mut context, module.isa())
+        optimize_managed(body, expansion, &mut context, module.isa())
             .map_err(|e| internal_error(format!("optimize managed operations: {e}")))?;
         check_cancel(cancel)?;
     }
@@ -170,11 +170,13 @@ pub(super) fn define_linked(
 // when the original caller has no back edge or also calls other bodies.
 fn optimize_managed(
     body: &JitBody,
-    expanded: bool,
+    expansion: Expansion,
     context: &mut Context,
     isa: &dyn TargetIsa,
 ) -> CodegenResult<()> {
-    if isa.flags().opt_level() != OptLevel::None || !(expanded || abi::has_loop(body)) {
+    let expanded = expansion != Expansion::None;
+    let has_loop = expansion == Expansion::Loop || abi::has_loop(body);
+    if isa.flags().opt_level() != OptLevel::None || !(expanded || has_loop) {
         return Ok(());
     }
     let func = &context.func;
@@ -198,7 +200,7 @@ fn optimize_managed(
     }
     // Loops can also repeat expanded capacity tests or reuse arithmetic
     // across word-sized sign guards, e.g. both uses of i + 1 in a sum.
-    if guards < 2 && !((expanded || word_test) && abi::has_loop(body)) {
+    if guards < 2 && !((expanded || word_test) && has_loop) {
         return Ok(());
     }
     optimize_graph(context, isa)

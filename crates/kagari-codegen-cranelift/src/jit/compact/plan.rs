@@ -28,8 +28,17 @@ pub(super) enum Call {
     Machine(Target, u64),
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) enum Expansion {
+    #[default]
+    None,
+    Acyclic,
+    Loop,
+}
+
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) expansion: Expansion,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
     /// No outgoing CopyRoot survives. A successful substitution need
@@ -243,6 +252,9 @@ pub(super) fn prepare(
                     // Keep the public result pointer out of an expanded loop.
                     if demand.has_loop {
                         plans[i].declare(module, body)?;
+                        plans[i].expansion = Expansion::Loop;
+                    } else if plans[i].expansion == Expansion::None {
+                        plans[i].expansion = Expansion::Acyclic;
                     }
                     Call::Expand(need)
                 } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {

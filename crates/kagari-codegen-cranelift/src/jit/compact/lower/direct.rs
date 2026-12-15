@@ -21,7 +21,6 @@ use std::{collections::BTreeMap, mem::offset_of};
 pub(super) struct DirectCalls {
     plan: Plan,
     imports: BTreeMap<FuncId, ir::FuncRef>,
-    pub(super) expanded: bool,
     finish: Option<ir::SigRef>,
 }
 
@@ -33,22 +32,17 @@ impl DirectCalls {
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let mut imports = BTreeMap::new();
-        let mut expanded = false;
         for (_, route) in &plan.calls {
             check_cancel(cancel)?;
-            match route {
-                Call::Expand(_) => expanded = true,
-                Call::Machine(target, _) => {
-                    imports
-                        .entry(target.id)
-                        .or_insert_with(|| module.declare_func_in_func(target.id, function));
-                }
+            if let Call::Machine(target, _) = route {
+                imports
+                    .entry(target.id)
+                    .or_insert_with(|| module.declare_func_in_func(target.id, function));
             }
         }
         Ok(Self {
             plan,
             imports,
-            expanded,
             finish: None,
         })
     }

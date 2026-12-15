@@ -649,7 +649,8 @@ flowchart TD
     P --> L[Link installed operations in place]
     J --> L
     L --> B[Temporary call plans and physical entry obligations]
-    B --> C[Cranelift SSA, CLIF optimization and native image]
+    B --> F[CLIF with expanded loops and original recovery edges]
+    F --> C[Bounded SSA proofs, selective optimization and native image]
     P --> I[Portable VM with bounded ARM64 segments]
     I --> R[Runtime admission, roots and version selection]
     C --> R
@@ -3058,3 +3059,74 @@ and a sign test. Check their costs independently. Repaired the JV62
 inventory assertion. All 40 selected benchmark tests, both sets of 49
 KBC preparations, diagnostic Clippy, fixture formatting and local
 checks passed. Full suites and other platforms remain CI scope.
+
+### JV64 Carry loop values through the actual caller
+
+The measured program calls `main`. The field loop runs inside its
+substitution. Looking only at the original method missed the hot
+path. A method with no back edge of its own can contain an expanded
+loop. Record that distinction in the existing call plan at admission
+and remove the second inference of expansion during call import.
+Use it in the selective e-graph policy. No installation state changes.
+
+Thread the true edge of a branch through an empty, warm, parameterless
+block containing only a jump. Count actual edges, including duplicate
+targets. Require the branch to be its sole predecessor and a destination
+parameter among the jump arguments. Copy the
+[entire argument list](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/instructions.rs#L154-L166)
+before removing the block. Cranelift 0.137.1 can then
+[place the parallel copies](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/blockorder.rs#L197-L231)
+beside the test. Do this before the numeric candidate check, including
+wrapping bodies. Retain the guard proof across a separate jump when a
+store or cancellation poll prevents threading.
+
+Refine [signed intervals](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges/finite.rs)
+only after convergence. As in [LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Analysis/ScalarEvolution.cpp#L6295-L6315),
+bound successful back edges. With two actual inputs an update that
+advances a counter by at least p in one direction can traverse that
+edge at most K = floor((hi − lo) / p) times before a fresh seed.
+Require checked progress and exact SSA identity at forwarding joins.
+For a closed cycle of at most eight copies or checked updates, each
+header value is a seed plus at most K deltas. Include zero and use
+i128 endpoints. Keep testing the last attempted operation separately.
+
+For `(left, right) = (right, left + 1)` with seeds 1 and 2 and
+50003 visits the upper bound is 50004 at entry and 50005 after
+the add. Without a counter proof keep the sign guard. A third input,
+a reset on one arm or a wrapping step cannot justify progress.
+The original MAX + 1 test now gets a sign branch. Check its exact
+mask, destination and a reachable first increment with a safe product.
+
+JV38, four pairs, same 16 KBCs per policy, no timed instrumentation.
+Checked flat and wrapped field loops 31.38 → 15.92 and 31.42 →
+16.12 µs. Wrapping arithmetic 31.90 → 16.10 and 31.75 → 16.25.
+The checked inner loop in `main` loses the sign branch, one move
+and one taken branch. It still rematerializes the limit. Without
+finite refinement the second checked loop took 18.12 vs 16.08.
+Checked image sum 404840 → 403948 B, sum of per-image native
+preparation medians 256.27 → 256.05 ms. Wrapping 391220 → 391216 B,
+238.79 → 237.61 ms.
+
+- Late threading alone left the actual entry unchanged. Threading
+  every copy including forward joins cost 5–7% on wrapping Vec get
+  and iteration. Excluding all callers missed the expanded loop with
+  its cold callback. Retain the SSA parameter criterion. In a separate
+  native check of the same recurrence, same register moves and
+  reordered exits, two taken branches took 2.03× one. Rotating the
+  registers and low address bits in isolation gave 0.999–1.001.
+- Two JV30 pairs on all 14 full inputs, one warmup and two samples,
+  JIT ratio 0.983. List 60.46 → 49.13 ms. Its recursive `tak`
+  contains an expanded loop. After CLIF optimization, conditional
+  branches 37 → 29, loads 185 → 152, ARM64 2468 → 2156 B. The
+  reported stack bound grew 224 → 256 B. Warm direct entries stayed
+  at 4296001. Storage 203.23 → 198.19, Havlak 307.24 → 301.90.
+  Against JV08 Java, micro / macro / all 2.33 / 4.04 / 2.84.
+  These short comparisons still miss the gates.
+
+Independent review covered success-only arithmetic, repeated targets,
+a late seed and a reset that would lose the fourth overflow. The
+13 backend and 10 SDK cases passed, plus three from each under
+cancellation. Both compiler-free builds and local checks passed after
+fixing a qualified import. Net +214 production effective lines. No
+bytecode, Runtime or interpreter change. Platform execution and full
+tests remain with CI. Next isolate forwarding calls in vector updates.

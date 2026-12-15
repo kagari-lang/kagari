@@ -1,17 +1,19 @@
 //! Bounded scalar facts on the finalized SSA graph, including guarded
 //! substitutions and their ordinary fallback edges. No fact survives compilation.
 
+mod finite;
 #[cfg(test)]
 mod tests;
 
+use self::finite::Inputs;
 use super::check_cancel;
 use cranelift_codegen::{
     Context,
     cursor::{Cursor, FuncCursor},
     entity::SecondaryMap,
     ir::{
-        Block, DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode, Type, Value,
-        ValueDef,
+        Block, BlockCall, DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode,
+        Type, Value, ValueDef,
         condcodes::IntCC,
         types::{F32, F64, I32, I64},
     },
@@ -138,7 +140,7 @@ enum Incoming {
     Other,
 }
 
-fn eligible_edges(func: &Function) -> Option<SecondaryMap<Block, Incoming>> {
+fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
     let dfg = &func.dfg;
     if dfg.num_values().max(dfg.num_insts()).max(dfg.num_blocks()) > MAX_ENTITIES {
         return None;
@@ -181,7 +183,46 @@ fn eligible_edges(func: &Function) -> Option<SecondaryMap<Block, Incoming>> {
             }
         }
     }
+    // Thread empty latches before arithmetic rewriting. Wrapping loops
+    // can benefit even if there is no range proof to attempt.
+    func.dfg.resolve_all_aliases();
+    for (block, &entry) in incoming.iter() {
+        if let Incoming::Taken(branch) = entry
+            && let Some(back) = carried_jump(func, block)
+        {
+            // Every operand is available at the sole predecessor. This latch
+            // has no live definitions, and its successor already had a
+            // Jump predecessor, so it cannot have a stale Taken fact.
+            let direct = back.deep_clone(&mut func.dfg.value_lists);
+            let InstructionData::Brif { blocks, .. } = &mut func.dfg.insts[branch] else {
+                unreachable!()
+            };
+            blocks[0] = direct;
+            func.layout.remove_block_and_insts(block);
+        }
+    }
     candidate.then_some(incoming)
+}
+
+// The copy-only latch becomes a critical edge. Cranelift can place its
+// parallel copies next to the branch. Never bypass a poll or an effect.
+fn carried_jump(func: &Function, block: Block) -> Option<BlockCall> {
+    if !func.dfg.block_params(block).is_empty() || func.layout.is_cold(block) {
+        return None;
+    }
+    let mut insts = func.layout.block_insts(block);
+    let InstructionData::Jump { destination, .. } = func.dfg.insts[insts.next()?] else {
+        return None;
+    };
+    // A carried parameter of the destination identifies a back edge
+    // without a layout convention or a separate loop tree.
+    let dfg = &func.dfg;
+    let header = destination.block(&dfg.value_lists);
+    let carried = destination
+        .args(&dfg.value_lists)
+        .filter_map(|arg| arg.as_value())
+        .any(|v| matches!(dfg.value_def(v), ValueDef::Param(b, _) if b == header));
+    (carried && insts.next().is_none()).then_some(destination)
 }
 
 /// Run once on the finalized graph before general CLIF optimization.
@@ -196,10 +237,9 @@ pub(super) fn simplify(
     func: &mut Function,
     cancel: &CancellationToken,
 ) -> Result<bool, BackendCompileError> {
-    let Some(incoming) = eligible_edges(func) else {
+    let Some(incoming) = prepare_edges(func) else {
         return Ok(false);
     };
-    func.dfg.resolve_all_aliases();
     let mut facts = Facts::with_default(Interval::EMPTY);
     facts.resize(func.dfg.num_values());
     let entry = func.layout.entry_block().expect("finalized entry");
@@ -228,7 +268,7 @@ pub(super) fn simplify(
             }
         }
         if !changed {
-            rewrite(func, &facts);
+            rewrite(func, &mut facts);
             return Ok(true);
         }
     }
@@ -331,8 +371,11 @@ fn propagate(
             let current = facts[param];
             // Forwarding another block parameter cannot create a new
             // endpoint. Widen at producers, never at copies of their join.
+            // A new singleton can be a literal arm of a multi-way join.
+            // Widen only once the source interval itself grows.
             // Cycles that fail to stabilize still lose the entire proof.
             if current.lo < current.hi
+                && incoming.lo < incoming.hi
                 && source.is_some_and(|v| matches!(dfg.value_def(v), ValueDef::Result(..)))
             {
                 if incoming.lo < current.lo {
@@ -354,11 +397,16 @@ fn propagate(
     changed
 }
 
-fn rewrite(func: &mut Function, facts: &Facts) {
+fn rewrite(func: &mut Function, facts: &mut Facts) {
+    let mut inputs = Inputs::default();
     let mut uses = SecondaryMap::<Value, u8>::with_capacity(func.dfg.num_values());
     let mut candidates = Vec::new();
     for block in &func.layout {
         for inst in func.layout.block_insts(block) {
+            let data = func.dfg.insts[inst];
+            if data.opcode().is_branch() {
+                inputs.record(&func.dfg, data);
+            }
             for v in func.dfg.inst_values(inst) {
                 uses[v] = uses[v].saturating_add(1);
             }
@@ -370,6 +418,7 @@ fn rewrite(func: &mut Function, facts: &Facts) {
             }
         }
     }
+    inputs.refine(func, facts);
     for inst in candidates {
         match func.dfg.insts[inst] {
             InstructionData::Binary {

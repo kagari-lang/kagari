@@ -70,6 +70,22 @@ fn loop_ops(ty: Type, start: i64, step: i64, seed: i64) -> [Opcode; 5] {
     let test = |branch: Inst| match func.dfg.insts[branch] {
         InstructionData::Brif { arg, blocks, .. } => {
             assert_eq!(blocks[0].block(&func.dfg.value_lists), error);
+            if let InstructionData::Binary {
+                opcode: Band,
+                args: [sum, sign],
+            } = func.dfg.insts[func.dfg.value_def(arg).unwrap_inst()]
+            {
+                assert_eq!(op(sum), Iadd);
+                let mask = func.dfg.insts[func.dfg.value_def(sign).unwrap_inst()];
+                let InstructionData::UnaryImm {
+                    opcode: Opcode::Iconst,
+                    imm,
+                } = mask
+                else {
+                    panic!("expected the sign bit");
+                };
+                assert_eq!(imm.bits(), 1i64 << (ty.bits() - 1));
+            }
             op(arg)
         }
         data => data.opcode(),
@@ -92,7 +108,12 @@ fn signed_induction_joins_entry_and_back_edge_without_constraining_exit() {
     // A later small remainder cannot constrain the initial argument.
     assert_eq!(
         loop_ops(I64, i64::MAX, 1, i64::MIN),
-        [SmulOverflow, SsubOverflow, Srem, SaddOverflow, SaddOverflow]
+        [SmulOverflow, SsubOverflow, Srem, Band, SaddOverflow]
+    );
+    // With an in-range product the first increment itself must fail.
+    assert_eq!(
+        loop_ops(I64, i64::MAX, 1, 1),
+        [Imul, Isub, Urem, Band, SaddOverflow]
     );
 }
 
@@ -213,26 +234,49 @@ fn unsigned_comparison_needs_the_entire_index_range_and_preserves_edge_values() 
 
 #[test]
 fn only_a_unique_taken_edge_carries_the_limit_to_a_separate_jump() {
-    for both in [true, false] {
+    enum Shape {
+        Duplicate,
+        Single,
+        Store,
+        Shared,
+    }
+
+    for shape in [Shape::Duplicate, Shape::Single, Shape::Store, Shape::Shared] {
+        let both = matches!(shape, Shape::Duplicate);
+        let shared = matches!(shape, Shape::Shared);
+        let store = matches!(shape, Shape::Store);
         let mut func = Function::new();
         func.signature.params.push(AbiParam::new(I32));
+        func.signature.params.push(AbiParam::new(I64));
         let [entry, head, check, latch, done] = std::array::from_fn(|_| func.dfg.make_block());
+        let via = shared.then(|| func.dfg.make_block());
         let limit = func.dfg.append_block_param(entry, I32);
+        let address = func.dfg.append_block_param(entry, I64);
         let index = func.dfg.append_block_param(head, I32);
+        let previous = func.dfg.append_block_param(head, I32);
         let mut c = FuncCursor::new(&mut func);
         c.insert_block(entry);
         let zero = c.ins().iconst(I32, 0);
-        c.ins().jump(head, &[zero.into()]);
+        c.ins().jump(head, &[zero.into(), limit.into()]);
         c.insert_block(head);
         let one = c.ins().iconst(I32, 1);
         let (next, overflow) = c.ins().sadd_overflow(index, one);
         let test = c.ins().brif(overflow, done, &[], check, &[]);
         c.insert_block(check);
         let again = c.ins().icmp(IntCC::SignedLessThan, next, limit);
-        c.ins()
-            .brif(again, latch, &[], if both { latch } else { done }, &[]);
+        let exit = if both { latch } else { via.unwrap_or(done) };
+        let branch = c.ins().brif(again, latch, &[], exit, &[]);
+        if let Some(via) = via {
+            // At limit == MAX the second predecessor can still pass MAX
+            // to the header. Its next increment must retain the error edge.
+            c.insert_block(via);
+            c.ins().brif(limit, latch, &[], done, &[]);
+        }
         c.insert_block(latch);
-        c.ins().jump(head, &[next.into()]);
+        if store {
+            c.ins().store(MemFlagsData::new(), previous, address, 0);
+        }
+        c.ins().jump(head, &[next.into(), index.into()]);
         c.insert_block(done);
         c.ins().return_(&[]);
 
@@ -242,8 +286,24 @@ fn only_a_unique_taken_edge_carries_the_limit_to_a_separate_jump() {
         assert_eq!(step, Iadd);
         assert_eq!(
             func.dfg.insts[test].opcode(),
-            if both { Opcode::Brif } else { Jump }
+            if both || shared { Opcode::Brif } else { Jump }
         );
+
+        let dfg = &func.dfg;
+        let InstructionData::Brif { blocks, .. } = dfg.insts[branch] else {
+            panic!("lost the loop exit");
+        };
+        assert_eq!(blocks[1].block(&dfg.value_lists), exit);
+        if both || store || shared {
+            assert_eq!(blocks[0].block(&dfg.value_lists), latch);
+        } else {
+            assert_eq!(blocks[0].block(&dfg.value_lists), head);
+            let args: Vec<_> = blocks[0]
+                .args(&dfg.value_lists)
+                .map(|v| v.as_value())
+                .collect();
+            assert_eq!(args, [Some(next), Some(index)]);
+        }
     }
 }
 
@@ -324,4 +384,163 @@ fn a_changing_loop_condition_reaches_the_join_through_both_arms() {
     assert_eq!(insts[first].opcode(), Opcode::Brif);
     assert_eq!(insts[repeated].opcode(), Opcode::Jump);
     assert_eq!(insts[again].opcode(), Opcode::Brif);
+}
+
+// The counted path has three body visits and two successful back edges.
+#[derive(Clone, Copy)]
+enum Path {
+    Counted,
+    Fallback,
+    Wrapping,
+    ResetCounter,
+    LateEntry,
+}
+
+fn finite_updates(second: i64, total: i64, path: Path) -> [Opcode; 2] {
+    let mut func = Function::new();
+    func.signature.params.push(AbiParam::new(I32));
+    let [entry, head, choose, alternate, join] = std::array::from_fn(|_| func.dfg.make_block());
+    let [increment, test, done, error] = std::array::from_fn(|_| func.dfg.make_block());
+    let late = matches!(path, Path::LateEntry).then(|| func.dfg.make_block());
+    let input = func.dfg.append_block_param(entry, I32);
+    let [i, a, b, sum] = std::array::from_fn(|_| func.dfg.append_block_param(head, I32));
+    let score = func.dfg.append_block_param(join, I32);
+    let old = func.dfg.append_block_param(join, I32);
+    let base = func.dfg.append_block_param(join, I32);
+    let mut c = FuncCursor::new(&mut func);
+    c.insert_block(entry);
+    let max = i64::from(i32::MAX);
+    let wrapping = matches!(path, Path::Wrapping);
+    let start = c.ins().iconst(I32, if wrapping { 1 } else { 8 });
+    let stride = c.ins().iconst(I32, if wrapping { max } else { 2 });
+    let limit = c.ins().iconst(I32, if wrapping { max } else { 13 });
+    let first = c.ins().iconst(I32, max - 3);
+    let second = c.ins().iconst(I32, second);
+    let total = c.ins().iconst(I32, total);
+    let seed = [start.into(), first.into(), second.into(), total.into()];
+    if let Some(late) = late {
+        c.ins().brif(input, head, &seed, late, &[]);
+    } else {
+        c.ins().jump(head, &seed);
+    }
+    c.insert_block(head);
+    let one = c.ins().iconst(I32, 1);
+    let (updated, overflow) = c.ins().sadd_overflow(a, one);
+    let rotation = c.ins().brif(overflow, error, &[], choose, &[]);
+    c.insert_block(choose);
+    let low = c.ins().band_imm_u(input, 1);
+    c.ins().brif(
+        low,
+        join,
+        &[one.into(), sum.into(), i.into()],
+        alternate,
+        &[],
+    );
+    c.insert_block(alternate);
+    let three = c.ins().iconst(I32, 3);
+    let five = c.ins().iconst(I32, 5);
+    let last = if matches!(path, Path::Fallback) {
+        input
+    } else {
+        sum
+    };
+    let counter = if matches!(path, Path::ResetCounter) {
+        start
+    } else {
+        i
+    };
+    let high = c.ins().band_imm_u(input, 2);
+    c.ins().brif(
+        high,
+        join,
+        &[three.into(), sum.into(), i.into()],
+        join,
+        &[five.into(), last.into(), counter.into()],
+    );
+    c.insert_block(join);
+    let (new_sum, overflow) = c.ins().sadd_overflow(old, score);
+    let reduction = c.ins().brif(overflow, error, &[], increment, &[]);
+    c.insert_block(increment);
+    let next = if wrapping {
+        let next = c.ins().iadd(base, stride);
+        c.ins().jump(test, &[]);
+        next
+    } else {
+        let (next, overflow) = c.ins().sadd_overflow(base, stride);
+        c.ins().brif(overflow, error, &[], test, &[]);
+        next
+    };
+    c.insert_block(test);
+    let more = c.ins().icmp(IntCC::SignedLessThan, next, limit);
+    c.ins().brif(
+        more,
+        head,
+        &[next.into(), b.into(), updated.into(), new_sum.into()],
+        done,
+        &[],
+    );
+    if let Some(late) = late {
+        // A third predecessor appears after both the entry and the back edge.
+        c.insert_block(late);
+        let max = c.ins().iconst(I32, max);
+        c.ins().jump(
+            head,
+            &[start.into(), first.into(), second.into(), max.into()],
+        );
+    }
+    c.insert_block(done);
+    c.ins().return_(&[]);
+    c.insert_block(error);
+    c.ins().return_(&[]);
+
+    assert!(simplify(&mut func, &CancellationToken::default()).unwrap());
+    verify_function(&func, &settings::Flags::new(settings::builder())).unwrap();
+    [(rotation, choose), (reduction, increment)].map(|(branch, success)| {
+        let data = func.dfg.insts[branch];
+        let edges = data.branch_destination(&func.dfg.jump_tables, &func.dfg.exception_tables);
+        assert_eq!(edges.last().unwrap().block(&func.dfg.value_lists), success);
+        if edges.len() == 2 {
+            assert_eq!(edges[0].block(&func.dfg.value_lists), error);
+        }
+        data.opcode()
+    })
+}
+
+#[test]
+fn finite_updates_preserve_unknown_edges_and_the_last_possible_overflow() {
+    let max = i64::from(i32::MAX);
+    assert_eq!(
+        finite_updates(max - 3, max - 15, Path::Counted),
+        [Jump, Jump]
+    );
+    // The second rotation input and the last term each matter.
+    assert_eq!(
+        finite_updates(max, max - 15, Path::Counted),
+        [Opcode::Brif, Jump]
+    );
+    assert_eq!(
+        finite_updates(max - 3, max - 14, Path::Counted),
+        [Jump, Opcode::Brif]
+    );
+    assert_eq!(
+        finite_updates(max - 3, max - 15, Path::Fallback),
+        [Jump, Opcode::Brif]
+    );
+    // Input zero resets the counter to eight before every step. The
+    // fourth addition of five fails, even though 10 stays below 13.
+    assert_eq!(
+        finite_updates(max - 3, max - 15, Path::ResetCounter)[1],
+        Opcode::Brif
+    );
+    // The alternate initial sum is MAX. Even the first update can fail.
+    assert_eq!(
+        finite_updates(max - 3, max - 15, Path::LateEntry)[1],
+        Opcode::Brif
+    );
+    // 1 + MAX wraps to MIN. A fourth update is reachable even though
+    // the signed domain spans only two strides of size MAX.
+    assert_eq!(
+        finite_updates(max - 3, max - 15, Path::Wrapping),
+        [Opcode::Brif; 2]
+    );
 }
