@@ -253,9 +253,22 @@ descendant's arguments. A later sibling must initialize its own locals
 again. A returned child can leave live words in any part of this suffix.
 
 The backend mirrors a bounded prefix of the current local roots in SSA.
-Every definition also updates its physical slot. A stateful callback can
-replace the bank or its contents, so its successful continuation reads a
-fresh prefix. Prefilling child slot zero writes the child's window and
+Only copies to locals carried by a loop may defer a physical write.
+The call plan marks these destinations at compile time. No dirty bit
+is stored in the activation. Earlier blocks with no possible incoming
+deferred copy write through. A copy never delays a payload mutation.
+
+Before ordinary handoff or a local trap, publish the selected locals
+before preparing outgoing operands. Before a machine call, publish them
+without clearing arguments. A grandchild can expose the whole chain.
+A normal return publishes them for the receiving frame. A stateful
+callback may replace either the bank or its contents. Refresh the SSA
+prefix on success. On failure the old base may already be invalid, so
+never publish from a common error block. Polling builds and unplanned
+bodies stay eager. A noncollecting leaf consumes only explicit words
+or its already staged inputs.
+
+Prefilling child slot zero writes the child's window and
 leaves parent local zero unchanged. A private expansion has independent
 SSA slots and cannot collect. A miss reconstructs its arguments from the
 parent's physical locals. A successful expansion can omit outgoing root

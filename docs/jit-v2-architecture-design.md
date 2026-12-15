@@ -680,8 +680,8 @@ flowchart TD
     V --> J[JitBody projections]
     P --> L[Link installed operations in place]
     J --> L
-    L --> B[Temporary call plans and physical entry obligations]
-    B --> F[CLIF with expanded loops and original recovery edges]
+    L --> B[Temporary call plans, root copies and entry obligations]
+    B --> F[CLIF with scalar and root SSA, guarded expansions and recovery edges]
     F --> C[Bounded SSA proofs, selective optimization and native image]
     P --> I[Portable VM with bounded ARM64 segments]
     I --> R[Runtime admission, roots and version selection]
@@ -699,7 +699,7 @@ do not need native preparation.
 | [Verified MIR](../crates/kagari-mir/src/passes.rs) | Compiler, one checked transformation sequence | Existing promotion, memory, CSE and loop passes can use permanent local proofs. Reverify results and preserve source and update obligations. |
 | [InlineTarget](../crates/kagari-bytecode/src/verify/inline.rs) | Verifier, exact sealed product | One checked expression plus depth and bank demands serves two consumers. A new implementation can invalidate the choice of callee. |
 | [PreparedFunc](../crates/kagari-runtime/src/code.rs) and [JitBody](../crates/kagari-exec/src/jit.rs) | Runtime installation, selected code image | VM actions and native projections have different consumers. Installed provider identity and layout belong at link. Do not push backend policy into the wire format. |
-| [JitBanks and Scratch](architecture/runtime/calls.md#same-image-machine-calls) | Running activation and suspended native parents | Preserve roots, fault PCs and completed effects. Reborrow bank bases after helpers. JV24 removed JitLink. |
+| [JitBanks and Scratch](architecture/runtime/calls.md#same-image-machine-calls) | Running activation and suspended native parents | Publish loop copies before any observer. Preserve fault PCs and completed effects. Reborrow banks after successful helpers. |
 | [CLIF](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs) | Backend, one compilation | Choose instructions, registers and cold paths from supplied proofs. No type resolution or independent reload policy. |
 
 For example, a parked v1 Future resumes its old body after publication, but
@@ -4312,3 +4312,47 @@ method on reload restores 0. Keep old-closure and exact shallow-PC
 checks. Nine SDK cases include stripped Native and Host consumers.
 Three with cancellation, fixture formatting and local gates passed
 after correcting declaration formatting. Net −42 production lines.
+
+### JV89 Materialize loop copies at observation
+
+In the rotating getter, root pointers already traveled through SSA.
+The latch also stored the three locals and one temporary every trip.
+[HotSpot 17.0.7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp#L233-L254)
+assigns responsibility for oop locations at safepoints. Our collector
+has no register maps. Keep the same physical bank at each possible
+observation, including an ancestor of a failing machine call.
+The [plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+marks cached locals copied in polled latch blocks. Do this only
+without execution cancellation. Keep writes eager before the minimum
+target of any edge to an equal or lower block ID. An edge from the
+later part to this prefix would lower that minimum. Use zero for
+switches. This also works with non-topological IDs. No per-activation
+dirty state. See [handoff](architecture/runtime/calls.md#same-image-machine-calls).
+
+JV38 checked release on the JV08 machine, source, stdlib and JIT,
+warm KBC, four fresh alternating pairs per screen vs JV88. Delaying
+every local copy gave 0.853 on the rotation and 0.877 on reference
+arrays but 1.213 on the two-object update. A single copy at a forward
+join also changed branch placement. No evidence that fewer stores
+alone account for the regression. Restrict to loop carriers and the
+update returns to 1.000. Keep the forward prefix eager to remove
+repeated pre-loop publication. Added native text across seven inputs
+falls from 1520 B to 1224 B to 232 B.
+
+Add a Host-registered array control for the final pairs. Rotation
+39.23 → 33.54 µs, array 31.29 → 27.90, Host array 31.29 → 27.98.
+Paired ratios 0.855, 0.891, 0.894. Two-object update 1.015 and
+closures 0.999–1.001. Code 39336 → 39588 bytes and preparation
+33.87 → 34.75 ms. Three wrapping pairs gave 0.940 on rotation,
+0.815 on array and 1.000 on the two-object update. Three JV30 full
+JIT pairs (warm KBC, 1+3) gave 0.981–1.003 for six workloads and
+1.025 for Havlak (0.919–1.150). Four repeats at 2+5 gave 0.991
+on Havlak and DeltaBlue. No clear full algorithm change.
+
+Omit each publication separately in a temporary build. A grandchild
+trap exposes an empty ancestor slot, a callback sees an empty slot
+in its old bank, or a return leaves the new bank empty. All three
+mutants failed. The normal and cancellation builds each passed six
+backend cases, with nine and three SDK cases respectively. Local
+gates passed. Net +62 production lines. Next compare control flow
+and ordered memory dependencies in the remaining field updates.

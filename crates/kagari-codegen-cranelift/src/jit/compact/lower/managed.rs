@@ -226,8 +226,8 @@ impl BodyLowering<'_> {
         } else if self.region.is_some() {
             return Err(internal_error("unknown private root"));
         }
-        // Real frames always publish before the next operation, including
-        // a trap, callback, nested entry or direct child return.
+        // Allocation and result publication always write through. Only a
+        // local copy may wait until the next observable transition.
         let roots = self.roots();
         self.store_word(roots, dst, value)
     }
@@ -277,7 +277,29 @@ impl BodyLowering<'_> {
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
+        if self.region.is_none() && dst < u32::BITS && self.copies & (1 << dst) != 0 {
+            self.builder.def_var(self.root_vars[dst as usize], value);
+            return Ok(());
+        }
         self.store_root(dst, value)
+    }
+
+    // On a path without a copy, the current definition is the original
+    // local or a later write-through value. Never publish outgoing slots.
+    pub(super) fn publish_copies(&mut self) -> Result<(), BackendCompileError> {
+        debug_assert!(self.region.is_none());
+        let mut copies = self.copies;
+        if copies == 0 {
+            return Ok(());
+        }
+        let base = self.roots();
+        while copies != 0 {
+            let dst = copies.trailing_zeros();
+            copies &= copies - 1;
+            let value = self.load_root(dst)?;
+            self.store_word(base, dst, value)?;
+        }
+        Ok(())
     }
 
     pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {

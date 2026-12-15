@@ -65,7 +65,7 @@ impl BodyLowering<'_> {
     // Initialize before reconstructing any operands. Clearing at the
     // callback itself could discard a just-restored argument.
     pub(super) fn prepare_outgoing(&mut self) -> Result<(), BackendCompileError> {
-        debug_assert!(self.region.is_none());
+        self.publish_copies()?;
         if self.private_outgoing() {
             self.clear_outgoing()?;
         }
@@ -336,6 +336,8 @@ impl BodyLowering<'_> {
         credit: ir::Value,
         target: abi::Target,
     ) -> Result<Child, BackendCompileError> {
+        // A child can publish this caller before returning.
+        self.publish_copies()?;
         let flags = MemFlagsData::trusted();
         let roots = self.roots();
         // Both complete ends were admitted. Each empty user window

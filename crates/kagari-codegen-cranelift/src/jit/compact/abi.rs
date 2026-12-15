@@ -36,13 +36,15 @@ impl Target {
     }
 }
 
+pub(super) fn is_latch(end: &ScalarTerminator) -> bool {
+    matches!(
+        end,
+        ScalarTerminator::Jump { poll: Some(_), .. } | ScalarTerminator::ForLoop { .. }
+    )
+}
+
 pub(super) fn has_loop(body: &JitBody) -> bool {
-    body.blocks.iter().any(|b| {
-        matches!(
-            b.terminator,
-            ScalarTerminator::Jump { poll: Some(_), .. } | ScalarTerminator::ForLoop { .. }
-        )
-    })
+    body.blocks.iter().any(|block| is_latch(&block.terminator))
 }
 
 pub(super) fn declare_core(

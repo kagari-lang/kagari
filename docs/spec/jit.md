@@ -233,9 +233,13 @@ Runtime with the activation and word PC and reloads a scalar output from
 the renewed bank only after success. A certified self-tail restart renews
 the bases as well.
 
-Each real frame keeps its local roots current in the bank on every
-definition. Generated code may reuse those words until the next stateful
-transition. A successful effect, ordinary call or published return renews
+Every observable transition sees the current local roots in the bank.
+Between transitions a generated frame can keep local reference copies in
+SSA. It must materialize them before a collecting or stateful operation,
+a physical child call, a local trap or a return. Allocations, call results
+and outgoing arguments still write through. Builds with cancellation keep
+all local definitions current for polling. See [root publication](../architecture/runtime/calls.md#same-image-machine-calls).
+A successful effect, ordinary call or published return renews
 both the bank base and the local words. A successful poll and a certified
 noncollecting leaf leave them unchanged. Use the current root to read the
 payload. Aliased mutation remains visible and reference stores retain

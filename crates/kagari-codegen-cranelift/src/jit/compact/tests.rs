@@ -6,6 +6,7 @@ use cranelift_codegen::settings::ProbestackStrategy;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::compact::CompactJitCompiler;
 use kagari_exec::{
     abi::{
         native_call::{
@@ -957,47 +958,74 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
 
 #[test]
 fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
-    let mut owner = host_module();
-    let [entry] = compile(
-        &mut owner,
-        [JitBody {
-            overflow: Default::default(),
-            slots: vec![F64],
-            param_count: 0,
-            local_refs: 2,
-            outgoing_refs: 2,
-            outgoing_scalars: 1,
-            blocks: vec![JitBlock {
+    unsafe extern "C" fn back(_: *mut c_void, site: usize) -> i32 {
+        if site == PollSite::ForLoopBackEdge(10).encode() {
+            JIT_STATUS_OK
+        } else {
+            JIT_STATUS_ENGINE_FAULT
+        }
+    }
+
+    // Exercise the linked plan, including any deferred local copies.
+    let body = JitBody {
+        overflow: Default::default(),
+        slots: vec![I32, I32, F64],
+        param_count: 2,
+        local_refs: 3,
+        outgoing_refs: 2,
+        outgoing_scalars: 1,
+        blocks: vec![
+            JitBlock {
                 instructions: vec![
                     StaticRoot {
                         pc: 9,
                         slot: 1,
                         dst: 1,
                     },
-                    CopyRoot { src: 0, dst: 2 },
-                    CopyRoot { src: 1, dst: 3 },
-                    Constant { dst: 0, bits: 31 },
-                    StageBank { src: 0, dst: 1 },
+                    CopyRoot { src: 1, dst: 2 },
+                ],
+                terminator: ForLoop {
+                    predicate: LoopPredicate::Less,
+                    pc: 10,
+                    index: 0,
+                    limit: 1,
+                    step: 1,
+                    back: 0,
+                    exit: 1,
+                },
+            },
+            JitBlock {
+                instructions: vec![
+                    CopyRoot { src: 0, dst: 3 },
+                    CopyRoot { src: 2, dst: 4 },
+                    Constant { dst: 2, bits: 31 },
+                    StageBank { src: 2, dst: 3 },
                     CallWithBanks {
                         pc: 12,
-                        scalar_result: Some(0),
+                        scalar_result: Some(2),
                     },
                     StaticRoot {
                         pc: 13,
                         slot: 1,
                         dst: 1,
                     },
-                    CopyRoot { src: 0, dst: 2 },
-                    CopyRoot { src: 1, dst: 3 },
-                    StageBank { src: 0, dst: 1 },
+                    CopyRoot { src: 1, dst: 2 },
+                    CopyRoot { src: 0, dst: 3 },
+                    CopyRoot { src: 2, dst: 4 },
+                    StageBank { src: 2, dst: 3 },
                 ],
                 terminator: Return {
                     pc: 15,
-                    value: JitSlot::Scalar(0),
+                    value: JitSlot::Scalar(2),
                 },
-            }],
-        }],
-    );
+            },
+        ],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap();
     let result = (-0.0f64).to_bits();
     let run = |reply, success| {
         // Read an inline static before staging. The callback changes
@@ -1007,10 +1035,10 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let none = ptr::null_mut();
         let old_static = [none, b];
         let new_static = [none, a];
-        let mut roots = [a, none, none, none];
-        let mut scalars = [0, 0];
-        let mut moved = [b, none, none, none];
-        let mut grown = [0, 0];
+        let mut roots = [a, none, none, none, none];
+        let mut scalars = [0; 4];
+        let mut moved = [b, none, none, none, none];
+        let mut grown = [0; 4];
         let mut trace = BankTrace {
             banks: JitBanks {
                 sites: ptr::null_mut(),
@@ -1035,25 +1063,29 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 reply,
             },
         };
-        let context = JitVmCtx::new(
+        let mut context = JitVmCtx::new(
             ptr::from_mut(&mut trace).cast(),
-            unexpected_poll,
+            back,
             trace_banked_call,
             unexpected_effect,
         );
-        let outcome = invoke_native(entry, &[], context);
-        assert_eq!(roots, [a, b, a, b]);
-        assert_eq!(scalars, [0, 31]);
+        let mut out = UNWRITTEN;
+        // SAFETY: the linked image, both complete bank sets and trace
+        // outlive the invocation. Inline roots are only copied.
+        let status = unsafe { entry.invoke(&mut context, [0, 2].as_ptr(), &mut out) };
+        assert_eq!(context.return_pc, if success { 15 } else { usize::MAX });
+        assert_eq!(roots, [a, b, b, a, b]);
+        assert_eq!(scalars, [0, 0, 0, 31]);
         assert_eq!(
             moved,
             if success {
-                [b, a, b, a]
+                [b, a, a, b, a]
             } else {
-                [b, none, none, none]
+                [b, none, none, none, none]
             }
         );
-        assert_eq!(grown, [0, if success { result } else { 0 }]);
-        (outcome, trace.trace.polls.sites)
+        assert_eq!(grown, [0, 0, 0, if success { result } else { 0 }]);
+        ((status, out), trace.trace.polls.sites)
     };
     assert_eq!(
         run(CallReply::Scalar(result), true),

@@ -1,5 +1,4 @@
 use super::*;
-use kagari_codegen::compact::CompactJitCompiler;
 use kagari_exec::{
     heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
@@ -265,7 +264,15 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         }
     }
 
-    let call = |pc, target, locals: u8, outgoing: u8| {
+    unsafe extern "C" fn back(_: *mut c_void, site: usize) -> i32 {
+        if site == PollSite::ForLoopBackEdge(1).encode() {
+            JIT_STATUS_OK
+        } else {
+            JIT_STATUS_ENGINE_FAULT
+        }
+    }
+
+    let call = |pc, target, bases, locals: u8, outgoing: u8| {
         let words = locals + outgoing;
         Direct(Box::new(DirectCall {
             captures: None,
@@ -274,7 +281,7 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
             result: JitSlot::Empty,
             snapshot: None,
             sources: Box::new([]),
-            bases: [1, 0],
+            bases,
             params: [0, 0],
             ends: [u32::from(words), 0],
             consumed: [u32::from(locals), 0],
@@ -299,8 +306,9 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         pc: 18,
         value: JitSlot::Empty,
     };
-    // The middle frame owns locals [1, 2) and outgoing [2, 4).
-    // The first child dirties [2, 6). The second needs two null locals
+    // The outer copy must be visible when its grandchild traps.
+    // The middle frame owns locals [2, 3) and outgoing [3, 5).
+    // The first child dirties [3, 7). The second needs two null locals
     // and two empty outgoing slots at the same base before its trap.
     let mut dirty = vec![StaticRoot {
         pc: 11,
@@ -308,9 +316,32 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         dst: 0,
     }];
     dirty.extend((1..4).map(|dst| CopyRoot { src: 0, dst }));
+    let mut outer = body(2, 1, vec![call(3, 1, [2, 2], 1, 2)], done()).unwrap();
+    outer.slots = vec![I32; 2];
+    outer.param_count = 2;
+    outer.blocks.insert(
+        0,
+        JitBlock {
+            instructions: vec![CopyRoot { src: 0, dst: 1 }],
+            terminator: ForLoop {
+                predicate: LoopPredicate::Less,
+                pc: 1,
+                index: 0,
+                limit: 1,
+                step: 1,
+                back: 0,
+                exit: 1,
+            },
+        },
+    );
     let bodies = [
-        body(1, 1, vec![call(3, 1, 1, 2)], done()),
-        body(1, 2, vec![call(5, 2, 4, 0), call(8, 3, 2, 2)], done()),
+        Some(outer),
+        body(
+            1,
+            2,
+            vec![call(5, 2, [1, 0], 4, 0), call(8, 3, [1, 0], 2, 2)],
+            done(),
+        ),
         body(4, 0, dirty, done()),
         body(2, 2, vec![], Trap { pc: 17 }),
     ];
@@ -319,18 +350,21 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         .compile_jit(&bodies, &CancellationToken::default())
         .unwrap();
     let held = ptr::without_provenance_mut(5);
-    let mut roots = [ptr::null_mut(); 6];
+    let mut roots = [ptr::null_mut(); 7];
     roots[0] = held;
+    let mut scalars = [0; 2];
     let mut sites = [u32::MAX; 2];
     let mut banks = JitBanks {
         sites: sites.as_mut_ptr(),
         roots: roots.as_mut_ptr(),
+        scalars: scalars.as_mut_ptr(),
         static_roots: ptr::from_ref(&held),
         ..JitBanks::default()
     };
+
     let mut ctx = JitVmCtx::new(
         ptr::from_mut(&mut banks).cast(),
-        unexpected_poll,
+        back,
         unexpected_call,
         unexpected_effect,
     );
@@ -338,16 +372,16 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
     ctx.finish = Some(stop);
     let mut out = UNWRITTEN;
     let entry = image.entry(0).unwrap();
-    // SAFETY: both admitted call levels fit. All six root words and the
-    // committed static cell live through this non-collecting invocation.
-    let status = unsafe { entry.invoke(&mut ctx, [].as_ptr(), &mut out) };
+    // SAFETY: both admitted call levels fit. The outer scalar pair, seven
+    // root words and static cell live through this non-collecting invocation.
+    let status = unsafe { entry.invoke(&mut ctx, [0, 2].as_ptr(), &mut out) };
     assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
     assert_eq!(ctx.direct_entries, 3);
     assert_eq!(sites, [3, 8]);
     assert_eq!(banks.pending, 2);
-    assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(2));
-    assert_eq!(roots[0], held);
-    assert_eq!(roots[1..], [ptr::null_mut(); 5]);
+    assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(3));
+    assert_eq!(roots[..2], [held, held]);
+    assert_eq!(roots[2..], [ptr::null_mut(); 5]);
 }
 
 #[test]

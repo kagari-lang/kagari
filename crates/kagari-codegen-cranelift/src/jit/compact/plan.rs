@@ -44,6 +44,10 @@ pub(super) struct Plan {
     /// not clear staged roots. A pending child can reconstruct its empty
     /// suffix before staging a transfer. Unplanned bodies stay eager.
     pub(super) deferred_roots: bool,
+    /// Local roots carried through loop copies. Blocks before the first
+    /// possible re-entry always keep the physical bank up to date.
+    copies: u32,
+    first_reentry: usize,
     literals: Option<u32>,
 }
 
@@ -158,6 +162,60 @@ pub(super) fn instructions(
 }
 
 impl Plan {
+    fn scan(
+        &mut self,
+        body: &JitBody,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        const { assert!(DirectCall::BANK_LIMIT <= u32::BITS as usize) };
+        self.deferred_roots = true;
+        self.first_reentry = body.blocks.len();
+        for (index, block) in body.blocks.iter().enumerate() {
+            check_cancel(cancel)?;
+            // Before the first possible re-entry, keep all copies eager.
+            // No later block can deliver an unmaterialized root there.
+            let lowest = match block.terminator {
+                ScalarTerminator::Jump { target, .. } => target,
+                ScalarTerminator::Branch { yes, no, .. } => yes.min(no),
+                ScalarTerminator::ForLoop { back, exit, .. } => back.min(exit),
+                // Conservatively include the entire body for a jump table.
+                ScalarTerminator::Switch { .. } => 0,
+                ScalarTerminator::Return { .. } | ScalarTerminator::Trap { .. } => usize::MAX,
+            };
+            if lowest <= index {
+                self.first_reentry = self.first_reentry.min(lowest);
+            }
+            let latch = abi::is_latch(&block.terminator);
+            for (op, _) in instructions(&block.instructions, body.local_refs) {
+                check_cancel(cancel)?;
+                match op {
+                    JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {
+                        self.deferred_roots = false;
+                    }
+                    JitInstruction::CopyRoot { dst, .. }
+                        if latch
+                            && !EXECUTION_CANCELLATION
+                            && (*dst as usize) < DirectCall::BANK_LIMIT =>
+                    {
+                        self.copies |= 1 << dst;
+                    }
+                    // All verified literal indices in this body use one table.
+                    JitInstruction::Literal { owner, .. } => self.literals = Some(*owner),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn delayed_copies(&self, index: usize) -> u32 {
+        if index < self.first_reentry {
+            0
+        } else {
+            self.copies
+        }
+    }
+
     pub(super) fn route(&self, site: &DirectCall) -> Option<&Call> {
         let index = self
             .calls
@@ -201,22 +259,7 @@ pub(super) fn prepare(
         if *overflow.get_or_insert(body.overflow) != body.overflow {
             return Err(internal_error("mixed integer policies in one JIT image"));
         }
-        plans[i].deferred_roots = true;
-        for (op, _) in body
-            .blocks
-            .iter()
-            .flat_map(|b| instructions(&b.instructions, body.local_refs))
-        {
-            check_cancel(cancel)?;
-            // All verified literal indices in this body use one table.
-            match op {
-                JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {
-                    plans[i].deferred_roots = false;
-                }
-                JitInstruction::Literal { owner, .. } => plans[i].literals = Some(*owner),
-                _ => {}
-            }
-        }
+        plans[i].scan(body, cancel)?;
     }
     // A machine edge can target an earlier, later or recursive declaration.
     // Its entry obligations must be fixed before selecting any such edge.

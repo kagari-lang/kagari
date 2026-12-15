@@ -128,6 +128,7 @@ pub(super) fn define_linked(
         calls,
         effects: None,
         direct_calls,
+        copies: 0,
         region: None,
         array_lengths: BTreeMap::new(),
         bodies,
@@ -135,7 +136,7 @@ pub(super) fn define_linked(
         out,
         error,
     };
-    lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
+    lower.emit_body(body, ingress, kernel.as_ref(), &plan, cancel)?;
     lower.builder.finalize(target);
     let analyzed = ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
@@ -238,6 +239,7 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls<'a>,
+    copies: u32,
     region: Option<Region<'a>>,
     array_lengths: BTreeMap<u32, ir::Value>,
     bodies: &'a [Option<JitBody>],
@@ -264,6 +266,7 @@ impl BodyLowering<'_> {
         body: &JitBody,
         ingress: Ingress,
         kernel: Option<&Kernel>,
+        plan: &Plan,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         // Bound reload work at each continuation. Cover every local of
@@ -295,6 +298,7 @@ impl BodyLowering<'_> {
         let mut recovery_budget = plan::REGION_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
+            self.copies = plan.delayed_copies(index);
             self.builder.switch_to_block(self.blocks[index]);
             if let Some(path) = InlineLoop::select(body, index, &mut recovery_budget) {
                 self.inline_loop(body, index, path, cancel)?;
@@ -718,6 +722,7 @@ impl BodyLowering<'_> {
     }
 
     fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {
+        self.publish_copies()?;
         if let Some(out) = self.out {
             // The C entry publishes a reference only by its verified PC.
             if let JitSlot::Scalar(src) = slot {
