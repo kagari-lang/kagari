@@ -1,6 +1,8 @@
 //! Infer a closure's checked signature and prepare one reusable bound thunk.
 //! Materialize owned values before borrowing any strings. A second, read-only
 //! pass lends those views just for the closure; output allocation happens last.
+mod asynchronous;
+
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;

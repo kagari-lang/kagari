@@ -1,6 +1,6 @@
 # Native Interop Ergonomics Design
 
-> **Status** — NI01 passed focused local acceptance. NI02 is active. Examples sketch the target API.
+> **Status** — NI01 and NI02 passed focused local acceptance. NI03 is active. Examples sketch the target API.
 > The [embedding API](spec/embedding-api.md) and [Host interop specification](spec/host-interop.md)
 > describe the current workspace interfaces.
 > See [async execution](async-execution-design.md), [module activation](spec/module-activation.md)
@@ -19,7 +19,7 @@ the original Rust object.
 | Pass a request with repeated items and a map | [DTO codecs](../crates/kagari-runtime/src/vm/dto/types.rs) lack variable-length collections | Derive `KagariValue` and register with `m.value_type::<BuyReq>()` |
 | Read one skill on several actors | [NativeData](../crates/kagari-runtime/src/native/payload.rs) requires recursively checked fixed data and cannot hold an `Arc` | Return `Option<Shared<SkillCfg>>` from a projection of the table |
 | Update a live player | [Scoped and registered Host access](spec/host-interop.md#external-host-access-and-scope) already check loans and liveness | Use `m.host_type::<GamePlayer>()` and `m.method` for checked synchronous operations |
-| Await a structured reply | [Manual provider wiring](../crates/kagari/examples/async_tasks/provider.rs) and detached scalar or string completions | Register `m.async_func` and await `actor.call_async` with a typed result |
+| Await a structured reply | [Spawned quote and queued payment](../crates/kagari/tests/sdk_values/purchase.rs) | Register `m.async_func` and await `actor.call_async` with a typed result |
 
 Keep the player loan inside a synchronous operation. If the purchase needs a
 player update after the RPC, pass an owned ID to the service and acquire fresh
@@ -906,7 +906,41 @@ map-adapter case resumes into a script constructor and reads the exported
 map on the actor. After making provider index insertion atomic, the focused
 SDK registration and reply cases, minimal SDK build and all four local
 checks passed. Full workspace tests and other platforms remain with CI.
-Both registration routes and the long-running actor workload remain open.
+
+**Producer ownership.** The [callback adapter](../crates/kagari-runtime/src/native/binding/callback/asynchronous.rs)
+snapshots the request before creating a cold Future. For example, in the
+[purchase script](../crates/kagari/tests/fixtures/sdk/values/purchase.kgr)
+clearing the original amount before the first drive leaves the quote intact.
+Both routes install the same typed signature. Only the host receives a
+replayable string endpoint. The executor receives a job and retirement
+signals its cancellation token even for a string result.
+
+When a queue rejects work, dropping the endpoint can precede the callback's
+error. The [producer state](../crates/kagari-runtime/src/task.rs) defers
+this implicit cancellation until startup succeeds. Explicit publication
+or retirement wins immediately. Rust 1.100
+[`catch_unwind`](https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/panic.rs#L320-L359)
+protects startup and individual worker polls with separate ownership of
+the completion. The VM publishes a stable failure before disposing of a
+panic payload whose destructor might itself panic. Hooks still run and
+abort profiles cannot recover.
+
+Focused Runtime and SDK tests cover these races, executor requirements,
+signature equality, nested Native root rejection and shared string inputs.
+The [purchase test](../crates/kagari/tests/sdk_values/purchase.rs) checks
+cold creation and successful actor calls from source and stripped bytes.
+The stripped path also verifies business failure, panic and transport
+failure at distinct awaits, cancellation, scope closure and late rejection.
+
+**Actor admission.** The [two services](../crates/kagari/examples/async_tasks/provider.rs)
+capture an engine-local queue. The [host loop](../crates/kagari/examples/async_tasks/admission.rs)
+keeps the first purchase parked, accepts a second and rejects excess input
+at both queue and in-flight limits. Completing the second releases capacity
+for a retry. A separate shutdown signal wakes the actor with a full inbox,
+stops admission and retires the first task before a late reply arrives.
+The Core-only source emitter and a separate SDK test without default features
+ran the stripped artifact locally. The minimal SDK build and all four local
+checks passed. Full workspace, backend and platform matrices remain with CI.
 
 - Replace `ScalarCompletion` and `StringCompletion` with `Completion<T>`.
   Replace `pending_scalar` and `pending_string` with `pending::<T>` on both

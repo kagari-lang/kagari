@@ -1,6 +1,6 @@
 use crate::{
-    Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx, NativeFault,
-    NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind,
+    Completion, Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx,
+    NativeFault, NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind,
     advanced::{
         CancellationToken, ConversionLimits, DefinitionId, DefinitionKind, HostCtx,
         HostDeclaration, HostFn, InstallError, LinkError, Managed, ManagedOutput, ModuleIdentity,
@@ -381,6 +381,67 @@ fn value_only_contracts_preserve_schema_but_ignore_rust_carrier_identity() -> Re
         original,
         fingerprint(ModuleBuilder::value_type::<WideStats>)?
     );
+    Ok(())
+}
+
+#[test]
+fn async_installation_checks_the_executor_and_excludes_it_from_the_contract() -> Result<()> {
+    let spawned = || {
+        Engine::builder().module("service", |module| {
+            module.async_func("query", |id: i32| async move { id })
+        })
+    };
+    assert!(matches!(
+        spawned()?.build(),
+        Err(Error::Configuration(message))
+            if message.contains("query") && message.contains("with_async_spawner")
+    ));
+    let engine = spawned()?.with_async_spawner(drop).build()?;
+    let queued = Engine::builder()
+        .module("service", |module| {
+            module.pending_func(
+                "query",
+                |done: Completion<i32>, _: CancellationToken, id: i32| {
+                    done.complete(id).unwrap();
+                    Ok(())
+                },
+            )
+        })?
+        .build()?;
+    let expected = engine.registered_modules_fingerprint().unwrap();
+    assert_eq!(queued.registered_modules_fingerprint(), Some(expected));
+
+    #[derive(KagariValue)]
+    struct Local {
+        config: NativeRoot<Config>,
+    }
+
+    // Installation rejects both directions before creating any worker.
+    let local = || {
+        Engine::builder()
+            .with_async_spawner(drop)
+            .module("game::combat", |module| {
+                module.native_type::<Config>()?;
+                module.value_type::<Local>()
+            })
+    };
+    let send = local()?
+        .module("service", |module| {
+            module.async_func("send", |_item: Option<Local>| async {})
+        })?
+        .build();
+    let receive = local()?
+        .module("service", |module| {
+            module.pending_func(
+                "receive",
+                |_: Completion<Vec<Local>>, _: CancellationToken| Ok(()),
+            )
+        })?
+        .build();
+    for (result, name) in [(send, "send"), (receive, "receive")] {
+        assert!(matches!(result, Err(Error::Configuration(message))
+            if message.contains(name) && message.contains("detached")));
+    }
     Ok(())
 }
 

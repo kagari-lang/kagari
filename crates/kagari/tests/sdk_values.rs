@@ -2,6 +2,10 @@
 #![cfg(feature = "source")]
 
 #[cfg(feature = "derive")]
+#[path = "sdk_values/purchase.rs"]
+mod purchase;
+
+#[cfg(feature = "derive")]
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     thread,

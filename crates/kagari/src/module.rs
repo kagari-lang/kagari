@@ -33,14 +33,15 @@ use kagari_runtime::{
     native::{
         managed::{NativeIdentity, native_type},
         provider::{
-            self, Callback, Context, DtoContract, IntoCallback, Method, Plain, ProviderIndex,
+            self, Async, Callback, Context, DtoContract, IntoCallback, Method, Pending, Plain,
+            ProviderIndex,
         },
     },
 };
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceSnapshot;
 
-use self::resolve::{Callable, Implementation, TypeIndex};
+use self::resolve::{Callable, CallbackMode, Implementation, TypeIndex};
 use crate::{Error, Result};
 
 /// A set of independently built modules. A bundle cannot alter engine policy.
@@ -72,7 +73,7 @@ impl NativeModule {
 
 type Binding =
     Box<dyn FnOnce(&mut HostPackage<'_>) -> result::Result<(), InstallError> + Send + Sync>;
-type Prepare = Box<dyn FnOnce(&TypeIndex) -> Option<Callback> + Send + Sync>;
+type Prepare = Box<dyn FnOnce(&ProviderIndex) -> Option<Callback> + Send + Sync>;
 
 type PrepareValue = fn(&DefinitionId, &ProviderIndex) -> result::Result<DtoContract, InstallError>;
 
@@ -98,7 +99,31 @@ impl ModuleBuilder {
     /// Register a closure with up to eight arguments. Owned arguments are converted before
     /// lending call-local strings; neither borrowed data nor VM access escapes.
     pub fn func<A>(&mut self, name: &str, callback: impl IntoCallback<Plain, A>) -> Result<()> {
-        self.callback(None, name, callback)
+        self.callback(CallbackMode::Direct, None, name, callback)
+    }
+
+    /// Register a cold Future backed by a Rust future. The callback accepts an
+    /// optional leading cancellation token and owned arguments. Engine build
+    /// requires [`EngineBuilder::with_async_spawner`](crate::EngineBuilder::with_async_spawner)
+    /// and checks that all inputs and the result can leave the actor.
+    pub fn async_func<A>(
+        &mut self,
+        name: &str,
+        callback: impl IntoCallback<Async, A>,
+    ) -> Result<()> {
+        self.callback(CallbackMode::Async, None, name, callback)
+    }
+
+    /// Register a cold Future backed by a host queue. The callback receives
+    /// a completion endpoint, a producer cancellation token and owned arguments.
+    /// Engine build checks the same detached types as [`Self::async_func`].
+    /// The host is responsible for scheduling the producer.
+    pub fn pending_func<A>(
+        &mut self,
+        name: &str,
+        callback: impl IntoCallback<Pending, A>,
+    ) -> Result<()> {
+        self.callback(CallbackMode::Pending, None, name, callback)
     }
 
     /// Register a checked Native context closure with up to eight other arguments.
@@ -107,7 +132,7 @@ impl ModuleBuilder {
         name: &str,
         callback: impl IntoCallback<Context, A>,
     ) -> Result<()> {
-        self.callback(None, name, callback)
+        self.callback(CallbackMode::Direct, None, name, callback)
     }
 
     /// Borrow an installed Native or Host payload for a synchronous method. Accept a
@@ -119,11 +144,12 @@ impl ModuleBuilder {
         name: &str,
         callback: impl IntoCallback<Method, A>,
     ) -> Result<()> {
-        self.callback(Some(receiver), name, callback)
+        self.callback(CallbackMode::Direct, Some(receiver), name, callback)
     }
 
     fn callback<M, A>(
         &mut self,
+        mode: CallbackMode,
         receiver: Option<&str>,
         name: &str,
         callback: impl IntoCallback<M, A>,
@@ -142,9 +168,10 @@ impl ModuleBuilder {
         self.callbacks.push(Callable {
             name: name.into(),
             receiver: receiver.map(str::to_owned),
-            implementation: Implementation::Closure(Box::new(move |index| {
-                callback.prepare(&index.providers)
-            })),
+            implementation: Implementation::Closure {
+                mode,
+                prepare: Box::new(move |index| callback.prepare(index)),
+            },
         });
         Ok(())
     }

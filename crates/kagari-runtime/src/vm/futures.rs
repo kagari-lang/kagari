@@ -6,13 +6,10 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::ResultSlot;
-use kagari_types::{
-    language::binding::future_declaration,
-    ty::{NominalTy, Ty},
-};
+use kagari_types::ty::Ty;
 
 use crate::{
-    api::runtime::diagnostics::ConversionStage,
+    api::{runtime::diagnostics::ConversionStage, value::future_type},
     code::{BodyIndex, CodeLease, PreparedFunc},
     heap::{GcError, GcSlot, storage::StringBuilder},
     native::binding::NativeFault,
@@ -124,11 +121,7 @@ impl Vm {
     }
 
     fn bind_pending_future(&mut self, pending: PendingFuture) -> Result<TypedRoot, Fault> {
-        let ty = Ty::native_object(NominalTy {
-            declaration: future_declaration(),
-            arguments: vec![pending.result().clone()],
-            associated_types: Default::default(),
-        });
+        let ty = future_type(pending.result().clone());
         let upcoming = self.heap.upcoming_future_bytes(0, 0)?;
         // SAFETY: this exclusive actor entry has no running banks; suspended
         // tasks, statics and externally visible values have registered roots.

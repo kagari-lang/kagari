@@ -1,5 +1,5 @@
 //! Runtime-checked contracts used to compose independent SDK providers.
-use std::{any::TypeId, collections::BTreeMap, iter};
+use std::{any::TypeId, collections::BTreeMap, future::Future, iter, pin::Pin, sync::Arc};
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{
@@ -25,7 +25,10 @@ use crate::{
         },
         managed::{NativeIdentity, native_type},
     },
-    vm::dto::derive::{DerivedSchemas, DtoDefinition, DtoKind, DtoRegistration},
+    vm::{
+        driver,
+        dto::derive::{DerivedSchemas, DtoDefinition, DtoKind, DtoRegistration},
+    },
 };
 
 /// Project the same typed Host signature and passing modes checked on install.
@@ -90,10 +93,27 @@ impl Callback {
         &self.signature
     }
 
+    /// Return the output only for an exact Core Future with one type argument.
+    pub fn future_output(&self) -> Option<&Ty> {
+        driver::future_output(&self.signature.result)
+    }
+
     pub fn receiver(&self) -> Option<ReferenceAccess> {
         self.receiver
     }
 }
+
+/// Owned host work that publishes its result through a detached completion.
+pub type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+/// The executor selected by this installation, outside the script contract.
+pub type AsyncSpawner = Arc<dyn Fn(BoxFuture) + Send + Sync + 'static>;
+
+/// A cold callback whose Rust future is run by the installed spawner.
+pub enum Async {}
+
+/// A cold callback that hands a completion endpoint to a host producer.
+pub enum Pending {}
 
 /// An ordinary closure whose borrowed strings cannot escape the call.
 pub enum Plain {}
@@ -156,6 +176,7 @@ impl DtoContract {
 /// and an opaque payload are distinct even when the Rust carrier is the same.
 #[derive(Default)]
 pub struct ProviderIndex {
+    async_spawner: Option<AsyncSpawner>,
     values: BTreeMap<TypeId, DefinitionId>,
     detached: BTreeMap<DefinitionId, bool>,
     natives: BTreeMap<TypeId, Ty>,
@@ -164,6 +185,20 @@ pub struct ProviderIndex {
 }
 
 impl ProviderIndex {
+    /// Supply the host executor before any async callback is prepared.
+    pub fn set_async_spawner(&mut self, spawner: AsyncSpawner) {
+        self.async_spawner = Some(spawner);
+    }
+
+    /// Check availability without giving the SDK a handle to the executor.
+    pub fn has_async_spawner(&self) -> bool {
+        self.async_spawner().is_some()
+    }
+
+    pub(crate) fn async_spawner(&self) -> Option<&AsyncSpawner> {
+        self.async_spawner.as_ref()
+    }
+
     /// Associate an installed collection's public path with its declaring owner.
     pub fn register_collection(&mut self, path: &'static str, target: DefinitionId) {
         self.collection_targets.insert(path, target);

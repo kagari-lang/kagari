@@ -575,7 +575,7 @@ def run(mode: str) -> None:
         async_tasks.unlink(missing_ok=True)
         subprocess.run([
             "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "source,stdlib", "--example", "async_tasks",
+            "--no-default-features", "--features", "source", "--example", "async_tasks",
             "--", str(async_tasks),
         ], cwd=ROOT, check=True)
         test_env["KAGARI_ASYNC_TASKS_ARTIFACT"] = str(async_tasks)

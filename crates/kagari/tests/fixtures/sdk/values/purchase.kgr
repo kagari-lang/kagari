@@ -1,0 +1,32 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use core::result::Result;
+
+use core::result::Result::{Err, Ok};
+
+use shop::{BuyReq, BuyResp, charge, quote};
+
+pub fn request(req: BuyReq, pay: bool) -> Future<Result<BuyResp, String>> {
+    val reply = if pay {
+        charge(req)
+    } else {
+        quote(req)
+    };
+    // Reuse the request after the host has captured its arguments.
+    req.amount = 0;
+    reply
+}
+
+pub async fn purchase(req: BuyReq) -> Result<BuyResp, String> {
+    val offer = request(req, false);
+    match offer.await {
+        Ok(price) => {
+            req.amount = price.amount;
+            val payment = request(req, true);
+            payment.await
+        },
+        Err(reason) => Err(reason),
+    }
+}

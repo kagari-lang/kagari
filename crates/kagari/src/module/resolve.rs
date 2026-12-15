@@ -34,8 +34,41 @@ pub(super) struct Callable {
     pub implementation: Implementation,
 }
 
+pub(super) enum CallbackMode {
+    Direct,
+    Async,
+    Pending,
+}
+
+impl CallbackMode {
+    fn prepare(&self, providers: &ProviderIndex, name: &str, prepare: Prepare) -> Result<Callback> {
+        let kind = match self {
+            Self::Direct => {
+                return prepare(providers).ok_or_else(|| {
+                    Error::Configuration(format!("missing DTO registration or receiver in {name}"))
+                });
+            }
+            Self::Async if !providers.has_async_spawner() => {
+                return Err(Error::Configuration(format!(
+                    "async_func {name} requires EngineBuilder::with_async_spawner"
+                )));
+            }
+            Self::Async => "async_func",
+            Self::Pending => "pending_func",
+        };
+        prepare(providers).ok_or_else(|| {
+            Error::Configuration(format!(
+                "{kind} {name} requires detached owned inputs and results with registered DTO schemas"
+            ))
+        })
+    }
+}
+
 pub(super) enum Implementation {
-    Closure(Prepare),
+    Closure {
+        mode: CallbackMode,
+        prepare: Prepare,
+    },
     Host {
         signature: Signature,
         policy: HostCallPolicy,
@@ -48,7 +81,7 @@ pub(super) type Demands = BTreeMap<(DefinitionId, String), CollectionDemand>;
 pub(super) struct TypeIndex {
     pub(super) demands: Demands,
     declarations: BTreeSet<DefinitionId>,
-    pub(super) providers: ProviderIndex,
+    providers: ProviderIndex,
 }
 
 impl TypeIndex {
@@ -121,6 +154,13 @@ impl TypeIndex {
             },
             dtos,
         ))
+    }
+
+    fn validate_signature(&self, params: &[Ty], result: &Ty) -> Result<()> {
+        for ty in params {
+            self.validate(ty)?;
+        }
+        self.validate(result)
     }
 
     fn validate(&self, ty: &Ty) -> Result<()> {
@@ -298,19 +338,28 @@ impl NativeModule {
                 child(&self.root, DefinitionKind::Function, &function.name)?
             };
             let (signature, receiver_access, host_policy) = match function.implementation {
-                Implementation::Closure(prepare) => {
-                    let operation = prepare(index).ok_or_else(|| {
-                        Error::Configuration(format!(
-                            "missing DTO registration or receiver in {}",
-                            function.name
-                        ))
-                    })?;
+                Implementation::Closure { mode, prepare } => {
+                    let operation = mode.prepare(&index.providers, &function.name, prepare)?;
                     check_receiver(
                         &self.root,
                         function.receiver.as_deref(),
                         &function.name,
                         &operation,
                     )?;
+                    // A Future is legal only as the outer result of an async
+                    // callback. Validate its payload like any other return type.
+                    let output = match mode {
+                        CallbackMode::Direct => &operation.signature().result,
+                        CallbackMode::Async | CallbackMode::Pending => {
+                            operation.future_output().ok_or_else(|| {
+                                Error::Configuration(format!(
+                                    "{} must return core::future::Future<R>",
+                                    function.name
+                                ))
+                            })?
+                        }
+                    };
+                    index.validate_signature(&operation.signature().params, output)?;
                     let signature = operation.signature().clone();
                     let access = operation.receiver();
                     let policy = operation.host_policy().cloned();
@@ -325,14 +374,12 @@ impl NativeModule {
                     policy,
                     bind,
                 } => {
+                    index.validate_signature(&signature.params, &signature.result)?;
                     let target = id.clone();
                     callbacks.push(Box::new(move |package| bind(package, &target)));
                     (signature, None, Some(policy))
                 }
             };
-            for ty in signature.params.iter().chain([&signature.result]) {
-                index.validate(ty)?;
-            }
             let method = function.receiver.is_some();
             let params = signature
                 .params

@@ -7,8 +7,10 @@ pub(super) mod scope;
 pub(super) mod script;
 
 use std::{
+    any::Any,
     collections::HashMap,
     mem,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, MutexGuard, Weak},
     task::Wake,
 };
@@ -93,18 +95,29 @@ pub(super) struct PendingFuture {
     lease: Option<Arc<CodeLease>>,
 }
 
+/// Only a host holding the endpoint can attach independent string inputs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProducerOwner {
+    Host,
+    Worker,
+}
+
 struct PendingState {
+    owner: ProducerOwner,
     result: Ty,
     wait: FutureWait,
     producer: Mutex<ProducerState>,
     cancellation: Option<CancellationToken>,
 }
 
-type Start = Box<dyn FnOnce(Completion) + Send>;
+type Start = Box<dyn FnOnce(Completion) -> Result<(), HostError> + Send>;
 
 enum ProducerState {
     /// Cold until the first drive takes the start callback.
     Pending(Option<Start>),
+    /// The endpoint may drop while returning an error or unwinding. Only
+    /// explicit publication may win before we know the startup result.
+    Starting { abandoned: bool },
     /// Taking an owned reply leaves a closed slot. No second publication
     /// can win, even while the actor is still converting the first one.
     Published(Option<PendingOutcome>),
@@ -149,7 +162,7 @@ impl PendingFuture {
         if !is_string(&result) && !valid_scalar(&result, 0) {
             return Err(Fault::InvalidEntry);
         }
-        let pending = Self::allocate(result, None, None, None);
+        let pending = Self::allocate(ProducerOwner::Host, result, None, None, None);
         let completion = pending.completion();
         Ok((pending, completion))
     }
@@ -163,34 +176,29 @@ impl PendingFuture {
         {
             return Err(Fault::InvalidEntry);
         }
-        let pending = Self::allocate(result, Some(lease), None, None);
+        let pending = Self::allocate(ProducerOwner::Host, result, Some(lease), None, None);
         let completion = pending.completion();
         Ok((pending, completion))
     }
 
     pub(super) fn cold(
+        owner: ProducerOwner,
         result: Ty,
+        lease: Option<Arc<CodeLease>>,
         cancellation: CancellationToken,
-        start: impl FnOnce(Completion) + Send + 'static,
-    ) -> Self {
-        Self::allocate(result, None, Some(Box::new(start)), Some(cancellation))
-    }
-
-    pub(super) fn cold_owned(
-        result: Ty,
-        lease: Arc<CodeLease>,
-        cancellation: CancellationToken,
-        start: impl FnOnce(Completion) + Send + 'static,
+        start: impl FnOnce(Completion) -> Result<(), HostError> + Send + 'static,
     ) -> Self {
         Self::allocate(
+            owner,
             result,
-            Some(lease),
+            lease,
             Some(Box::new(start)),
             Some(cancellation),
         )
     }
 
     fn allocate(
+        owner: ProducerOwner,
         result: Ty,
         lease: Option<Arc<CodeLease>>,
         start: Option<Start>,
@@ -198,6 +206,7 @@ impl PendingFuture {
     ) -> Self {
         Self {
             state: Arc::new(PendingState {
+                owner,
                 result,
                 wait: FutureWait::default(),
                 producer: Mutex::new(ProducerState::Pending(start)),
@@ -242,13 +251,26 @@ impl PendingFuture {
             match &mut *producer {
                 ProducerState::Published(None) => return Err(Fault::InvalidEntry),
                 ProducerState::Published(Some(_)) => return Ok(producer.read()),
-                ProducerState::Pending(start) => match start.take() {
-                    Some(start) => start,
-                    None => return Ok(None),
-                },
+                ProducerState::Starting { .. } => return Ok(None),
+                ProducerState::Pending(start) => {
+                    let Some(start) = start.take() else {
+                        return Ok(None);
+                    };
+                    *producer = ProducerState::Starting { abandoned: false };
+                    start
+                }
             }
         };
-        start(self.completion());
+        let endpoint = self.completion();
+        match catch_unwind(AssertUnwindSafe(|| start(endpoint))) {
+            Ok(result) => self.state.finish_start(result),
+            Err(payload) => {
+                self.state.finish_start(Err(HostError::new(
+                    "Native producer panicked during startup",
+                )));
+                discard_panic(payload);
+            }
+        }
         if cancel.check().is_err() {
             // The Native start may cancel this drive before it can install a wait.
             self.retire();
@@ -258,10 +280,10 @@ impl PendingFuture {
     }
 
     /// Retire an unresolved exclusive endpoint after its last waiter detaches.
-    /// A String producer is independently owned: peers can still be cold and
-    /// therefore invisible to the registration list.
+    /// A host can still have cold string inputs invisible to the wait list.
+    /// An executor never receives the endpoint and cannot create peers.
     pub(super) fn retire(&self) -> bool {
-        if is_string(self.result()) {
+        if self.state.owner == ProducerOwner::Host && is_string(self.result()) {
             return false;
         }
         let previous = {
@@ -282,12 +304,36 @@ impl PendingFuture {
 }
 
 impl PendingState {
+    fn finish_start(&self, result: Result<(), HostError>) {
+        if let Err(error) = result {
+            self.publish(PendingOutcome::HostFailure(Arc::new(error)));
+            return;
+        }
+        let mut producer = lock(&self.producer);
+        let ProducerState::Starting { abandoned } = *producer else {
+            // Explicit completion or retirement already won.
+            return;
+        };
+        if abandoned {
+            *producer = ProducerState::Published(Some(PendingOutcome::Cancelled));
+            drop(producer);
+            self.notify(true);
+        } else {
+            *producer = ProducerState::Pending(None);
+        }
+    }
+
     fn publish(&self, outcome: PendingOutcome) -> bool {
         let cancelled = matches!(outcome, PendingOutcome::Cancelled);
         {
             let mut producer = lock(&self.producer);
-            if !matches!(*producer, ProducerState::Pending(None)) {
-                return false;
+            match &mut *producer {
+                ProducerState::Starting { abandoned } if cancelled => {
+                    *abandoned = true;
+                    return false;
+                }
+                ProducerState::Starting { .. } | ProducerState::Pending(None) => {}
+                ProducerState::Published(_) | ProducerState::Pending(Some(_)) => return false,
             }
             *producer = ProducerState::Published(Some(outcome));
         }
@@ -321,7 +367,7 @@ impl Completion {
     /// Create another one-shot input for the same String producer.
     pub(super) fn string_waiter(&self) -> Result<PendingFuture, Fault> {
         let state = self.shared()?;
-        if !is_string(&state.result) {
+        if state.owner != ProducerOwner::Host || !is_string(&state.result) {
             return Err(Fault::InvalidEntry);
         }
         Ok(PendingFuture {
@@ -376,6 +422,14 @@ fn is_string(ty: &Ty) -> bool {
     matches!(ty.kind(), TyKind::Builtin(BuiltinType::String))
 }
 
+/// The panic payload may itself have a panicking destructor. Contain that
+/// second unwind without running a third arbitrary destructor.
+pub(crate) fn discard_panic(payload: Box<dyn Any + Send>) {
+    if let Err(nested) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        mem::forget(nested);
+    }
+}
+
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -383,6 +437,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use std::{
+        panic::panic_any,
         sync::{Arc, mpsc},
         thread,
     };
@@ -395,10 +450,11 @@ mod tests {
             StagedProgram,
             tests::{empty_product, verify},
         },
+        host::HostError,
         vm::{Fault, Value, futures::reply::OwnedReply},
     };
 
-    use super::{PendingFuture, PendingOutcome, ready::ReadyQueue};
+    use super::{Completion, PendingFuture, PendingOutcome, ProducerOwner, ready::ReadyQueue};
 
     #[test]
     fn pending_completion_checks_scalar_width_and_is_shared_once() {
@@ -517,11 +573,14 @@ mod tests {
         let cancel_consumer = consumer.clone();
         let (send, receive) = mpsc::channel();
         let pending = PendingFuture::cold(
-            Ty::builtin(BuiltinType::I32),
+            ProducerOwner::Worker,
+            Ty::builtin(BuiltinType::String),
+            None,
             producer.clone(),
             move |completion| {
                 assert!(send.send(completion).is_ok());
                 cancel_consumer.cancel();
+                Ok(())
             },
         );
         assert!(matches!(
@@ -530,6 +589,82 @@ mod tests {
         ));
         assert!(producer.check().is_err());
         let detached = receive.try_recv().unwrap();
-        assert!(!detached.complete(Value::Scalar(42)).unwrap());
+        assert!(matches!(detached.string_waiter(), Err(Fault::InvalidEntry)));
+        assert!(!detached.complete_string("late".into()).unwrap());
+    }
+
+    fn start_unit(
+        start: impl FnOnce(Completion) -> Result<(), HostError> + Send + 'static,
+    ) -> (PendingOutcome, CancellationToken) {
+        let token = CancellationToken::default();
+        let pending = PendingFuture::cold(
+            ProducerOwner::Host,
+            Ty::builtin(BuiltinType::Unit),
+            None,
+            token.clone(),
+            start,
+        );
+        let outcome = pending
+            .poll_outcome(&CancellationToken::default())
+            .unwrap()
+            .unwrap();
+        (outcome, token)
+    }
+
+    #[test]
+    fn endpoint_drop_during_start_cancels_only_on_success() {
+        let (outcome, token) = start_unit(|endpoint| {
+            drop(endpoint);
+            Err(HostError::new("queue full"))
+        });
+        assert!(matches!(
+            outcome,
+            PendingOutcome::HostFailure(error) if error.message() == "queue full"
+        ));
+        assert!(token.check().is_ok());
+
+        let (outcome, token) = start_unit(|endpoint| {
+            thread::spawn(move || drop(endpoint)).join().unwrap();
+            Ok(())
+        });
+        assert!(matches!(outcome, PendingOutcome::Cancelled));
+        assert!(token.check().is_err());
+    }
+
+    #[test]
+    fn startup_failure_closes_a_transferred_endpoint_but_preserves_an_earlier_reply() {
+        let (send, receive) = mpsc::channel();
+        let (outcome, _) = start_unit(move |endpoint| {
+            assert!(send.send(endpoint).is_ok());
+            Err(HostError::new("dispatcher failed"))
+        });
+        assert!(matches!(
+            outcome,
+            PendingOutcome::HostFailure(error) if error.message() == "dispatcher failed"
+        ));
+        assert!(!receive.try_recv().unwrap().complete(Value::Unit).unwrap());
+
+        let (outcome, _) = start_unit(|endpoint| {
+            assert!(endpoint.complete(Value::Unit).unwrap());
+            Err(HostError::new("too late"))
+        });
+        assert!(matches!(outcome, PendingOutcome::Unit));
+    }
+
+    struct PanickingPayload;
+
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("payload destructor")
+        }
+    }
+
+    #[test]
+    fn startup_unwind_reports_host_failure_even_if_the_payload_panics_on_drop() {
+        let (outcome, _) = start_unit(|_endpoint| panic_any(PanickingPayload));
+        assert!(matches!(
+            outcome,
+            PendingOutcome::HostFailure(error) if error.message().contains("producer panicked")
+        ));
     }
 }

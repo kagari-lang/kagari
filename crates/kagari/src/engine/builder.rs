@@ -16,7 +16,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_runtime::{
     compact::{self, CompactProviders, ConversionLimits},
-    native::provider::ProviderIndex,
+    native::provider::{AsyncSpawner, BoxFuture, ProviderIndex},
 };
 #[cfg(feature = "std-io")]
 use kagari_stdlib::io;
@@ -56,6 +56,7 @@ pub(crate) struct Installation {
 pub struct EngineBuilder {
     modules: Vec<NativeModule>,
     dtos: Vec<DtoAuthorization>,
+    async_spawner: Option<AsyncSpawner>,
     limits: Limits,
     #[cfg(feature = "source")]
     overflow: OverflowPolicy,
@@ -133,6 +134,14 @@ impl EngineBuilder {
     pub fn authorize_dto<T: compact::DtoDefinition>(mut self) -> Result<Self> {
         self.dtos.push(module::authorize_dto::<T>()?);
         Ok(self)
+    }
+
+    /// Select the host executor for callbacks registered with [`ModuleBuilder::async_func`].
+    /// The spawner receives owned work when a script first drives the Future.
+    /// Manual completion callbacks do not require an executor.
+    pub fn with_async_spawner(mut self, spawn: impl Fn(BoxFuture) + Send + Sync + 'static) -> Self {
+        self.async_spawner = Some(Arc::new(spawn));
+        self
     }
 
     /// Set default execution quotas for new actors.
@@ -216,20 +225,19 @@ impl EngineBuilder {
         };
         #[cfg(not(feature = "std-modules"))]
         let providers = CompactProviders::core(cancel);
-        let index = ProviderIndex::default();
+        let mut index = ProviderIndex::default();
+        if let Some(spawner) = self.async_spawner {
+            index.set_async_spawner(spawner);
+        }
         #[cfg(feature = "std-collections")]
-        let index = {
-            let mut index = index;
-            if self.selection.contains(StdModule::Collections) {
-                let owner = DefinitionId::root(namespaces::type_owner("HashMap"))
-                    .expect("standard collections owner");
-                let target = owner
-                    .child(DefinitionKind::Struct, "HashMap", 0)
-                    .expect("standard map declaration");
-                index.register_collection("std::collections::HashMap", target);
-            }
-            index
-        };
+        if self.selection.contains(StdModule::Collections) {
+            let owner = DefinitionId::root(namespaces::type_owner("HashMap"))
+                .expect("standard collections owner");
+            let target = owner
+                .child(DefinitionKind::Struct, "HashMap", 0)
+                .expect("standard map declaration");
+            index.register_collection("std::collections::HashMap", target);
+        }
         let installed = module::install(
             index,
             providers.map_err(|error| EmbeddingError::Registration { error })?,

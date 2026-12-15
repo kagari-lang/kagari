@@ -1,12 +1,13 @@
-//! Run with `cargo run -p kagari --no-default-features --features stdlib --example async_tasks`.
+//! Run with `cargo run -p kagari --no-default-features --features source --example async_tasks`.
 //! Pass an output path to emit the same program for a source-free host.
+mod admission;
 mod host;
 mod provider;
 mod source;
 
 use std::{env, error::Error, fs, path::Path};
 
-use kagari_base::cancellation::CancellationToken;
+use kagari::advanced::CancellationToken;
 
 type HostResult<T> = Result<T, Box<dyn Error>>;
 

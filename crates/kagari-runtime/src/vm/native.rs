@@ -37,6 +37,7 @@ use crate::{
         roots::Root,
         storage::{NativeString, ShortLiteral, StringBuilder, native::NativePayload},
     },
+    host::HostError,
     native::{
         binding::{
             Managed, ManagedOutput, NativeFault, NativeInvoker, NativeOutput, NativeRef,
@@ -48,7 +49,7 @@ use crate::{
         task::PreparedTaskOperation,
     },
     scalar::Scalar,
-    task::PendingFuture,
+    task::{PendingFuture, ProducerOwner},
 };
 
 use super::{
@@ -210,9 +211,21 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     /// Create a cold Future. Its first drive invokes `start` once with a
     /// detached producer and its cancellation token. Retiring an exclusive
     /// wait cancels the producer. String producers can serve independent inputs.
+    /// If `start` unwinds before publication, the Future reports a Host failure.
     pub fn pending<T: PendingValue>(
         &mut self,
         start: impl FnOnce(Completion<T>, CancellationToken) + Send + 'static,
+    ) -> Result<PendingNative<T::Carrier>, NativeFault> {
+        self.try_pending::<T>(ProducerOwner::Host, move |completion, cancel| {
+            start(completion, cancel);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn try_pending<T: PendingValue>(
+        &mut self,
+        owner: ProducerOwner,
+        start: impl FnOnce(Completion<T>, CancellationToken) -> Result<(), NativeFault> + Send + 'static,
     ) -> Result<PendingNative<T::Carrier>, NativeFault> {
         let types = Types::Linked(
             &self.execution.native_lease().dto_schemas,
@@ -224,17 +237,14 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         unsafe { poll_heap(self.execution.heap, &self.execution.scratch.refs, upcoming) }?;
         let producer = CancellationToken::default();
         let cancellation = producer.clone();
-        let start = move |endpoint| start(Completion::new(endpoint), producer);
-        let pending = if T::NEEDS_LEASE {
-            PendingFuture::cold_owned(
-                result,
-                self.execution.native_lease().clone(),
-                cancellation,
-                start,
-            )
-        } else {
-            PendingFuture::cold(result, cancellation, start)
+        let start = move |endpoint| {
+            start(Completion::new(endpoint), producer).map_err(|error| match error {
+                NativeFault::Host(error) => error,
+                other => HostError::new(other.to_string()),
+            })
         };
+        let lease = T::NEEDS_LEASE.then(|| self.execution.native_lease().clone());
+        let pending = PendingFuture::cold(owner, result, lease, cancellation, start);
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
         // SAFETY: the Future is fresh and no safepoint precedes rooting it.

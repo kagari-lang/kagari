@@ -615,6 +615,44 @@ not scheduling slices or hard deadlines. Default-off active execution has no
 interruption guarantee; ingress/lifecycle and queued/waiting retirement still
 check cancellation independently. GC is allocation-driven, not a fairness poll.
 
+The [long-running actor example](../../crates/kagari/examples/async_tasks/admission.rs)
+uses a bounded inbox and retains a task per admitted player. Its one-shot
+driver waker, host input and shutdown signal share a notification channel.
+A full request queue cannot block shutdown or worker notifications. The
+host chooses the admission limit and owns rejection and retry policy.
+`advanced::TaskScopeRoot` carries a rooted scope when script code needs to
+spawn related work, as in the [two-service host](../../crates/kagari/examples/async_tasks/host.rs).
+
+### Registering asynchronous Native functions
+
+Both routes expose a cold `core::future::Future<R>`. Calling the Native
+function snapshots up to eight owned arguments before returning. A later
+mutation of the script request cannot change that snapshot. The first drive
+starts the producer once. Dropping a cold Future starts no work.
+
+- `module.async_func(name, callback)` accepts an optional leading
+  `advanced::CancellationToken` followed by the arguments. The callback
+  returns a `Send + 'static` Rust future with output `R`. Supply
+  `Engine::builder().with_async_spawner(spawn)`, where the executor accepts
+  an `advanced::BoxFuture`. Building without that executor fails. Retirement
+  of the last wait signals the worker token, including for a string output.
+- `module.pending_func(name, callback)` passes a `Completion<R>` and a
+  producer token before the arguments. The callback hands work to a host
+  queue and returns `Result<(), NativeFault>`. It needs no executor.
+  An explicit reply wins even if the callback later fails. If the queue
+  rejects the request and drops its endpoint during startup, the callback's
+  error takes precedence over cancellation.
+
+Installation checks both directions for detached values. The two routes
+have the same script contract for identical argument and result types.
+A business `Result::Err` crosses as data. A startup error, explicit Host
+failure or caught unwind in startup or worker polling reports
+`HostCallFailure` at the await. The panic hook still runs and aborting
+panics cannot be recovered. The [purchase example](../../crates/kagari/tests/sdk_values/purchase.rs)
+uses a spawned quote and queued payment.
+
+### Detached completions
+
 `actor.pending::<T>()` returns an actor-local Future input and a detached
 [`Completion<T>`](../../crates/kagari-runtime/src/api/runtime/completion.rs).
 A scalar input uses `FutureRoot<T>`. An owned Rust `String` uses

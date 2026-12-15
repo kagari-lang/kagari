@@ -8,9 +8,10 @@ pub use kagari_runtime::compact::{
     BindError, CallParameters, CallResult, CompactProviders, ConversionLimits, ConversionStage,
     FunctionMetadata, FutureRoot, Host, HostCtx, HostDeclaration, HostError, HostFn, HostOutput,
     HostSchema, InherentBindError, InstallError, LinkError, Managed, ManagedOutput, NativeRoot,
-    Outcome, SharedHost, StringRoot, StructField, StructMethod, StructRoot, TypeMetadata,
-    UniqueHost, Watchdog,
+    Outcome, SharedHost, StringRoot, StructField, StructMethod, StructRoot, TaskScopeRoot,
+    TypeMetadata, UniqueHost, Watchdog,
 };
+pub use kagari_runtime::native::provider::BoxFuture;
 
 #[cfg(feature = "source")]
 pub use crate::engine::{

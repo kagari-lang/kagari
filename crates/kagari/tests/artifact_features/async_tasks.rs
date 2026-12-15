@@ -1,21 +1,18 @@
 //! Decode and execute the example without needing its source frontend.
 // The source-free consumer and example share the checked Native provider and event loop.
+#[path = "../../examples/async_tasks/admission.rs"]
+mod admission;
 #[path = "../../examples/async_tasks/host.rs"]
 mod host;
 #[path = "../../examples/async_tasks/provider.rs"]
 mod provider;
-#[cfg(feature = "stdlib")]
+#[cfg(feature = "source")]
 #[path = "../../examples/async_tasks/source.rs"]
 mod task_source;
 
-use std::error::Error;
-#[cfg(all(feature = "source", not(feature = "stdlib")))]
-use std::process::Command;
-#[cfg(not(feature = "stdlib"))]
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-};
+#[cfg(not(feature = "source"))]
+use std::path::{Path, PathBuf};
+use std::{env, error::Error, fs};
 
 #[cfg(feature = "source")]
 use kagari::engine::source::{SourceSession, export};
@@ -70,7 +67,7 @@ fn source_free_authored_future_runs_without_providers() {
 #[test]
 fn source_free_structured_pair_contract() {
     let cancel = CancellationToken::default();
-    #[cfg(feature = "stdlib")]
+    #[cfg(feature = "source")]
     let bytes = {
         let source = SourceSession::standard(None, &cancel).unwrap();
         let checked = source
@@ -118,53 +115,24 @@ fn source_free_structured_pair_contract() {
     scope.close(&mut runtime).unwrap();
 }
 
-#[cfg(feature = "stdlib")]
-fn async_tasks_bytes(cancel: &CancellationToken) -> Vec<u8> {
-    task_source::artifact_bytes(cancel).unwrap()
-}
-
-#[cfg(not(feature = "stdlib"))]
-fn async_tasks_bytes(_cancel: &CancellationToken) -> Vec<u8> {
-    if let Some(path) = env::var_os("KAGARI_ASYNC_TASKS_ARTIFACT") {
-        return fs::read(PathBuf::from(path)).expect("read the emitted async_tasks artifact");
-    }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .unwrap();
-    let path = workspace.join("target/fixtures/async_tasks.kbc");
-    #[cfg(feature = "source")]
-    {
-        // A normal source build need not enable the optional stdlib profile.
-        let output = Command::new(env!("CARGO"))
-            .current_dir(workspace)
-            .args([
-                "run",
-                "--locked",
-                "--offline",
-                "-p",
-                "kagari",
-                "--no-default-features",
-                "--features",
-                "stdlib",
-                "--example",
-                "async_tasks",
-                "--",
-            ])
-            .arg(&path)
-            .output()
-            .expect("run the authored async_tasks emitter");
-        assert!(
-            output.status.success(),
-            "async_tasks emitter failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    fs::read(path).expect("emit the async_tasks example artifact first")
-}
-
 #[test]
 fn source_free_async_execution_contract() {
     let cancel = CancellationToken::default();
-    host::run_artifact(&async_tasks_bytes(&cancel), &cancel).unwrap();
+    let bytes = match env::var_os("KAGARI_ASYNC_TASKS_ARTIFACT") {
+        Some(path) => fs::read(path).expect("read the emitted async_tasks artifact"),
+        #[cfg(feature = "source")]
+        None => task_source::artifact_bytes(&cancel).unwrap(),
+        #[cfg(not(feature = "source"))]
+        None => fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/async_tasks.kbc"),
+        )
+        .expect("emit the async_tasks example artifact first"),
+    };
+    assert!(
+        CompactArtifact::from_bytes(&bytes, &cancel)
+            .unwrap()
+            .source_package()
+            .is_none()
+    );
+    host::run_artifact(&bytes, &cancel).unwrap();
 }

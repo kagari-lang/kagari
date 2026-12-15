@@ -328,15 +328,19 @@ impl sealed::Parameter for TaskScopeRoot {
     }
 }
 
+pub(crate) fn future_type(output: Ty) -> Ty {
+    Ty::native_object(NominalTy {
+        declaration: future_declaration(),
+        arguments: vec![output],
+        associated_types: Default::default(),
+    })
+}
+
 impl<T: ValueType> Parameter for FutureRoot<T> {
     type Input<'a> = &'a Self;
 
     fn ty() -> Ty {
-        Ty::native_object(NominalTy {
-            declaration: future_declaration(),
-            arguments: vec![T::ty()],
-            associated_types: Default::default(),
-        })
+        future_type(T::ty())
     }
 }
 

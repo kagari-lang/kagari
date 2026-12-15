@@ -166,6 +166,14 @@ cannot cross suspension.
 
 ### Registered cold producers and VM waits
 
+The [async registration routes](embedding-api.md#registering-asynchronous-native-functions)
+snapshot owned arguments inside the Native call. Input conversion errors
+carry the argument index and prevent startup. A queued producer receives
+only detached values, a completion and a cancellation token. A spawned
+worker can receive the token but never the endpoint. The endpoint can
+publish a Rust value or failure without entering the VM. The driver remains
+responsible for output conversion and script resumption.
+
 A cold Future retains its selected body and provider,
 while ordinary calls from that body select current code. Cancellation of one
 shared Task waiter does not cancel other waiters or their independently owned
