@@ -11,13 +11,13 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx, ScalarOperand,
-        ScalarPrimitive, Transfer,
+        ArrayBounds, ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx,
+        ScalarOperand, ScalarPrimitive, Transfer,
     },
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Inputs, import_callback};
+use super::{BodyLowering, Inputs, import_callback, scalar_type};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -446,7 +446,7 @@ impl BodyLowering<'_> {
         index: u32,
         kind: ArrayKind,
         transfer: Transfer,
-        extent: Option<u16>,
+        bounds: ArrayBounds,
     ) -> Result<(), BackendCompileError> {
         if kind == ArrayKind::Never
             || (kind == ArrayKind::Ref)
@@ -454,34 +454,46 @@ impl BodyLowering<'_> {
         {
             return Err(internal_error("invalid managed array transfer"));
         }
-        let miss = self.miss_block();
         let position = self.read_bits(index)?;
         let ptr = self.load_root(receiver)?;
-        let length = if let Some(n) = extent {
-            self.builder.ins().iconst(types::I64, i64::from(n))
-        } else if let Some(&count) = self.array_lengths.get(&receiver) {
-            self.builder.use_var(count)
+        let mut miss = None;
+        let base = if bounds == ArrayBounds::InRange {
+            self.element_address(ptr, position, kind)
         } else {
-            self.physical_length(ptr)
+            let length = if let ArrayBounds::Exact(n) = bounds {
+                self.builder.ins().iconst(types::I64, i64::from(n))
+            } else if let Some(&count) = self.array_lengths.get(&receiver) {
+                self.builder.use_var(count)
+            } else {
+                self.physical_length(ptr)
+            };
+            let failure = self.miss_block();
+            miss = Some(failure);
+            self.element(ptr, position, length, kind, failure)
         };
-        let base = self.element(ptr, position, length, kind, miss);
         match transfer {
-            Transfer::WriteRoot(src) => self.store_edge(src, base, 0, miss)?,
+            Transfer::WriteRoot(src) => {
+                let failure = *miss.get_or_insert_with(|| self.miss_block());
+                self.store_edge(src, base, 0, failure)?;
+            }
             Transfer::ReadRoot(dst) => {
                 // Fixed arrays are fully initialized. Only Buffer can have holes.
-                let child = self.load_element(base, ArrayKind::Ref)?;
+                let child = self.payload_load(self.pointer, base, 0);
                 self.store_root(dst, child)?;
             }
             Transfer::ReadScalar(dst) => {
-                let bits = self.load_element(base, kind)?;
-                self.write_bits(dst, bits)?;
+                self.load_element(base, kind, dst)?;
             }
             Transfer::WriteScalar(src) => {
-                let bits = self.read_bits(src)?;
-                self.store_element(kind, base, bits, miss)?;
+                let (ty, value) = self.read(src)?;
+                let bits = self.scalar_bits(ty, value);
+                self.store_element(kind, base, bits, &mut miss)?;
             }
         }
-        self.fallback(miss, pc, Some(index), transfer)
+        if let Some(miss) = miss {
+            self.fallback(miss, pc, Some(index), transfer)?;
+        }
+        Ok(())
     }
 
     // An admitted String owns exactly this many UTF-8 bytes. For
@@ -510,6 +522,15 @@ impl BodyLowering<'_> {
             .ins()
             .icmp(IntCC::UnsignedLessThan, position, length);
         self.require(in_range, miss);
+        self.element_address(ptr, position, kind)
+    }
+
+    fn element_address(
+        &mut self,
+        ptr: ir::Value,
+        position: ir::Value,
+        kind: ArrayKind,
+    ) -> ir::Value {
         // A zero displacement lets the ISA fold scaling into the memory operation.
         let width = kind.width();
         if width == 0 {
@@ -528,13 +549,23 @@ impl BodyLowering<'_> {
         &mut self,
         base: ir::Value,
         kind: ArrayKind,
-    ) -> Result<ir::Value, BackendCompileError> {
-        Ok(if kind.width() == 0 {
-            self.builder.ins().iconst(types::I64, 0)
+        dst: u32,
+    ) -> Result<(), BackendCompileError> {
+        let (ty, _) = self.slot(dst)?;
+        let register = scalar_type(ty)?;
+        let value = if kind.width() == 0 {
+            self.builder.ins().iconst(register, 0)
         } else {
             let raw = self.payload_load(element_type(kind)?, base, 0);
-            self.extend_element(kind, raw)
-        })
+            if register.is_float() {
+                self.builder
+                    .ins()
+                    .bitcast(register, MemFlagsData::new(), raw)
+            } else {
+                self.extend_element(kind, raw, register)
+            }
+        };
+        self.write(dst, ty, value)
     }
 
     pub(super) fn require_no_host_handles(&mut self, miss: ir::Block) {
@@ -618,13 +649,12 @@ impl BodyLowering<'_> {
                         ) =>
                     {
                         let base = self.element(ptr, position, length, element, miss);
-                        let bits = self.load_element(base, element)?;
-                        self.write_bits(dst, bits)?;
+                        self.load_element(base, element, dst)?;
                         Some(dst)
                     }
                     InstalledOp::ReadRoot(dst) => {
                         let base = self.element(ptr, position, length, ArrayKind::Ref, miss);
-                        let edge = self.load_element(base, ArrayKind::Ref)?;
+                        let edge = self.payload_load(self.pointer, base, 0);
                         // A vacant Buffer slot is a canonical provider error.
                         let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
                         self.require(valid, miss);
@@ -640,7 +670,7 @@ impl BodyLowering<'_> {
                             self.store_edge(inputs.root(receiver, 1), base, 0, miss)?;
                         } else {
                             let bits = self.input_scalar(inputs, &mut bank, index, 1)?;
-                            self.store_element(element, base, bits, miss)?;
+                            self.store_element(element, base, bits, &mut Some(miss))?;
                         }
                         None
                     }
@@ -660,14 +690,19 @@ impl BodyLowering<'_> {
         })
     }
 
-    fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value) -> ir::Value {
-        if kind.width() == 8 {
+    fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value, ty: ir::Type) -> ir::Value {
+        if self.builder.func.dfg.value_type(raw) == ty {
             raw
         } else if kind.signed() {
-            self.builder.ins().sextend(types::I64, raw)
+            self.builder.ins().sextend(ty, raw)
         } else {
-            self.builder.ins().uextend(types::I64, raw)
+            self.builder.ins().uextend(ty, raw)
         }
+    }
+
+    fn require_store(&mut self, valid: ir::Value, miss: &mut Option<ir::Block>) {
+        let failure = *miss.get_or_insert_with(|| self.miss_block());
+        self.require(valid, failure);
     }
 
     fn store_element(
@@ -675,21 +710,20 @@ impl BodyLowering<'_> {
         kind: ArrayKind,
         base: ir::Value,
         bits: ir::Value,
-        miss: ir::Block,
+        miss: &mut Option<ir::Block>,
     ) -> Result<(), BackendCompileError> {
         // Preserve the Runtime store contract after the index check.
-        let raw = match kind {
+        match kind {
             ArrayKind::Unit | ArrayKind::Bool => {
                 let valid = self.builder.ins().icmp_imm_u(
                     IntCC::UnsignedLessThanOrEqual,
                     bits,
                     i64::from(kind == ArrayKind::Bool),
                 );
-                self.require(valid, miss);
+                self.require_store(valid, miss);
                 if kind == ArrayKind::Unit {
                     return Ok(());
                 }
-                self.builder.ins().ireduce(types::I8, bits)
             }
             ArrayKind::Char => {
                 let valid =
@@ -703,20 +737,26 @@ impl BodyLowering<'_> {
                     0x800,
                 );
                 let valid = self.builder.ins().band(valid, scalar);
-                self.require(valid, miss);
-                self.builder.ins().ireduce(types::I32, bits)
+                self.require_store(valid, miss);
             }
-            ArrayKind::I64 | ArrayKind::U64 | ArrayKind::F64 => bits,
-            _ => {
-                let raw = self.builder.ins().ireduce(element_type(kind)?, bits);
-                // Canonical signed i32 and f32 bits are guaranteed by pack_scalar.
-                if !matches!(kind, ArrayKind::I32 | ArrayKind::F32) {
-                    let roundtrip = self.extend_element(kind, raw);
-                    let valid = self.builder.ins().icmp(IntCC::Equal, bits, roundtrip);
-                    self.require(valid, miss);
-                }
-                raw
+            _ => {}
+        }
+        let register = self.builder.func.dfg.value_type(bits);
+        let storage = element_type(kind)?;
+        let raw = if register == storage {
+            bits
+        } else {
+            // Primitive inputs may still arrive as canonical Runtime words.
+            let raw = self.builder.ins().ireduce(storage, bits);
+            if matches!(
+                kind,
+                ArrayKind::I8 | ArrayKind::I16 | ArrayKind::U8 | ArrayKind::U16 | ArrayKind::U32
+            ) {
+                let roundtrip = self.extend_element(kind, raw, register);
+                let valid = self.builder.ins().icmp(IntCC::Equal, bits, roundtrip);
+                self.require_store(valid, miss);
             }
+            raw
         };
         self.payload_store(base, 0, raw);
         Ok(())

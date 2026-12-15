@@ -23,7 +23,7 @@ binding, scalar snapshot or bank bases, and exact result destination.
 Exhausting the substitution budget leaves an independent private call
 candidate where the ABI permits one. Both canonical AOT and JIT receive
 verified single-writer lengths at successful array constructors and
-proven constant extents at individual indexed operations.
+per-use bounds facts at individual indexed operations.
 
 Once imports
 are linked, exact installed adapters may authorize length, capacity,
@@ -139,9 +139,9 @@ may do this only when every substituted ancestor returns immediately
 after that call with no staged writes of its own. Preserve the value
 and address at each store. Subsequent field, array and installed Buffer
 element reads observe the latest matching write, including through another
-alias. Check the full index first. Forward the actual stored bits before
-extending a packed element or testing Buffer vacancy. Unit still checks
-bounds and occupies no bytes. No unmodeled reader, managed call, poll or
+alias. Establish full index validity first. Forward the actual stored bits before
+extending a packed element or testing Buffer vacancy. Unit still requires
+a valid index and occupies no bytes. No unmodeled reader, managed call, poll or
 collection can intervene.
 Commit the block's writes in program order only if every continuation
 must return without a miss, poll, call or trap. For example, a branch
@@ -288,8 +288,8 @@ requires every slot initialized. A reference read may return an inline
 enum but never a vacant slot. An installed Buffer adapter fixes the same
 physical layout while permitting holes. Read its capacity, check the
 full index, then reject a vacant reference at the original call site.
-Both paths read the extent of the current receiver. Unit still requires
-a bounds check despite its zero stride. For verified String operands
+Both paths must respect the extent of the current receiver, including
+the zero-stride Unit case. For verified String operands
 and installed String length, the extent counts initialized UTF-8 bytes,
 including immutable literals.
 
@@ -311,9 +311,14 @@ preserves the value at the copy site. A later reassignment affects
 only subsequent reads of its destination. Loop backedges and hidden
 writes participate in this proof. For a repeated element, the count
 is the full U64 value at construction. A count that cannot fit the
-projected extent must never be truncated. Unknown or different incoming lengths
-require a dynamic extent. A proven length never identifies the object
-or authorizes reusing an interior pointer across a collection.
+projected extent must never be truncated.
+
+The comparison can be omitted if every reaching index, interpreted as
+an unsigned carrier before narrowing, is below every reaching length.
+For example, `i & 7` fits both eight and nine elements. If the proof is
+incomplete, compare against an exact length when available or obtain
+the dynamic extent. These facts do not identify the object, validate a
+store value or authorize reusing an interior pointer across collection.
 
 Enum values retain their exact application-specific encoding. Each
 variant test or ordinal read observes the current live value. An

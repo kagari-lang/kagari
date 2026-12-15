@@ -427,12 +427,12 @@ impl<'a> BodyLowering<'a> {
             }
             JitInstruction::Array {
                 pc,
-                length,
+                bounds,
                 receiver,
                 index,
                 kind,
                 transfer,
-            } => self.array(pc, receiver, index, kind, transfer, length)?,
+            } => self.array(pc, receiver, index, kind, transfer, bounds)?,
             JitInstruction::Equal {
                 pc,
                 dst,
@@ -861,23 +861,26 @@ impl<'a> BodyLowering<'a> {
         })
     }
 
+    // Packed payloads use integer bits of the native register width.
+    // Only a Runtime word needs conversion to the full carrier.
+    fn scalar_bits(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
+        let width = match ty {
+            ValueType::F32 => types::I32,
+            ValueType::F64 => types::I64,
+            _ => return value,
+        };
+        self.builder
+            .ins()
+            .bitcast(width, MemFlagsData::new(), value)
+    }
+
     fn pack_scalar(&mut self, ty: ValueType, value: ir::Value) -> ir::Value {
+        let bits = self.scalar_bits(ty, value);
         match ty {
-            ValueType::I64 | ValueType::U64 => value,
-            ValueType::I32 => self.builder.ins().sextend(types::I64, value),
-            ValueType::F64 => self
-                .builder
-                .ins()
-                .bitcast(types::I64, MemFlagsData::new(), value),
-            ValueType::F32 => {
-                let bits = self
-                    .builder
-                    .ins()
-                    .bitcast(types::I32, MemFlagsData::new(), value);
+            ValueType::I64 | ValueType::U64 | ValueType::F64 => bits,
+            ValueType::I32 => self.builder.ins().sextend(types::I64, bits),
+            ValueType::F32 | ValueType::Unit | ValueType::Bool | ValueType::Char => {
                 self.builder.ins().uextend(types::I64, bits)
-            }
-            ValueType::Unit | ValueType::Bool | ValueType::Char => {
-                self.builder.ins().uextend(types::I64, value)
             }
             _ => unreachable!("only scalar slot types are declared"),
         }

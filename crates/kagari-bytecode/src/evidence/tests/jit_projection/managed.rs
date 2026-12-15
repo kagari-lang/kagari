@@ -1,6 +1,9 @@
 //! Root-bank effects and transfers across a recursive call.
 use super::*;
-use kagari_exec::{heap::ArrayKind, jit::Transfer};
+use kagari_exec::{
+    heap::ArrayKind,
+    jit::{ArrayBounds, Transfer},
+};
 
 #[test]
 fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
@@ -104,7 +107,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             effect(3, [None, None], None),
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
-                    length: Some(1),
+                    bounds: ArrayBounds::InRange,
                     pc: 5,
                     kind: ArrayKind::I32,
                     receiver: 2,
@@ -116,7 +119,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
-                    length: Some(1),
+                    bounds: ArrayBounds::InRange,
                     pc: 6,
                     kind: ArrayKind::I32,
                     receiver: 2,
@@ -135,7 +138,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
-                    length: None,
+                    bounds: ArrayBounds::Dynamic,
                     pc: 9,
                     kind: ArrayKind::Ref,
                     receiver: 3,
@@ -147,7 +150,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
-                    length: None,
+                    bounds: ArrayBounds::Dynamic,
                     pc: 10,
                     kind: ArrayKind::Ref,
                     receiver: 3,

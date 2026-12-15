@@ -61,6 +61,16 @@ pub struct JitBlock {
     pub terminator: ScalarTerminator,
 }
 
+/// Verification-derived bounds at one indexed use. An exact length
+/// still requires the full unsigned comparison. Only an in-range proof
+/// discharges it. Neither case changes element or store validation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayBounds {
+    Dynamic,
+    Exact(u16),
+    InRange,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JitInstruction {
     Constant {
@@ -122,8 +132,8 @@ pub enum JitInstruction {
     /// Fixed array access. The exact verified element type fixes the stride.
     Array {
         pc: usize,
-        /// Proved exact extent at this use. The live root supplies the base.
-        length: Option<u16>,
+        /// The live root supplies the base regardless of this proof.
+        bounds: ArrayBounds,
         receiver: u32,
         index: u32,
         kind: ArrayKind,

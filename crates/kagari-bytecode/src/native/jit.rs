@@ -33,8 +33,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
-        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, Selection,
+        ArrayBounds, CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction,
+        JitSlot, ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -232,7 +232,7 @@ impl BlockStarts {
 struct Projection<'a> {
     arguments: ArgumentSites,
     flow: &'a VerifiedFlow,
-    extents: Vec<(usize, u16)>,
+    extents: Vec<(usize, ArrayBounds)>,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
     calls: CallPolicy,
@@ -674,10 +674,10 @@ impl Projection<'_> {
             )?,
             _ => {
                 if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
-                    if let JitInstruction::Array { length, .. } = &mut access
+                    if let JitInstruction::Array { bounds, .. } = &mut access
                         && let Ok(i) = self.extents.binary_search_by_key(&index, |&(at, _)| at)
                     {
-                        *length = Some(self.extents[i].1);
+                        *bounds = self.extents[i].1;
                     }
                     access
                 } else if let Some(constructor) = self.managed.constructor(instruction) {

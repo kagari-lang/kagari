@@ -1731,6 +1731,83 @@ backend tests passed with and without cancellation, plus six SDK and
 one tier budget test. Structure, fmt, workspace Clippy and diff checks
 passed. Windows object generation and full matrices remain in CI.
 
+### NA01 full-width array bounds
+
+For the [repeat loop](#na01-local-definitions-and-repeat-counts), the
+length can be eight or nine. The exact length is unknown, yet every
+`i & 7` fits. [Join](../crates/kagari-bytecode/src/native/ssa/extent.rs)
+inclusive carrier intervals over all verified success edges before
+consuming a fact. Compare the largest possible index to the smallest
+possible extent. Include single writers, whose separate dynamic
+snapshot still serves private expansions. Widening can propagate more
+than once along an edge. Bound extra work by the existing flow budget
+and discard incomplete results. A proof belongs to one use and says
+nothing about contents, ownership or the next receiver. The Exec
+projection changes. Wire and Runtime identifiers stay unchanged.
+
+Go 1.27.3 [joins phi limits](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L1989-L2011)
+and [bounds AND by each unsigned operand](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L2460-L2469)
+in a typed SSA proof pass that also uses dominating comparisons.
+Kagari's [operation](../crates/kagari-exec/src/numeric_exec/payload/operation.rs)
+checks both canonical words before computing their bitwise result.
+Use unsigned U64 order even for signed inputs. Do not generalize the
+fixed-array proof to resizable storage. The live base, packed element
+checks, root publication and original fault order remain required.
+
+**From scratch.** Keep per-use bounds and typed payloads. Reject making
+redundant conversions disappear only when enough other checks survive.
+With the original lowering, proving all three accesses stopped the
+[selective e-graph pass](jit-v2-architecture-design.md#selective-cranelift-optimization).
+The equal-length loop regressed from 406.01 to 477.51 µs. CLIF extended
+two I32 loads and the store operand to I64 and immediately reduced them.
+Three extra arm64 sign extensions survived. Enabling the pass for all
+loops without integer division or remainder recovered 405.90 µs and
+forwarded the store, but increased link including eager JIT by 4.4%
+and warm Towers by 4.0%. Four AWFY warm pairs and six setup pairs
+gave 1.005 warm and 1.002 code bytes overall. Discard that policy.
+[Lower packed payloads](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+in the register width, preserving raw float bits and narrowing checks
+even when no bounds failure is possible. Retain the existing pass
+selection for now. Replace its dependence on residual guard shape with
+actual memory and reuse information as native SSA takes over.
+
+**Evidence.** Same NA00 M1 Max, locked Release, warm build cache and
+[repeat protocol](#na01-local-definitions-and-repeat-counts), compared
+with a14853285. Four alternating fresh pairs gave 413.33 to 412.74 µs
+for equal counts (0.997–1.011), 632.48 to 414.98 µs for eight or nine
+(0.653–0.660). Both kernels are 380 bytes, previously 360 and 648.
+All three accesses at words 15, 19 and 20 are proven. Both still have
+19 loop instructions, three payload base calculations and a reload
+after the store. The 92-byte hand CLIF control above forwards that
+load. Address reuse and memory effects remain open.
+
+Four alternating [preparation runs](#na01-verified-operands) gave
+4.17 to 4.97 µs projection for equal repeats, 4.31 to 5.03 for unequal,
+1.80 to 3.98 for the single literal and 8.82 to 9.83 for Storage.
+The repeat peak above the seal grew from 3,196 to 3,432 bytes,
+retained projection stayed 3,068 and each instruction stayed 40 bytes.
+The 96-extra-argument control still gets all three proofs. Across
+14 checked stripped AWFY inputs, seals grew 48 bytes total and
+projections stayed 961,541 bytes. Isolate eager setup in fresh processes
+with the same Release libraries, excluding SDK installation and file IO.
+Time artifact decode and verification separately from Engine link.
+Compare process medians per case and take geometric means, alternating
+order by round and case. Four pairs give 0.988 verification, 1.004 link
+and 1.000 native bytes. Warm runs use two warmups and three samples
+after a separate full-native route check.
+Two pairs gave 1.001 micro, 0.996 macro and 0.999 overall. These are
+screening observations, with no general speedup claim.
+
+VM and JIT both trap at word 13 on the second iteration of
+`sum += a[(i * 8) & 8]` when the body replaces nine elements with eight.
+The existing late writes still trap at 11 and 16. A stripped probe
+with `i = -1` and index `i & 1` checked 16 proven reads and writes
+across Bool, Char, I8, U32, F32, F64, Unit and nested arrays. The inner
+read kept its dynamic check. Seventeen projection and five Cranelift
+tests passed both with and without cancellation, plus eleven SDK tests.
+Structure, fmt, workspace Clippy and diff checks passed. Full matrices
+and other platforms remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

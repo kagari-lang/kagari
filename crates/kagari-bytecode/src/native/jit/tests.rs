@@ -12,7 +12,10 @@ use crate::{
             Slot::{Root, Scalar},
         },
     },
-    word::{Opcode, Operands, ResultSlot, encode},
+    word::{
+        Opcode, Operands, ResultSlot, encode,
+        numeric::{NumericBinaryOp, NumericOp},
+    },
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -27,8 +30,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, InlineArgs, JitInstruction, JitSlot, ScalarOperand,
-        ScalarSnapshot, ScalarTerminator,
+        ArrayBounds, CallArgs, CallSite, CallTarget, InlineArgs, JitInstruction, JitSlot,
+        ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -673,21 +676,21 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             .flat_map(|block| &block.instructions)
             .filter_map(|op| match op {
                 JitInstruction::Array {
-                    receiver, length, ..
-                } => Some((*receiver, *length)),
+                    receiver, bounds, ..
+                } => Some((*receiver, *bounds)),
                 _ => None,
             })
             .collect::<Vec<_>>();
         assert_eq!(
             uses,
             [
-                (5, None),
-                (0, Some(1)),
-                (2, None),
-                (5, Some(1)),
-                (6, Some(1)),
-                (3, Some(1)),
-                (0, None)
+                (5, ArrayBounds::Dynamic),
+                (0, ArrayBounds::Exact(1)),
+                (2, ArrayBounds::Exact(1)),
+                (5, ArrayBounds::Exact(1)),
+                (6, ArrayBounds::Exact(1)),
+                (3, ArrayBounds::Exact(1)),
+                (0, ArrayBounds::Dynamic)
             ]
         );
     }
@@ -695,6 +698,85 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         .unwrap()
         .unwrap();
     assert_eq!(canonical, body);
+}
+
+#[test]
+fn jit_projection_proves_only_indices_below_every_incoming_length() {
+    if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
+        return;
+    }
+    let mut fixture = Fixture::new();
+    let ty = Ty::builtin(I32);
+    let mut body = fixture.script(0, "lookup", vec![ty.clone(), Ty::builtin(Bool)], ty.clone());
+    body.refs = vec![SlotType::Value(Ty::array(Box::new(ty)))];
+    body.scalars = [I32, Bool, U64, I32, I32, I32]
+        .map(|ty| SlotType::Value(Ty::builtin(ty)))
+        .into();
+    let mask = NumericOp::Binary {
+        op: NumericBinaryOp::BitAnd,
+        input: I32,
+        rhs: I32,
+    };
+    let array = Operands::Abc { a: 0, b: 0, c: 2 };
+    let read = Operands::Abc { a: 0, b: 4, c: 5 };
+    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 9 });
+    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 3, imm: 7 });
+    body.emit(Opcode::ArrayRepeatScalar, array);
+    // Both masks fit the initial allocation. Only 7 & i is safe
+    // after replacement. With i = 8, the first read must still trap.
+    let head = body.words.len() as i64;
+    body.emit(
+        Opcode::NumericBinaryImm,
+        Operands::NumericImm {
+            dst: 4,
+            lhs: 0,
+            imm: 8,
+            op: mask,
+        },
+    );
+    body.emit(Opcode::ArrayGetScalar, read);
+    body.emit(
+        Opcode::NumericBinary,
+        Operands::Numeric {
+            dst: 4,
+            lhs: 3,
+            rhs: Some(0),
+            op: mask,
+        },
+    );
+    body.emit(Opcode::ArrayGetScalar, read);
+    body.emit(
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 1,
+            offset: 4,
+        },
+    );
+    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 8 });
+    body.emit(Opcode::ArrayRepeatScalar, array);
+    body.emit(
+        Opcode::JumpBack,
+        Operands::Jump {
+            offset: head - body.words.len() as i64,
+        },
+    );
+    body.emit(Opcode::ReturnScalar, Operands::A { a: 5 });
+    fixture.body(body, vec![]);
+    let cancel = CancellationToken::default();
+    let sealed = fixture.seal(&cancel);
+    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
+        .unwrap()
+        .unwrap();
+    let bounds = body
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .filter_map(|op| match op {
+            JitInstruction::Array { bounds, .. } => Some(*bounds),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bounds, [ArrayBounds::Dynamic, ArrayBounds::InRange]);
 }
 
 #[test]
