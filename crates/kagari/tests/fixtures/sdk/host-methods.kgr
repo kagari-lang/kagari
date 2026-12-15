@@ -1,0 +1,9 @@
+use game::combat::Player;
+
+pub fn spend(p: Player) -> i32 {
+    p.spend([2, 4])
+}
+
+pub fn send(p: Player) -> i32 {
+    p.send_message("hit").stats.points
+}

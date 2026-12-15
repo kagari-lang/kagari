@@ -1,0 +1,5 @@
+use game::combat::Player;
+
+pub fn overwrite(p: Player) {
+    p.level = 0;
+}

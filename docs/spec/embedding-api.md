@@ -193,7 +193,7 @@ run. Its completed effects survive a later failure. The error retains the
 field path and the failing script location when available.
 
 Module callbacks registered with `func` or `func_with_ctx` accept up to
-eight user arguments. A Native `method` accepts up to six. The injected
+eight user arguments. A Native or Host `method` accepts up to six. The injected
 context, cancellation token and receiver do not count toward these limits.
 Use a concrete error type when returning `Result` from a closure. For
 example, `Ok::<_, NativeFault>(score)` selects a fallible callback that
@@ -202,9 +202,14 @@ script's business result instead.
 
 A context callback using a `NativeRef` can name the shared call lifetime
 explicitly, as in the [module tests](../../crates/kagari/src/module/tests.rs).
-The checked Native receiver loan may be shared or exclusive. It cannot escape
-the callback. Use `host_func` with a `HostFn` for checked Host borrows.
-An ordinary string callback can take `&str` directly.
+Register a synchronous `method` in the same module as its receiver. A method
+on an installed Native or Host can take `&T` or `&mut T` for one callback.
+The declaration, Rust payload and access must match. For example, after
+`m.host_type::<Player>()?`, a method can take a borrowed message and return
+a registered score with `m.method("Player", "send", |p: &mut Player, text: &str| p.send(text))?`.
+The [Host call contract](host-interop.md#function-registration) stages owned
+arguments before taking the loan and releases it before encoding the result.
+Use `host_func` with a `HostFn` for explicit handle arguments and reentry.
 
 Use `T` for independent snapshots or `Root<T>` to preserve identity across
 calls and collections. Pass a root argument as `(&root,)`. `actor.root(value)`

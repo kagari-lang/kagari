@@ -3,6 +3,7 @@
 mod declarations;
 mod exports;
 pub(super) mod graph;
+mod host_calls;
 pub(super) mod interfaces;
 mod storage;
 pub(super) mod strings;

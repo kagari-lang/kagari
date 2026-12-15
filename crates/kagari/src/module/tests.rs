@@ -1,13 +1,15 @@
 use crate::{
     Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx, NativeFault,
-    NativeModule, NativeRef, NativeType, Result,
+    NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind,
     advanced::{
-        CancellationToken, DefinitionId, DefinitionKind, HostCtx, HostDeclaration, HostFn,
-        InstallError, Managed, ManagedOutput, ModuleIdentity, NativeRoot, SharedHost,
+        CancellationToken, ConversionLimits, DefinitionId, DefinitionKind, HostCtx,
+        HostDeclaration, HostFn, InstallError, LinkError, Managed, ManagedOutput, ModuleIdentity,
+        NativeRoot, SharedHost,
     },
+    error::EmbeddingError,
 };
 use kagari_bytecode::artifact::CompactArtifact;
-use kagari_runtime::compact::NativeStorageFault;
+use kagari_runtime::compact::{NativeLinkFault, NativeStorageFault};
 
 #[derive(HostType)]
 struct Player {
@@ -95,18 +97,46 @@ fn bonus(module: &mut ModuleBuilder) -> Result<()> {
     })
 }
 
+fn send_message(module: &mut ModuleBuilder) -> Result<()> {
+    module.method(
+        "Player",
+        "send_message",
+        |p: &mut Player, text: &str| -> Score {
+            let points = p.hp;
+            p.hp -= text.len() as i32;
+            Score {
+                stats: Stats { points },
+            }
+        },
+    )
+}
+
+fn preview_message(module: &mut ModuleBuilder) -> Result<()> {
+    module.method("Player", "send_message", |p: &Player, _: &str| Score {
+        stats: Stats { points: p.hp },
+    })
+}
+
+fn damage(module: &mut ModuleBuilder) -> Result<()> {
+    module.method("Player", "damage", |p: &Player, before: Score| {
+        before.stats.points - p.hp
+    })
+}
+
 type Register = fn(&mut ModuleBuilder) -> Result<()>;
 
-const COMBAT: [Register; 6] = [
+const COMBAT: [Register; 8] = [
     config,
     boost,
     multiplier,
     bonus,
+    send_message,
+    damage,
     ModuleBuilder::value_type::<Score>,
     ModuleBuilder::value_type::<Stats>,
 ];
 
-fn combat(registrations: [Register; 6]) -> Result<NativeModule> {
+fn combat(registrations: [Register; COMBAT.len()]) -> Result<NativeModule> {
     let mut module = NativeModule::builder("game::combat");
     module.host_type::<Player>()?;
     for register in registrations {
@@ -150,10 +180,11 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
     let hit = live.bind_scoped::<Player, (), i32>("hit")?;
     let mut actor = live.actor();
     let mut player = Player { hp: 100, level: 3 };
-    assert_eq!(actor.scope_host(&hit, &mut player, ())?, 82);
-    live.reload_source(include_str!("../../tests/fixtures/sdk/hit-update.kgr"))?;
     assert_eq!(actor.scope_host(&hit, &mut player, ())?, 79);
-    assert_eq!(player.hp, 79);
+    assert_eq!((player.hp, player.level), (79, 3));
+    live.reload_source(include_str!("../../tests/fixtures/sdk/hit-update.kgr"))?;
+    assert_eq!(actor.scope_host(&hit, &mut player, ())?, 76);
+    assert_eq!(player.hp, 76);
 
     let bytes = engine.export_bytes(source)?;
     let (_, attachment) =
@@ -175,14 +206,87 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
         exclusive.registered_modules_fingerprint().unwrap(),
         contract
     );
-    for (installation, expected) in [(engine, 82), (other, 74)] {
+    let mut restricted = COMBAT;
+    restricted[4] = preview_message;
+    let readonly = Engine::builder()
+        .add_modules([inventory(2)?, combat(restricted)?])?
+        .build()?;
+    assert_ne!(readonly.registered_modules_fingerprint().unwrap(), contract);
+    // The producer requests an exclusive loan. The consumer only grants shared access.
+    let Err(Error::Link(error)) = readonly.load_bytes(&bytes) else {
+        panic!("a shared receiver must not authorize an exclusive method");
+    };
+    assert!(
+        matches!(&*error,
+            LinkError::NativeImport { declaration, source: NativeLinkFault::Mismatch }
+            if declaration.name() == Some("send_message")),
+        "{error:?}"
+    );
+    for (installation, expected) in [(engine, 79), (other, 71)] {
         let program = installation.load_bytes(&bytes)?;
         let run = program.bind_scoped::<Player, (), i32>("hit")?;
         let mut actor = program.actor();
         let mut player = Player { hp: 100, level: 3 };
         assert_eq!(actor.scope_host(&run, &mut player, ())?, expected);
-        assert_eq!(player.hp, expected);
+        assert_eq!((player.hp, player.level), (expected, 3));
     }
+    Ok(())
+}
+
+#[test]
+fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Result<()> {
+    let engine = Engine::builder()
+        .module("game::combat", |m| {
+            m.host_type::<Player>()?;
+            m.value_type::<Score>()?;
+            send_message(m)?;
+            m.method("Player", "spend", |p: &mut Player, costs: Vec<i32>| {
+                p.hp -= costs.into_iter().sum::<i32>();
+                p.hp
+            })
+        })?
+        .build()?;
+    let invalid = include_str!("../../tests/fixtures/sdk/player-readonly.kgr");
+    let Err(Error::Preparation(error)) = engine.compile(invalid) else {
+        panic!("a writable method does not authorize writes to readonly fields");
+    };
+    assert!(
+        matches!(*error, EmbeddingError::Diagnostics { ref diagnostics }
+            if diagnostics.iter().any(|d|
+                d.code == "KG_TYPE_INVALID_ASSIGNMENT_TARGET" && d.message.contains("`level` cannot be assigned")
+            )
+        ),
+        "{error:?}"
+    );
+
+    let source = include_str!("../../tests/fixtures/sdk/host-methods.kgr");
+    let program = engine.load_bytes(&engine.export_bytes(source)?)?;
+    let spend = program.bind_scoped::<Player, (), i32>("spend")?;
+    let send = program.bind_scoped::<Player, (), i32>("send")?;
+    let mut actor = program.actor().with_conversion_limits(ConversionLimits {
+        max_nodes: 1,
+        ..ConversionLimits::default()
+    });
+    let mut player = Player { hp: 100, level: 3 };
+    let input = actor.scope_host(&spend, &mut player, ()).unwrap_err();
+    assert_eq!(
+        input.kind(),
+        RuntimeErrorKind::ResourceLimitExceeded,
+        "{input}"
+    );
+    assert_eq!(player.hp, 100);
+    let output = actor.scope_host(&send, &mut player, ()).unwrap_err();
+    assert_eq!(
+        output.kind(),
+        RuntimeErrorKind::ResourceLimitExceeded,
+        "{output}"
+    );
+    assert_eq!(player.hp, 97);
+
+    let mut actor = actor.with_conversion_limits(ConversionLimits::default());
+    assert_eq!(actor.scope_host(&send, &mut player, ())?, 97);
+    assert_eq!(actor.scope_host(&spend, &mut player, ())?, 88);
+    assert_eq!(player.hp, 88);
     Ok(())
 }
 
@@ -290,6 +394,9 @@ fn unresolved_types_and_wrong_storage_targets_reject_during_registration() -> Re
         wrong.host_type::<Player>(),
         Err(Error::Configuration(message)) if message.contains("duplicate declaration game::inventory::Player")
     ));
+    // Both carriers are installed with the same short name. A method in
+    // inventory must still borrow its own provider's exact payload.
+    wrong.method("Player", "level", |p: &Player| p.level)?;
     wrong.value_type::<Score>()?;
     wrong.value_type::<Stats>()?;
     assert!(
@@ -297,6 +404,13 @@ fn unresolved_types_and_wrong_storage_targets_reject_during_registration() -> Re
     );
     assert!(matches!(wrong.native_type::<Config>(),
         Err(Error::Configuration(message)) if message.contains("Native target")));
+    assert!(matches!(
+        Engine::builder()
+            .module("game::combat", ModuleBuilder::host_type::<Player>)?
+            .add_module(wrong.build()?)?
+            .build(),
+        Err(Error::Configuration(message)) if message.contains("incorrect Host receiver for Player::level")
+    ));
     assert!(matches!(
         Engine::builder()
             .module("game", |module| module.func("combat", || 0_i32))?

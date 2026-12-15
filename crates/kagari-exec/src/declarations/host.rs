@@ -1,7 +1,8 @@
 //! External object field identity and access policy attached to shared declarations.
 use crate::{
     declarations::{
-        FieldDef, FnDecl, TypeDeclaration, TypeDef, TypeDefKind, callable::CallableImplementation,
+        FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
+        callable::CallableImplementation,
     },
     decode_limits,
 };
@@ -229,6 +230,115 @@ impl HostCallPolicy {
                         .chain(iter::once(&function.signature.return_type))
                         .all(immutable_value)))
     }
+}
+
+const VALUE_METHOD_EFFECTS: HostFunctionEffects = HostFunctionEffects {
+    may_allocate: true,
+    may_trap: true,
+    may_call_host_services: true,
+    may_mutate_host_state: true,
+    may_read_immutable_configuration: false,
+    may_suspend: false,
+};
+
+/// A shared method can still change captured services. Only the receiver's
+/// passing style authorizes a shared or exclusive loan of its payload.
+pub fn host_value_policy(passing: Vec<HostPassingStyle>) -> HostCallPolicy {
+    HostCallPolicy {
+        passing,
+        effects: VALUE_METHOD_EFFECTS,
+    }
+}
+
+/// Check the closed signature and loan contract of a synchronous Host method.
+/// The linked catalog proves public membership and the receiver's Host schema.
+/// Runtime installation independently authorizes the exact declaration.
+pub fn host_value_method(native: &NativeDeclaration) -> bool {
+    let id = &native.declaration;
+    let function = &native.function;
+    let signature = &function.signature;
+    let Some(policy) = &function.host_policy else {
+        return false;
+    };
+    let Some(receiver) = signature.params.first() else {
+        return false;
+    };
+    let TyKind::Host(owner) = receiver.ty.kind() else {
+        return false;
+    };
+    id.depth() == 2
+        && id.kind() == Some(DefinitionKind::Method)
+        && id.occurrence() == Some(0)
+        && id.name() == Some(signature.name.as_str())
+        && !signature.name.is_empty()
+        && id.parent().is_some_and(|parent| {
+            parent.kind() == Some(DefinitionKind::Impl) && parent.name() == Some("")
+        })
+        && matches!(&function.implementation, CallableImplementation::Native(binding) if binding == id)
+        && owner.module() == id.module()
+        && owner.depth() == 1
+        && owner.kind() == Some(DefinitionKind::HostType)
+        && owner.occurrence() == Some(0)
+        && owner.name().is_some_and(|name| !name.is_empty())
+        && receiver.name == "self"
+        && !receiver.mutable
+        && signature.params.len() <= 7
+        && signature.bounds.is_empty()
+        && native.callable_requirements.is_empty()
+        && native.concrete_result.is_none()
+        && policy.effects == VALUE_METHOD_EFFECTS
+        && matches!(
+            policy.passing.first(),
+            Some(HostPassingStyle::SharedBorrow | HostPassingStyle::UniqueBorrow)
+        )
+        && policy.valid_for(function)
+        && signature.params[1..]
+            .iter()
+            .all(|param| !param.mutable && param.name != "self" && value_carrier(&param.ty))
+        && value_carrier(&signature.return_type)
+}
+
+// Collections cross the call as arrays. A nominal DTO has no parameters of
+// its own; only the exact core Option and Result supply generic wrappers.
+fn value_carrier(ty: &Ty) -> bool {
+    if !ty.within_wire_limits() {
+        return false;
+    }
+    let mut pending = vec![ty];
+    while let Some(ty) = pending.pop() {
+        match ty.kind() {
+            TyKind::Builtin(kind) if *kind != BuiltinType::Never => {}
+            TyKind::Tuple(fields) => pending.extend(fields),
+            TyKind::Array(element) => pending.push(element),
+            TyKind::Struct(nominal) | TyKind::Enum(nominal) => {
+                let id = &nominal.declaration;
+                let kind = if matches!(ty.kind(), TyKind::Struct(_)) {
+                    DefinitionKind::Struct
+                } else {
+                    DefinitionKind::Enum
+                };
+                let arity = if id == &binding::option_declaration() {
+                    1
+                } else if id == &binding::result_declaration() {
+                    2
+                } else {
+                    0
+                };
+                if id.kind() != Some(kind)
+                    || id.depth() != 1
+                    || id.occurrence() != Some(0)
+                    || id.name().is_none_or(str::is_empty)
+                    || !nominal.associated_types.is_empty()
+                    || nominal.arguments.len() != arity
+                {
+                    return false;
+                }
+                pending.extend(&nominal.arguments);
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 /// Check an executable declaration, not a Kagari source signature.

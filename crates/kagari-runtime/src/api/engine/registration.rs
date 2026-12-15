@@ -12,10 +12,14 @@ use kagari_base::{
     },
 };
 use kagari_exec::declarations::{
-    NativeDeclaration, TypeDeclaration, callable::CallableImplementation,
-    executable::ExecutableModule, host::HostFieldRef, native::is_foundation_provider,
+    NativeDeclaration, TypeDeclaration,
+    callable::CallableImplementation,
+    executable::ExecutableModule,
+    host::{HostFieldRef, host_value_method},
+    native::is_foundation_provider,
     verify::validate_native_declarations,
 };
+use kagari_types::ty::{Ty, TyKind};
 use thiserror::Error;
 
 #[cfg(test)]
@@ -114,7 +118,7 @@ impl<'a> HostPackage<'a> {
         let authorized = self.declarations.get(id).ok_or_else(|| undeclared(id))?;
         let function = &authorized.function;
         if !self.native.admits_payloads(&callback.operation)
-            || function.host_policy.is_some()
+            || function.host_policy.as_ref() != callback.host_policy()
             || function.method_policy.receiver_access != callback.receiver
             || function.signature.return_type != callback.signature.result
             || !function
@@ -125,6 +129,19 @@ impl<'a> HostPackage<'a> {
                 .eq(&callback.signature.params)
         {
             return Err(native_error(id, NativeLinkFault::Mismatch));
+        }
+        if let Some(host) = &callback.host {
+            let Some(TyKind::Host(owner)) = callback.signature.params.first().map(Ty::kind) else {
+                return Err(native_error(id, NativeLinkFault::Mismatch));
+            };
+            if !host_value_method(authorized) {
+                return Err(native_error(id, NativeLinkFault::Mismatch));
+            }
+            self.host
+                .as_ref()
+                .ok_or(HostFault::MissingSchema)
+                .and_then(|registry| registry.check_payload(owner, host.payload))
+                .map_err(|source| host_error(owner, source))?;
         }
         self.native
             .bind_operation((*authorized).clone(), callback.operation)

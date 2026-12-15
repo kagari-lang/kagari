@@ -64,7 +64,7 @@ impl NativeModule {
             declarations: Vec::new(),
             callbacks: Vec::new(),
             values: BTreeMap::new(),
-            natives: Vec::new(),
+            receivers: Vec::new(),
             bindings: Vec::new(),
         }
     }
@@ -76,7 +76,7 @@ type Prepare = Box<dyn FnOnce(&TypeIndex) -> Option<Callback> + Send + Sync>;
 
 type PrepareValue = fn(&DefinitionId, &ProviderIndex) -> result::Result<DtoContract, InstallError>;
 
-struct NativeRegistration {
+struct ReceiverRegistration {
     id: DefinitionId,
     index: fn(&mut ProviderIndex, &DefinitionId) -> result::Result<(), InstallError>,
 }
@@ -90,7 +90,7 @@ pub struct ModuleBuilder {
     declarations: Vec<TypeDeclaration>,
     callbacks: Vec<Callable>,
     values: BTreeMap<&'static str, PrepareValue>,
-    natives: Vec<NativeRegistration>,
+    receivers: Vec<ReceiverRegistration>,
     bindings: Vec<Binding>,
 }
 
@@ -110,7 +110,7 @@ impl ModuleBuilder {
         self.callback(None, name, callback)
     }
 
-    /// Bind a method borrowing an installed opaque Native payload. Accept a
+    /// Borrow an installed Native or Host payload for a synchronous method. Accept a
     /// shared or exclusive receiver, an optional leading cancellation token and
     /// up to six user arguments.
     pub fn method<A>(
@@ -205,6 +205,10 @@ impl ModuleBuilder {
             declaration: id.clone(),
             definition,
         });
+        self.receivers.push(ReceiverRegistration {
+            id: id.clone(),
+            index: ProviderIndex::insert_host::<T>,
+        });
         self.bindings.push(Box::new(move |package| {
             package.bind_host_fields(&id, fields).map(|_| ())
         }));
@@ -230,7 +234,7 @@ impl ModuleBuilder {
                 TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
             ),
         });
-        self.natives.push(NativeRegistration {
+        self.receivers.push(ReceiverRegistration {
             id: id.clone(),
             index: ProviderIndex::insert_native::<T>,
         });
@@ -269,12 +273,13 @@ impl ModuleBuilder {
     pub fn build(self) -> Result<NativeModule> {
         let root = owner(&self.path)?;
         for (receiver, _) in &self.methods {
-            if !self.declarations.iter().any(|d| {
-                d.definition.name == *receiver
-                    && matches!(d.definition.kind, TypeDefKind::NativeStorage(_))
-            }) {
+            if !self
+                .receivers
+                .iter()
+                .any(|entry| entry.id.name() == Some(receiver.as_str()))
+            {
                 return Err(Error::Configuration(format!(
-                    "unknown Native receiver {receiver}"
+                    "unknown Native or Host receiver {receiver}"
                 )));
             }
         }

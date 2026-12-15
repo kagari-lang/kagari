@@ -92,12 +92,46 @@ impl CollectionDemand {
         items: &[PublicItem],
         cancel: &CancellationToken,
     ) -> Result<[ConcreteFunctionIdentity; 2], &'static str> {
+        Self::resolve_operations(&self.target, &self.collection, &self.entries, items, cancel)
+    }
+
+    /// Validate a concrete script field without an installed Rust registration.
+    /// This proves its public pair-array operations, not the choice of adapter
+    /// or the presence of the corresponding executable bodies.
+    pub fn resolve_field(
+        collection: &Ty,
+        items: &[PublicItem],
+        cancel: &CancellationToken,
+    ) -> Result<[ConcreteFunctionIdentity; 2], &'static str> {
+        let TyKind::Struct(nominal) = collection.kind() else {
+            return Err(Self::CONSTRUCTOR);
+        };
+        if nominal.arguments.len() != 2
+            || !nominal.associated_types.is_empty()
+            || !collection.is_concrete()
+        {
+            return Err(Self::CONSTRUCTOR);
+        }
+        let entries = Ty::array(Box::new(Ty::tuple(nominal.arguments.clone())));
+        if !entries.within_wire_limits() {
+            return Err(Self::CONSTRUCTOR);
+        }
+        Self::resolve_operations(&nominal.declaration, collection, &entries, items, cancel)
+    }
+
+    fn resolve_operations(
+        target: &DefinitionId,
+        collection: &Ty,
+        entries: &Ty,
+        items: &[PublicItem],
+        cancel: &CancellationToken,
+    ) -> Result<[ConcreteFunctionIdentity; 2], &'static str> {
         let mut found = [None, None];
         let mut declared = false;
         for item in items {
             cancel.check().map_err(|_| Self::CONSTRUCTOR)?;
             if let PublicItem::Type(definition) = item {
-                if self.target.name() == Some(&definition.name)
+                if target.name() == Some(&definition.name)
                     && matches!(definition.kind, TypeDefKind::Struct)
                     && definition.generic_params.len() == 2
                 {
@@ -108,16 +142,12 @@ impl CollectionDemand {
             let PublicItem::InherentTable(table) = item else {
                 continue;
             };
-            if table.declaration.module() != self.provider() {
+            if table.declaration.module() != target.module() {
                 continue;
             }
-            let Some(bindings) = match_receiver(
-                &table.generic_params,
-                &table.for_type,
-                &self.collection,
-                cancel,
-            )
-            .map_err(|_| Self::CONSTRUCTOR)?
+            let Some(bindings) =
+                match_receiver(&table.generic_params, &table.for_type, collection, cancel)
+                    .map_err(|_| Self::CONSTRUCTOR)?
             else {
                 continue;
             };
@@ -125,10 +155,8 @@ impl CollectionDemand {
                 cancel.check().map_err(|_| Self::CONSTRUCTOR)?;
                 let signature = &method.signature;
                 let (name, slot, input, output, receiver) = match signature.name.as_str() {
-                    Self::CONSTRUCTOR => {
-                        (Self::CONSTRUCTOR, 0, &self.entries, &self.collection, false)
-                    }
-                    Self::EXPORTER => (Self::EXPORTER, 1, &self.collection, &self.entries, true),
+                    Self::CONSTRUCTOR => (Self::CONSTRUCTOR, 0, entries, collection, false),
+                    Self::EXPORTER => (Self::EXPORTER, 1, collection, entries, true),
                     _ => continue,
                 };
                 let [parameter] = signature.params.as_slice() else {

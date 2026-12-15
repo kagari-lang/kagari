@@ -50,6 +50,14 @@ struct Reservation<'a> {
     kind: HostBorrow,
 }
 
+/// The actor and exact receiver schema were checked after argument conversion.
+/// Only the selected accessor can reserve and lend its payload.
+pub(crate) struct MethodReceiver<'a, 'scope> {
+    handle: HostHandle,
+    entry: &'a mut Entry,
+    scoped: Option<&'a mut ScopedPayload<'scope>>,
+}
+
 struct ScopeSlot<'a> {
     store: &'a mut HostStore,
     slot: u32,
@@ -212,7 +220,7 @@ impl HostStore {
     }
 }
 
-impl HostAccess<'_> {
+impl<'scope> HostAccess<'scope> {
     /// A new store has no reachable proxies. Slots are never removed, even
     /// after revocation, and only outer actor ingress can issue a first
     /// handle. Native calls and reentry can only use previously issued ones.
@@ -235,6 +243,22 @@ impl HostAccess<'_> {
             checked_scope(self.scoped.as_ref(), handle)?;
         }
         Ok(())
+    }
+
+    pub(crate) fn method_receiver(
+        &mut self,
+        handle: HostHandle,
+        expected: &Ty,
+    ) -> Result<MethodReceiver<'_, 'scope>, HostFault> {
+        let entry = self.store.entry_mut(handle)?;
+        if &entry.schema.ty != expected {
+            return Err(HostFault::SchemaMismatch);
+        }
+        Ok(MethodReceiver {
+            handle,
+            entry,
+            scoped: self.scoped.as_mut(),
+        })
     }
 
     /// Transfer requires both a live exact-schema capability and permission to
@@ -333,12 +357,7 @@ impl HostAccess<'_> {
     ) -> Result<FieldValue, HostFault> {
         let entry = self.store.entry(handle)?;
         entry.check_binding(field)?;
-        let _loan = Reservation::acquire(&entry.borrow, handle, HostBorrow::Shared)?;
-        let value = match &entry.payload {
-            StoredPayload::Durable(value) => &**value,
-            StoredPayload::Scoped => &*checked_scope(self.scoped.as_ref(), handle)?.value,
-        };
-        (field.get)(value)
+        entry.with_shared(handle, self.scoped.as_ref(), |value| (field.get)(value))
     }
 
     pub(crate) fn set_scalar(
@@ -386,24 +405,74 @@ impl HostAccess<'_> {
         let entry = self.store.entry_mut(handle)?;
         entry.check_binding(field)?;
         let prepare = field.prepare.as_ref().ok_or(HostFault::Readonly)?;
-        let _loan = Reservation::acquire(&entry.borrow, handle, HostBorrow::Unique)?;
-        let value = match &mut entry.payload {
+        entry.with_unique(handle, self.scoped.as_mut(), |value| {
+            let commit = prepare(&*value, next)?;
+            if EXECUTION_CANCELLATION {
+                cancel.check().map_err(|_| HostFault::Cancelled)?;
+            }
+            commit(value);
+            Ok(())
+        })
+    }
+}
+
+impl MethodReceiver<'_, '_> {
+    pub(crate) fn read<T: Any + Send, R>(
+        self,
+        run: impl for<'payload> FnOnce(&'payload T) -> R,
+    ) -> Result<R, HostFault> {
+        self.entry
+            .with_shared(self.handle, self.scoped.as_deref(), |value| {
+                Ok(run(value
+                    .downcast_ref::<T>()
+                    .ok_or(HostFault::WrongRustType)?))
+            })
+    }
+
+    pub(crate) fn write<T: Any + Send, R>(
+        self,
+        run: impl for<'payload> FnOnce(&'payload mut T) -> R,
+    ) -> Result<R, HostFault> {
+        self.entry.with_unique(self.handle, self.scoped, |value| {
+            Ok(run(value
+                .downcast_mut::<T>()
+                .ok_or(HostFault::WrongRustType)?))
+        })
+    }
+}
+
+impl Entry {
+    fn with_shared<R>(
+        &self,
+        handle: HostHandle,
+        scoped: Option<&ScopedPayload<'_>>,
+        run: impl FnOnce(&Payload) -> Result<R, HostFault>,
+    ) -> Result<R, HostFault> {
+        let _loan = Reservation::acquire(&self.borrow, handle, HostBorrow::Shared)?;
+        let value = match &self.payload {
+            StoredPayload::Durable(value) => &**value,
+            StoredPayload::Scoped => &*checked_scope(scoped, handle)?.value,
+        };
+        run(value)
+    }
+
+    fn with_unique<R>(
+        &mut self,
+        handle: HostHandle,
+        scoped: Option<&mut ScopedPayload<'_>>,
+        run: impl FnOnce(&mut Payload) -> Result<R, HostFault>,
+    ) -> Result<R, HostFault> {
+        let _loan = Reservation::acquire(&self.borrow, handle, HostBorrow::Unique)?;
+        let value = match &mut self.payload {
             StoredPayload::Durable(value) => &mut **value,
             StoredPayload::Scoped => {
-                let scope = self
-                    .scoped
-                    .as_mut()
+                let scope = scoped
                     .filter(|scope| scope.matches(handle))
                     .ok_or(HostFault::StaleHandle)?;
                 &mut *scope.value
             }
         };
-        let commit = prepare(&*value, next)?;
-        if EXECUTION_CANCELLATION {
-            cancel.check().map_err(|_| HostFault::Cancelled)?;
-        }
-        commit(value);
-        Ok(())
+        run(value)
     }
 }
 

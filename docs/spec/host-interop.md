@@ -75,6 +75,24 @@ the actor, schema, generation and borrow conflicts before lending a Rust value.
 intermediate views remain in their callback scope. A reentrant trap unwinds the
 inner suffix and restores outer access before the callback continues.
 
+For a synchronous SDK Host method, the first parameter is the exact Host
+receiver. Its passing style grants a shared or exclusive loan. Borrowed
+`&str` inputs use shared String views. Other arguments and the result use
+Value conversion, including registered records, collections, `Option` and
+`Result`. The effect summary allows allocation, traps and changes to external
+services even for shared receivers. Only the receiver loan and handle access
+determine whether the callback can obtain mutable payload access.
+
+For example, calling `player.send(text, reward)` evaluates the receiver and
+arguments once in order. Decoding a map field of `reward` may run script.
+After conversion the Runtime checks the live receiver, schema, generation,
+access and conflicting reservations. Borrowed strings and the payload loan
+are confined to the synchronous closure, which cannot reenter the VM, collect
+or suspend. The loan ends before encoding an owned return value. A failed
+argument conversion skips the closure. A failed return conversion preserves
+a message already sent. A nested method call from a reentrant `HostFn` sees
+its outstanding reservations even after a payload accessor returns.
+
 Inherent methods, explicit Native trait implementations and associated functions
 resolve through checked declaration and application identities. A trait default
 has implicit `Self`; use a Script body, optionally calling a closed Native helper.

@@ -2,13 +2,14 @@ use crate::{
     catalog::{
         check, direct_script,
         graph::Graph,
+        host_calls::{self, Methods as HostMethods},
         interfaces, layout_error, local_script_arity, native_callable_access, protocol_helper,
         require,
         storage::{self, Storage},
         type_error,
     },
     program::{CompactFunction, CompactModule, CompactProgram, SlotType},
-    verify::{VerifiedVTableAbi, VerifyError, host_handle_call},
+    verify::{VerifiedVTableAbi, VerifyError},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -19,7 +20,6 @@ use kagari_exec::{
         TraitDef,
         applications::ApplicationValidator,
         callable::CallableImplementation,
-        host::{HostFunctionEffects, HostPassingStyle},
         schema::future_shape_valid,
         verify::{DeclarationValidationError, validate_native_declarations},
     },
@@ -36,7 +36,7 @@ use kagari_exec::{
     },
     host::{self, external},
     layout,
-    native_import::{NativeImport, foundation::FoundationNative},
+    native_import::foundation::FoundationNative,
     slots::{self, FunctionTypeFacts},
 };
 use kagari_types::{
@@ -46,7 +46,6 @@ use kagari_types::{
         operation::NativeCallableRequirement,
         schema::CoreEnum,
     },
-    scalar::BuiltinType,
     ty::{GenericBound, NominalTy, Ty, TyKind, substitution::TypeSubstitution},
     visibility::Visibility,
 };
@@ -754,8 +753,10 @@ fn validate_natives(
             )?;
         }
     }
+    let mut host_methods = HostMethods::new(cancel);
     for native in &module.contract.native_declarations {
         check(cancel)?;
+        host_methods.validate(graph, index, native)?;
         let reserved = FoundationNative::for_id(&native.declaration);
         require(
             match reserved {
@@ -807,24 +808,7 @@ fn validate_natives(
         let id = &import.instance.declaration;
         if FoundationNative::for_id(id).is_none() {
             require(
-                native.function.host_policy.as_ref().is_none_or(|policy| {
-                    policy.passing == [HostPassingStyle::SharedBorrow]
-                        && matches!(
-                            policy.effects,
-                            HostFunctionEffects {
-                                may_allocate: false,
-                                may_read_immutable_configuration: false,
-                                may_suspend: false,
-                                may_trap: _,
-                                may_call_host_services: _,
-                                may_mutate_host_state: _,
-                            }
-                        )
-                        && host_text_import(import)
-                }) || (host_handle_call(native)
-                    && import.receiver_access.is_none()
-                    && import.result_adapter.is_none()
-                    && import.callables.is_empty()),
+                host_calls::accepts(native, import),
                 "unsupported compact Host call policy or carrier",
             )?;
             require(
@@ -850,19 +834,6 @@ fn validate_natives(
         }
     }
     Ok(())
-}
-
-// This loan is for an immutable script String, never for a Host capability.
-fn host_text_import(import: &NativeImport) -> bool {
-    matches!(import.signature.params.as_slice(), [text]
-        if matches!(text.kind(), TyKind::Builtin(BuiltinType::String)))
-        && matches!(
-            import.signature.result.kind(),
-            TyKind::Builtin(BuiltinType::Unit)
-        )
-        && import.receiver_access.is_none()
-        && import.result_adapter.is_none()
-        && import.callables.is_empty()
 }
 
 fn verify_native_result_vtables(

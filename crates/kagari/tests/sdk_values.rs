@@ -172,6 +172,11 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
         scores: BTreeMap<i32, i64>,
     }
 
+    #[derive(HostType)]
+    struct Referee {
+        bonus: i64,
+    }
+
     let missing = Engine::builder()
         .module("game", ModuleBuilder::value_type::<Ranking>)?
         .build();
@@ -187,6 +192,22 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
         .with_std_modules([StdModule::Collections])
         .module("game", |module| {
             module.value_type::<Ranking>()?;
+            module.host_type::<Referee>()?;
+            module.method(
+                "Referee",
+                "apply_bonus",
+                |cancel: &CancellationToken,
+                 referee: &mut Referee,
+                 label: &str,
+                 key: i32,
+                 mut board: Ranking| {
+                    assert!(cancel.check().is_ok());
+                    assert_eq!(label, "final");
+                    *board.scores.get_mut(&key).unwrap() += referee.bonus;
+                    referee.bonus = 0;
+                    board
+                },
+            )?;
             module.func("award", |name: &str, mut board: Ranking| {
                 assert_eq!(name, "winner");
                 board.scores.insert(9, 14);
@@ -232,6 +253,15 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
             output.scores,
             BTreeMap::from([(4, 11), (7, 4_294_967_297), (8, 4_294_967_298), (9, 14)])
         );
+        // Both map conversions execute script around a single scoped receiver loan.
+        let settle = program.bind_scoped::<Referee, (Ranking,), Ranking>("settle")?;
+        let mut referee = Referee { bonus: 5 };
+        let updated = program
+            .actor()
+            .scope_host(&settle, &mut referee, (output,))?;
+        assert_eq!(referee.bonus, 0);
+        assert_eq!(updated.scores[&7], 4_294_967_302);
+        assert_eq!(updated.scores[&9], 14);
     }
     // An independent producer can supply the identical record and even
     // construct the map while omitting the exporter needed by the host.

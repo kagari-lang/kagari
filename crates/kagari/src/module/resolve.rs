@@ -12,7 +12,7 @@ use kagari_exec::declarations::{
 };
 use kagari_runtime::{
     compact::{HostPackage, InstallError},
-    native::provider::{DtoContract, ProviderIndex},
+    native::provider::{Callback, DtoContract, ProviderIndex},
 };
 use kagari_types::{
     callable::Signature,
@@ -60,9 +60,9 @@ impl TypeIndex {
     ) -> Result<(Self, Vec<DtoContract>)> {
         let mut demands = Demands::new();
         for module in modules.iter() {
-            for native in &module.builder.natives {
+            for receiver in &module.builder.receivers {
                 cancel.check()?;
-                (native.index)(&mut providers, &native.id)?;
+                (receiver.index)(&mut providers, &receiver.id)?;
             }
         }
         let mut owners = BTreeMap::new();
@@ -301,32 +301,24 @@ impl NativeModule {
                 Implementation::Closure(prepare) => {
                     let operation = prepare(index).ok_or_else(|| {
                         Error::Configuration(format!(
-                            "missing DTO registration in {}",
+                            "missing DTO registration or receiver in {}",
                             function.name
                         ))
                     })?;
+                    check_receiver(
+                        &self.root,
+                        function.receiver.as_deref(),
+                        &function.name,
+                        &operation,
+                    )?;
                     let signature = operation.signature().clone();
                     let access = operation.receiver();
-                    if access.is_some() != function.receiver.is_some() {
-                        return Err(Error::Configuration(
-                            "Native receiver policy mismatch".into(),
-                        ));
-                    }
-                    if let Some(receiver) = &function.receiver {
-                        let expected = child(&self.root, DefinitionKind::NativeType, receiver)?;
-                        if !matches!(signature.params.first().map(Ty::kind), Some(TyKind::NativeObject(target)) if target.declaration == expected)
-                        {
-                            return Err(Error::Configuration(format!(
-                                "incorrect Native receiver for {receiver}::{}",
-                                function.name
-                            )));
-                        }
-                    }
+                    let policy = operation.host_policy().cloned();
                     let target = id.clone();
                     callbacks.push(Box::new(move |package| {
                         package.bind_callback(&target, operation)
                     }));
-                    (signature, access, None)
+                    (signature, access, policy)
                 }
                 Implementation::Host {
                     signature,
@@ -379,6 +371,43 @@ impl NativeModule {
         }
         Ok(spec)
     }
+}
+
+fn check_receiver(
+    owner: &DefinitionId,
+    receiver: Option<&str>,
+    method: &str,
+    operation: &Callback,
+) -> Result<()> {
+    let first = operation.signature().params.first().map(Ty::kind);
+    let (receiver, kind, actual, label) = match (
+        receiver,
+        operation.receiver(),
+        operation.host_policy(),
+        first,
+    ) {
+        (None, None, None, _) => return Ok(()),
+        (Some(name), Some(_), None, Some(TyKind::NativeObject(target))) => (
+            name,
+            DefinitionKind::NativeType,
+            &target.declaration,
+            "Native",
+        ),
+        (Some(name), None, Some(_), Some(TyKind::Host(id))) => {
+            (name, DefinitionKind::HostType, id, "Host")
+        }
+        _ => {
+            return Err(Error::Configuration(format!(
+                "receiver policy mismatch for {method}"
+            )));
+        }
+    };
+    if child(owner, kind, receiver)? != *actual {
+        return Err(Error::Configuration(format!(
+            "incorrect {label} receiver for {receiver}::{method}"
+        )));
+    }
+    Ok(())
 }
 
 impl ProviderSpec {

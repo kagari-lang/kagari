@@ -33,7 +33,7 @@ use crate::{
     },
     code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
-        GcError, GcSlot,
+        GcError, GcHeap, GcSlot,
         roots::Root,
         storage::{NativeString, ShortLiteral, StringBuilder, native::NativePayload},
     },
@@ -91,6 +91,23 @@ impl Vm {
             .native_storage()
             .allocation::<T>()
             .map_err(|error| Fault::Native(error.into()))
+    }
+}
+
+/// Read-only projection of the rooted argument window. The disjoint Host
+/// store can lend a receiver while this view excludes collection and reentry.
+#[derive(Clone, Copy)]
+pub(crate) struct StringInputs<'a> {
+    heap: &'a GcHeap,
+    refs: &'a [GcSlot],
+}
+
+impl<'a> StringInputs<'a> {
+    pub(crate) fn string_at(self, index: usize) -> Result<&'a str, NativeFault> {
+        let value = self.refs[index];
+        // SAFETY: the checked String remains in the outgoing window. The heap
+        // and its roots stay immutably borrowed for the returned view.
+        Ok(unsafe { self.heap.string(value) }?)
     }
 }
 
@@ -249,10 +266,14 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     pub(crate) fn string_at(&self, index: usize) -> Result<&str, NativeFault> {
-        let value = self.execution.scratch.refs[index];
-        // SAFETY: this invocation's checked String argument remains in a live
-        // outgoing slot, and the shared borrow of the context excludes GC.
-        Ok(unsafe { self.execution.heap.string(value) }?)
+        self.string_inputs().string_at(index)
+    }
+
+    pub(crate) fn string_inputs(&self) -> StringInputs<'_> {
+        StringInputs {
+            heap: self.execution.heap,
+            refs: &self.execution.scratch.refs,
+        }
     }
 
     /// The decoder branded this reference with its original parameter ordinal.

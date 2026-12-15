@@ -1,6 +1,6 @@
 # Compiler diagnostics, error codes and build progress
 
-> **Status** — Queued in the joint rollout. DX01 follows NI01.
+> **Status** — DX01 is active in the joint rollout. DX02–DX04 are queued.
 > The [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > coordinates the interop and incremental build phases.
 > Examples show the target behavior. The current contracts live in

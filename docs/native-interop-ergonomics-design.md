@@ -1,6 +1,6 @@
 # Native Interop Ergonomics Design
 
-> **Status** — NI01 in progress. NI02–NI04 are queued. Examples sketch the target API.
+> **Status** — NI01 passed focused local acceptance. NI02–NI04 follow DX02. Examples sketch the target API.
 > The [embedding API](spec/embedding-api.md) and [Host interop specification](spec/host-interop.md)
 > describe the current workspace interfaces.
 > See [async execution](async-execution-design.md), [module activation](spec/module-activation.md)
@@ -500,13 +500,14 @@ m.method("Player", "inventory", |p: &GamePlayer| {
 })?;
 ```
 
-The current [Host verifier](../crates/kagari-bytecode/src/verify.rs#L51)
-excludes string and DTO carriers and the [Host result adapter](../crates/kagari-runtime/src/native/binding/host.rs#L113)
-accepts scalars, checked Host outputs and tuples of those types. NI01 must
-extend declaration generation, checked lowering, bytecode verification,
-link admission and Runtime together. Record receiver access, passing style,
-effects and exact input and output types. Preserve field access checks and
-reject mismatched or undeclared operations even in stripped artifacts.
+The [Host method contract](spec/host-interop.md#function-registration)
+extends the [bytecode verifier](../crates/kagari-bytecode/src/catalog/host_calls.rs)
+and the [Runtime binding](../crates/kagari-runtime/src/native/binding/callback.rs).
+The explicit `HostFn` route retains its own handle, scalar and tuple rules.
+Receiver authority comes from the first Host passing style. Both shared and
+exclusive callbacks can mutate captured services. Installation checks all
+passing styles, effects, the Rust payload and exact signature independently
+of verification. Field access is checked separately.
 
 Support scalars, owned strings, DTOs, collections, `Option` and `Result` in
 either direction, plus `&str` inputs. Add `Shared<U>` in NI03. For a call
@@ -676,7 +677,7 @@ until the corresponding implementation lands.
 
 ### NI01 — Registration, Value collections and synchronous methods
 
-**In progress.** The SDK resolves custom modules in canonical order and
+**Implemented and checked locally.** The SDK resolves custom modules in canonical order and
 derives a [registration fingerprint](spec/embedding-api.md#registered-module-identity)
 from their callback-free declarations. The source capture separately
 retains document and environment identity. Keep field, parameter and variant
@@ -749,7 +750,25 @@ and the actual named slots. The linked `CollectionCodec` belongs to that code
 lease. Its inner calls use ordinary reentry and select current bodies. No
 source analysis or host authorization is embedded in the executable.
 
-Next implement synchronous Host methods and finish coordinated acceptance.
+Synchronous Host methods use the installed schema and the existing Host store
+reservations. A separate immutable view of argument strings lets the Runtime
+lend them alongside a payload without lending the VM. The same field and
+method reservation guards handle scope exit, conversion failures and unwind.
+The [SDK method case](../crates/kagari/tests/fixtures/sdk/host-methods.kgr)
+checks input rejection before mutation, committed mutation on output failure
+and a subsequent successful write. The module sample checks readonly fields,
+independent same-name payloads and rejection of an exclusive stripped import
+against a shared method. The adapted ranking also passes through a scoped
+Host method with a borrowed label, scalar and injected cancellation token.
+
+Local verification sampled authored and stripped provider declarations,
+Host policy validation, same-slot reservation conflicts, readonly aliases,
+durable handle transfer, parking and reentrant reload and trap cleanup.
+The existing scoped reference test observed the expected JIT entries and
+rejected an escaping handle. It covers the established backend boundary.
+The new SDK method scenarios run through ordinary source and bytecode entry.
+Structure, formatting, workspace Clippy and whitespace checks passed. The
+full test suite and platform and feature matrices remain CI work.
 
 Local checks covered the module and SDK value cases, including the
 previously failing nested-first registration order, mixed argument banks

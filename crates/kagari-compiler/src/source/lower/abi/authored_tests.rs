@@ -5,15 +5,18 @@ use crate::{
     },
     tests::common::source_free_compact,
 };
-use kagari_base::identity::definition::DefinitionId;
-use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
+use kagari_base::{
+    cancellation::CancellationToken,
+    identity::{DefinitionKind, definition::DefinitionId},
+};
+use kagari_bytecode::verify::{VerifiedCompactProgram, VerifyError};
 use kagari_exec::declarations::{
     FieldDef, FnDecl, NativeDeclaration, TypeDeclaration, TypeDef, TypeDefKind,
     callable::CallableImplementation,
     executable::ExecutableModule,
     host::{
         HostCallPolicy, HostFieldPolicy, HostFieldRef, HostPassingStyle, HostReflectionPolicy,
-        HostTypeOwnership, HostTypePolicy,
+        HostTypeOwnership, HostTypePolicy, host_value_policy,
     },
 };
 
@@ -73,6 +76,12 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
     );
     let produce = child(&root, DefinitionKind::Function, "produce", 0);
     let read_hp = child(&root, DefinitionKind::Function, "read_hp", 0);
+    let snapshot_method = child(
+        &child(&root, DefinitionKind::Impl, "", 2),
+        DefinitionKind::Method,
+        "snapshot",
+        0,
+    );
     let player = child(&root, DefinitionKind::HostType, "Player", 0);
     let field = child(&player, DefinitionKind::Field, "hp", 0);
     let i32_ty = Ty::builtin(BuiltinType::I32);
@@ -92,7 +101,7 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
         checked_native_signature(file, &baseline, &cancel),
         Err(SourceInputError::InvalidModule(_))
     ));
-    let native_declarations = [&overridden, &inherent, &produce, &read_hp]
+    let native_declarations = [&overridden, &inherent, &produce, &read_hp, &snapshot_method]
         .into_iter()
         .map(|id| {
             let function = checked_native_signature(file, id, &cancel).unwrap();
@@ -118,6 +127,11 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
                     passing: vec![HostPassingStyle::Owned],
                     effects: Default::default(),
                 });
+            } else if id == &snapshot_method {
+                native.function.host_policy = Some(host_value_policy(vec![
+                    HostPassingStyle::SharedBorrow,
+                    HostPassingStyle::Owned,
+                ]));
             }
 
             native
@@ -244,4 +258,29 @@ fn authored_executable_provider_materializes_ordered_operations_and_fields() {
     assert!(adapted.instance.arguments.is_empty());
     assert_eq!(result.receiver, override_type);
     assert_eq!(result.receiver, adapted.callables[0].requirement.receiver);
+
+    let snapshot = get_import(&snapshot_method);
+    assert_eq!(snapshot.receiver_access, None);
+    assert_eq!(snapshot.signature.result, override_type);
+    assert_eq!(
+        snapshot.signature.params,
+        [
+            Ty::host(provider.host_schemas[0].declaration.clone()),
+            Ty::array(Box::new(Ty::builtin(BuiltinType::I32))),
+        ]
+    );
+    let mut forged = decoded.into_parts().program;
+    let declaration = forged
+        .modules
+        .iter_mut()
+        .flat_map(|module| &mut module.contract.native_declarations)
+        .find(|native| native.declaration == snapshot_method)
+        .unwrap();
+    let policy = declaration.function.host_policy.as_mut().unwrap();
+    assert_eq!(policy.passing[0], HostPassingStyle::SharedBorrow);
+    policy.passing[0] = HostPassingStyle::UniqueBorrow;
+    assert!(matches!(
+        VerifiedCompactProgram::new(forged, &cancel),
+        Err(VerifyError::InvalidProduct("native inherent declaration"))
+    ));
 }

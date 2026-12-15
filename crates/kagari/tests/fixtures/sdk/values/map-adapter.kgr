@@ -1,4 +1,4 @@
-use game::{Ranking, award};
+use game::{Ranking, Referee, award};
 
 pub fn promote(board: Ranking) -> Ranking {
     if val Some(score) = board.scores.get(7) {
@@ -6,4 +6,8 @@ pub fn promote(board: Ranking) -> Ranking {
         board.scores.insert(8, score + 2i64);
     }
     award("winner", board)
+}
+
+pub fn settle(referee: Referee, board: Ranking) -> Ranking {
+    referee.apply_bonus("final", 7, board)
 }

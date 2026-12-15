@@ -22,8 +22,8 @@ use crate::{
 };
 
 use super::{
-    Adapter, Arguments, NativeBindings, NativeFault, NativeInvoker, NativeLinkFault, NativeOutput,
-    NativeRef, ResultEncoding,
+    Adapter, Arguments, BoundThunk, NativeBindings, NativeFault, NativeInvoker, NativeLinkFault,
+    NativeOutput, NativeRef, ResultEncoding,
     carrier::{NativeReturn, Output, Parameter, Parameters},
     signature,
 };
@@ -225,9 +225,14 @@ impl HostReturnPlan {
 type HostThunk = fn(NativeCtx<'_, '_>, [usize; 2], &HostPlan) -> Result<NativeOutput, NativeFault>;
 
 #[derive(Clone)]
-pub(crate) struct HostAdapter {
-    thunk: HostThunk,
-    plan: Arc<HostPlan>,
+pub(crate) enum HostAdapter {
+    Handles {
+        thunk: HostThunk,
+        plan: Arc<HostPlan>,
+    },
+    /// The closure converts owned arguments and results outside its one
+    /// receiver loan. It never exposes the reentrant Host context.
+    Method(Arc<BoundThunk>),
 }
 
 impl HostAdapter {
@@ -236,7 +241,10 @@ impl HostAdapter {
         cx: NativeCtx<'_, '_>,
         next: [usize; 2],
     ) -> Result<NativeOutput, NativeFault> {
-        (self.thunk)(cx, next, &self.plan)
+        match self {
+            Self::Handles { thunk, plan } => thunk(cx, next, plan),
+            Self::Method(thunk) => thunk(cx, next),
+        }
     }
 }
 
@@ -307,7 +315,7 @@ impl NativeBindings {
             Adapter::Exact {
                 signature: typed,
                 receiver_access: None,
-                invoker: NativeInvoker::HostHandles(HostAdapter {
+                invoker: NativeInvoker::HostHandles(HostAdapter::Handles {
                     thunk: invoke::<N>,
                     plan,
                 }),

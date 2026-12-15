@@ -1,11 +1,11 @@
 //! Runtime-checked contracts used to compose independent SDK providers.
-use std::{any::TypeId, collections::BTreeMap};
+use std::{any::TypeId, collections::BTreeMap, iter};
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{
     TypeDef,
     collection::CollectionDemand,
-    host::{HostCallPolicy, HostFunctionEffects},
+    host::{HostCallPolicy, HostFunctionEffects, HostPassingStyle, host_value_policy},
     reference::ReferenceAccess,
 };
 use kagari_types::{
@@ -15,6 +15,7 @@ use kagari_types::{
 
 use crate::{
     api::engine::registration::InstallError,
+    host::{HostFault, HostType},
     native::{
         binding::{
             Operation,
@@ -54,10 +55,37 @@ pub fn host_callback<N: HostFn>() -> (Signature, HostCallPolicy) {
 pub struct Callback {
     pub(crate) signature: Signature,
     pub(crate) receiver: Option<ReferenceAccess>,
+    pub(crate) host: Option<HostMethod>,
     pub(crate) operation: Operation,
 }
 
+pub(crate) struct HostMethod {
+    pub(crate) payload: TypeId,
+    policy: HostCallPolicy,
+}
+
 impl Callback {
+    pub(crate) fn host_method<T: HostType>(
+        signature: Signature,
+        passing: Vec<HostPassingStyle>,
+        operation: Operation,
+    ) -> Self {
+        Self {
+            signature,
+            receiver: None,
+            host: Some(HostMethod {
+                payload: TypeId::of::<T>(),
+                policy: host_value_policy(passing),
+            }),
+            operation,
+        }
+    }
+
+    /// The complete Host passing and effects contract, including the receiver.
+    pub fn host_policy(&self) -> Option<&HostCallPolicy> {
+        self.host.as_ref().map(|method| &method.policy)
+    }
+
     pub fn signature(&self) -> &Signature {
         &self.signature
     }
@@ -73,7 +101,7 @@ pub enum Plain {}
 /// An explicit checked context operation.
 pub enum Context {}
 
-/// A callback borrowing one managed Native receiver.
+/// A callback borrowing one installed Native or Host receiver.
 pub enum Method {}
 
 /// A Runtime-checked callback accepting closed, inferable carriers.
@@ -130,6 +158,7 @@ impl DtoContract {
 pub struct ProviderIndex {
     values: BTreeMap<TypeId, DefinitionId>,
     natives: BTreeMap<TypeId, Ty>,
+    hosts: BTreeMap<TypeId, Ty>,
     collection_targets: BTreeMap<&'static str, DefinitionId>,
 }
 
@@ -175,6 +204,35 @@ impl ProviderIndex {
         }
         self.natives.insert(key, ty);
         Ok(())
+    }
+
+    /// Index a Host payload independently of any Value or Native representation.
+    /// The installed schema also checks the Rust payload during binding.
+    pub fn insert_host<T: HostType>(&mut self, id: &DefinitionId) -> Result<(), InstallError> {
+        let module = id.module();
+        let path = iter::once(module.package().as_str())
+            .chain(module.segments())
+            .chain([T::NAME]);
+        let key = TypeId::of::<T>();
+        let ty = Ty::host(id.clone());
+        if id.depth() != 1
+            || id.kind() != Some(DefinitionKind::HostType)
+            || id.name() != Some(T::NAME)
+            || id.occurrence() != Some(0)
+            || T::PATH.is_some_and(|target| !target.split("::").eq(path))
+            || self.hosts.get(&key).is_some_and(|previous| previous != &ty)
+        {
+            return Err(InstallError::Host {
+                declaration: id.clone(),
+                source: HostFault::SchemaMismatch,
+            });
+        }
+        self.hosts.insert(key, ty);
+        Ok(())
+    }
+
+    pub(crate) fn host<T: HostType>(&self) -> Option<Ty> {
+        self.hosts.get(&TypeId::of::<T>()).cloned()
     }
 
     pub(crate) fn native<T: NativeIdentity>(&self) -> Option<Ty> {

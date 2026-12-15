@@ -1128,6 +1128,15 @@ against installed common modules and pins the selected entries to the loaded
 version; diagnostic labels never select callbacks. Invocation retains effect,
 cancellation, roots, scoped borrow and result validation.
 
+For [synchronous Host methods](host-interop.md#function-registration) the
+Host passing vector carries receiver authority. The Native payload access
+slot stays empty. Value signatures beyond the handle and scalar ABI require
+a public inherent method on the exact Host schema. Verification follows DTO
+fields, core wrappers and collection arguments, checking both public batch
+operations for an adapted map. Installation independently checks the Rust
+payload and exact passing and effect policy. Rewriting a consistent set of
+records to request exclusive access cannot upgrade an installed shared loan.
+
 `VerifiedProgram` checks a complete bytecode dependency closure before splitting
 its modules into shared immutable code handles. Separate runtimes can link the
 same handle without copying functions or layouts, while host bindings and module
