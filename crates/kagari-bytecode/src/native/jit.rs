@@ -559,12 +559,16 @@ impl Projection<'_> {
         // switch keeps the same edge costs and fallback in every backend.
         // The residual switch observes the same window as the original
         // default. Other paths into that default can only widen this fact.
-        self.arguments.select(default, join, &other, self.cancel)?;
         let staged_entry = self.flow.staged_entry(default);
-        let mut default = starts.include(default);
-        if !other.is_empty() {
+        let mut misses = Vec::with_capacity(other.len() + 2);
+        misses.push(default as u32);
+        let default = starts.include(default);
+        let residual = if other.is_empty() {
+            None
+        } else {
             for (_, start) in &mut other {
                 check(self.cancel)?;
+                misses.push(*start as u32);
                 *start = starts.include(*start);
             }
             let terminator = ScalarTerminator::Switch {
@@ -572,18 +576,19 @@ impl Projection<'_> {
                 cases: other,
                 default,
             };
-            default = starts.schedule(Pending::Residual(Box::new(JitBlock {
+            Some(starts.schedule(Pending::Residual(Box::new(JitBlock {
                 staged_entry,
                 instructions: Vec::new(),
                 terminator,
-            })));
-        }
+            }))))
+        };
+        self.arguments.select(join, misses, residual);
         Ok(Some(ScalarTerminator::Select(Box::new(Selection {
             slot,
             low,
             dst,
             target: starts.include(join),
-            default,
+            default: residual.unwrap_or(default),
             site: (self.id.index(), pc),
             values: values.into_boxed_slice(),
         }))))

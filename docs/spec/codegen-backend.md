@@ -52,8 +52,11 @@ is independent of the outgoing base. A value ID can name the current
 definition of a typed local for a complete adjacent group, even when
 root moves intervene or the scalar moves occur in another order. Overwriting that local ends this
 definition. A retained argument move keeps its original word PC and
-defines a separate typed capture. Actual predecessor edges supply
-joined values after branch folding. Neither lookup depends on the PC.
+defines a separate typed capture. Each incoming edge supplies all
+typed parameters of its destination simultaneously, in parameter ID
+order. Use the actual projected predecessor after branch folding,
+including an introduced residual switch. Multiple keys can share that
+edge. Neither lookup depends on the PC.
 These records belong to their body until compilation
 or disposal of a queued input. The tiered worker counts scalar
 definitions, arguments and transfers against its existing work budget.

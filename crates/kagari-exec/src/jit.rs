@@ -56,8 +56,8 @@ pub struct ScalarArguments {
     pub values: Vec<ScalarValue>,
     /// Value IDs in declaration order for each snapshot.
     pub operands: Vec<u32>,
-    /// (projected predecessor, input ID, successor parameter ID).
-    pub transfers: Vec<(usize, usize, usize)>,
+    /// Incoming arguments in edge and parameter order.
+    pub transfers: Vec<EdgeArgument>,
 }
 
 impl ScalarArguments {
@@ -68,6 +68,17 @@ impl ScalarArguments {
             ScalarValue::Captured(_) => None,
         }
     }
+}
+
+/// One simultaneous input to a typed block parameter. Block and value
+/// IDs belong to the same body. All edges into a block supply the same
+/// ordered parameter IDs. Multiple switch keys can share one edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EdgeArgument {
+    pub from: u32,
+    pub to: u32,
+    pub parameter: u32,
+    pub value: u32,
 }
 
 /// How to read one definition in its owning body. Different definitions

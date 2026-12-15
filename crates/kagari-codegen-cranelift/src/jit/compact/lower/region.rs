@@ -1,7 +1,11 @@
 //! Substitute bounded control flow before emitting any call protocol.
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
-use super::{BodyLowering, scalar_type};
+use super::{
+    BodyLowering,
+    flow::{Edge, Flow},
+    scalar_type,
+};
 use crate::{
     internal_error,
     jit::compact::{
@@ -154,11 +158,7 @@ impl<'a> BodyLowering<'a> {
             }
             slots.push((ty, var));
         }
-        let blocks = body
-            .blocks
-            .iter()
-            .map(|_| self.builder.create_block())
-            .collect();
+        let flow = Flow::new(&mut self.builder, body, cancel)?;
         let destination = match site.result {
             JitSlot::Empty => Destination::Unit,
             JitSlot::Scalar(dst) => {
@@ -172,18 +172,14 @@ impl<'a> BodyLowering<'a> {
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
-        let captured = mem::take(&mut self.captured);
-        let arguments = mem::replace(&mut self.arguments, body.arguments.as_deref());
-        let blocks = mem::replace(&mut self.blocks, blocks);
+        let flow = mem::replace(&mut self.flow, flow);
         self.region_body(body, miss, order, destination, defer_entry, cancel)?;
         self.region = parent;
         self.array_lengths = lengths;
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
         self.slots = slots;
-        self.captured = captured;
-        self.arguments = arguments;
-        self.blocks = blocks;
+        self.flow = flow;
         if let Destination::Root(dst, var) = destination {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
@@ -202,10 +198,10 @@ impl<'a> BodyLowering<'a> {
     ) -> Result<(), BackendCompileError> {
         let join = self.builder.create_block();
         let mut prefix = 0;
-        self.builder.ins().jump(self.blocks[0], &[]);
+        self.builder.ins().jump(self.flow.blocks[0], &[]);
         for (index, successor) in block_order(body, order) {
             let block = &body.blocks[index];
-            self.builder.switch_to_block(self.blocks[index]);
+            self.builder.switch_to_block(self.flow.blocks[index]);
             if matches!(block.terminator, ScalarTerminator::Trap { .. }) {
                 self.builder.ins().jump(miss, &[]);
                 continue;
@@ -213,22 +209,22 @@ impl<'a> BodyLowering<'a> {
             for op in &block.instructions {
                 self.instruction(op, &Default::default(), cancel)?;
             }
-            self.transfer(index, cancel)?;
             // All selected blocks have one incoming edge. Only a return
             // can commit their shared sequence of staged writes.
             if let Some(next) = successor {
-                let target = self.blocks[next];
+                let target = self.edge(index, next)?;
                 if let ScalarTerminator::Branch { condition, yes, no } = block.terminator {
                     debug_assert!(yes == next || no == next);
                     let cond = self.condition(condition)?;
+                    let miss = Edge::plain(miss);
                     let (yes, no) = if yes == next {
                         (target, miss)
                     } else {
                         (miss, target)
                     };
-                    self.builder.ins().brif(cond, yes, &[], no, &[]);
+                    Edge::branch(&mut self.builder, cond, &yes, &no);
                 } else {
-                    self.builder.ins().jump(target, &[]);
+                    target.jump(&mut self.builder);
                 }
                 continue;
             }
@@ -263,7 +259,7 @@ impl<'a> BodyLowering<'a> {
                 }
                 self.builder.ins().jump(join, &[]);
             } else {
-                self.terminator(&block.terminator, cancel)?;
+                self.terminator(index, &block.terminator, cancel)?;
             }
         }
         self.builder.switch_to_block(join);

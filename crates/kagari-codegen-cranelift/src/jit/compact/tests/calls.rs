@@ -1,9 +1,10 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
 use kagari_exec::jit::{
-    CallSite, Constructor, ConstructorKind, DirectCall,
+    CallSite, Constructor, ConstructorKind, DirectCall, EdgeArgument,
     JitInstruction::{Call, Construct, Direct},
-    ScalarValue,
+    ScalarTerminator::Select,
+    ScalarValue, Selection,
 };
 
 #[repr(C)]
@@ -60,19 +61,63 @@ unsafe extern "C" fn trace_banked_call(
 fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let mut owner = host_module();
     let call_pc = 37;
-    let return_pc = 41;
+    let pair_pc = 46;
+    let edge = |from, to, parameter, value| EdgeArgument {
+        from,
+        to,
+        parameter,
+        value,
+    };
+    let stage = |pc, value, src| Stage { pc, value, src };
+    let consume = |pc: usize, target, first, base| JitBlock {
+        staged_entry: 0,
+        instructions: vec![
+            // Neither integer can be reconstructed from the current locals.
+            Constant { dst: 0, bits: 19 },
+            Constant { dst: 3, bits: 20 },
+            Call(CallSite {
+                pc: pc as u32,
+                target: CallTarget::Native(target),
+                args: CallArgs {
+                    ref_base: 0,
+                    roots: 0,
+                    scalars: ScalarSnapshot {
+                        base,
+                        first,
+                        count: 3,
+                    },
+                },
+                self_tail: false,
+                result: JitSlot::Scalar(1),
+            }),
+        ],
+        terminator: Return {
+            pc: pc + 4,
+            value: JitSlot::Scalar(1),
+        },
+    };
     let [entry] = compile(
         &mut owner,
         [JitBody {
             arguments: Some(Box::new(ScalarArguments {
-                values: [I32, I32, I32, F64, Bool, Bool]
+                values: [I32, I32, I32, I32, F64, Bool, I32, I32, I32]
                     .map(ScalarValue::Captured)
                     .into(),
-                transfers: vec![(1, 0, 2), (2, 1, 2)],
-                operands: vec![2, 3, 4],
+                // Block 5 consumes the last three words of [i, j, f, b].
+                // Block 6 needs both integers, staged in opposite orders.
+                transfers: vec![
+                    edge(1, 5, 6, 1),
+                    edge(2, 5, 6, 2),
+                    edge(2, 6, 7, 3),
+                    edge(2, 6, 8, 2),
+                    edge(3, 6, 7, 0),
+                    edge(3, 6, 8, 1),
+                    edge(4, 5, 6, 1),
+                ],
+                operands: vec![6, 4, 5, 7, 8, 4],
             })),
             overflow: Default::default(),
-            slots: vec![I32, F64, Bool],
+            slots: vec![I32, F64, Bool, I32],
             param_count: 3,
             local_refs: 0,
             outgoing_refs: 0,
@@ -81,12 +126,9 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                 JitBlock {
                     staged_entry: 0,
                     instructions: vec![
-                        // A base of zero would read this decoy instead of the first argument.
-                        Stage {
-                            pc: 32,
-                            value: 5,
-                            src: 2,
-                        },
+                        Constant { dst: 3, bits: 23 },
+                        stage(10, 4, 1),
+                        stage(11, 5, 2),
                     ],
                     terminator: Branch {
                         condition: Truthy(2),
@@ -96,85 +138,72 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                 },
                 JitBlock {
                     staged_entry: 0,
-                    instructions: vec![Stage {
-                        pc: 33,
-                        value: 0,
-                        src: 0,
-                    }],
-                    terminator: Jump {
-                        target: 3,
-                        poll: None,
+                    instructions: vec![stage(13, 0, 3), stage(14, 1, 0)],
+                    // A hit overwrites the selector after staging it.
+                    terminator: Select(Box::new(Selection {
+                        slot: 0,
+                        low: -17,
+                        dst: [0, 0],
+                        target: 5,
+                        default: 3,
+                        site: (0, 15),
+                        values: Box::new([11, 12, 13, 13]),
+                    })),
+                },
+                JitBlock {
+                    staged_entry: 0,
+                    instructions: vec![stage(24, 2, 3), stage(25, 3, 0)],
+                    terminator: Branch {
+                        condition: LessI32 {
+                            lhs: 0,
+                            rhs: Immediate(0),
+                        },
+                        yes: 5,
+                        no: 6,
                     },
                 },
                 JitBlock {
                     staged_entry: 0,
-                    instructions: vec![
-                        Constant { dst: 0, bits: 23 },
-                        Stage {
-                            pc: 34,
-                            value: 1,
-                            src: 0,
-                        },
-                    ],
-                    terminator: Jump {
-                        target: 3,
-                        poll: None,
+                    instructions: vec![],
+                    // Both residual keys use the same projected edge.
+                    terminator: Switch {
+                        slot: 0,
+                        cases: vec![(8, 6), (9, 6)],
+                        default: 4,
                     },
                 },
                 JitBlock {
                     staged_entry: 0,
-                    instructions: vec![
-                        // Neither incoming argument can be reconstructed from the current local.
-                        Constant { dst: 0, bits: 19 },
-                        Stage {
-                            pc: 35,
-                            value: 3,
-                            src: 1,
-                        },
-                        Stage {
-                            pc: 36,
-                            value: 4,
-                            src: 2,
-                        },
-                        Call(CallSite {
-                            pc: call_pc as u32,
-                            target: CallTarget::Native(0),
-                            args: CallArgs {
-                                ref_base: 0,
-                                roots: 0,
-                                scalars: ScalarSnapshot {
-                                    base: 4,
-                                    first: 0,
-                                    count: 3,
-                                },
-                            },
-                            self_tail: false,
-                            result: JitSlot::Scalar(1),
-                        }),
-                    ],
-                    terminator: Return {
-                        pc: return_pc,
-                        value: JitSlot::Scalar(1),
+                    instructions: vec![Constant { dst: 0, bits: 13 }],
+                    terminator: Jump {
+                        target: 5,
+                        poll: None,
                     },
                 },
+                consume(call_pc, 0, 0, 5),
+                consume(pair_pc, 1, 3, 4),
             ],
         }],
     );
     let args = [(-17i64) as u64, 7.5f64.to_bits(), 1];
     let result = (-0.0f64).to_bits();
     let called = instruction(call_pc);
-    let returned = instruction(return_pc);
+    let returned = instruction(call_pc + 4);
 
-    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(result), None);
-    assert_eq!(outcome, (JIT_STATUS_OK, result));
-    assert_eq!(trace.calls, [(call_pc, args)]);
-    assert_eq!(trace.polls.sites, [called]);
-
-    let other = [args[0], args[1], 0];
-    let (outcome, trace) = invoke_call(entry, &other, CallReply::Scalar(result), None);
-    assert_eq!(outcome, (JIT_STATUS_OK, result));
-    assert_eq!(trace.calls, [(call_pc, [23, args[1], 0])]);
-    assert_eq!(trace.polls.sites, [called]);
+    let f = args[1];
+    for (input, pc, expected) in [
+        (args, call_pc, args),
+        ([args[0], f, 0], call_pc, [23, f, 0]),
+        ([8, f, 0], pair_pc, [8, 23, f]),
+        ([8, f, 1], pair_pc, [23, 8, f]),
+        ([9, f, 1], pair_pc, [23, 9, f]),
+        ([10, f, 1], call_pc, [10, f, 1]),
+    ] {
+        let (outcome, trace) = invoke_call(entry, &input, CallReply::Scalar(result), None);
+        assert_eq!(outcome, (JIT_STATUS_OK, result));
+        assert_eq!(trace.calls, [(pc, expected)]);
+        assert_eq!(trace.polls.sites, [instruction(pc)]);
+    }
 
     let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(result), Some(called));
     assert_eq!(

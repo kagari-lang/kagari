@@ -1,13 +1,11 @@
 //! Outgoing scalar moves capture SSA values. Only an actual transfer
 //! to a bank consumer materializes its verified inputs.
-use super::{BodyLowering, scalar_type};
+use super::BodyLowering;
 use crate::{
     internal_error,
     jit::compact::{banks::offset, check_cancel},
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
-use cranelift_frontend::Variable;
-use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
@@ -16,56 +14,6 @@ use kagari_exec::{
 use std::{mem::offset_of, ops::Range};
 
 impl BodyLowering<'_> {
-    // A partial expansion may use only a small part of the callee.
-    // Allocate variables only for captures and joins it actually emits.
-    fn capture(&mut self, id: usize) -> Result<(ValueType, Variable), BackendCompileError> {
-        if let Some(&var) = self.captured.get(&id) {
-            return Ok(var);
-        }
-        let Some(&ScalarValue::Captured(ty)) = self.arguments.and_then(|ssa| ssa.values.get(id))
-        else {
-            return Err(internal_error("unknown captured scalar"));
-        };
-        let var = (ty, self.builder.declare_var(scalar_type(ty)?));
-        self.captured.insert(id, var);
-        Ok(var)
-    }
-
-    /// Each successor parameter has a distinct home. A branch can
-    /// supply both arms before selecting one without clobbering inputs.
-    pub(super) fn transfer(
-        &mut self,
-        block: usize,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let Some(ssa) = self.arguments else {
-            return Ok(());
-        };
-        let start = ssa.transfers.partition_point(|&(pred, ..)| pred < block);
-        for &(pred, src, dst) in &ssa.transfers[start..] {
-            if pred != block {
-                break;
-            }
-            check_cancel(cancel)?;
-            let (_, from) = self.capture(src)?;
-            let (_, to) = self.capture(dst)?;
-            let value = self.builder.use_var(from);
-            self.builder.def_var(to, value);
-        }
-        Ok(())
-    }
-
-    pub(super) fn capture_argument(
-        &mut self,
-        id: usize,
-        src: u32,
-    ) -> Result<(), BackendCompileError> {
-        let (ty, var) = self.capture(id)?;
-        let value = self.read_as(src, ty)?;
-        self.builder.def_var(var, value);
-        Ok(())
-    }
-
     pub(super) fn arguments(
         &self,
         snapshot: ScalarSnapshot,
@@ -75,6 +23,7 @@ impl BodyLowering<'_> {
             return Ok(0..0);
         }
         let ssa = self
+            .flow
             .arguments
             .ok_or_else(|| internal_error("missing scalar arguments"))?;
         let first = snapshot.first as usize;
@@ -89,15 +38,11 @@ impl BodyLowering<'_> {
         &mut self,
         operand: usize,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        let ssa = self.arguments.expect("resolved scalar arguments");
+        let ssa = self.flow.arguments.expect("resolved scalar arguments");
         let id = ssa.operands[operand] as usize;
         match ssa.values[id] {
             ScalarValue::Local(slot) => self.read(u32::from(slot)),
-            ScalarValue::Captured(_) => {
-                let (ty, var) = self.capture(id)?;
-                let value = self.builder.use_var(var);
-                Ok((ty, value))
-            }
+            ScalarValue::Captured(ty) => Ok((ty, self.flow.value(id)?)),
         }
     }
 
