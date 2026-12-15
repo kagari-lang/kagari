@@ -9,7 +9,7 @@ use super::{
 use crate::internal_error;
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap::ArrayKind,
@@ -52,6 +52,7 @@ pub(super) struct Plan {
     copies: usize,
     first_reentry: usize,
     literals: Option<u32>,
+    exposure: FrameExposure,
 }
 
 // Word PC within this caller, then the concrete target in the same image.
@@ -134,8 +135,8 @@ impl Inputs {
     }
 }
 
-/// The plan and physical lowering consume the same adjacent runs.
-/// A partial or nonlocal transfer stays visible to both.
+/// Physical lowering can consume complete adjacent argument runs.
+/// The effect scan sees the original operations before this elision.
 pub(super) fn instructions(
     mut ops: &[JitInstruction],
     locals: usize,
@@ -172,6 +173,7 @@ impl Plan {
         tables: &mut Tables,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        self.exposure = FrameExposure::for_layout(body);
         self.first_reentry = body.blocks.len();
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
@@ -192,9 +194,11 @@ impl Plan {
             if lowest <= index {
                 self.first_reentry = self.first_reentry.min(lowest);
             }
+            self.exposure.terminator(&block.terminator);
             let latch = abi::is_latch(&block.terminator);
-            for (op, _) in instructions(&block.instructions, body.local_refs) {
+            for op in &block.instructions {
                 check_cancel(cancel)?;
+                self.exposure.instruction(op);
                 match op {
                     JitInstruction::CopyRoot { dst, .. }
                         if latch
@@ -255,7 +259,7 @@ impl Plan {
         if let Some(core) = self.core {
             return Ok(core);
         }
-        let core = abi::declare_core(module, body, self.literals)?;
+        let core = abi::declare_core(module, body, self.literals, self.exposure)?;
         self.core = Some(core);
         Ok(core)
     }

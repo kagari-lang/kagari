@@ -107,7 +107,9 @@ impl BodyLowering<'_> {
         self.initialize_to(self.outgoing_refs.end)
     }
 
-    pub(super) fn retire_inline(&mut self) -> Result<(), BackendCompileError> {
+    // No child borrowed the suffix. Only the caller's staged prefix
+    // can hold roots to retire, even after an actual scalar call.
+    pub(super) fn retire_staged(&mut self) -> Result<(), BackendCompileError> {
         if self.region.is_none() && self.staged_end > self.outgoing_refs.start {
             let roots = self.roots();
             clear_words(

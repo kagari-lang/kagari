@@ -186,7 +186,7 @@ impl<'a> BodyLowering<'a> {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
         }
-        self.retire_inline()
+        self.retire_staged()
     }
 
     fn region_body(

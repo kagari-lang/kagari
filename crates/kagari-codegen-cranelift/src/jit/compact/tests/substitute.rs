@@ -297,19 +297,120 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     }
 }
 
+// Stop without publishing. This leaves the triggering child's live
+// window untouched for inspection at the first Runtime boundary.
+unsafe extern "C" fn stop(_: *mut c_void, control: u64, _: u64) -> i32 {
+    let status = (control >> 32) as i32;
+    if ScalarTrap::from_status(status).is_some() {
+        status
+    } else {
+        JIT_STATUS_ENGINE_FAULT
+    }
+}
+
 #[test]
-fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roots() {
-    // Stop without publishing. This leaves the triggering child's live
-    // window untouched for inspection at the first Runtime boundary.
-    unsafe extern "C" fn stop(_: *mut c_void, control: u64, _: u64) -> i32 {
-        let status = (control >> 32) as i32;
-        if ScalarTrap::from_status(status).is_some() {
-            status
+fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
+    let body = |instructions, outgoing_scalars, pc| {
+        Some(JitBody {
+            overflow: Default::default(),
+            slots: vec![I32],
+            param_count: 1,
+            local_refs: 0,
+            outgoing_refs: 0,
+            outgoing_scalars,
+            blocks: vec![JitBlock {
+                staged_entry: 0,
+                instructions,
+                terminator: Return {
+                    pc,
+                    value: JitSlot::Scalar(0),
+                },
+            }],
+        })
+    };
+    // Overwrite the source after staging. Both calls need the original
+    // snapshot, so neither can be expanded from adjacent argument copies.
+    let caller = |pc, target, words| {
+        body(
+            vec![
+                Stage {
+                    outgoing: 0,
+                    src: 0,
+                },
+                Constant { dst: 0, bits: 0 },
+                Direct(Box::new(DirectCall {
+                    captures: None,
+                    pc,
+                    target,
+                    result: JitSlot::Scalar(0),
+                    snapshot: Some(0),
+                    sources: Box::new([]),
+                    bases: [0, 1],
+                    params: [0, 1],
+                    ends: [0, words],
+                    consumed: [0, 1],
+                    extents: [0, words as u16],
+                })),
+            ],
+            1,
+            pc + 2,
+        )
+    };
+    let leaf = body(
+        vec![Numeric {
+            pc: 13,
+            op: ScalarOperation::Integer {
+                domain: IntegerType::I32,
+                op: IntegerBinaryOp::Add,
+            },
+            dst: 0,
+            lhs: Slot(0),
+            rhs: Some(Immediate(1)),
+        }],
+        0,
+        14,
+    );
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(
+            &[caller(3, 1, 2), caller(8, 2, 1), leaf],
+            &CancellationToken::default(),
+        )
+        .unwrap();
+    for input in [41, i32::MAX] {
+        let mut sites = [u32::MAX; 2];
+        let mut scalars = [input as u64, 0, 0];
+        let mut banks = JitBanks {
+            sites: sites.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+            ..JitBanks::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(2, 2, [0, 2]);
+        ctx.finish = Some(stop);
+        let mut out = UNWRITTEN;
+        let entry = image.entry(0).unwrap();
+        // SAFETY: both child windows and PCs fit, and no body reads roots.
+        let status = unsafe { entry.invoke(&mut ctx, scalars.as_ptr(), &mut out) };
+        assert_eq!(ctx.direct_entries, 2);
+        if input == i32::MAX {
+            assert_eq!(status, ScalarTrap::Overflow.status(13).unwrap());
+            assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
+            assert_eq!((banks.pending, sites), (2, [3, 8]));
         } else {
-            JIT_STATUS_ENGINE_FAULT
+            assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, 5, 42));
+            assert_eq!((banks.pending, sites), (0, [3, u32::MAX]));
         }
     }
+}
 
+#[test]
+fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roots() {
     unsafe extern "C" fn back(_: *mut c_void, site: usize) -> i32 {
         if site == PollSite::ForLoopBackEdge(1).encode() {
             JIT_STATUS_OK
