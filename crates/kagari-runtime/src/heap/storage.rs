@@ -549,6 +549,8 @@ impl GcPtr {
 
     /// Mark a live object and report whether its edges need scanning. Only
     /// shared immutable leaves may be visited without exclusive heap access.
+    // Keep the discovery check inside the edge walk.
+    #[inline(always)]
     pub(super) unsafe fn mark(self, callables: &mut CallableTable) -> bool {
         // SAFETY: the initialized header is live. Immortal strings may be
         // shared by multiple heaps, so do not form an exclusive reference to one.
@@ -683,6 +685,8 @@ impl GcPtr {
         unsafe { slice::from_raw_parts(self.at(offset), count) }
     }
 
+    // Project the next object's edges in the gray stack loop.
+    #[inline(always)]
     pub(super) unsafe fn visit_edges(
         self,
         visit: &mut impl FnMut(&[GcSlot]) -> Result<(), GcError>,

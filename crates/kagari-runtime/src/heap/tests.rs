@@ -252,31 +252,39 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
 }
 
 #[test]
-fn sweep_uses_holes_before_one_vacant_page_and_returns_idle_storage() {
+fn sweep_shares_live_credit_across_active_classes_and_returns_idle_pages() {
     let pool = PagePool::default();
     let mut heap = GcHeap::with_page_pool(pool.clone());
     let mut peer = GcHeap::with_page_pool(pool);
     let stride = SLOT_SIZES[2];
     let count = (PAGE_BYTES - DATA_OFFSET) / stride;
     let words = [42; 4];
-    // One full page plus part of the last covers one spare, not two.
     let mut roots: Vec<_> = (0..count)
         .map(|_| heap.alloc_leaf(1, &words).unwrap())
         .collect();
-    let mut old = [0; 2];
-    for base in &mut old {
-        *base = page_of(address(heap.alloc_leaf(1, &words).unwrap()));
-        for _ in 1..count {
-            heap.alloc_leaf(1, &words).unwrap();
+    let fill_page = |heap: &mut GcHeap, payload: &[u64], size: usize| {
+        let first = heap.alloc_leaf(1, payload).unwrap();
+        for _ in 1..(PAGE_BYTES - DATA_OFFSET) / size {
+            heap.alloc_leaf(1, payload).unwrap();
         }
-    }
+        page_of(address(first))
+    };
+    let idle = fill_page(&mut heap, &[0; 2], SLOT_SIZES[1]);
+    let old = [(); 4].map(|()| fill_page(&mut heap, &words, stride));
     let prefix = PAGE_BYTES.div_ceil(stride) - count;
     roots.extend((0..prefix).map(|_| heap.alloc_leaf(2, &words).unwrap()));
+    // The 48 B class covers one spare. Live 16 B slots cover two more.
+    // The entirely dead 32 B class cannot spend any of that credit.
+    let charge = roots.len() * stride + 2 * PAGE_BYTES;
+    roots.extend((0..2 * PAGE_BYTES / SLOT_SIZES[0]).map(|_| heap.alloc_leaf(1, &[0]).unwrap()));
     // SAFETY: all roots are live in this heap. Old addresses are integers only.
     unsafe { heap.collect(&roots).unwrap() };
-    assert_eq!(heap.live_bytes(), roots.len() * stride);
-    let shared = page_of(address(peer.alloc_leaf(3, &[0]).unwrap()));
-    assert!(old.contains(&shared));
+    assert_eq!(heap.live_bytes(), charge);
+    // One excess page, the idle page and one new block, in any order.
+    let mut acquire = || [(); 3].map(|()| fill_page(&mut peer, &words, stride));
+    let shared = acquire();
+    assert!(shared.contains(&idle));
+    assert_eq!(shared.iter().filter(|base| old.contains(base)).count(), 1);
 
     let fill_holes = |heap: &mut GcHeap| {
         for i in prefix..count {
@@ -286,24 +294,25 @@ fn sweep_uses_holes_before_one_vacant_page_and_returns_idle_storage() {
     };
     fill_holes(&mut heap);
     let layout = ObjectLayout::new(0, words.len()).unwrap();
-    let ptr = heap.reserve_existing(2).expect("one reusable page");
+    let ptr = heap.reserve_existing(2).expect("spare after filling holes");
     // SAFETY: the leaf fits the reserved class and is initialized immediately.
     unsafe { ptr.initialize(layout, 4, &[], &words, false) };
     let fresh = GcSlot::from_ptr(ptr);
     let recycled = page_of(address(fresh));
     assert!(old.contains(&recycled));
-    assert_ne!(recycled, shared);
+    assert!(!shared.contains(&recycled));
     assert_eq!(address(fresh), recycled + DATA_OFFSET);
 
-    // SAFETY: retain the same live leaves. Only one slot of the spare was used.
+    // Removing two untouched spares brings both surviving pages forward.
+    // The third spare has credit again but was used for just one slot.
+    // SAFETY: retain the same live leaves, discarding all later allocations.
     unsafe { heap.collect(&roots).unwrap() };
-    assert_eq!(heap.live_bytes(), roots.len() * stride);
+    assert_eq!(heap.live_bytes(), charge);
     fill_holes(&mut heap);
     assert!(heap.reserve_existing(2).is_none());
-    assert_eq!(
-        page_of(address(peer.alloc_leaf(5, &words).unwrap())),
-        recycled
-    );
+    let returned = acquire();
+    assert!(returned.contains(&recycled));
+    assert!(returned.iter().all(|base| old.contains(base)));
 }
 
 #[test]

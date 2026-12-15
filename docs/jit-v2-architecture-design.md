@@ -4047,3 +4047,55 @@ Twelve driver checks, both Java modes for Storage and Havlak,
 calibrated Sieve, two full 30+11 default JVM rounds on Storage
 and Havlak and the local gates passed. Next compare the collector's
 edge walk on the same generated programs.
+
+### JV83 Keep first discovery inside the edge walk
+
+In [JV74](#jv74-attribute-samples-to-finalized-definitions) profiles,
+edge scanning plus first discovery took 707 of 3668 Storage and 841
+of 3540 Havlak self samples. The JV81 release worker still saved five
+register pairs in a 112 B frame per projected object and called a
+separate marker per pointer. As in [Go 1.24.4](https://github.com/golang/go/blob/go1.24.4/src/runtime/mgcmark.go#L1290-L1308)
+keep scanning adjacent to discovery. Kagari uses a synchronous gray
+stack. It has no parallel ownership transfer. Inline projection from
+a popped pointer and the existing discovery check into their
+respective loops. Preserve the one-word work item, traversal order,
+weak callbacks, failure cleanup and the Native trace boundary.
+
+JV30 release on M1 Max, checked full inputs against JV81, three
+fresh alternating JIT pairs with one warmup and three samples.
+Separate uninstrumented binaries from both probes and samples.
+
+| Variant | Storage | Havlak | CD | DeltaBlue | arm64 worker text Δ B |
+|---|---:|---:|---:|---:|---:|
+| Inline projection | 0.991 | 0.966 | 0.989 | 0.982 | +2944 |
+| Inline discovery | 0.989 | 0.972 | 0.964 | 1.005 | −2304 |
+| Both | 0.976 | 0.968 | 0.973 | 0.971 | +2048 |
+| Queue an edge slice or Native pointer | 0.993 | 1.060 | 0.998 | 1.000 | +128 |
+
+Inspect `size -m`, `nm -n` and `xcrun llvm-objdump` on the same
+workers. The combined version removes calls to GcPtr::visit_edges
+and GcPtr::mark. One call into the edge visitor remains. Forcing
+that closure inline too moved Storage to 1.012, CD to 0.975 and
+Havlak to 0.986 relative to the combined worker. The collector grew
+from 2156 to 2832 B. Reject that additional policy. The slice queue
+avoided another header decode. On 16384 rooted parents sharing one
+leaf, the allocation grew from 128 to 256 KiB at identical live
+charge. Reject it on both time and memory.
+
+Repeat both backends with one warmup and two samples over two
+pairs. VM ratios 0.971–0.999 by case. JIT Storage 0.973,
+Havlak 0.981 and CD 0.963. Bounce 1.046 warranted a separate check.
+
+Five additional JIT pairs with two warmups and five samples
+gave Bounce 0.998 (0.923–1.022), Storage 0.975 (0.969–0.995)
+and Havlak 0.972 (0.970–1.012). The Bounce slowdown did not recur.
+Keep the combined version. No generated script change.
+
+Independent JV81 review rechecked the 2335 paired sweep snapshots.
+A one-class test could not distinguish the candidate retention rules.
+Strengthen it in place. Cover pooled acquisition in arbitrary order,
+cross-class limits, an entirely idle class and eviction of a partially
+used spare when enough live slots still exist. The 14 heap tests,
+five actual-native SDK tests and local gates passed. Production +3
+effective lines. Next isolate the branch and conditional recurrence
+gaps in the expanded CLIF.

@@ -870,6 +870,7 @@ impl MarkCycle<'_> {
         Ok(())
     }
 
+    #[inline(always)]
     unsafe fn visit(
         gray: &mut Vec<GcPtr>,
         callables: &mut CallableTable,
