@@ -1405,6 +1405,84 @@ Preserve them before any stage removal or branch folding. A projected
 instruction index cannot identify an original operation after fusion.
 The existing recovery paths and SSA acceptance remain open.
 
+### NA01 scalar argument definitions
+
+A move into an outgoing position fixes a value. For example, stage
+`x = 7`, add two into the same local, then stage the new value. The
+callee must see (7, 9) on a private entry and on recovery. The previous
+projection dropped the move origin. A nonadjacent move wrote memory
+unconditionally, even when the private callee accepted two registers.
+
+The first executable [NativeSsa](../crates/kagari-codegen/src/ssa.rs)
+slice gives surviving scalar-only moves an original word PC and a
+typed definition. The call reads an ordered range of definitions.
+A merge of different reaching values receives a parameter and inputs
+from its predecessors. Like the [Cranelift frontend](#na01-array-use-facts),
+resolve demanded inputs iteratively. Compact verification has already
+closed the graph, checked every incoming type, retired whole windows on
+consumption and prohibited live windows on backedges. A single
+predecessor can supply several successors without a parallel-copy cycle
+in this domain. Local variables need cyclic parameters and edge-specific
+writes. CLIF variables handle the physical control introduced during
+emission. Drop the graph after compiling the body.
+
+On the NA00 Mac, use the same checked Release workers and Cranelift
+0.137.1. Compare a stripped, resealed pair to 93d51c423. Compute
+`fold(x,y)` with three checked iterations of `x = x * 10 + y`, once
+with a loop and once unrolled. Stage the two operands as above at word
+PCs 0 and 2, call at 3 and add 9 to get 8008. In a second caller stage
+5 or 8 at PCs 1 and 3, overwrite the first local at the join, stage 3
+and call at 7 for 5333 or 8333. Move the first main argument ahead of
+the second literal to keep the outer call. Omitting the false input
+fails verification. Original and rearranged forms returned 1 in the
+VM and JIT, seven observed frames each. A separate warm run of each
+rearranged form took six private edges with one outer entry.
+
+The loop consumes a contiguous pointer. The unrolled private entry
+takes x2 and x3. In both register callers two executed argument stores
+and two reloads disappeared from the successful edge. The calls moved
+from offsets 0x6c and 0x70 to 0x5c and 0x58. The join is an i32 CLIF
+parameter. Total caller sizes changed from 320 and 288 bytes to 320
+and 280. Hand CLIF with the same checked i32 operations, a block
+parameter and a separate direct edge returned all three expected
+results at Speed and SpeedAndSize. Its 72 and 40 byte callers also
+pass arguments entirely in registers. It traps on overflow and omits
+Kagari fault delivery. Kagari still extends words, passes context,
+checks capacity and propagates status and counts. Recovery still
+reserves the outgoing stack area. These are code comparisons only.
+
+Measure graph construction and drop separately with rustc 1.100
+`-C opt-level=3`, default Release dependencies, a single warm thread,
+two warmup batches and the median of eleven. Count peak live requested
+bytes in a separate allocator run, excluding the input projection.
+For a synthetic 1,024-position block, 512 jumps and a one-argument
+consumer, the discarded forward map copy took 19.40 ms and 13,973,808
+bytes. Demand lookup took 126 µs and 186,568 bytes (one build per
+batch). The register example used 1.05 µs and 1,792 bytes. The 193-site
+control allocated zero and still spent 3.56 µs scanning. Every argument
+there was already folded into a source list. The fourteen AWFY inputs
+likewise contributed zero definitions in this slice (100 builds per
+batch). No benchmark win follows from the synthetic comparison.
+
+**From scratch.** Keep typed evaluated values through the call and
+materialize only on an edge requiring storage. Reject the current split
+between adjacent source lists and surviving moves as a final design.
+Preserve verified locals, ordered window uses and precise semantic types
+before substitution and branch folding. Include references, hidden
+writes and resume origins. Replace this temporary carrier-only input
+and the independent adjacency rules as those consumers move over.
+Account for the remaining recovery slot reservation and scan there.
+
+Four projection tests, three callback and private-call tests with and
+without cancellation, five SDK cases covering reload, interpreter
+crossings, tail restart, fault order and dense joins, structure, format,
+workspace Clippy and diff checks passed. Strengthened the existing
+callback test with both arms of a nonzero-base join and the private
+failure case with a capacity miss at the second level. That miss exposes
+41 at PC 8 after both callers overwrote the local. The Windows object
+case, full suite and backend matrices remain CI work. The projected
+Rust move now requires its origin. Wire and runtime ABI IDs are unchanged.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

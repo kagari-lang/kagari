@@ -74,6 +74,9 @@ impl BodyLowering<'_> {
             _ => None,
         };
         if let Some(offset) = site.snapshot {
+            if site.sources.is_empty() {
+                self.spill_arguments(site.pc, offset as usize, site.params[1].into(), cancel)?;
+            }
             self.call(
                 site.pc,
                 offset,
@@ -240,7 +243,7 @@ impl BodyLowering<'_> {
         }
         self.require(ready, miss);
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
-        let frame = self.child_inputs(site, credit, target)?;
+        let frame = self.child_inputs(site, credit, target, cancel)?;
         if target.exposure == FrameExposure::DuringCall {
             self.push_child(site, frame.top);
         }
@@ -339,6 +342,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         credit: ir::Value,
         target: abi::Target,
+        cancel: &CancellationToken,
     ) -> Result<Child, BackendCompileError> {
         // Keep the caller's rooted receiver current for fault recovery.
         self.publish_copies()?;
@@ -349,10 +353,14 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .iadd_imm_s(roots, i64::from(site.bases[0]) * 8);
-        // Non-adjacent arguments already have an exact snapshot. Borrow
-        // its prefix for ingress only, even when it aliases the next stage.
-        let args = if site.params[1] != 0 && site.sources.is_empty() {
+        // A register entry reads evaluated arguments directly. A pointer
+        // entry needs a contiguous snapshot only on this physical edge.
+        let args = if site.params[1] != 0
+            && site.sources.is_empty()
+            && !(site.snapshot.is_some() && target.words.is_some())
+        {
             if let Some(first) = site.snapshot {
+                self.spill_arguments(site.pc, first as usize, site.params[1].into(), cancel)?;
                 let stack = self.calls.stack(&mut self.builder);
                 let offset = i32::try_from(u64::from(first) * 8)
                     .map_err(|_| internal_error("direct snapshot offset"))?;
@@ -424,6 +432,12 @@ impl BodyLowering<'_> {
         if usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE {
             return Err(internal_error("invalid direct scalar extent"));
         }
+        let snapshot =
+            if target.words.is_some() && site.snapshot.is_some() && site.sources.is_empty() {
+                Some(self.arguments(site.pc, arity)?)
+            } else {
+                None
+            };
         let mut sources = site.sources.iter();
         for bank in 0..2 {
             let prefix = captures[bank];
@@ -442,6 +456,8 @@ impl BodyLowering<'_> {
                 for i in 0..args {
                     let value = if let Some(&capture) = prefix.get(i) {
                         capture
+                    } else if let Some(range) = &snapshot {
+                        self.argument_bits(range.start + i)
                     } else if site.sources.is_empty() {
                         bank_word(&mut self.builder, banks[bank], i as u32)?
                     } else {

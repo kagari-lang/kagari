@@ -563,7 +563,7 @@ fn snapshot(block: &[JitInstruction], base: u32, count: usize) -> Option<InlineA
     let mut sources = [0; InlineCall::MAX_ARGS];
     let stages = &block[block.len().checked_sub(count)?..];
     for (index, stage) in stages.iter().enumerate() {
-        let JitInstruction::Stage { outgoing, src } = *stage else {
+        let JitInstruction::Stage { outgoing, src, .. } = *stage else {
             return None;
         };
         if outgoing != base + index as u32 {

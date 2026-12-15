@@ -308,6 +308,27 @@ unsafe extern "C" fn stop(_: *mut c_void, control: u64, _: u64) -> i32 {
     }
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct Recovery {
+    banks: JitBanks,
+    argument: Option<(usize, u64)>,
+}
+
+unsafe extern "C" fn record_miss(
+    runtime: *mut c_void,
+    pc: usize,
+    args: *const u64,
+    _: *mut u64,
+) -> i32 {
+    // SAFETY: the caller lends Recovery and each call takes one scalar word.
+    let recovery = unsafe { &mut *runtime.cast::<Recovery>() };
+    if !args.is_null() {
+        recovery.argument = Some((pc, unsafe { args.read() }));
+    }
+    JIT_STATUS_ENGINE_FAULT
+}
+
 #[test]
 fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
     let body = |instructions, outgoing_scalars, pc| {
@@ -334,6 +355,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
         body(
             vec![
                 Stage {
+                    pc: pc - 2,
                     outgoing: 0,
                     src: 0,
                 },
@@ -377,26 +399,41 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             &CancellationToken::default(),
         )
         .unwrap();
-    for input in [41, i32::MAX] {
+    for (input, depth) in [(41, 2), (i32::MAX, 2), (41, 1)] {
         let mut sites = [u32::MAX; 2];
         let mut scalars = [input as u64, 0, 0];
-        let mut banks = JitBanks {
-            sites: sites.as_mut_ptr(),
-            scalars: scalars.as_mut_ptr(),
-            ..JitBanks::default()
+        let mut recovery = Recovery {
+            argument: None,
+            banks: JitBanks {
+                sites: sites.as_mut_ptr(),
+                scalars: scalars.as_mut_ptr(),
+                ..JitBanks::default()
+            },
         };
         let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
+            ptr::from_mut(&mut recovery).cast(),
             unexpected_poll,
-            unexpected_call,
+            record_miss,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(2, 2, [0, 2]);
+        ctx.capacity = JitCapacity::available(depth, 2, [0, 2]);
         ctx.finish = Some(stop);
         let mut out = UNWRITTEN;
         let entry = image.entry(0).unwrap();
         // SAFETY: both child windows and PCs fit, and no body reads roots.
         let status = unsafe { entry.invoke(&mut ctx, scalars.as_ptr(), &mut out) };
+        let banks = recovery.banks;
+        if depth == 1 {
+            // Exhaustion at the inner edge recovers the original argument,
+            // even though each caller has since overwritten its local.
+            assert_eq!(ctx.direct_entries, 1);
+            assert_eq!(recovery.argument, Some((8, 41)));
+            assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
+            assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
+            assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
+            continue;
+        }
+        assert_eq!(recovery.argument, None);
         assert_eq!(ctx.direct_entries, 2);
         if input == i32::MAX {
             assert_eq!(status, ScalarTrap::Overflow.status(13).unwrap());

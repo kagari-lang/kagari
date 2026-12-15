@@ -3,6 +3,7 @@
 use super::{
     BodyLowering, Ingress, import_callback,
     numeric::{Exit, Operand},
+    scalar_type,
 };
 use crate::{
     internal_error,
@@ -18,7 +19,7 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Variable};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{diagnostic::BackendCompileError, ssa::NativeSsa};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     inline::{Input, MAX_STEPS, Right, Step},
@@ -27,12 +28,17 @@ use kagari_exec::{
         PollSite, ScalarTerminator,
     },
 };
-use std::mem::{offset_of, size_of};
+use std::{
+    mem::{offset_of, size_of},
+    ops::Range,
+};
 
 const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
     pub(super) credit: ir::Value,
+    ssa: NativeSsa,
+    values: Vec<Variable>,
     restarted: Variable,
     signature: ir::SigRef,
     param_count: usize,
@@ -47,17 +53,26 @@ impl CallLowering {
         pointer: ir::Type,
         credit: ir::Value,
         body: &JitBody,
+        cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         if body.outgoing_scalars > i32::MAX as usize / SCALAR_BYTES {
             return Err(internal_error(
                 "Compact JIT call area exceeds CLIF stack slot range",
             ));
         }
+        let ssa = NativeSsa::build(body, cancel).map_err(internal_error)?;
+        let mut values = Vec::with_capacity(ssa.types.len());
+        for &ty in &ssa.types {
+            check_cancel(cancel)?;
+            values.push(builder.declare_var(scalar_type(ty)?));
+        }
         // Initialize once at ABI entry. Ordinary back edges carry this fact unchanged.
         let restarted = builder.declare_var(types::I8);
         let initial = builder.ins().iconst(types::I8, 0);
         builder.def_var(restarted, initial);
         Ok(Self {
+            ssa,
+            values,
             restarted,
             credit,
             // Runtime, Compact word PC, staged scalars and output.
@@ -67,6 +82,24 @@ impl CallLowering {
             stack: None,
             result: None,
         })
+    }
+
+    /// Each successor parameter has a distinct home. A branch can
+    /// supply both arms before selecting one without clobbering inputs.
+    pub(super) fn transfer(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        block: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        if let Some(edges) = self.ssa.transfers.get(&block) {
+            for &(src, dst) in edges {
+                check_cancel(cancel)?;
+                let value = builder.use_var(self.values[src.0]);
+                builder.def_var(self.values[dst.0], value);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn stack(&mut self, builder: &mut FunctionBuilder<'_>) -> ir::StackSlot {
@@ -106,13 +139,75 @@ pub(super) fn fits(builder: &mut FunctionBuilder<'_>, balance: ir::Value) -> ir:
 }
 
 impl BodyLowering<'_> {
+    pub(super) fn capture_argument(
+        &mut self,
+        pc: usize,
+        src: u32,
+    ) -> Result<(), BackendCompileError> {
+        let id = self
+            .calls
+            .ssa
+            .definitions
+            .get(&pc)
+            .ok_or_else(|| internal_error("missing argument definition"))?
+            .0;
+        let value = self.read_as(src, self.calls.ssa.types[id])?;
+        self.builder.def_var(self.calls.values[id], value);
+        Ok(())
+    }
+
+    pub(super) fn arguments(
+        &self,
+        pc: usize,
+        count: usize,
+    ) -> Result<Range<usize>, BackendCompileError> {
+        if count == 0 {
+            return Ok(0..0);
+        }
+        self.calls
+            .ssa
+            .arguments
+            .get(&pc)
+            .filter(|range| range.len() == count)
+            .cloned()
+            .ok_or_else(|| internal_error("missing scalar call arguments"))
+    }
+
+    pub(super) fn argument_bits(&mut self, operand: usize) -> ir::Value {
+        let id = self.calls.ssa.operands[operand].0;
+        let value = self.builder.use_var(self.calls.values[id]);
+        self.pack_scalar(self.calls.ssa.types[id], value)
+    }
+
+    pub(super) fn spill_arguments(
+        &mut self,
+        pc: usize,
+        base: usize,
+        count: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        for (i, operand) in self.arguments(pc, count)?.enumerate() {
+            check_cancel(cancel)?;
+            let bits = self.argument_bits(operand);
+            self.store_argument(base + i, bits)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn stage(&mut self, outgoing: u32, src: u32) -> Result<(), BackendCompileError> {
-        let outgoing = outgoing as usize;
+        let (ty, value) = self.read(src)?;
+        let bits = self.pack_scalar(ty, value);
+        self.store_argument(outgoing as usize, bits)
+    }
+
+    fn store_argument(
+        &mut self,
+        outgoing: usize,
+        bits: ir::Value,
+    ) -> Result<(), BackendCompileError> {
         if outgoing >= self.calls.outgoing_scalars {
             return Err(internal_error("unknown Compact JIT outgoing scalar slot"));
         }
-        let (ty, value) = self.read(src)?;
-        let bits = self.pack_scalar(ty, value);
         let stack = self.calls.stack(&mut self.builder);
         self.builder
             .ins()

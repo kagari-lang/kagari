@@ -46,6 +46,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                     },
                     // Escaping the high end of the stage area requires a real large frame.
                     Stage {
+                        pc: 8,
                         outgoing: 1023,
                         src: 0,
                     },

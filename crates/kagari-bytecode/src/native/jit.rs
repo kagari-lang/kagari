@@ -594,6 +594,7 @@ impl Projection<'_> {
             }
             (Opcode::MoveToOutScalar, Operands::Ab { a, b }) if !self.managed_staging => {
                 JitInstruction::Stage {
+                    pc,
                     outgoing: a - self.slots.len() as u32,
                     src: b,
                 }

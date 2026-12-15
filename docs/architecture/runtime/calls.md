@@ -337,7 +337,13 @@ parent's physical locals. A successful expansion can omit outgoing root
 clears only when the window is known empty or private. Consuming calls
 always retire the full window logically.
 
-Scalar locals are SSA values. An acyclic entry accepts up to three
+Scalar locals are SSA values. In a scalar-only body, an argument can
+outlive the local value it captured. A move of 7 followed by a write
+of 9 to the source still passes 7. Each predecessor supplies its own
+evaluated value at a join. Materialize the selected inputs on the
+pointer or Runtime edge, including a private capacity miss.
+
+An acyclic entry accepts up to three
 scalar words in registers, or two with Windows fastcall. Wider entries
 and loops read the full prefix from the supplied snapshot or bank
 before writing any stage. Each [invocation](../../../crates/kagari-exec/src/jit.rs)
