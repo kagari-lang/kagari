@@ -22,13 +22,18 @@ another comparison.
 Use [JV08](#jv08-starting-controls) for the before comparison and
 [JV45](#jv45-calibrate-the-native-reference) for the raw protocol and
 [JV63](#jv63-separate-call-boundaries) for the expanded controls.
-The [JV80](#jv80-recalibrate-ordinary-calls-and-warmed-execution)
-two-round checked screen gave 1.148 over the 15 previous rows and
-1.238 on the extended controls against the required 1.10. Both ramp
-calls fold and face the strongest inline alternatives. Warm AWFY
-gave 2.166 Micro, 3.036 Macro and 2.444 overall. Both group gates,
-the independent VM regression review and final acceptance remain open.
-Keep checked scripts for primary comparisons and time wrapping separately.
+[JV92](#jv92-restore-an-ordinary-machine-edge) retained all earlier
+controls. The two-round checked screen was 1.148 across the previous
+16 and 1.222 with the new decoder against the required 1.10. All
+three state updates now fold, so compare against the strongest flat
+implementations. [JV98](#jv98-test-the-original-operand-for-a-fixed-step)
+records a clean JV97 HotSpot rerun. Micro 2.109 exceeds 2.00, Macro
+2.916 and overall 2.368 are inside 3.00 and 2.50 on that measurement.
+Storage and Havlak remain 9.45 and 5.92 respectively. Continue with
+object lifetimes, machine calls, suppression of redundant work across
+calls and the large decoder. The VM comparison and final acceptance
+remain open. Keep checked scripts for primary comparisons and time
+wrapping separately.
 
 The independent Windows x64 review on `6bac58dae` reported 2 vs
 50005 entries for inline and extracted eight-way selection (86.6 vs
@@ -4810,3 +4815,129 @@ nonzero path to the exit instead of the join and failed the strengthened
 test. Restored and reran. Local checks passed. No new imports, public
 API, artifact format or interpreter change. Broader platform and
 integration tests remain with CI.
+
+### JV98 Test the original operand for a fixed step
+
+**Recalibration at `ff7023c1b`.** JV08 machine, clean, Rust 1.100
+workspace release, default parallelism, source, stdlib, JIT, checked.
+Zulu HotSpot 17.0.7+7 with `-Xss16m` and otherwise default compilation.
+JV82 driver. Two fresh alternating process rounds, 30 warmups and 11
+samples each, full inputs. Use the median of process medians in ms,
+then geometric means of rows. All 28 Kagari probes full native and
+all checksums passed. Java defaults do not establish individual C2
+decisions. Setup 8.66 s including 6.66 s Cargo, 1.55 s KBC with
+four producers and 8/14 cache hits. Serial workers 157.87 s.
+
+```sh
+uv run python scripts/bench.py run awfy --full --engines jit,java-jit --runs 2 --warmups 30 --samples 11 --overflow-checks on
+```
+
+| Case | JIT | HotSpot | Ratio | By round |
+|---|---:|---:|---:|---|
+| Sieve | 35.713 | 32.103 | 1.112 | 1.111, 1.114 |
+| Mandelbrot | 39.990 | 40.055 | 0.998 | 0.980, 1.017 |
+| NBody | 27.333 | 15.158 | 1.803 | 1.803, 1.803 |
+| Queens | 22.596 | 11.148 | 2.027 | 2.031, 2.023 |
+| Permute | 28.066 | 17.817 | 1.575 | 1.558, 1.593 |
+| List | 31.449 | 17.661 | 1.781 | 1.793, 1.768 |
+| Towers | 46.088 | 17.371 | 2.653 | 2.653, 2.653 |
+| Bounce | 31.634 | 10.929 | 2.894 | 2.900, 2.889 |
+| Storage | 170.431 | 18.030 | 9.453 | 9.748, 9.169 |
+| JSON | 126.151 | 53.459 | 2.360 | 2.301, 2.420 |
+| Richards | 90.912 | 72.767 | 1.249 | 1.252, 1.247 |
+| DeltaBlue | 36.928 | 10.858 | 3.401 | 3.141, 3.707 |
+| CD | 89.501 | 25.174 | 3.555 | 3.556, 3.554 |
+| Havlak | 166.672 | 28.164 | 5.918 | 6.289, 5.552 |
+| Micro | 38.672 | 18.334 | 2.109 | |
+| Macro | 91.224 | 31.280 | 2.916 | |
+| Overall | 52.542 | 22.188 | 2.368 | |
+
+Micro remains above 2.00. Macro and overall are inside 3.00 and 2.50
+on this run. Keep measuring both. Storage improved in absolute time
+from JV80, while the Java denominator is now much smaller. DeltaBlue
+and Havlak still have large differences between processes. Separate
+allocation, tracing and call costs from arithmetic.
+
+**Selector control.** Preserve checked semantics. [C2 in JDK
+17.0.7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/library_call.cpp#L1662-L1696)
+uses an overflow condition and can deoptimize the intrinsic. Its
+[ARM64 backend](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/cpu/aarch64/aarch64.ad#L14228-L14252)
+matches the flag producer separately. An ordinary Java addition wraps.
+Kagari must preserve the original failure or miss destination and PC.
+[Wasmtime #14717](https://github.com/bytecodealliance/wasmtime/pull/14717)
+addresses x64. The [ARM64 unsigned producer](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/inst.isle#L5002-L5012)
+offers a separate control using 0.137.1.
+
+Copy that crate locally and use a command-scoped Cargo
+[path override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides)
+with the lock intact. In ARM64 lower.isle, ahead of the generic branch,
+match only a direct brif on the second result of 32/64-bit signed
+add/sub overflow. Decline if the flag already needs materialization.
+Use its add/sub paired producer, opportunistic definition of the first
+result and a branch on VS with the same two targets. Leave all other
+uses and fallback intact. This isolates instruction selection. The
+reverse scan does not prove whole-function single use. No dependency
+override or downstream fork ships.
+
+On the clean JV97 source, JV38 protocol, four micro and three full
+1+3 AWFY pairs against the original release binary, same machine as
+above. Separate dumps for these 19 inputs had identical pre- and
+post-optimization CLIF. Across the images, including repeated shared
+code, 344 static CSET VS sites became flag branches, dropping the
+test of the materialized Boolean. Packed array 25.67 → 21.90 µs,
+single field update 47.67 → 40.04, pair 55.94 → 51.69, rotating
+interface 31.54 → 27.71. Indexed history 67.92 → 67.81.
+Bounce ratio 0.868, Queens 0.959, Towers 0.980, Storage 0.990,
+Havlak 1.004, all five other algorithms within 0.5%. Code size
+across nine micro images fell 161544 → 160572 B. A real backend
+cost on this CPU explains part of the gap. It does not explain most
+of Storage or Havlak.
+
+Independently compare the two compilers on the hand-built checked
+speed suite. In three alternating process pairs, 65 of 70 execution
+ratios were within 0.5% of one, the full range 0.980–1.007. Of 85
+functions 82 were byte-identical. Only MOVZ and MOVK materializing
+different palette addresses differed in the remaining three. The raw
+overflow path uses trapnz. It offers no matching direct brif for the
+selector rule. Use stock Cranelift throughout the scoring comparison.
+
+**Retained change.** Use the existing [SSA interval and use
+scan](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+on stock Cranelift. First try a complete proof and then the earlier
+sign checks. For an exact step d on a single-use input x, positive d
+can fail only when x > MAX − d. Negative d can fail only when
+x < MIN − d. This covers either order of addition and a fixed
+subtrahend. Widen to i128 before negating the latter, even for MIN.
+The translated bound fits the original width. Compare x independently
+of the arithmetic and keep the original two successors and arguments.
+For example `a[i] += 1` still loads a[i] after its index checks.
+Only the success edge can store the new word. Testing the old value
+against MAX − 1 no longer waits for the add to finish.
+
+Changing the direction test to compare result with input did not help.
+Unrestricted fixed steps helped the packed array but added stack
+traffic and cost 2.3% in Queens. Unit steps alone cost 2.6% there.
+Requiring a definition in the same block lost the array gain because
+an unconditional jump separates the load and the add. Limit the
+extra operand use with the count already available. This is a cost
+decision. Only the arithmetic identity justifies changing the test.
+
+Same protocol. Four pairs gave 25.81 → 23.75 µs on the array and
+0.998–1.001 on the other eight. Three 1+3 pairs gave Queens 0.998,
+List 0.997, Towers 0.997, Bounce 0.989, Storage 0.994 and DeltaBlue
+0.973. The last ratio varied 0.932–0.998. A separate four-pair check
+after extracting the helper gave 25.67 → 23.71 µs (0.921–0.924),
+the other six 1.000–1.002. Combined median preparation 61.52 →
+61.66 ms and text 93620 → 93532 B. No VM or executable change.
+
+The first range run found an opcode assertion requiring a checked add.
+Assert the comparison, operand, exact last safe input and failure
+edge instead. A first negative control negating MIN at source width
+survived a fixture that reused its argument. That test never selected
+the optimization. Replaced it with two independent offsets. The same
+fault then failed at the first subtraction. VM and native agree on
+both limits and distinct failure PCs after restoration. Ten range,
+eight SDK and three cancellation cases covered the changed contracts.
+Reran affected cases after the repairs. Formatting including the
+fixture, structure, workspace Clippy and diff checks passed. Other
+architectures and broader integration remain for CI.

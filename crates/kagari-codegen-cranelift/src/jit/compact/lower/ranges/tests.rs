@@ -3,9 +3,7 @@ use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
         AbiParam, JumpTableData, MemFlagsData,
-        Opcode::{
-            Band, Iadd, Imul, Isub, Jump, SaddOverflow, SmulOverflow, Srem, SsubOverflow, Urem,
-        },
+        Opcode::{Band, Iadd, Icmp, Imul, Isub, Jump, SmulOverflow, Srem, SsubOverflow, Urem},
     },
     settings, verify_function,
 };
@@ -85,6 +83,20 @@ fn loop_ops(ty: Type, start: i64, step: i64, seed: i64) -> [Opcode; 5] {
                     panic!("expected the sign bit");
                 };
                 assert_eq!(imm.bits(), 1i64 << (ty.bits() - 1));
+            } else if let Some((cc, [base, bound])) = comparison(&func.dfg, func.dfg.insts[branch])
+            {
+                assert_eq!(
+                    (op(result), cc, base),
+                    (Iadd, IntCC::SignedGreaterThan, last)
+                );
+                let InstructionData::UnaryImm {
+                    opcode: Opcode::Iconst,
+                    imm,
+                } = func.dfg.insts[func.dfg.value_def(bound).unwrap_inst()]
+                else {
+                    panic!("expected the last safe input");
+                };
+                assert_eq!(imm.bits(), i64::MAX - 1);
             }
             op(arg)
         }
@@ -108,12 +120,12 @@ fn signed_induction_joins_entry_and_back_edge_without_constraining_exit() {
     // A later small remainder cannot constrain the initial argument.
     assert_eq!(
         loop_ops(I64, i64::MAX, 1, i64::MIN),
-        [SmulOverflow, SsubOverflow, Srem, Band, SaddOverflow]
+        [SmulOverflow, SsubOverflow, Srem, Band, Icmp]
     );
     // With an in-range product the first increment itself must fail.
     assert_eq!(
         loop_ops(I64, i64::MAX, 1, 1),
-        [Imul, Isub, Urem, Band, SaddOverflow]
+        [Imul, Isub, Urem, Band, Icmp]
     );
 }
 

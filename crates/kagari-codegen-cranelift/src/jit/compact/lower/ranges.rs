@@ -492,7 +492,9 @@ fn rewrite(func: &mut Function, facts: &mut Facts, incoming: &SecondaryMap<Block
             InstructionData::Brif { arg, blocks, .. } if uses[arg] == 1 => {
                 let edge = incoming[func.layout.inst_block(inst).expect("branch block")];
                 let destination = match func.dfg.value_def(arg) {
-                    ValueDef::Result(op, 1) if simplify_overflow(func, facts, op, inst, edge) => {
+                    ValueDef::Result(op, 1)
+                        if simplify_overflow(func, facts, &uses, op, inst, edge) =>
+                    {
                         blocks[1]
                     }
                     ValueDef::Result(test, 0) if in_range(&func.dfg, facts, test) => blocks[0],
@@ -708,9 +710,33 @@ fn order(dfg: &DataFlowGraph, edge: Incoming, operands: [Value; 2]) -> Option<In
 // on nonnegative values growing upwards (or negative ones downwards)
 // crosses the sign bit exactly on overflow. Zero belongs to the first
 // group. Keep both original successors and their arguments.
+// For a fixed step only one end of the domain can fail. Compare the
+// original input independently of the add or subtract. Widen first so
+// subtracting MIN does not require negating it in the source width.
+fn overflow_limit(
+    op: Opcode,
+    [a, b]: [Value; 2],
+    [x, y]: [Interval; 2],
+    domain: Interval,
+) -> Option<(Value, IntCC, i64)> {
+    let (base, step) = match op {
+        Opcode::Iadd if y.lo == y.hi => (a, i128::from(y.lo)),
+        Opcode::Iadd if x.lo == x.hi => (b, i128::from(x.lo)),
+        Opcode::Isub if y.lo == y.hi => (a, -i128::from(y.lo)),
+        _ => return None,
+    };
+    let (cc, bound) = if step > 0 {
+        (IntCC::SignedGreaterThan, domain.hi)
+    } else {
+        (IntCC::SignedLessThan, domain.lo)
+    };
+    Some((base, cc, (i128::from(bound) - step) as i64))
+}
+
 fn simplify_overflow(
     func: &mut Function,
     facts: &Facts,
+    uses: &SecondaryMap<Value, u8>,
     op: Inst,
     branch: Inst,
     edge: Incoming,
@@ -731,31 +757,41 @@ fn simplify_overflow(
     if !matches!(ty, I32 | I64) || x == Interval::EMPTY || y == Interval::EMPTY {
         return false;
     }
-    let fits = x.arithmetic(opcode, y, Interval::full(ty)).fits;
+    let domain = Interval::full(ty);
+    let fits = x.arithmetic(opcode, y, domain).fits;
     if !fits {
         let invert = match plain {
-            Opcode::Iadd if x.lo >= 0 && y.lo >= 0 => false,
-            Opcode::Iadd if x.hi < 0 && y.hi <= 0 => true,
-            Opcode::Isub if x.lo >= 0 && y.hi <= 0 => false,
-            Opcode::Isub if x.hi < 0 && y.lo >= 0 => true,
+            Opcode::Iadd if x.lo >= 0 && y.lo >= 0 => Some(false),
+            Opcode::Iadd if x.hi < 0 && y.hi <= 0 => Some(true),
+            Opcode::Isub if x.lo >= 0 && y.hi <= 0 => Some(false),
+            Opcode::Isub if x.hi < 0 && y.lo >= 0 => Some(true),
             // A nonnegative difference wraps negative exactly on overflow.
             // A strictly negative difference wraps nonnegative. The signed
             // <= case includes zero and cannot use that second argument.
             Opcode::Isub => match order(dfg, edge, args) {
-                Some(IntCC::SignedGreaterThan | IntCC::SignedGreaterThanOrEqual) => false,
-                Some(IntCC::SignedLessThan) => true,
-                _ => return false,
+                Some(IntCC::SignedGreaterThan | IntCC::SignedGreaterThanOrEqual) => Some(false),
+                Some(IntCC::SignedLessThan) => Some(true),
+                _ => None,
             },
-            _ => return false,
+            _ => None,
         };
         let mut cursor = FuncCursor::new(func);
         cursor.goto_inst(branch);
-        let sign = cursor.ins().band_imm_u(value, 1i64 << (ty.bits() - 1));
+        let test = if invert.is_some() {
+            cursor.ins().band_imm_u(value, 1i64 << (ty.bits() - 1))
+        } else if let Some((base, cc, limit)) = overflow_limit(plain, args, [x, y], domain)
+            // Repeated inputs can keep a second comparison live across calls.
+            && uses[base] == 1
+        {
+            cursor.ins().icmp_imm_s(cc, base, limit)
+        } else {
+            return false;
+        };
         let InstructionData::Brif { arg, blocks, .. } = &mut func.dfg.insts[branch] else {
             unreachable!()
         };
-        *arg = sign;
-        if invert {
+        *arg = test;
+        if invert == Some(true) {
             blocks.swap(0, 1);
         }
     }

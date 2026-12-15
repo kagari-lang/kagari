@@ -39,6 +39,12 @@ pub fn signed_chain(value: i64, negative: bool) -> i64 {
     }
 }
 
+pub fn offset_sum(negative: i64, positive: i64) -> i64 {
+    val high = negative - (-9223372036854775808i64);
+    val low = -9223372036854775808i64 + positive;
+    high + low
+}
+
 pub fn ordered_sub(left: i32, right: i32) -> i32 {
     if left < right {
         left - right
