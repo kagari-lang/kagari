@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use kagari_exec::{decode_limits::MAX_FUNCTIONS, ids::FunctionRef};
 use rustc_hash::FxHashMap;
@@ -47,24 +47,53 @@ pub(crate) struct CallerSlot {
 struct Generated {
     lease: Arc<CodeLease>,
     body: BodyIndex,
-    checked: Option<CallerSlot>,
+    checked: Cell<Option<CallerSlot>>,
 }
 
-/// Only the allocator can mint these weak keys. Each entry keeps the
-/// exact generated code lease alive until sweep.
+impl Generated {
+    fn new(lease: Arc<CodeLease>, body: BodyIndex) -> Self {
+        Self {
+            lease,
+            body,
+            checked: Cell::new(None),
+        }
+    }
+}
+
+struct Binding {
+    tag: u16,
+    marked: bool,
+    target: Generated,
+}
+
+/// Each nonzero dispatch tag identifies one body in a pinned lease.
+/// Only untagged callables need per-object metadata. The sparse index
+/// holds one-based rows for this actor and zero for absent tags.
 #[derive(Default)]
-pub(super) struct CallableTable(FxHashMap<GcSlot, Generated>);
+pub(super) struct CallableTable {
+    untagged: FxHashMap<GcSlot, Generated>,
+    index: Vec<u16>,
+    shared: Vec<Binding>,
+}
 
 impl GcHeap {
     /// Read only the target of an active-image generated callable.
     /// Callers still need an exact signature proof for the selected body.
-    pub(crate) fn generated_target(&self, receiver: GcSlot, image: u64) -> Option<BodyIndex> {
-        let entry = self.callables.0.get(&receiver)?;
+    ///
+    /// # Safety
+    /// The receiver must be a live callable in this actor.
+    pub(crate) unsafe fn generated_target(
+        &self,
+        receiver: GcSlot,
+        image: u64,
+    ) -> Option<BodyIndex> {
+        // SAFETY: the caller keeps the receiver rooted until publication.
+        let entry = unsafe { self.callables.lookup(receiver) }?;
         (entry.lease.image_id() == image).then_some(entry.body)
     }
 
     /// Reuse a successful signature check only within the closure's exact
-    /// image. The receiver's weak entry expires before address reuse.
+    /// image. The check depends on the selected body and caller slot only.
     /// Named values always select through the current image.
     ///
     /// # Safety
@@ -82,50 +111,110 @@ impl GcHeap {
         if let Some(slot) = unsafe { read_named(receiver) } {
             return verify(Callable::Named(slot));
         }
-        let entry = self.callables.0.get_mut(&receiver)?;
+        // SAFETY: the verified callable stays live through the signature check.
+        let entry = unsafe { self.callables.lookup(receiver) }?;
         if entry.lease.image_id() != image {
             return None;
         }
-        if entry.checked != Some(site) {
+        if entry.checked.get() != Some(site) {
             verify(Callable::Generated {
                 lease: &entry.lease,
                 body: entry.body,
             })?;
-            entry.checked = Some(site);
+            entry.checked.set(Some(site));
         }
         Some(entry.body)
     }
 }
 
 impl CallableTable {
-    /// A native hit may not grow this table after reserving a page slot.
-    pub(super) fn has_space(&self) -> bool {
-        self.0.len() < self.0.capacity()
+    fn row(&self, tag: u16) -> Option<usize> {
+        usize::from(*self.index.get(usize::from(tag))?).checked_sub(1)
     }
 
-    pub(super) fn reserve(&mut self) -> Result<(), GcError> {
-        self.0
+    pub(super) fn bound(&self, tag: u16) -> bool {
+        self.row(tag).is_some()
+    }
+
+    /// # Safety
+    /// The slot must hold a live callable in this actor.
+    unsafe fn lookup(&self, slot: GcSlot) -> Option<&Generated> {
+        // SAFETY: the receiver has an initialized object header.
+        let tag = unsafe { slot.ptr()?.shared_tag() };
+        if tag == 0 {
+            return self.untagged.get(&slot);
+        }
+        Some(&self.shared[self.row(tag)?].target)
+    }
+
+    // After reserving a page slot, registration must not need to grow.
+    pub(super) fn has_space(&self, tag: u16) -> bool {
+        if tag == 0 {
+            self.untagged.len() < self.untagged.capacity()
+        } else {
+            usize::from(tag) < self.index.len() && self.shared.len() < self.shared.capacity()
+        }
+    }
+
+    // Grow metadata before allocation without pinning a new target.
+    pub(super) fn reserve(&mut self, tag: u16) -> Result<(), GcError> {
+        if tag == 0 {
+            return self
+                .untagged
+                .try_reserve(1)
+                .map_err(|_| GcError::AllocationFailure);
+        }
+        let len = usize::from(tag) + 1;
+        if len > self.index.len() {
+            self.index
+                .try_reserve(len - self.index.len())
+                .map_err(|_| GcError::AllocationFailure)?;
+            self.index.resize(len, 0);
+        }
+        self.shared
             .try_reserve(1)
             .map_err(|_| GcError::AllocationFailure)
     }
 
-    pub(super) fn insert_new(&mut self, slot: GcSlot, lease: Arc<CodeLease>, body: BodyIndex) {
-        let previous = self.0.insert(
-            slot,
-            Generated {
-                lease,
-                body,
-                checked: None,
-            },
-        );
-        debug_assert!(
-            previous.is_none(),
-            "sweep must release a prior occupant's callable"
-        );
+    pub(super) fn insert_new(
+        &mut self,
+        slot: GcSlot,
+        tag: u16,
+        lease: Arc<CodeLease>,
+        body: BodyIndex,
+    ) {
+        debug_assert_ne!(tag, NAMED_CALLABLE_TAG);
+        debug_assert!(!self.bound(tag) && self.has_space(tag));
+        let target = Generated::new(lease, body);
+        if tag == 0 {
+            let old = self.untagged.insert(slot, target);
+            debug_assert!(old.is_none(), "sweep must release the prior occupant");
+        } else {
+            self.shared.push(Binding {
+                tag,
+                marked: false,
+                target,
+            });
+            self.index[usize::from(tag)] = self.shared.len() as u16;
+        }
     }
 
-    pub(super) fn get(&self, slot: GcSlot) -> Option<Callable<&Arc<CodeLease>>> {
-        let Generated { lease, body, .. } = self.0.get(&slot)?;
+    pub(super) fn begin_mark(&mut self) {
+        for binding in &mut self.shared {
+            binding.marked = false;
+        }
+    }
+
+    pub(super) fn mark(&mut self, tag: u16) {
+        let index = self.row(tag).expect("live closure owns its binding");
+        self.shared[index].marked = true;
+    }
+
+    /// # Safety
+    /// The slot must be a live callable in this actor.
+    pub(super) unsafe fn get(&self, slot: GcSlot) -> Option<Callable<&Arc<CodeLease>>> {
+        // SAFETY: the caller keeps this verified callable live.
+        let Generated { lease, body, .. } = unsafe { self.lookup(slot) }?;
         Some(Callable::Generated { lease, body: *body })
     }
 
@@ -133,7 +222,20 @@ impl CallableTable {
     pub(super) unsafe fn prune_marked(&mut self) {
         // SAFETY: all keys were registered live in this heap and every sweep
         // prunes them before addresses become eligible for reuse.
-        self.0
+        self.untagged
             .retain(|&slot, _| unsafe { slot.ptr().expect("callable allocation").is_marked() });
+        // A last lease may drop backend-owned code and unwind. Repair both
+        // indices before release. Any row moved down was already visited.
+        for row in (0..self.shared.len()).rev() {
+            if self.shared[row].marked {
+                continue;
+            }
+            let retired = self.shared.swap_remove(row);
+            self.index[usize::from(retired.tag)] = 0;
+            if let Some(moved) = self.shared.get(row) {
+                self.index[usize::from(moved.tag)] = (row + 1) as u16;
+            }
+            drop(retired);
+        }
     }
 }

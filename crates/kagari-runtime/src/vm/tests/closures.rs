@@ -1,3 +1,6 @@
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+mod ownership;
+
 use crate::vm::FaultOrigin;
 use std::sync::Arc;
 

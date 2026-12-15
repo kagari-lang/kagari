@@ -360,11 +360,14 @@ The linker can encode a struct's [inline allocation epoch](../architecture/runti
 in the initialized header. Overflowing epochs use the ordinary struct
 allocator. Reference arrays and boxed variants never require this record.
 
-A generated closure also requires a free entry in the heap's weak
-callable table. Retain its exact code lease and body there before exposing
-the initialized capture object. Sweep drops the entry before reusing its
-address. Named callables keep ordinary current-body selection. A build
-with cooperative cancellation retains the full capture walk and its polls.
+A generated closure requires a live binding in the actor's weak callable
+table or room to install one before exposing the initialized object.
+Instances of the same tagged body in the same lease may share a binding.
+Each instance still has its own identity, capture tails and allocation
+charge. Sweep retires a tagged binding only when no instance is reachable
+in that actor. Untagged bindings expire before individual address reuse.
+Named callables keep ordinary current-body selection. A build with
+cooperative cancellation retains the full capture walk and its polls.
 
 An unobserved admitted getter may consume the scalar value of a fresh
 object without allocating it if no other use can observe the object or

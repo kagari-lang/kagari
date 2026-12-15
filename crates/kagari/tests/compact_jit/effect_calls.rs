@@ -554,10 +554,17 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     let save = program.bind::<(i32,), ()>("save").unwrap();
     let invoke = program.bind::<(i32,), StringRoot>("invoke").unwrap();
     let current = program.bind::<(i32,), i32>("current").unwrap();
-    let mut actor = program.runtime(RuntimeLimits {
+    let limits = RuntimeLimits {
         frames: 4,
+        max_heap_bytes: 8192,
         ..Default::default()
-    });
+    };
+    let mut actor = program.runtime(limits);
+    let mut peer = program.runtime(limits);
+    let initial = peer.run_entry(&cancel).unwrap();
+    assert!(peer.entry_failure(&initial).unwrap().is_none());
+    peer.call_with_cancel(save, (0,), &cancel).unwrap();
+    peer.call_with_cancel(save, (41,), &cancel).unwrap();
     // Initialize TRACE before the four-frame helper route stores the Err.
     let initial = actor.run_entry(&cancel).unwrap();
     assert!(actor.entry_failure(&initial).unwrap().is_none());
@@ -629,6 +636,23 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
         actor.string(&retained).unwrap()
     ));
     actor.call_with_cancel(save, (29,), &cancel).unwrap();
+    let fresh = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
+    assert_eq!(actor.string(&fresh).unwrap(), "fresh-v2");
+
+    // Only the peer still reaches the old callback. Adopt v2 before GC.
+    assert_eq!(peer.call_with_cancel(current, (1,), &cancel).unwrap(), 91);
+    // Each second string forces collection since both exceed half the quota.
+    // Reclaim v1 in the first actor before marking the peer's v1 instance.
+    let text = "x".repeat(5000);
+    for runtime in [&mut actor, &mut peer] {
+        drop(runtime.root_string(&text, &cancel).unwrap());
+        drop(runtime.root_string(&text, &cancel).unwrap());
+    }
+    let retained = peer.call_with_cancel(invoke, (1,), &cancel).unwrap();
+    assert_eq!(peer.string(&retained).unwrap(), "retained-v1");
+    let marker = peer.run_entry(&cancel).unwrap();
+    let failure = peer.entry_failure(&marker).unwrap().expect("peer v2 hash");
+    assert_eq!(failure.payload.scalar::<i32>(), Some(141));
     let fresh = actor.call_with_cancel(invoke, (1,), &cancel).unwrap();
     assert_eq!(actor.string(&fresh).unwrap(), "fresh-v2");
 }

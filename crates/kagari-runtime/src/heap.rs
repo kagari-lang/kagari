@@ -286,10 +286,11 @@ impl GcHeap {
     ///
     /// # Safety
     /// The capture slices must be exact for `target`, with reference liveness
-    /// as in `alloc`. The caller roots the result before the next safepoint.
+    /// as in `alloc`. Generated code must belong to this actor's installation
+    /// lineage. The caller roots the result before the next safepoint.
     pub(super) unsafe fn alloc_callable(
         &mut self,
-        target: Callable<Arc<CodeLease>>,
+        target: Callable<&Arc<CodeLease>>,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, GcError> {
@@ -300,10 +301,17 @@ impl GcHeap {
             }
             Callable::Generated { lease, body } => {
                 let tag = lease.body(body).ok_or(GcError::InvalidSlot)?.closure_tag;
-                self.callables.reserve()?;
-                // SAFETY: the caller establishes capture liveness and ownership.
-                let slot = unsafe { self.alloc(tag, refs, scalars) }?;
-                self.callables.insert_new(slot, lease, body);
+                let layout = ObjectLayout::closure(tag, refs.len(), scalars.len())?;
+                let bind = !self.callables.bound(tag);
+                if bind {
+                    self.callables.reserve(tag)?;
+                }
+                // SAFETY: the caller verifies the exact live capture tails.
+                let slot = unsafe { self.allocate_tails(layout, tag, refs, scalars) }?;
+                if bind {
+                    self.callables
+                        .insert_new(slot, tag, Arc::clone(lease), body);
+                }
                 Ok(slot)
             }
         }
@@ -315,7 +323,7 @@ impl GcHeap {
         // SAFETY: the caller keeps the object live and readable.
         unsafe { read_named(slot) }
             .map(Callable::Named)
-            .or_else(|| self.callables.get(slot))
+            .or_else(|| unsafe { self.callables.get(slot) })
     }
 
     /// Allocate an ordinary box with a single traced edge.
@@ -826,6 +834,9 @@ struct MarkCycle<'a> {
 impl MarkCycle<'_> {
     unsafe fn mark(&mut self, vm_roots: &[GcSlot]) -> Result<(), GcError> {
         let mut gray = Vec::new();
+        // A failed mark or panicking weak callback left all owners intact.
+        let callables = &mut self.heap.callables;
+        callables.begin_mark();
         #[cfg(test)]
         let fail_mark_growth = mem::take(&mut self.heap.fail_mark_growth);
         let roots = vm_roots
@@ -836,7 +847,7 @@ impl MarkCycle<'_> {
             .chain(self.heap.roots.slots());
         for ptr in roots.filter_map(GcSlot::ptr) {
             // SAFETY: explicit and registered roots are live in this heap.
-            unsafe { Self::visit(&mut gray, ptr)? };
+            unsafe { Self::visit(&mut gray, callables, ptr)? };
             #[cfg(test)]
             if fail_mark_growth && !gray.is_empty() {
                 return Err(GcError::AllocationFailure);
@@ -850,7 +861,7 @@ impl MarkCycle<'_> {
                 ptr.visit_edges(&mut |edges| {
                     // Inline enums and vacant slots have no tracing work.
                     for edge in edges.iter().copied().filter_map(GcSlot::ptr) {
-                        Self::visit(&mut gray, edge)?;
+                        Self::visit(&mut gray, callables, edge)?;
                     }
                     Ok(())
                 })?;
@@ -859,9 +870,13 @@ impl MarkCycle<'_> {
         Ok(())
     }
 
-    unsafe fn visit(gray: &mut Vec<GcPtr>, ptr: GcPtr) -> Result<(), GcError> {
+    unsafe fn visit(
+        gray: &mut Vec<GcPtr>,
+        callables: &mut CallableTable,
+        ptr: GcPtr,
+    ) -> Result<(), GcError> {
         // SAFETY: the object is live in the paused heap or an immutable lease.
-        if unsafe { ptr.mark() } {
+        if unsafe { ptr.mark(callables) } {
             gray.try_reserve(1)
                 .map_err(|_| GcError::AllocationFailure)?;
             gray.push(ptr);

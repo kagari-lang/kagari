@@ -15,6 +15,8 @@ use kagari_exec::declarations::{
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+use crate::code::tests::describe_closure;
 use crate::{
     code::{
         BodyIndex, CodeLease, StagedProgram,
@@ -310,7 +312,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     let stride = heap.live_bytes();
     assert_eq!(reserve(&mut heap), None);
     assert_eq!(heap.live_bytes(), stride);
-    heap.callables.reserve().unwrap();
+    heap.callables.reserve(0).unwrap();
     heap.fail_object_allocation = true;
     assert_eq!(reserve(&mut heap), None);
     assert_eq!(heap.alloc_leaf(0, &[]), Err(GcError::AllocationFailure));
@@ -318,7 +320,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     assert_eq!(Arc::strong_count(&lease), 1);
     // Fill the weak table while the first page still has space.
     let mut count = 0;
-    while heap.callables.has_space() {
+    while heap.callables.has_space(0) {
         assert_eq!(reserve(&mut heap), Some(()));
         count += 1;
     }
@@ -327,7 +329,7 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     assert_eq!(heap.live_bytes(), (count + 1) * stride);
     assert_eq!(Arc::strong_count(&lease), count + 1);
     // Ordinary allocation can grow the weak table after the miss.
-    heap.callables.reserve().unwrap();
+    heap.callables.reserve(0).unwrap();
     assert_eq!(reserve(&mut heap), Some(()));
     drop(lease);
     assert!(code.upgrade().is_some());
@@ -337,19 +339,116 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     assert!(code.upgrade().is_none());
 }
 
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+#[test]
+fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
+    const HIGH: u16 = u16::MAX - 1;
+    let (mut lease, first) = leased_body();
+    let second = BodyIndex::new(first.index() ^ 1);
+    describe_closure(&mut lease, first, 1, [0, 0]);
+    describe_closure(&mut lease, second, HIGH, [0, 64]);
+    let code = Arc::downgrade(&lease);
+    let mut heap = GcHeap::new();
+    let collider = heap.alloc_leaf(HIGH, &[]).unwrap();
+    let allocate = |heap: &mut GcHeap, body, scalars: &[u64]| {
+        // SAFETY: these opaque targets have the exact supplied scalar tails.
+        unsafe {
+            heap.alloc_callable(
+                Callable::Generated {
+                    lease: &lease,
+                    body,
+                },
+                &[],
+                scalars,
+            )
+        }
+    };
+    let (request, header) = GcHeap::native_layout(NativeTail::Closure(first, 1), [0, 0]).unwrap();
+    let reserve = |heap: &mut GcHeap| {
+        // SAFETY: emulate the native zero-capture constructor and its
+        // pointer-sized root store. Nothing can collect before publication.
+        unsafe {
+            let raw = heap.reserve_native(request as usize, &lease)?;
+            raw.cast::<u64>().write(header);
+            let mut root = [GcSlot::NULL];
+            root.as_mut_ptr().cast::<*mut u8>().write(raw);
+            Some(root[0])
+        }
+    };
+    let bytes = heap.live_bytes();
+    assert_eq!(reserve(&mut heap), None);
+    heap.fail_object_allocation = true;
+    assert_eq!(
+        allocate(&mut heap, first, &[]),
+        Err(GcError::AllocationFailure)
+    );
+    assert_eq!(heap.live_bytes(), bytes);
+    assert_eq!(code.strong_count(), 1);
+    let small = reserve(&mut heap).unwrap();
+    allocate(&mut heap, first, &[]).unwrap();
+    let large = allocate(&mut heap, second, &[42; 64]).unwrap();
+    // SAFETY: this ordinary wrapper owns the only live edge to the large closure.
+    let wrapper = unsafe { heap.alloc(1, &[large], &[]) }.unwrap();
+    assert_eq!(code.strong_count(), 3);
+    // SAFETY: the two closures are reached directly and through the wrapper.
+    unsafe { heap.collect(&[small, wrapper, collider]) }.unwrap();
+    assert_eq!(code.strong_count(), 3);
+
+    heap.fail_mark_growth = true;
+    // SAFETY: neither interrupted collection reclaims storage.
+    unsafe {
+        assert_eq!(
+            heap.collect(&[small, wrapper, collider]),
+            Err(GcError::AllocationFailure)
+        );
+    }
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: all objects are still allocated. Stop before any sweep.
+        unsafe { heap.collect_with_weak(&[small], |_| panic!("interrupted")) }.unwrap();
+    }));
+    assert!(failure.is_err());
+    assert_eq!(code.strong_count(), 3);
+
+    // SAFETY: only the wrapper and collider survive as roots. Both share
+    // numerical tags with closures and must not keep those bindings alive.
+    unsafe {
+        heap.collect(&[wrapper, collider]).unwrap();
+        assert_eq!(code.strong_count(), 2);
+        assert_eq!(heap.generated_target(large, lease.image_id()), Some(second));
+        assert_eq!(heap.scalars(large).unwrap(), &[42; 64]);
+        heap.collect(&[collider]).unwrap();
+    }
+    assert_eq!(code.strong_count(), 1);
+    let again = reserve(&mut heap).unwrap();
+    let mut other = GcHeap::new();
+    let independent = allocate(&mut other, first, &[]).unwrap();
+    drop(lease);
+    // SAFETY: each actor roots only its own instance of the same target.
+    unsafe {
+        heap.collect(&[again]).unwrap();
+        assert_eq!(code.strong_count(), 2);
+        heap.collect(&[]).unwrap();
+        assert_eq!(code.strong_count(), 1);
+        other.collect(&[independent]).unwrap();
+        assert_eq!(code.strong_count(), 1);
+        other.collect(&[]).unwrap();
+    }
+    assert!(code.upgrade().is_none());
+}
+
 #[test]
 fn a_borrowed_callable_lookup_preserves_the_lease_until_sweep() {
     let mut heap = GcHeap::new();
     let (lease, body) = leased_body();
     let old_code = Arc::downgrade(&lease);
     let slot = heap.alloc_leaf(0, &[]).unwrap();
-    heap.callables.reserve().unwrap();
+    heap.callables.reserve(0).unwrap();
     let image = lease.image_id();
     let site = CallerSlot {
         caller: body,
         source: 0,
     };
-    heap.callables.insert_new(slot, lease, body);
+    heap.callables.insert_new(slot, 0, lease, body);
     // SAFETY: model successful admission of this live receiver at one
     // verified slot. Failed validation at a second slot must not publish.
     unsafe {

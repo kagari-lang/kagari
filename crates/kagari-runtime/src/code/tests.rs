@@ -154,6 +154,19 @@ pub(crate) fn emit(body: &mut CompactFunction, opcode: Opcode, operands: Operand
         .extend_from_slice(encode(opcode, operands).unwrap().as_words());
 }
 
+// Only heap tests use this opaque lease. The mock bodies are never executed.
+#[cfg(all(target_pointer_width = "64", target_endian = "little"))]
+pub(crate) fn describe_closure(
+    lease: &mut Arc<super::CodeLease>,
+    body: super::BodyIndex,
+    tag: u16,
+    counts: [usize; 2],
+) {
+    let target = &mut Arc::get_mut(lease).unwrap().bodies[body.0 as usize];
+    target.closure_tag = tag;
+    target.closure_captures = Some(counts);
+}
+
 pub(crate) fn calling_product(helper: TypedConstant, renumber: bool) -> CompactProgram {
     let mut program = empty_product("link-test");
     let unit = Ty::builtin(BuiltinType::Unit);

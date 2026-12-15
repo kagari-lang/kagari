@@ -3576,3 +3576,54 @@ recursive depth, native stack exhaustion, observed trees, cancellation,
 pending roots and mixed routes. Fixture formatting and local gates
 passed. Production +19 effective lines. Keep CI matrix open. Next
 address shared closure ownership with exact actor and code lifetimes.
+
+### JV73 Share code ownership among live closures
+
+Like [Lua 5.4.8](https://github.com/lua/lua/blob/v5.4.8/lgc.c#L572-L579)
+trace the code identity separately from the captures. Unlike a Lua
+prototype the target is leased outside the GC heap. [HotSpot 17u](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/weakProcessor.cpp#L57-L68)
+can keep or clear individual weak references after liveness is known.
+Here a first mark of any tagged instance suffices to retain one
+[actor-local binding](architecture/runtime/calls.md#same-image-machine-calls).
+A closure that captures 41 and another that captures 29 still need
+separate allocations, tails and charges. Tag exhaustion and cancellation
+keep per-object registration. No changes to issuance, header size or
+the native request. A high tag can use up to 65535 logical u16 indices
+per actor plus capacity slack. Only occupied rows need tracing.
+
+A first draft compacted the rows inside [Vec::retain](https://github.com/rust-lang/rust/blob/1.100.0/library/alloc/src/vec/mod.rs#L2461-L2527).
+A backend owner's destructor panicked. Rust moved a survivor before its
+index was updated. The two-actor witness reproduced index 1 in a table
+of length 1. Backwards removal repairs both indices before drop.
+No additional index on untagged receivers. A second witness exercises
+real native calls, revision-specific literals and forced GC in both actors.
+
+JV67 stock sampling protocol, one six-second run each. Before the change
+insertion and pruning occupied 16.03% of 4244 Havlak and 17.16% of 4423
+DeltaBlue leaves. Publication inclusive 2.83% / 1.42%. Afterwards neither
+old symbol contributed identifiable leaves in 4194 / 4385 samples.
+GC inclusive 23.65% / 13.11%. Do not compare percentages as absolute
+costs. JSON publication 11.43% before, Richards 99.98% unidentified.
+Map machine ranges before attributing the latter.
+
+Three paired alternatives. Relative to the per-tag rows, a single
+keyed hash table cost 4.2% more on Havlak and 3.6% on DeltaBlue.
+Tracking a vector of weak addresses per tag kept the ordinary mark
+path but cost 3.4% / 3.9% and one pointer per instance. Keep the
+direct index and centralize capacity and registration in CallableTable.
+
+Four full checked pairs against JV72, two warmups and four samples.
+Havlak 235.61 → 182.26 ms (0.762–0.785), DeltaBlue 51.53 → 41.32
+(0.753–0.810). Storage 1.013, JSON 1.007, CD 1.000, Richards 0.995.
+Two VM pairs 1.002 Havlak, 1.001 Storage, 1.028 DeltaBlue.
+A four-pair VM repeat on DeltaBlue gave 1.013 (1.003–1.021).
+Three JV38 embedding pairs left direct/script calls within 0.2%.
+Retain the costs to investigate. Plain / registered allocation +2–3%,
+scoped reads +2.5% before and +4.9% after reload. The untagged route
+and per-object trace branch warrant attention when revisiting GC.
+
+19 Runtime and 11 SDK checks passed, including tag exhaustion, unused
+high keys, address reuse, failed marking, reentry and cancellation.
+Standalone source-free JIT checks with and without cancellation and
+local gates passed. Production +116 effective lines. Platform matrix
+remains CI scope. Next attribute native samples by code range.

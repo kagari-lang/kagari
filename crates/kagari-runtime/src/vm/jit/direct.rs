@@ -67,7 +67,8 @@ pub(super) unsafe fn publish(
                 // initialized this local. It may still be in spare capacity.
                 let slot = unsafe { scratch.refs.as_ptr().add(index).read() };
                 (
-                    e.heap.generated_target(slot, e.image.image_id()),
+                    // SAFETY: the parked caller still roots its live receiver.
+                    unsafe { e.heap.generated_target(slot, e.image.image_id()) },
                     [op.b(), op.c()],
                     op.extension().closure_result(),
                 )

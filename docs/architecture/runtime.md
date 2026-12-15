@@ -146,11 +146,12 @@ Script target. Either route can consume an admitted scalar expression
 after selecting the current target.
 
 The weak [generated callable table](../../crates/kagari-runtime/src/heap/callables.rs)
-can remember one successful signature check on each generated receiver.
-Reuse requires the same active image, caller body and typed receiver slot.
-The table entry already owns the exact target lease. Sweeping the key drops
-the proof before address reuse. Capture tails, stack capacity and cancellation
-are checked per call. Named receivers always select through active dispatch.
+holds one exact code lease per actor and [live dispatch tag](runtime/calls.md#same-image-machine-calls).
+Untagged receivers use individual weak addresses. Each entry can remember
+one successful signature check. Reuse requires the same target, active
+image, caller body and typed receiver slot. Read the actual receiver's
+captures and check stack capacity and cancellation on each call. Sweeping
+the last key drops its proof. Named functions use active dispatch.
 
 ### Constructor diagnostics
 

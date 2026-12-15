@@ -20,7 +20,8 @@ use kagari_exec::{
 
 use self::arrays::ArrayLayout;
 use super::{
-    GcError, GcHeap, GcSlot, InterfaceReceiver, page::Classes, structure_origins::inline_epoch,
+    GcError, GcHeap, GcSlot, InterfaceReceiver, callables::CallableTable, page::Classes,
+    structure_origins::inline_epoch,
 };
 
 pub(super) mod arrays;
@@ -28,6 +29,8 @@ pub(crate) mod native;
 
 type EdgeVisitor<'a> = dyn FnMut(&[GcSlot]) -> Result<(), GcError> + 'a;
 
+// Ordinary enum and struct tags can have the same numeric value.
+const SHARED_CLOSURE: u8 = 1 << 6;
 const GC_MARKED: u8 = 1 << 0;
 // Bit 1 is reserved for the optional generational collector's GC_OLD.
 const GC_LARGE: u8 = 1 << 2;
@@ -119,7 +122,11 @@ impl ObjHeader {
         }
     }
 
-    fn needs_scan(&self) -> bool {
+    fn first_visit(&self, callables: &mut CallableTable) -> bool {
+        // Even a zero-capture closure must retain its code on first visit.
+        if self.gc_color & SHARED_CLOSURE != 0 {
+            callables.mark(self.layout_tag);
+        }
         match self.kind {
             ObjKind::Native => self.aux != 0,
             _ => self.ref_shape().1 != 0,
@@ -203,7 +210,7 @@ impl GcHeap {
             NativeTail::Variant(tag) => fields(ObjectLayout::new(refs, scalars).ok()?, tag)?,
             NativeTail::Closure(target, tag) => {
                 closure = Some(target);
-                fields(ObjectLayout::new(refs, scalars).ok()?, tag)?
+                fields(ObjectLayout::closure(tag, refs, scalars).ok()?, tag)?
             }
             NativeTail::RefArray => {
                 let len = refs.try_into().ok()?;
@@ -249,7 +256,11 @@ impl GcHeap {
     #[inline(never)]
     fn reserve_closure(&mut self, request: usize, owner: &Arc<CodeLease>) -> Option<GcPtr> {
         let (class, body) = Reservation::decode_closure(request)?;
-        if !self.callables.has_space() {
+        let tag = owner.body(body)?.closure_tag;
+        if self.callables.bound(tag) {
+            return self.reserve_existing(class);
+        }
+        if !self.callables.has_space(tag) {
             return None;
         }
         let ptr = self.reserve_existing(class)?;
@@ -264,7 +275,7 @@ impl GcHeap {
         // SAFETY: the reserved slot is exclusive and fits a header.
         unsafe { ptr.0.as_ptr().write(empty) };
         self.callables
-            .insert_new(GcSlot::from_ptr(ptr), Arc::clone(owner), body);
+            .insert_new(GcSlot::from_ptr(ptr), tag, Arc::clone(owner), body);
         Some(ptr)
     }
 
@@ -522,7 +533,7 @@ impl GcPtr {
 
     /// Mark a live object and report whether its edges need scanning. Only
     /// shared immutable leaves may be visited without exclusive heap access.
-    pub(super) unsafe fn mark(self) -> bool {
+    pub(super) unsafe fn mark(self, callables: &mut CallableTable) -> bool {
         // SAFETY: the initialized header is live. Immortal strings may be
         // shared by multiple heaps, so do not form an exclusive reference to one.
         let header = unsafe { &*self.0.as_ptr() };
@@ -534,13 +545,13 @@ impl GcPtr {
             let header = unsafe { &mut *self.0.as_ptr() };
             let was_marked = header.gc_color & GC_MARKED != 0;
             header.gc_color |= GC_MARKED;
-            return !was_marked && header.needs_scan();
+            return !was_marked && header.first_visit(callables);
         }
         let (page, offset) = self.page();
         // SAFETY: provenance is from the owning page. Its header is disjoint
         // from all object bytes, and collection has exclusive access.
         let first_visit = unsafe { (&mut *page).mark(offset) };
-        first_visit && header.needs_scan()
+        first_visit && header.first_visit(callables)
     }
 
     /// Query an initialized object while the owning heap is paused before sweep.
@@ -628,6 +639,16 @@ impl GcPtr {
     pub(super) unsafe fn is_tuple(self) -> bool {
         // SAFETY: the caller keeps the initialized header readable.
         unsafe { (*self.0.as_ptr()).gc_color & TUPLE_VALUE != 0 }
+    }
+
+    pub(super) unsafe fn shared_tag(self) -> u16 {
+        // SAFETY: the caller keeps this initialized object readable.
+        let header = unsafe { &*self.0.as_ptr() };
+        if header.gc_color & SHARED_CLOSURE != 0 {
+            header.layout_tag
+        } else {
+            0
+        }
     }
 
     pub(super) unsafe fn tag(self) -> u16 {
@@ -969,6 +990,13 @@ impl ObjectLayout {
 
     pub(super) fn new(refs: usize, scalars: usize) -> Result<Self, GcError> {
         Self::with_tails(refs, scalars, false)
+    }
+
+    pub(super) fn closure(tag: u16, refs: usize, scalars: usize) -> Result<Self, GcError> {
+        Ok(Self {
+            flags: if tag == 0 { 0 } else { SHARED_CLOSURE },
+            ..Self::new(refs, scalars)?
+        })
     }
 
     pub(super) fn tuple(refs: usize, scalars: usize) -> Result<Self, GcError> {

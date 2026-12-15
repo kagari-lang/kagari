@@ -89,11 +89,19 @@ untagged target or a closure from another lease takes the original call.
 The dispatch identity names a body in one exact lease. Successors
 and sibling drafts share a pool. Zero keeps ordinary selection and
 65535 identifies named functions. Each lease returns its batch only
-at final drop. The [weak entry](../../../crates/kagari-runtime/src/heap/callables.rs)
-holds that lease until sweep. A caller passing an old closure through
-the same slot after reload cannot hit a new body with the same wire
-index. On publication Runtime still uses the suspended caller's rooted
-receiver and the weak table to recover the exact body.
+at final drop. Each actor's [callable table](../../../crates/kagari-runtime/src/heap/callables.rs)
+maps a generated tag to a one-based row holding the exact body and lease.
+Zero in the index denotes absence. Only untagged generated values need
+individual weak address keys. After reload a new body at the same wire
+index cannot reuse the old tag while any actor retains its lease.
+Publication recovers the body from the suspended caller's rooted receiver.
+
+The first mark of a tagged instance marks its actor's row, even with no
+captures. A private header flag distinguishes closures from unrelated
+objects with the same numeric tag. Clear row marks at the start of each
+trace. Prune only after the complete trace and external weak callback.
+Repair any moved index before dropping a lease, since a backend owner
+can unwind during destruction. A later mark starts afresh.
 
 For a generated closure capturing `x`, each execution must create a
 distinct object, even if its first consumer never calls it. The linker
@@ -108,9 +116,9 @@ flowchart LR
   B -->|miss| C[Original PC with staged captures]
   B -->|fit| D[Reserve existing page slot]
   D -->|miss| C
-  D --> E[Register weak address and exact code lease]
+  D --> E[Use the tag binding or register a weak address]
   E --> F[Fill header and captures, then root result]
-  F -->|after last root| G[GC drops weak entry before slot reuse]
+  F -->|last instance unreachable| G[GC retires the binding before reuse]
 ```
 
 No collection or reentry can intervene from reservation through retirement

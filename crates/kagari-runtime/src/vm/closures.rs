@@ -24,21 +24,22 @@ impl Execution<'_> {
         bases: [u32; 2],
         target: ClosureTarget,
     ) -> Result<(), Fault> {
+        let retained;
         let (target, [refs, scalars]) = match target {
             ClosureTarget::Named(slot) => (Callable::Named(slot), [0, 0]),
             ClosureTarget::Exact(index) => {
-                let lease = self.frame_lease(frame);
+                // The active image already outlives the allocation poll.
+                let lease = if frame.image == 0 {
+                    &self.image.code
+                } else {
+                    retained = Arc::clone(self.frame_lease(frame));
+                    &retained
+                };
                 let counts = lease
                     .body(index)
                     .and_then(|body| body.closure_captures)
                     .expect("linked capture layout");
-                (
-                    Callable::Generated {
-                        lease: Arc::clone(lease),
-                        body: index,
-                    },
-                    counts,
-                )
+                (Callable::Generated { lease, body: index }, counts)
             }
         };
         // Named callables store the function index instead of capture tails.
