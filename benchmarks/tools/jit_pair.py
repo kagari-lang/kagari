@@ -116,7 +116,7 @@ def examples(suite, rows, stderr, check):
             rows.append(dict(workload=r["installation"], phase=r["phase"], engine="setup", batch=1, ns=int(r["ns"])))
 
 
-def process(suite, info, out, stem, flags, contracts):
+def process(suite, info, out, stem, flags, contracts, *, entry_counts=False):
     native = suite in NATIVE_SUITES
     check = "--check" in flags
     fields = {} if native else {"numeric": ()}
@@ -127,8 +127,14 @@ def process(suite, info, out, stem, flags, contracts):
     for r in rows:
         r.update(run=0, pair=0, variant="candidate", ns=int(r["ns"]), batch=int(r["batch"]))
         require(r["batch"] > 0 and r["ns"] >= 0 and r.get("size", 1) >= 0, f"invalid size or cost {r}")
+        if r["phase"] == "entry_check":
+            require(entry_counts and r["ns"] == 0, "private entry counts cannot supply timings")
+            # Share the complete sample, route and result contract with the timed worker.
+            r["phase"] = "execute"
+        elif r["phase"] == "execute":
+            require(not entry_counts, "entry checks require a private entry count worker")
         if r["phase"] == "execute" or (not native and r["engine"] != "setup"):
-            require(r["ns"] > 0 or check, f"missing duration {r}")
+            require(r["ns"] > 0 or check or entry_counts, f"missing duration {r}")
             value, remainder = divmod(int(r["checksum"]), r["batch"])
             key = r["phase"], r["workload"]
             contract = r.get("size"), value, r.get("cancellation")
@@ -150,6 +156,8 @@ def process(suite, info, out, stem, flags, contracts):
     report = native_report(dict(metadata=meta, raw=rows, process_fixtures=[fixtures]))
     for case in report["native_comparison"]:
         require(case["routes"]["kagari_jit"]["status"] == "full-native", f"not full native {case['workload']}")
+    if entry_counts:
+        return
     text = {row["image"]: row["code_bytes"]["kagari_jit"][0] for row in report["native_images"]}
     return report["processes"], text
 

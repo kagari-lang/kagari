@@ -30,7 +30,9 @@ use kagari_bytecode::{
     word::{DecodedInstruction, Opcode},
 };
 use kagari_compiler::source::lower::instances::MirLoweringOptions;
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef, jit::COUNT_PRIVATE_ENTRIES,
+};
 use kagari_mir::passes::{OptLevel, PassOptions};
 use kagari_runtime::{
     compact::{
@@ -48,8 +50,18 @@ const BEFORE: &str = include_str!("fixtures/embedding/jit/scalar-before.kgr");
 const AFTER: &str = include_str!("fixtures/embedding/jit/scalar-after.kgr");
 const EFFECTFUL: &str = include_str!("fixtures/embedding/jit/effectful-entry.kgr");
 
-/// Assert the canonical route and warm its windows before counting
-/// physical entries again with substitution enabled.
+/// A private call starts another machine entry without entering through Runtime.
+/// The polled configuration sends those calls through Runtime instead.
+fn counted_entries(runtime: u64, physical: u64) -> u64 {
+    if EXECUTION_CANCELLATION || COUNT_PRIVATE_ENTRIES {
+        physical
+    } else {
+        runtime
+    }
+}
+
+/// Assert the canonical route and warm its windows before measuring
+/// the same operation with substitution enabled.
 fn warm_inline_call(
     actor: &mut Runtime,
     function: TypedFunc<(), i32>,

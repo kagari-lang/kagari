@@ -1,5 +1,6 @@
 use super::{
-    compile, function_ref, instructions, link_jit, opcode_pc, release_lowering, warm_inline_call,
+    compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
+    warm_inline_call,
 };
 use kagari::engine::{
     core_engine,
@@ -366,7 +367,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         actor.call_with_cancel(trace, (), &cancel).unwrap(),
         second_pc
     );
-    assert_eq!(actor.jit_entries() - before, 4);
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 4));
 
     let swallowed = Arc::new(AtomicBool::new(false));
     let registration = actor
@@ -697,7 +698,7 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
     actor.call_with_cancel(store, (), &cancel).unwrap();
     assert_eq!(
         actor.jit_entries() - before,
-        6,
+        counted_entries(3, 6),
         "store, RHS note, initializer, make_items, its note and churn"
     );
     assert_eq!(
@@ -723,7 +724,7 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
     let first = actor.call_with_cancel(broken, (), &cancel).unwrap_err();
     assert_eq!(
         actor.jit_entries() - before,
-        4,
+        counted_entries(2, 4),
         "reader, initializer, fail and note"
     );
     assert_eq!(first.kind(), RuntimeErrorKind::ScriptTrap);

@@ -23,8 +23,8 @@ use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
-        Home, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarCondition,
-        ScalarOperand as Arg, ScalarTerminator as End,
+        COUNT_PRIVATE_ENTRIES, Home, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx,
+        ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
@@ -199,6 +199,31 @@ enum Step<T> {
     Child(T),
 }
 
+// The worker carries only its i32 value in ordinary builds. A diagnostic
+// image threads one extra word through calls, returns and branch joins.
+fn worker_values<T: From<Value>, R>(
+    value: Value,
+    count: Option<Value>,
+    emit: impl FnOnce(&[T]) -> R,
+) -> R {
+    match count {
+        None => emit(&[value.into()]),
+        Some(count) => emit(&[value.into(), count.into()]),
+    }
+}
+
+fn call_worker(
+    b: &mut FunctionBuilder<'_>,
+    target: ir::FuncRef,
+    arg: Value,
+    count: &mut Option<Value>,
+) -> Value {
+    let call = worker_values(arg, *count, |args| b.ins().call(target, args));
+    let results = b.inst_results(call);
+    *count = results.get(1).copied();
+    results[0]
+}
+
 impl Tree<'_> {
     // Both proof and emission consume exactly these definitions in order.
     fn fold<T: Copy>(&self, input: T, mut apply: impl FnMut(Step<T>) -> Option<T>) -> Option<T> {
@@ -284,18 +309,15 @@ impl Tree<'_> {
         target: ir::FuncRef,
         levels: usize,
         arg: Value,
-        count: &mut Value,
+        count: &mut Option<Value>,
     ) -> Option<Value> {
         if levels == 0 {
-            let call = b.ins().call(target, &[arg, *count]);
-            let results = b.inst_results(call);
-            *count = results[1];
-            return Some(results[0]);
+            return Some(call_worker(b, target, arg, count));
         }
         let branch = b.create_block();
         let done = b.create_block();
         let result = b.append_block_param(done, I32);
-        let entries = b.append_block_param(done, I64);
+        let entries = count.map(|_| b.append_block_param(done, I64));
         let value = self
             .leaf
             .map(|n| b.ins().iconst(I32, i64::from(n)))
@@ -303,8 +325,9 @@ impl Tree<'_> {
         let leaf = b
             .ins()
             .icmp_imm_s(IntCC::SignedLessThan, arg, i64::from(self.cut));
-        b.ins()
-            .brif(leaf, done, &[value.into(), (*count).into()], branch, &[]);
+        worker_values(value, *count, |args| {
+            b.ins().brif(leaf, done, args, branch, &[])
+        });
         b.switch_to_block(branch);
         let value = self.fold(arg, |step| match step {
             Step::Constant(n) => Some(b.ins().iconst(I32, i64::from(n))),
@@ -314,9 +337,9 @@ impl Tree<'_> {
         // Every direct child in this straight-line arm has returned. Only
         // the bottom expansion level emits physical child calls.
         if levels == 1 {
-            *count = b.ins().iadd_imm_u(*count, self.children as i64);
+            *count = count.map(|n| b.ins().iadd_imm_u(n, self.children as i64));
         }
-        b.ins().jump(done, &[value.into(), (*count).into()]);
+        worker_values(value, *count, |args| b.ins().jump(done, args));
         b.switch_to_block(done);
         *count = entries;
         Some(result)
@@ -344,9 +367,11 @@ impl Kernel {
         check_cancel(cancel)?;
         let mut ctx = module.make_context();
         let sig = &mut ctx.func.signature;
-        let pair = [I32, I64].map(AbiParam::new);
-        sig.params.extend(pair);
-        sig.returns.extend(pair);
+        sig.params.push(AbiParam::new(I32));
+        if COUNT_PRIVATE_ENTRIES {
+            sig.params.push(AbiParam::new(I64));
+        }
+        sig.returns.extend_from_slice(&sig.params);
         let id = module
             .declare_anonymous_function(sig)
             .map_err(|e| internal_error(e.to_string()))?;
@@ -357,11 +382,11 @@ impl Kernel {
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
         let arg = b.block_params(entry)[0];
-        let mut count = b.block_params(entry)[1];
+        let mut count = b.block_params(entry).get(1).copied();
         let value = tree
             .emit(&mut b, target, levels, arg, &mut count)
             .ok_or_else(|| internal_error("inconsistent recursive interval proof"))?;
-        b.ins().return_(&[value, count]);
+        worker_values(value, count, |results| b.ins().return_(results));
         b.seal_all_blocks();
         b.finalize(module.target_config());
         check_cancel(cancel)?;
@@ -415,13 +440,14 @@ impl BodyLowering<'_> {
         b.switch_to_block(fast);
         let counter = offset_of!(JitVmCtx, direct_entries) as i32;
         let flags = MemFlagsData::trusted();
-        let count = b.ins().load(I64, flags, self.vmctx, counter);
         // The current script body is already counted. Only a self call
         // inside this implementation starts another physical script entry.
-        let call = b.ins().call(kernel.target, &[arg, count]);
-        let value = b.inst_results(call)[0];
-        let count = b.inst_results(call)[1];
-        b.ins().store(flags, count, self.vmctx, counter);
+        let mut count =
+            COUNT_PRIVATE_ENTRIES.then(|| b.ins().load(I64, flags, self.vmctx, counter));
+        let value = call_worker(b, kernel.target, arg, &mut count);
+        if let Some(total) = count {
+            b.ins().store(flags, total, self.vmctx, counter);
+        }
         self.write(proof.slot, ValueType::I32, value)?;
         self.return_value(proof.pc, JitSlot::Scalar(proof.slot))?;
         self.builder.switch_to_block(ordinary);

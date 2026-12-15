@@ -206,12 +206,17 @@ Different products require `--compare-producers`. For original, forms, micro or 
 same binary twice for checked A and wrapping B. Keep these comparisons
 separate from the interpreter gates and [AWFY](tools/awfy_pair.py).
 
-For a native reference use the two matching release binaries from one
-revision. Keep the default checked run separate from wrapping arithmetic.
+For a native reference keep the two ordinary release binaries above.
+At the same revision, build a third worker with the same toolchain and
+features plus `kagari/jit-entry-counts`. Run checked and wrapping arithmetic
+separately.
 
 ```sh
-uv run python benchmarks/tools/jit_reference.py "$a/kagari-bench" "$a/raw_cranelift" --rounds 4
-uv run python benchmarks/tools/jit_reference.py "$a/kagari-bench" "$a/raw_cranelift" --overflow-checks off
+cargo build --locked --release -p kagari-bench --bin kagari-bench --features kagari/jit-entry-counts
+cp target/release/kagari-bench "$a/entry-counts"
+uv run python benchmarks/tools/jit_reference.py "$a/kagari-bench" "$a/raw_cranelift" \
+    --entry-counts "$a/entry-counts" --rounds 4
+# For wrapping arithmetic repeat the driver with --overflow-checks off.
 ```
 
 [The driver](tools/jit_reference.py) rotates nine processes per round.
@@ -222,6 +227,15 @@ policy for every alternative. For each workload use one implementation
 and level with the lowest median across the run. Report the median and
 range of same-round JIT/reference ratios. Find all candidate times,
 phase medians, text sizes and entry counts in `results.json`.
+
+After all timed rounds, the driver replays each micro round with the
+entry-count worker. It reuses the same KBC, selected workloads, case order,
+three warmups and eleven invocations. The worker verifies results and
+emits `entry_check` rows with zero duration. The driver rejects those rows
+as timing samples. It checks binary and KBC hashes, fixture bytes, overflow
+and cancellation policies, input sizes, checksums and full native routes.
+Keep the build records alongside the binaries to establish their common
+revision.
 
 Use the fastest called, inline or scalarized control for removable
 calls, including `switch_call` and `delta_call`. The latter measures
@@ -267,16 +281,20 @@ Only a surviving call receives the ordinary-call allowance against its fastest a
 call. Each `/inline` row compares the same JIT samples with inline and
 scalarized versions. A folded or ambiguous site faces all variants
 at the removable-call limit. Withhold the mean if no site survives
-or any site is ambiguous. A timed invocation has one entry plus an
+or any site is ambiguous. A warm diagnostic invocation has one entry plus an
 optional wrapper when folded, plus 50,003 more for a surviving call.
 The direct, helper, field and captured-cell forms use the same
 recurrence as the concrete generic and known interface rows. Keep
 their costs visible without weighting that recurrence four more times.
 
-The `UNOBSERVED_JIT_ENTRIES` record contains the workload, warmup
-invocations and entries, then measured invocations and entries.
-The first invocation can grow Scratch and take a different route.
-Compute `entries_per_invocation` from measured invocations alone.
+The `UNOBSERVED_JIT_ENTRIES` record contains the workload, counter scope,
+cancellation flag, warmup invocations and entries, then post-warmup
+invocations and entries. The first invocation can grow Scratch and take a
+different route. Both series exclude warmup counts. Ordinary workers
+report `runtime_entries_per_invocation` with scope `runtime`. A single
+Runtime entry can reach thousands of private calls. Only the diagnostic
+worker reports `physical_entries_per_invocation` with scope `physical`,
+including private machine entries. Those counts alone feed the call screen.
 Counts are a screen. Confirm the actual machine edge with a separate
 [diagnostic worker](#inspect-jit-code), `--check --micro-ops`,
 `--only=delta_pair`, `--only=delta_window` or `--only=palette_call`, `--fixture-evidence` and
@@ -390,7 +408,7 @@ scoped package exercises real Host access. Keep the actor and handles
 across publication. `--reverse` swaps the first two installations.
 `--check` observes canonical frames and then checks warm unobserved calls.
 In timing mode stdout reports unobserved batch totals for ns, checksum
-and native entries. Divide by batch. Stderr reports setup in ns. Each
+and Runtime-to-JIT entries. Divide by batch. Stderr reports setup in ns. Each
 row doubles to at least 10 ms, warms three batches and measures eleven.
 Cancellation builds use a live, uncancelled token.
 

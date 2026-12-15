@@ -104,27 +104,48 @@ def prepare(args, label, out):
     return info
 
 
-def evidence(label, path, policy):
+def counter_worker(path, micro):
+    # Reuse the exact selection and KBC directory. Only the executable changes.
+    worker = path.resolve(strict=True)
+    digest = jit_pair.digest(worker)
+    require(digest != micro["binary_sha256"], "timing and entry counts require distinct workers")
+    return dict(worker=str(worker), binary_sha256=digest, argv=[str(worker), *micro["argv"][1:]],
+                micro_cases=micro["micro_cases"], fixture_sha256=micro["fixture_sha256"],
+                kbc_sha256=micro["kbc_sha256"], overflow_checks=micro["overflow_checks"])
+
+
+def evidence(label, path, info):
     lines = path.read_text(encoding="utf-8").splitlines()
+    policy = info["overflow_checks"]
     expected = (f"(overflow checks {str(policy == 'on').lower()})" if label in LEVELS
                 else f"BENCH_OVERFLOW_CHECKS,{policy}")
     require(sum(expected in line for line in lines) == 1, f"missing overflow policy at {path}")
     if label in LEVELS:
         latch = str(label.endswith("-latch")).lower()
         require(lines.count(f"RAW_LOOP_LATCH,{latch}") == 1, f"missing loop layout at {path}")
-    if label == "micro":
+    if label in ("micro", "entry_counts"):
+        scope = "physical" if label == "entry_counts" else "runtime"
         counts = {}
-        for name in ("switch_dispatch", "switch_call", "delta_call", *CALLS):
-            calls = [line.split(",") for line in lines if line.startswith(f"UNOBSERVED_JIT_ENTRIES,{name},")]
-            require(len(calls) == 1 and len(calls[0]) == 6, f"missing {name} route at {path}")
-            warmups, cold, outer, entries = map(int, calls[0][2:])
+        cancellation = set()
+        for line in lines:
+            if not line.startswith("UNOBSERVED_JIT_ENTRIES,"):
+                continue
+            fields = line.split(",")
+            require(len(fields) == 8 and fields[2] == scope and fields[3] in ("true", "false")
+                    and all(x.isdecimal() for x in fields[4:]), f"invalid {scope} entry evidence at {path}")
+            name = fields[1]
+            require(name not in counts, f"duplicate {name} route at {path}")
+            cancellation.add(fields[3])
+            warmups, cold, outer, entries = map(int, fields[4:])
             require(warmups == 3 and cold >= warmups, f"invalid {name} warmup count at {path}")
             require(outer == 11 and entries >= outer, f"invalid {name} count at {path}")
-            if name in ("switch_dispatch", "switch_call"):
+            if scope == "physical" and name in ("switch_dispatch", "switch_call"):
                 require(entries % outer == 0, f"irregular {name} count at {path}")
-            # Use only timed invocations for the ordinary-call screen. Do not round.
+            # Keep the post-warmup count exact. Do not round ambiguous cases.
             counts[name] = entries / outer
-        return counts
+        require(counts.keys() == set(info["micro_cases"]), f"incomplete micro entry evidence at {path}")
+        require(len(cancellation) == 1, f"inconsistent cancellation at {path}")
+        return counts, cancellation.pop() == "true"
 
 
 def run(args):
@@ -138,19 +159,26 @@ def run(args):
                     raw_source=digest_inputs([raw / "main.rs", raw / "kernels.rs"]),
                     cache="fresh processes, micro KBC prepared once, setup excluded")
     workers = {label: prepare(args, label, out) for label in ORDER}
+    micro = workers["micro"]
+    workers["entry_counts"] = counter_worker(args.entry_counts, micro)
+    counters = out / "entry_counts"
+    counters.mkdir()
     (out / "metadata.json").write_text(json.dumps(dict(metadata, workers=workers), indent=2, default=str),
                                        encoding="utf-8")
-    contracts, times, runs, counts = {}, [], [], []
-    for i in range(args.rounds):
+    contracts, times, runs = {}, [], []
+    runtime, physical, cancellation = [], [], set()
+    orders = [["--reverse"] if i % 2 else [] for i in range(args.rounds)]
+    for i, flags in enumerate(orders):
         offset = 4 * i % len(ORDER)
-        flags = ["--reverse"] if i % 2 else []
         row = {}
         for label in ORDER[offset:] + ORDER[:offset]:
             suite = "raw" if label in LEVELS else label
             data, code = jit_pair.process(suite, workers[label], out / label, f"run-{i}", flags, contracts)
-            count = evidence(label, out / label / f"run-{i}.stderr.log", args.overflow_checks)
-            if count is not None:
-                counts.append(count)
+            route = evidence(label, out / label / f"run-{i}.stderr.log", workers[label])
+            if route is not None:
+                counts, polled = route
+                runtime.append(counts)
+                cancellation.add(polled)
             runs.append(dict(round=i, label=label, flags=flags, code_bytes=code, processes=data))
             for item in data:
                 if item["phase"] == "execute" and item["engine"] in ("raw", "kagari_jit"):
@@ -158,17 +186,26 @@ def run(args):
                     require(key not in row and item["median_ns"] > 0, f"invalid cost {key}")
                     row[key] = item["median_ns"]
         times.append(row)
+    # Finish all timed rounds before collecting matching unobserved machine counts.
+    require(kbc_hashes(out / "micro/kbc", micro["micro_cases"]) == micro["kbc_sha256"], "micro bytes changed")
+    for i, flags in enumerate(orders):
+        jit_pair.process("micro", workers["entry_counts"], counters, f"run-{i}", flags, contracts,
+                         entry_counts=True)
+        counts, polled = evidence("entry_counts", counters / f"run-{i}.stderr.log", workers["entry_counts"])
+        physical.append(counts)
+        cancellation.add(polled)
     for label, info in workers.items():
         require(jit_pair.digest(Path(info["worker"])) == info["binary_sha256"], f"worker changed: {label}")
-    micro = workers["micro"]
     require(kbc_hashes(out / "micro/kbc", micro["micro_cases"]) == micro["kbc_sha256"], "micro bytes changed")
-    require(len(counts) == args.rounds, "incomplete call evidence")
-    boundaries = call_screen(counts)
+    require(len(cancellation) == 1, "different cancellation policies")
+    require(len(runtime) == len(physical) == args.rounds, "incomplete call evidence")
+    boundaries = call_screen(physical)
     comparisons = compare(times, contracts, boundaries=boundaries)
     mean = None
     if "candidate" in boundaries.values() and "ambiguous" not in boundaries.values():
         mean = geometric_mean(r["ratio"] for r in comparisons if r["limit"])
-    result = dict(runs=runs, comparison=comparisons, entries_per_invocation=counts,
+    result = dict(runs=runs, comparison=comparisons, physical_entries_per_invocation=physical,
+                  runtime_entries_per_invocation=runtime, cancellation=cancellation.pop(),
                   call_screen=boundaries, diagnostic_geomean=mean)
     (out / "results.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print("workload,reference,jit_ns,raw_ns,ratio,min_ratio,max_ratio,limit")
@@ -182,6 +219,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("jit", type=Path)
     parser.add_argument("raw", type=Path)
+    parser.add_argument("--entry-counts", type=Path, required=True,
+                        help="matching untimed kagari-bench built with --features kagari/jit-entry-counts")
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--overflow-checks", choices=("on", "off"), default="on")
     args = parser.parse_args()

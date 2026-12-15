@@ -357,8 +357,10 @@ two loop latch shapes, and selects the fastest legal comparison for
 each case across four rounds.
 
 ```sh
-cargo build --locked --release -p kagari-bench --example raw_cranelift
-uv run python benchmarks/tools/jit_reference.py target/release/kagari-bench target/release/examples/raw_cranelift --rounds 4
+cargo build --locked --release -p kagari-bench --bin kagari-bench --features kagari/jit-entry-counts
+cp target/release/kagari-bench target/jit-entry-counts
+cargo build --locked --release -p kagari-bench --bin kagari-bench --example raw_cranelift
+uv run python benchmarks/tools/jit_reference.py target/release/kagari-bench target/release/examples/raw_cranelift --entry-counts target/jit-entry-counts --rounds 4
 ```
 
 | Workload | JIT µs | Selected hand CLIF | Median ratio | Range | Existing screen |

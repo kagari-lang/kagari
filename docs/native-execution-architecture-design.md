@@ -2633,6 +2633,58 @@ Havlak returned 1 with all observed entries in JIT. Structure, fmt,
 workspace Clippy, links and diff checks passed. Windows and exhaustive
 matrices remain in CI.
 
+### NA02 diagnostic entries
+
+**From scratch, yes for the counter boundary.** One public transfer
+into a loop can start 15,001 private calls. Runtime counts the transfer.
+Only the explicit `jit-entry-counts` build emits child updates, including
+the extra argument, result and join values in the recursive worker.
+Keep the context layout identical for separately built consumers. As in
+[Clang 18.1.8 instrumentation](https://releases.llvm.org/18.1.8/tools/clang/docs/SourceBasedCodeCoverage.html#compiling-with-coverage-enabled),
+select counters at build time. Here the events are machine entries after
+expansion, so inspect ordinary emission independently. The matched
+[reference runner](../benchmarks/tools/jit_reference.py) now requires
+a separate untimed worker on the same artifacts and policy. Only its
+physical counts feed the call screen. Save both builds' provenance.
+
+**Evidence.** M1 Max, 32 GiB, macOS 26.6.2, Rust 1.100, Cranelift
+0.137.1, cached release builds with default jobs, default benchmark
+features with and without `kagari/jit-entry-counts`, no polling.
+Four alternating fresh process pairs, single worker, fixed KBC,
+two warmups then five checked execution samples excluding compilation.
+Full Towers went from 46.312 to 44.811 ms (paired ratio 0.971,
+0.960–0.984), Permute from 27.873 to 26.994 ms (0.970, 0.951–0.974).
+Separate dump runs with and without counters matched projected plans
+for all bodies. Observed JIT entries were 19,668,602 and 18,740,002,
+unobserved diagnostic private counts 9,830,401 and 3,621,001.
+Text fell from 6,956 to 6,816 and 3,824 to 3,756 bytes. The checked
+Fibonacci(8) worker now takes and returns just i32.
+
+**Regression still open.** For 192 cold sites followed by 15,000
+checked adds (step 3, 10 ms batches), counting off increased 20.449 to
+23.850 µs, 1.167×. The unchanged hand CLIF `speed_and_size --sites
+--latch` took 14.041 µs (11 samples), leaving 1.698×, over 1.25×.
+The same arm64 call offset and 48-byte child survive. The latch loses
+a load, add and store but still has 17 instructions including a branch
+on invariant resource credit, widened operands and packed status.
+An isolated CLIF loop without cold prefix or resource check, same
+successful arithmetic and a separate overflow exit, took 13.97–13.99 µs
+with packed words, separate status or typed arguments, about 30 µs
+with counters (four reversed-order runs, 2 + 5 batches of 1,024).
+This does not isolate the slowdown in the larger caller. Diagnose
+admission and layout before attributing the gap to the scalar ABI.
+Keep the diagnostic split independent of those changes.
+
+**Checks.** Ordinary and diagnostic Cranelift call cases, SDK private
+paths and cancellation, source-free JIT consumer, six matched runner
+tests and a real three-case paired micro run passed. Runtime counts
+1/1/1 and physical 2/2/1 agree on folded delta pair, window and
+palette. The first recovery attempt after deep recursion can grow
+Scratch again. Check observed recovery first and warmed private
+dispatch separately. CI retains exact physical oracles. Structure,
+fmt, workspace Clippy, links and diff passed. Platform and exhaustive
+coverage remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

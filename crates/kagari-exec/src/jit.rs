@@ -971,6 +971,10 @@ impl JitCapacity {
     }
 }
 
+/// Diagnostic builds count machine entries below the Runtime boundary.
+/// Both the emitter and its host use this build setting.
+pub const COUNT_PRIVATE_ENTRIES: bool = cfg!(feature = "jit-entry-counts");
+
 /// An actor-local, synchronous invocation context. Its pointers may not escape.
 #[repr(C)]
 pub struct JitVmCtx {
@@ -990,7 +994,8 @@ pub struct JitVmCtx {
     /// Zero logical depth forces the original call, including for
     /// retained code, observation and exclusions.
     pub capacity: JitCapacity,
-    /// Native child entries started within this invocation.
+    /// Diagnostic child count for this invocation. The context layout is
+    /// identical across builds. Ordinary code leaves this field untouched.
     pub direct_entries: u64,
     /// Complete a published child or propagate its error. The control
     /// word holds either the return PC or a nonzero status in the high
