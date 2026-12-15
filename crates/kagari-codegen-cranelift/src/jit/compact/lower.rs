@@ -138,9 +138,9 @@ pub(super) fn define_linked(
     };
     lower.emit_body(body, ingress, kernel.as_ref(), &plan, cancel)?;
     lower.builder.finalize(target);
-    let analyzed = ranges::simplify(&mut context.func, cancel)?;
+    ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
-    if analyzed && symbol.is_none() {
+    if symbol.is_none() {
         optimize_managed(body, expansion, &mut context, module.isa())
             .map_err(|e| internal_error(format!("optimize managed operations: {e}")))?;
         check_cancel(cancel)?;

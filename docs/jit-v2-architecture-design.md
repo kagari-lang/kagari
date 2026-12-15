@@ -4979,3 +4979,58 @@ both configurations. SDK selection exercised delayed publication,
 collection, late failure, guard cleanup, depth and recovery, eight
 plain and five cancellable. Structure, formatting, workspace Clippy
 and diff passed. CI retains other targets and broader integration.
+
+### JV100 Separate graph optimization from numerical proof
+
+In Bounce a call updates two fields and reads them on three branches.
+The staged receiver and the reader become the same SSA value after
+sealing. The old [pipeline](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
+required a successful *arithmetic* scan before selecting managed
+graph optimization. This body exceeded the 8192 entity bound. The
+three alias tests survived as CMP of a register with itself, CSEL
+and redundant loads. Removing integer traps could also *disable*
+graph optimization when no other arithmetic candidate remained.
+
+Keep the analysis limits and discard incomplete facts. Let the JV35
+and JV64 structural tests decide independently on finalized code.
+[Cranelift 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/context.rs#L180-L197)
+resolves aliases before its e-graph. It owns [equal operand
+simplification](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/opts/icmp.isle#L5-L14)
+and [per-rewrite bounds](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/egraph/mod.rs#L126-L139).
+[HotSpot C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/compile.cpp#L1954-L1965)
+also runs value numbering on the constructed graph. Kagari retains
+its own admission, explicit miss edges, division and loop filters.
+Keep cancellation checks around the pass. Large eligible bodies
+can now cost more to prepare. No global speed switch.
+
+JV98 host and checked release settings, warm identical KBC, alternating
+serial JV30 pairs. Bounce 0.922 in two 1+3 pairs, 0.903 in three
+2+4 pairs and 0.833 in four 2+5 pairs. CD 0.986, 0.982 and 0.987.
+Every full input sampled at least twice, all native. In separate
+jit-dump runs these two alone changed final bytes. Bounce's caller
+23508 → 22204 B, conditional branches in CLIF 428 → 326, all three
+selects gone. Sealing only unique path and guard successors gave
+1.006 on Bounce. Also forwarding identical values at emission gave
+0.946 (0.904–1.040). Reject duplicate forwarding. Four JV38 pairs
+on twelve micro cases including calls, mutation, arrays and dispatch
+gave 0.969–1.014 and unchanged total machine bytes.
+
+Same workloads with wrapping measured separately. Four micro pairs
+gave single and paired updates 0.890 and 0.768, indexed 1.000.
+Two 1+3 pairs on eight full inputs gave List 57.95 → 31.72 ms
+(0.533–0.562), Bounce 0.889, CD 0.987, others 0.977–1.014.
+List's recursive body shrank 2356 → 1964 B at the same frame count.
+
+For preparation, time verify_artifact then Engine::link separately
+inside the AWFY worker, log Program::native_code_bytes and drop each
+image without execution. Nine fresh process pairs using all fourteen
+cached full artifacts in alternating order. Median summed verify
+103.53 → 103.54 ms, link including JIT 272.45 → 290.02 ms, code
+486360 → 481496 B. Bounce link 14.86 → 21.62, CD 59.65 → 70.01.
+The first preparation union omitted Mandelbrot. Count the distinct
+cases and use the complete repeat above. Next address eager root
+reloads that inflate this graph.
+
+Twelve backend, seven SDK and three cancellable cases passed,
+including wrapping KBC, nested stores, late faults, aliasing and
+host reentry. Local gates passed. Other targets remain for CI.
