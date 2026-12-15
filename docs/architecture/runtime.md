@@ -291,6 +291,19 @@ and, on 64-bit targets only, odd words without provenance for inline enums.
 Only object slots can yield a `GcPtr`. Marking skips immediates in managed
 array slots, object tails and external roots. Root leases still check heap and generation.
 
+At [sweep](../../crates/kagari-runtime/src/heap/page.rs), each class
+partitions its pages into vacant, partially occupied and full pages.
+Allocate from the end of the available prefix so existing holes come
+first. Keep a newly vacant page only if it was full, this class has
+already shown at least 4 KiB of surviving slots, and the actor has
+another 4 KiB of surviving small slots to cover it. Count each stride
+once, including a protected unpublished string slot if present.
+Subtract the protected reservation from the live charge as usual.
+A spare that did not fill and has no remaining objects goes back to
+the pool or allocator at the next sweep. A retained page stays in its
+original class. No dead payload is read or charged. Initialization,
+root publication and the first allocation failure keep their usual order.
+
 An ordinary aggregate with at most 65,535 entries in each bank has
 one 8-byte header. `FieldCounts` packs the reference count low and
 the scalar count high in `aux`. References precede the aligned scalar

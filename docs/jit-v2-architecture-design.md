@@ -3930,3 +3930,73 @@ fixture format and local gates passed. An initial zsh driver attempt
 expanded its reserved options variable into invalid raw arguments.
 Reran both policies with explicit arguments. No failed check remains.
 Next attribute and bound page reuse under active call chains.
+
+### JV81 Reserve from swept storage within the actor
+
+**Why at sweep.** [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/runtime/mcentral.go#L112-L152)
+uses partially occupied spans first. Its [concurrent sweeper](https://github.com/golang/go/blob/go1.27.3/src/runtime/mgcsweep.go#L780-L796)
+can preserve a claimed span. [OpenJDK 17.0.7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/memAllocator.cpp#L246-L344)
+separates fast allocation from refill. Kagari pauses one actor. Only
+the collector owns its pages and the existing non-collecting leaf
+must never retry a physical allocation or grow a directory. Reuse
+already attached blocks under a [bounded rule](architecture/runtime.md#values-and-roots)
+without changing reservations, GC thresholds or the seven-block pool.
+A full page of 48-byte objects supplies another 82 slots. Until those
+run out, a constructor under a pending chain can use the same fast
+path as one taking a hole. True exhaustion still reaches the exact PC.
+
+Three independent release screens against JV80 on the JV08 machine.
+JV30 checked full inputs, fresh sequential workers, three alternating
+pairs, one warmup, three samples. Entries are paired JIT time ratios.
+The occupancy column is an independent count of attached raw bytes
+in eight idle heaps, excluding directories and the shared pool.
+
+| Condition for a formerly full page | Storage | Havlak | CD | DeltaBlue | JSON | Idle KiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Return every empty page | 1 | 1 | 1 | 1 | 1 | 544 |
+| Back with observed live slots in any class | 0.962 | 0.925 | 0.970 | 0.995 | 0.990 | 1056 |
+| Back only with live slots in that class | 0.967 | 0.970 | 0.993 | 0.991 | 0.995 | 544 |
+| Require one page of local demand, spend global live bytes | 0.971 | 0.944 | 0.990 | 0.983 | 0.995 | 544 |
+
+Keep the last rule. It excludes an idle class while retaining enough
+48-byte capacity for bursts across recursive calls. Storage 0.970–0.984
+and Havlak 0.940–0.957. Each heap held 4096 × 16 B and 512 × 128 B.
+Drop the latter, collect, add a competing ninth heap, then fill the
+first eight with 256 × 256 B each. Attached pages 272, 136, 170 and
+314 for both old and chosen rules. The first alternative reached 442.
+Repeat the JV66 block census including exact limits, one byte short
+and equality between live roots and occupied bits. No change in tiny,
+sparse or alternating cases.
+
+Separate JV67 probe on the second invocation. Count occupied slots
+and marks per class around sweep. All before/after charges and total
+occupied bytes agreed at every collection across these five cases.
+The largest pre-sweep raw page counts also agreed. Storage retained
+at most 42 vacant pages and Havlak 848 (3.31 MiB). Havlak's largest
+post-sweep count rose from 2314 to 2745. A class change after a burst
+can still increase physical memory until the next sweep or actor
+destruction. These are page counts, not RSS or a guarantee of lower
+allocation latency.
+
+| Full input | Sweeps | Page misses | Published children | Direct entries |
+|---|---:|---:|---:|---:|
+| Storage | 1500 | 85000 → 63000 | 310001 → 232001 | 5463001 |
+| Havlak | 51 | 27421 → 11611 | 275592 → 133507 | 9350662 |
+| CD | 672 | 9556 → 7871 | 63899 → 54636 | 6529957 |
+
+Havlak dfs word 6 went from 3422 to 1781 MakeStruct effects and
+199412 to 98348 published children. The deepest chain there grew
+from 82 to 320. Publication sometimes moves downstream. Keep the
+JV67 sampling distinction between eliminated work and CPU time.
+
+Repeat with both backends, one warmup and two samples across two
+pairs including Bounce. VM ratios 0.991–1.004 by case. JIT Storage
+0.985 and Havlak 0.919. CD 0.999, so do not count a CD gain.
+The new owner test covers live holes, reuse without aliasing a peer,
+exact stride charges and return after underuse. The 12 heap checks,
+six actual-native SDK cases and three with cancellation passed. The
+initial multi-filter Cargo invocation required a separator before
+the test names. All selected tests ran after correcting the command.
+Local gates passed. Production +14 effective lines, no new stored
+state. Next separate JVM reporting from measurement and examine
+the per-object trace and remaining machine call costs.

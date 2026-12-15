@@ -252,6 +252,61 @@ fn exact_page_geometry_and_reuse_of_partial_pages() {
 }
 
 #[test]
+fn sweep_uses_holes_before_one_vacant_page_and_returns_idle_storage() {
+    let pool = PagePool::default();
+    let mut heap = GcHeap::with_page_pool(pool.clone());
+    let mut peer = GcHeap::with_page_pool(pool);
+    let stride = SLOT_SIZES[2];
+    let count = (PAGE_BYTES - DATA_OFFSET) / stride;
+    let words = [42; 4];
+    // One full page plus part of the last covers one spare, not two.
+    let mut roots: Vec<_> = (0..count)
+        .map(|_| heap.alloc_leaf(1, &words).unwrap())
+        .collect();
+    let mut old = [0; 2];
+    for base in &mut old {
+        *base = page_of(address(heap.alloc_leaf(1, &words).unwrap()));
+        for _ in 1..count {
+            heap.alloc_leaf(1, &words).unwrap();
+        }
+    }
+    let prefix = PAGE_BYTES.div_ceil(stride) - count;
+    roots.extend((0..prefix).map(|_| heap.alloc_leaf(2, &words).unwrap()));
+    // SAFETY: all roots are live in this heap. Old addresses are integers only.
+    unsafe { heap.collect(&roots).unwrap() };
+    assert_eq!(heap.live_bytes(), roots.len() * stride);
+    let shared = page_of(address(peer.alloc_leaf(3, &[0]).unwrap()));
+    assert!(old.contains(&shared));
+
+    let fill_holes = |heap: &mut GcHeap| {
+        for i in prefix..count {
+            let slot = heap.alloc_leaf(3, &words).unwrap();
+            assert_eq!(address(slot), address(roots[count]) + i * stride);
+        }
+    };
+    fill_holes(&mut heap);
+    let layout = ObjectLayout::new(0, words.len()).unwrap();
+    let ptr = heap.reserve_existing(2).expect("one reusable page");
+    // SAFETY: the leaf fits the reserved class and is initialized immediately.
+    unsafe { ptr.initialize(layout, 4, &[], &words, false) };
+    let fresh = GcSlot::from_ptr(ptr);
+    let recycled = page_of(address(fresh));
+    assert!(old.contains(&recycled));
+    assert_ne!(recycled, shared);
+    assert_eq!(address(fresh), recycled + DATA_OFFSET);
+
+    // SAFETY: retain the same live leaves. Only one slot of the spare was used.
+    unsafe { heap.collect(&roots).unwrap() };
+    assert_eq!(heap.live_bytes(), roots.len() * stride);
+    fill_holes(&mut heap);
+    assert!(heap.reserve_existing(2).is_none());
+    assert_eq!(
+        page_of(address(peer.alloc_leaf(5, &words).unwrap())),
+        recycled
+    );
+}
+
+#[test]
 fn complete_mixed_layout_routes_by_size_and_keeps_typed_tails() {
     let mut heap = GcHeap::new();
     let child = heap.alloc_leaf(7, &[17]).unwrap();

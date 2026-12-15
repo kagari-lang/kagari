@@ -189,7 +189,10 @@ impl Page {
         self.word == WORDS
     }
 
-    fn sweep(&mut self) -> usize {
+    // A page that did not fill since the preceding sweep cannot earn
+    // another empty cycle. Reject it before rebuilding the free cursor.
+    fn sweep(&mut self, spare: bool) -> Option<usize> {
+        let may_reuse = spare && self.is_full();
         let header = self.header_mut();
         for word in 0..WORDS {
             header.occupied[word] &= header.marked[word];
@@ -200,12 +203,13 @@ impl Page {
             .iter()
             .map(|word| word.count_ones() as usize)
             .sum();
-        let bytes = live * usize::from(header.slot_size);
-        if bytes != 0 {
-            self.word = 0;
-            self.seek_free_word();
+        if live == 0 && !may_reuse {
+            return None;
         }
-        bytes
+        let bytes = live * usize::from(header.slot_size);
+        self.word = 0;
+        self.seek_free_word();
+        Some(bytes)
     }
 }
 
@@ -244,23 +248,34 @@ impl Class {
         ptr
     }
 
-    fn sweep(&mut self, pool: Option<&PagePool>) -> usize {
+    fn sweep(&mut self, pool: Option<&PagePool>, available_bytes: &mut usize) -> usize {
         self.available = 0;
+        let mut empty = 0;
         let mut bytes = 0;
         let mut index = 0;
         while index < self.pages.len() {
             let page = &mut self.pages[index];
-            let page_bytes = page.sweep();
-            if page_bytes == 0 {
+            // Only recycle into a class with at least one page of live
+            // demand. Back each spare by one global page of live slots.
+            let Some(page_bytes) =
+                page.sweep(bytes >= PAGE_BYTES && *available_bytes >= PAGE_BYTES)
+            else {
                 let page = self.pages.swap_remove(index);
                 if let Some(pool) = pool {
                     pool.release(page.block);
                 }
                 continue;
-            }
+            };
+            *available_bytes += page_bytes;
             bytes += page_bytes;
             if !page.is_full() {
                 self.pages.swap(index, self.available);
+                if page_bytes == 0 {
+                    // Allocation takes the last available page. Fill holes first.
+                    self.pages.swap(self.available, empty);
+                    *available_bytes -= PAGE_BYTES;
+                    empty += 1;
+                }
                 self.available += 1;
             }
             index += 1;
@@ -308,7 +323,11 @@ impl Classes {
     }
 
     pub(super) fn sweep(&mut self, pool: Option<&PagePool>) -> usize {
-        self.0.iter_mut().map(|class| class.sweep(pool)).sum()
+        let mut available_bytes = 0;
+        self.0
+            .iter_mut()
+            .map(|class| class.sweep(pool, &mut available_bytes))
+            .sum()
     }
 
     pub(super) fn clear_marks(&mut self) {
