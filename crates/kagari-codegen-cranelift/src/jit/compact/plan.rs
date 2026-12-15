@@ -302,16 +302,17 @@ pub(super) fn prepare(
                 let Some(Some(child)) = bodies.get(site.target) else {
                     continue;
                 };
-                // Reject the whole candidate without spending any of the
-                // caller's remaining budget.
-                let mut budget = remaining;
+                // Charge only growth. A full expansion replaces one operation.
+                // Neither a rejected candidate nor a shrinking one can fund
+                // a larger expansion at another site.
+                let mut budget = remaining + 1;
                 // Runtime grants no private machine credit with cancellation.
                 // An expansion takes no machine credit and would skip its poll.
                 let route = if !EXECUTION_CANCELLATION
                     && let Some(effects) =
                         qualify(bodies, &plans, site, MAX_LEVELS, true, &mut budget, None)
                 {
-                    remaining = budget;
+                    remaining = remaining.min(budget);
                     // Keep the public result pointer out of an expanded loop.
                     if effects.has_loop {
                         plans[i].declare(module, body, cancel)?;
@@ -604,7 +605,11 @@ fn qualify(
     let mut writes = 0;
     for (index, _) in block_order(body, order) {
         let block = &body.blocks[index];
-        *budget = budget.checked_sub(1)?;
+        // The first return binds SSA results directly. Additional
+        // returning edges still require their own transfer.
+        if returns || !matches!(block.terminator, ScalarTerminator::Return { .. }) {
+            *budget = budget.checked_sub(1)?;
+        }
         // IDs track discovery order. A forward diamond can jump to an
         // earlier ID. Only JumpBack carries a poll among these jumps.
         let returning = match block.terminator {
