@@ -2,11 +2,18 @@
 
 use super::harness::{Scratch, TestLspClient, file_uri};
 use crate::{language::offset, main_loop::Hooks};
-use kagari_source::{line_index::PositionEncoding, source::SourceFile};
+use kagari_base::identity::ModuleIdentity;
+use kagari_hir::host_declarations::Evidence;
+use kagari_source::{
+    declaration_tree::{DEFAULT_DIRECTORY, load, publish},
+    line_index::PositionEncoding,
+    source::SourceFile,
+};
+use lsp_server::ErrorCode;
 use lsp_types::{
     ClientCapabilities, CodeAction, CodeActionContext, CodeActionKind, CodeActionOrCommand,
     CodeActionParams, CompletionItem, CompletionParams, CompletionResponse, CompletionTextEdit,
-    Diagnostic, DocumentChanges, Location, NumberOrString, OneOf, Position, Range,
+    Diagnostic, DocumentChanges, Location, MessageType, NumberOrString, OneOf, Position, Range,
     TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri,
     request::{CodeActionRequest, CodeActionResolveRequest, Completion, ResolveCompletionItem},
 };
@@ -342,6 +349,87 @@ fn compiler_actions_require_versioned_edits_and_recheck_their_evidence() {
     let after = client.wait_diagnostics(&file, 39);
     assert!(after.diagnostics.iter().any(|d| code_of(d, "E0301")));
     assert!(!after.diagnostics.iter().any(|d| code_of(d, "E0204")));
+    client.shutdown();
+}
+
+#[test]
+fn stale_host_overlay_blocks_fixes_until_the_published_signature_matches() {
+    const HOST: &str = include_str!("../../tests/fixtures/native-echo-input.kgr");
+    const RENAMED: &str = include_str!("../../tests/fixtures/native-echo.kgr");
+    let scratch = Scratch::new();
+    let caller = include_str!("../../tests/fixtures/native-doc-client.kgr")
+        .replace("echo(1)", "echo(\"42\")");
+    let root = scratch.package("actions", &caller);
+    let manifest = root.join("Kagari.toml");
+    let base = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        manifest,
+        format!("{base}[dependencies]\ndemo = {{ host = 'vendor' }}\n"),
+    )
+    .unwrap();
+    let directory = root.join(DEFAULT_DIRECTORY);
+    let owner = ModuleIdentity::root("vendor");
+    let provider = SourceFile::new_in_module("host.kgr", HOST, owner.clone()).unwrap();
+    let evidence = Evidence::capture(&provider, &Default::default(), &Default::default()).unwrap();
+    publish(&directory, vec![(owner, evidence.header() + HOST)]).unwrap();
+    let exports = load(&directory, true).unwrap();
+    let host = file_uri(exports[0].key.as_ref());
+    let file = file_uri(&root.join("root.kgr"));
+    let capabilities = from_value(json!({
+        "workspace": { "workspaceEdit": { "documentChanges": true } }
+    }))
+    .unwrap();
+    let mut client = TestLspClient::start_with_capabilities(
+        &scratch.0,
+        &[&root],
+        Hooks::default(),
+        capabilities,
+    );
+    client.open(&file, 1, &caller);
+    let mismatch = diagnostic(&mut client, &file, 1, "E0204");
+    let request = CodeActionParams {
+        text_document: TextDocumentIdentifier::new(file.clone()),
+        range: mismatch.range,
+        context: CodeActionContext {
+            diagnostics: vec![mismatch],
+            only: Some(vec![CodeActionKind::QUICKFIX]),
+            trigger_kind: None,
+        },
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    };
+    let fix = |client: &mut TestLspClient| {
+        let actions = client
+            .roundtrip::<CodeActionRequest>(request.clone())
+            .unwrap()
+            .unwrap();
+        let [CodeActionOrCommand::CodeAction(action)] = actions.as_slice() else {
+            panic!("one numeric quick fix expected: {actions:?}")
+        };
+        assert_eq!(versioned_edit(&file, 1, action.clone()).new_text, "42");
+    };
+    fix(&mut client);
+
+    // The open overlay can replace the comment but cannot replace its evidence.
+    client.open(&host, 1, RENAMED);
+    let error = client
+        .roundtrip::<CodeActionRequest>(request.clone())
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::RequestFailed as i32);
+    assert!(
+        error.message.contains("stale Host declaration vendor"),
+        "{error:?}"
+    );
+    let [message] = client.messages.as_slice() else {
+        panic!(
+            "expected one stale declaration notification: {:?}",
+            client.messages
+        );
+    };
+    assert_eq!(message.typ, MessageType::ERROR);
+    assert_eq!(message.message, error.message);
+    client.change(&host, 2, &format!("// unsaved documentation\n{HOST}"));
+    fix(&mut client);
     client.shutdown();
 }
 

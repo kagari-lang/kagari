@@ -2,7 +2,10 @@
 
 use crate::{
     CompileResult,
-    engine::{source::analysis_error, source_bindings::BindingError},
+    engine::{
+        source::{analysis_error, assembly_error},
+        source_bindings::BindingError,
+    },
     error::EmbeddingError,
     module::{
         HostContract,
@@ -19,6 +22,7 @@ use kagari_base::{
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_source::LIBRARY as FOUNDATION;
 use kagari_exec::declarations::{collection::CollectionDemand, executable::ExecutableModule};
+use kagari_hir::host_declarations::Evidence;
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError,
     program::CheckedProgram,
@@ -193,6 +197,31 @@ impl SourceProviders {
         demands.extend(self.demands.iter().cloned());
         demands.sort_by(|a, b| (&a.owner, &a.field).cmp(&(&b.owner, &b.field)));
         self.merge(source, evidence, bundle, demands.into(), cancel)
+    }
+
+    pub(super) fn host_declarations(
+        &self,
+        cancel: &CancellationToken,
+    ) -> CompileResult<BTreeMap<ModuleIdentity, Evidence>> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        if self.bundled.generated.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut assembly = SourceSnapshot::default()
+            .with_packages(self.packages.clone())
+            .assembly();
+        assembly.add_common_aliases(&FOUNDATION.aliases());
+        let prepared = assembly.finish(cancel).map_err(assembly_error)?;
+        self.bundled
+            .generated
+            .iter()
+            .map(|owner| {
+                let source = &self.files[owner];
+                let evidence = Evidence::capture(source, prepared.packages(), cancel)
+                    .map_err(|_| EmbeddingError::Cancelled)?;
+                Ok((owner.clone(), evidence))
+            })
+            .collect()
     }
 
     /// Export the frozen documents reached through host-facing aliases.

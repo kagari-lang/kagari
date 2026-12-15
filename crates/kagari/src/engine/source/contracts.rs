@@ -3,8 +3,23 @@
 use super::{SourceSession, inputs::source_error};
 use crate::{CompileResult, module::HostContract};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_hir::host_declarations::Evidence;
+use std::collections::BTreeMap;
 
 impl SourceSession {
+    /// Capture the editor-visible part of installed and imported Host contracts.
+    ///
+    /// Supply the result to the analyzer's `EditorWorkspace::set_host_declarations`
+    /// when declarations were published separately from this session. Only
+    /// generated providers contribute records. They grant no imports or runtime
+    /// bindings. Returns an error on cancellation.
+    pub fn host_declarations(
+        &self,
+        cancel: &CancellationToken,
+    ) -> CompileResult<BTreeMap<ModuleIdentity, Evidence>> {
+        self.source_providers.host_declarations(cancel)
+    }
+
     /// Add a callback-free Host contract to the explicit script root.
     ///
     /// A single package may be renamed. For a contract with multiple packages,

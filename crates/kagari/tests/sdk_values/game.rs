@@ -2,7 +2,9 @@
 
 use std::{
     collections::BTreeMap,
-    mem,
+    fs, mem,
+    path::Path,
+    process,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc,
@@ -16,9 +18,13 @@ use kagari::{
     module::HostContract,
     prelude::*,
 };
+use kagari_analyzer::workspace::EditorWorkspace;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::compact::NativeLinkFault;
-use kagari_source::source::SourceFile;
+use kagari_source::{
+    presentation::{DiagnosticRecord, DiagnosticSource},
+    source::SourceFile,
+};
 
 const GAME: &str = include_str!("../fixtures/sdk/values/game.kgr");
 const MAIN: &str = "memory:///gameplay.kgr";
@@ -328,6 +334,7 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
         "{record:?}"
     );
 
+    check_editor_update(&original, &updated, &session, caller, record, &cancel)?;
     let fixed = include_str!("../fixtures/sdk/values/award-wide.kgr");
     let bytes = stripped(&session, fixed, &cancel)?;
     let replacement = updated.load_bytes(&bytes)?;
@@ -358,5 +365,63 @@ fn changing_a_host_parameter_requires_a_new_caller_and_installation() -> kagari:
         "{error:?}"
     );
     assert_eq!(actor.scope_host(&award, &mut player, (7,))?, 112);
+    Ok(())
+}
+
+fn check_editor_update(
+    original: &Engine,
+    updated: &Engine,
+    session: &SourceSession,
+    caller: &str,
+    expected: &DiagnosticRecord,
+    cancel: &CancellationToken,
+) -> kagari::Result<()> {
+    let project =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("host-award-{}", process::id()));
+    fs::create_dir_all(&project)?;
+    let path = project.join("award.kgr");
+    fs::write(&path, caller)?;
+    fs::write(
+        project.join("Kagari.toml"),
+        "declarations_dir='editor'\n[package]\nname='rules'\nversion='1.0.0'\nroot='award.kgr'\n[dependencies]\ngame={host='game'}\n",
+    )?;
+    let directory = project.join("editor");
+    original.export_declarations(&directory)?;
+    let mut editor = EditorWorkspace::from_disk(&project, cancel).unwrap();
+    let file = editor
+        .open(path.to_str().unwrap(), caller.to_owned())
+        .unwrap();
+    let previous = editor.analyze(cancel).unwrap();
+    previous.check_program(file, cancel).unwrap();
+
+    let conflict = editor
+        .set_host_declarations(session.host_declarations(cancel)?, cancel)
+        .unwrap_err();
+    assert!(
+        conflict.contains("stale Host declaration game"),
+        "{conflict}"
+    );
+    assert!(
+        matches!(editor.analyze(cancel),Err(error) if error.contains("stale Host declaration game"))
+    );
+    updated.export_declarations(&directory)?;
+    assert!(editor.refresh_declarations(cancel).unwrap());
+
+    let view = editor.analyze(cancel).unwrap();
+    let errors = view.diagnostics(file, cancel).unwrap();
+    let [error] = errors.as_slice() else {
+        panic!("{errors:?}")
+    };
+    let record = view.diagnostic_record(file, error, |source| {
+        if source.id() == file {
+            DiagnosticSource::Editable
+        } else {
+            DiagnosticSource::ReadOnly
+        }
+    });
+    assert_eq!(record.code, expected.code);
+    assert_eq!(record.span.unwrap().range, expected.span.unwrap().range);
+    assert_eq!(record.labels[0].message, expected.labels[0].message);
+    previous.check_program(file, cancel).unwrap();
     Ok(())
 }

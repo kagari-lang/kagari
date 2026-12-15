@@ -657,8 +657,25 @@ resealed input, collection conversion in a cancelled batch, a stripped
 purchase with asynchronous failure, the widened player method and rejection
 by the old installation. Package replay keeps aliases local to the selected
 root. Local gates and a no-default-features SDK check passed. CI retains
-the full workspace and feature matrix. Editor consistency and independent
-library units remain in IB04.
+the full workspace and feature matrix.
+
+**Editor consistency.** The [analyzer](../crates/kagari-analyzer/src/workspace/host_checks.rs)
+compares the visible declaration projection without an SDK dependency.
+A decision is reusable for one module under unchanged published and supplied
+evidence, effective file, revision and importer scope. This avoids repeatedly
+lexing the same export while editing callers. A changed header or independent
+contract resets the decisions. The [SDK scenario](../crates/kagari/tests/sdk_values/game.rs)
+checks an independently supplied contract against the old editor tree,
+then refreshes it and compares the code and argument location. For a
+separate CLI replay use the same two contract exports with a local package
+whose only input is `award.kgr` and `kg build --host-contract game=api.contract`.
+Two identical requests preserved the same manifest. Replacing the file with
+the wide contract reported E0204 over `amount` (bytes 90–96) without replacing
+the generation. Using `award-wide.kgr` published a new product. Focused
+analyzer tests covered rescans, stale overlays, cross-package imports,
+unrelated roots and scoped edits. A projection now returns a typed error to
+distinguish conflicting Host evidence. Local gates passed. CI owns the full
+workspace. Independent library units remain in IB04.
 
 ### IB05 — Package reuse and scheduling
 

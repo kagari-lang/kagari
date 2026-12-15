@@ -1,6 +1,7 @@
 //! Detached discovery for a registry of independent workspace roots.
 
 use super::{
+    ProjectionError,
     local::PackageGraph,
     project::{
         Declarations, ExportInputs, Projection, absolute_key, capture_project, check_cancel,
@@ -92,12 +93,17 @@ pub fn discover_project(
     let capture = capture_project(&root, Some(overlays), cancel)?;
     let mut bases = BTreeMap::new();
     let mut exports = BTreeMap::new();
-    let (graph, manifests, declarations) = if let Some(capture) = capture {
+    let (graph, manifests, declarations) = if let Some(mut capture) = capture {
         let required = capture.declarations.required
             && matches!(declaration_scan, DeclarationScan::RequireConfigured);
-        let declarations = capture
-            .declarations
-            .load_exports(&capture.graph, required)?;
+        let (declarations, evidence) =
+            capture
+                .declarations
+                .load_exports(&capture.graph, required, cancel)?;
+        capture.declarations.host.publish(evidence);
+        if let Some(previous) = previous.and_then(|graph| graph.declarations.as_ref()) {
+            capture.declarations.host.reuse(&previous.host);
+        }
         for path in capture.graph.owners.keys() {
             check_cancel(cancel)?;
             let text = if overlays.contains_key(path) {
@@ -314,7 +320,7 @@ impl CommittedProjectGraph {
         physical: &SourceSnapshot,
         context: ProjectContext<'_>,
         cancel: &CancellationToken,
-    ) -> Result<SourceSnapshot, String> {
+    ) -> Result<SourceSnapshot, ProjectionError> {
         let (selections, loose) = match context {
             ProjectContext::Package(selection) => (self.graph.closure(selection, cancel)?, None),
             ProjectContext::Loose(files) => (BTreeSet::new(), Some(files)),
@@ -339,6 +345,7 @@ impl CommittedProjectGraph {
             graph: &self.graph,
             declarations: self.declarations.as_ref(),
             exports: export_inputs,
+            files: Some(loose.unwrap_or(&BTreeSet::new())),
         }
         .snapshot(
             physical,

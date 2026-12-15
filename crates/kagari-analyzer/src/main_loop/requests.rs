@@ -10,10 +10,11 @@ use crate::{
         refactoring::{self, WorkspaceInputs},
     },
     main_loop::{Event, MainLoop, discovery::DiscoveryState},
+    protocol::source_name,
     state::{ContextKey, ContextVersion},
     transport::{TraceEvent, TraceSignatureReuse},
 };
-use kagari_analyzer::workspace::discovery::DeclarationScan;
+use kagari_analyzer::workspace::{ProjectionError, discovery::DeclarationScan};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::source::SourceFile;
@@ -302,7 +303,7 @@ impl MainLoop<'_> {
     fn advance_request(&mut self, id: RequestId, mut work: Pending) {
         let decision = match &mut work {
             Pending::Document(document) => self.admission(document),
-            Pending::Refresh(waiting) => match self.discoveries(waiting) {
+            Pending::Refresh(waiting) => match self.workspace_ready(waiting, None) {
                 Ok(true) => Admission::Empty,
                 Ok(false) => Admission::Wait,
                 Err((code, error)) => Admission::Error(code, error),
@@ -315,7 +316,7 @@ impl MainLoop<'_> {
                 Ok(None) => Admission::Wait,
                 Err(error) => Admission::Error(ErrorCode::RequestFailed, error),
             },
-            Pending::FileRename(_, roots) => match self.discoveries(roots) {
+            Pending::FileRename(params, roots) => match self.workspace_ready(roots, Some(params)) {
                 Ok(true)
                     if roots.len() == self.roots.entries.len()
                         && self.contexts.values().all(|slot| slot.outcome.is_some()) =>
@@ -461,6 +462,12 @@ impl MainLoop<'_> {
                 }
                 Some(ContextOutcome::RecoveryDiagnostics(_)) if !owners.contains(key) => {}
                 Some(ContextOutcome::RecoveryDiagnostics(_)) => return Admission::Empty,
+                Some(ContextOutcome::Failed(_))
+                    if !owners.contains(key)
+                        && matches!(
+                            &self.contexts[key].input,
+                            Err(ProjectionError::StaleHost { files, .. }) if !files.contains(&document.file.id())
+                        ) => {}
                 Some(ContextOutcome::Failed(message)) => {
                     return Admission::Error(ErrorCode::RequestFailed, message.clone());
                 }
@@ -508,6 +515,35 @@ impl MainLoop<'_> {
             graphs,
             versions,
         }
+    }
+
+    // Do not omit a stale consumer of a renamed file from workspace edits.
+    fn workspace_ready(
+        &self,
+        roots: &BTreeMap<u64, u64>,
+        rename: Option<&RenameFilesParams>,
+    ) -> Result<bool, (ErrorCode, String)> {
+        let ready = self.discoveries(roots)?;
+        if ready {
+            for (key, slot) in &self.contexts {
+                if key.root().is_some_and(|id| roots.contains_key(&id))
+                    && let Err(ProjectionError::StaleHost { message, files }) = &slot.input
+                    && rename.is_none_or(|params| {
+                        params.files.iter().any(|file| {
+                            file.old_uri
+                                .parse()
+                                .ok()
+                                .and_then(|uri| source_name(&uri).ok())
+                                .and_then(|path| self.text.sources.file_id(&path))
+                                .is_some_and(|id| files.contains(&id))
+                        })
+                    })
+                {
+                    return Err((ErrorCode::RequestFailed, message.clone()));
+                }
+            }
+        }
+        Ok(ready)
     }
 
     fn discoveries(&self, requirements: &BTreeMap<u64, u64>) -> Result<bool, (ErrorCode, String)> {

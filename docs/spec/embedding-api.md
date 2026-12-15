@@ -314,6 +314,14 @@ with the actual bindings. Changing a method parameter from `i32` to `i64`
 requires rechecking the caller and a compatible installation. A rejected
 reload preserves the old program.
 
+For editor integration, `Engine::export_declarations` prefixes each generated
+custom module with a [declaration digest](packages.md#editor-declaration-exports).
+To check another export tree against contracts loaded independently, bind them
+to a source session and pass `session.host_declarations(cancel)?` to
+`EditorWorkspace::set_host_declarations`. A mismatched selection remains active
+after the error. Refresh the declarations or replace the supplied evidence
+to reconcile them. An empty map clears the independent checks.
+
 ### Rust snapshot ownership
 
 With the `derive` feature, `#[derive(SharedType)]` checks a nongeneric

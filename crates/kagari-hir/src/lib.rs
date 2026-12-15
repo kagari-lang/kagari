@@ -6,6 +6,7 @@
 
 pub mod collections;
 pub mod hir;
+pub mod host_declarations;
 pub mod imports;
 pub mod lower;
 

@@ -3,7 +3,7 @@
 pub(crate) mod text;
 
 use crate::coordinator::{ContextCache, ContextOutcome};
-use kagari_analyzer::lexical_index::LexicalIndex;
+use kagari_analyzer::{lexical_index::LexicalIndex, workspace::ProjectionError};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_package::identity::PackageSelection;
 use kagari_sema::db::ProjectView;
@@ -74,7 +74,7 @@ pub(crate) struct WorldSnapshot {
 
 pub(crate) struct ContextSlot {
     pub(crate) version: ContextVersion,
-    pub(crate) input: Option<ContextInput>,
+    pub(crate) input: Result<ContextInput, ProjectionError>,
     pub(crate) files: BTreeSet<FileId>,
     pub(crate) outcome: Option<ContextOutcome>,
     pub(crate) cancel: CancellationToken,

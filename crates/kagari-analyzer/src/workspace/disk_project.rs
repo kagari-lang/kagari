@@ -3,9 +3,13 @@
 use super::{
     EditorWorkspace,
     local::LocalGraph,
-    project::{Declarations, ExportInputs, Projection, capture_project, display_error, path_text},
+    project::{
+        Declarations, ExportInputs, Projection, capture_project, check_cancel, display_error,
+        path_text,
+    },
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_hir::host_declarations::Evidence;
 use kagari_package::identity::PackageSelection;
 use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
@@ -75,8 +79,33 @@ impl EditorWorkspace {
             .map(|project| project.declarations.directory.as_path())
     }
 
+    /// Check exported modules against independent SDK declaration evidence.
+    /// This never binds packages or adds modules. An empty map clears the input.
+    ///
+    /// Returns an error for a workspace without a project, cancellation or stale
+    /// declarations. On a mismatch the new evidence stays active. Analysis is
+    /// unavailable until the exports or the supplied evidence match again.
+    pub fn set_host_declarations(
+        &mut self,
+        declarations: BTreeMap<ModuleIdentity, Evidence>,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        check_cancel(cancel)?;
+        let project = self
+            .disk_project
+            .as_mut()
+            .ok_or("Host declaration checks require a disk project")?;
+        project.declarations.host.supply(declarations);
+        project.validate_exports(
+            &self.sources,
+            &project.export_inputs(&self.sources)?,
+            cancel,
+        )
+    }
+
     /// Captures the tree before replacing generated inputs. Returns whether the
-    /// effective sources or implicit prelude selection changed.
+    /// effective sources, declaration evidence or implicit prelude selection changed.
+    /// A stale Host declaration blocks analysis until the conflict is corrected.
     /// A standalone workspace returns `false`.
     pub fn refresh_declarations(&mut self, cancel: &CancellationToken) -> Result<bool, String> {
         let required = self
@@ -100,27 +129,47 @@ impl EditorWorkspace {
         required: bool,
         cancel: &CancellationToken,
     ) -> Result<bool, String> {
-        let Some(project) = &self.disk_project else {
+        let Some(project) = &mut self.disk_project else {
             return Ok(false);
         };
-        let generated = project
-            .declarations
-            .load_exports(&project.graph.packages, required)?;
+        let (generated, mut evidence) =
+            project
+                .declarations
+                .load_exports(&project.graph.packages, required, cancel)?;
         let previous = self.sources.snapshot().revision();
         let had = project.export_inputs(&self.sources)?;
         let installed = self
             .sources
             .replace_generated(generated, cancel)
             .map_err(display_error)?;
-        // A rescan may change default aliases or prelude without changing effective bytes.
+        // A hidden base can change the expected signature while the overlay stays open.
+        project
+            .declarations
+            .host
+            .retain_overlays(&self.sources, &mut evidence);
+        let changed = project.declarations.host.publish(evidence);
         let current = project.export_inputs(&self.sources)?;
-        Ok(previous != installed.revision()
+        project.validate_exports(&self.sources, &current, cancel)?;
+        Ok(changed
+            || previous != installed.revision()
             || had.aliases != current.aliases
             || had.prelude != current.prelude)
     }
 }
 
 impl DiskProject {
+    fn validate_exports(
+        &self,
+        sources: &SourceDatabase,
+        exports: &ExportInputs,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        if !self.declarations.host.is_empty() {
+            self.project_inputs(&sources.snapshot(), exports, BTreeSet::new(), None, cancel)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh_file(
         &mut self,
         file: FileId,
@@ -141,6 +190,7 @@ impl DiskProject {
             &sources.snapshot(),
             &self.export_inputs(sources)?,
             self.graph.packages.nodes.keys().collect(),
+            None,
             cancel,
         )?;
         analysis.snapshot(source, cancel).map_err(display_error)
@@ -177,7 +227,8 @@ impl DiskProject {
                     Some(owner) => self.graph.packages.closure(owner, cancel)?,
                     None => BTreeSet::new(),
                 };
-                let source = self.project_inputs(&physical, &exports, closure, cancel)?;
+                let source =
+                    self.project_inputs(&physical, &exports, closure, Some(&files), cancel)?;
                 let analysis = match self.contexts.entry(owner.clone()) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
@@ -194,12 +245,14 @@ impl DiskProject {
         physical: &SourceSnapshot,
         exports: &ExportInputs,
         selections: BTreeSet<&PackageSelection>,
+        files: Option<&BTreeSet<FileId>>,
         cancel: &CancellationToken,
     ) -> Result<SourceSnapshot, String> {
         Projection {
             graph: &self.graph.packages,
             declarations: Some(&self.declarations),
             exports,
+            files,
         }
         .snapshot(
             physical,
@@ -207,6 +260,7 @@ impl DiskProject {
             |file| Some(file.module_identity().clone()),
             cancel,
         )
+        .map_err(display_error)
     }
 
     fn export_inputs(&self, sources: &SourceDatabase) -> Result<ExportInputs, String> {

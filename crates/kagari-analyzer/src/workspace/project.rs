@@ -1,11 +1,16 @@
 //! Shared package acquisition and context assembly for both editor entrypoints.
 
-use super::local::{EffectiveSources, PackageGraph};
+use super::{
+    ProjectionError,
+    host_checks::{HostChecks, Published},
+    local::{EffectiveSources, PackageGraph},
+};
 use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, add_foundation};
+use kagari_hir::host_declarations::Evidence;
 use kagari_package::{
     error::PackageError,
     filesystem::{FilesystemSources, read_declaration_project},
@@ -47,6 +52,7 @@ pub(super) struct Declarations {
     pub(super) directory: PathBuf,
     pub(super) required: bool,
     imports: BTreeMap<PackageId, BTreeMap<String, PackageId>>,
+    pub(super) host: HostChecks,
 }
 
 pub(super) type Overlays = BTreeMap<String, Arc<SourceFile>>;
@@ -176,6 +182,7 @@ pub(super) fn capture_project(
             directory: export_directory,
             required: manifest.declarations_dir.is_some(),
             imports,
+            host: HostChecks::default(),
         },
     }))
 }
@@ -185,11 +192,15 @@ impl Declarations {
         &self,
         graph: &PackageGraph<K>,
         required: bool,
-    ) -> Result<Vec<CapturedSource>, String> {
+        cancel: &CancellationToken,
+    ) -> Result<(Vec<CapturedSource>, Published), String> {
+        check_cancel(cancel)?;
         let generated = load(&self.directory, required).map_err(display_error)?;
+        let mut evidence = Published::new();
         let local_packages: BTreeSet<_> =
             graph.nodes.keys().map(|s| s.family.package_id()).collect();
         for source in &generated {
+            check_cancel(cancel)?;
             let package = source.module.package();
             if local_packages.contains(package) {
                 return Err(format!(
@@ -205,8 +216,13 @@ impl Declarations {
                     package.as_str()
                 ));
             }
+            // Read the published base before an overlay can hide its marker.
+            // A malformed marker blocks queries just like a stale signature.
+            if let Some(marker) = Evidence::parse(&source.text).transpose() {
+                evidence.insert(source.module.clone(), marker);
+            }
         }
-        Ok(generated)
+        Ok((generated, evidence))
     }
 }
 
@@ -248,6 +264,9 @@ pub(super) struct Projection<'a> {
     pub(super) graph: &'a PackageGraph<FileId>,
     pub(super) declarations: Option<&'a Declarations>,
     pub(super) exports: &'a ExportInputs,
+    // None requests a full export audit. Otherwise check only the selected
+    // packages and the consumers or exports explicitly opened in this view.
+    pub(super) files: Option<&'a BTreeSet<FileId>>,
 }
 
 impl Projection<'_> {
@@ -257,7 +276,7 @@ impl Projection<'_> {
         selections: BTreeSet<&PackageSelection>,
         mut other_binding: impl FnMut(&SourceFile) -> Option<ModuleIdentity>,
         cancel: &CancellationToken,
-    ) -> Result<SourceSnapshot, String> {
+    ) -> Result<SourceSnapshot, ProjectionError> {
         let bindings = self.graph.bindings(&selections)?;
         let packages = self.packages(&selections, cancel)?;
         let source = physical
@@ -300,7 +319,29 @@ impl Projection<'_> {
                 assembly.add_prelude(&importers, prelude);
             }
         }
-        assembly.finish(cancel).map_err(display_error)
+        let source = assembly.finish(cancel).map_err(display_error)?;
+        if let Some(declarations) = self.declarations {
+            let roots = self.files.map(|files| {
+                selections
+                    .iter()
+                    .map(|selection| selection.family.package_id())
+                    .chain(
+                        files
+                            .iter()
+                            .filter_map(|file| source.file(*file))
+                            .map(|file| file.module_identity().package().clone()),
+                    )
+            });
+            let result = declarations
+                .host
+                .validate(&source, &self.exports.packages, roots, cancel);
+            check_cancel(cancel)?;
+            result.map_err(|message| ProjectionError::StaleHost {
+                message,
+                files: source.files().map(|file| file.id()).collect(),
+            })?;
+        }
+        Ok(source)
     }
 
     fn packages(

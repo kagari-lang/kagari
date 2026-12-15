@@ -120,6 +120,17 @@ exports cannot add or replace core/alloc modules. Published `kagari-std`
 declarations are copies of optional std documents for editor use. Publication
 grants no Runtime authority and does not affect executable package resolution.
 
+SDK-generated Host documents can carry a first-line `// kagari-host-v1`
+comment with the [declaration digest](../../crates/kagari-hir/src/host_declarations.rs).
+For a marked module the editor checks its effective text against the published
+base's digest. An embedding can also [supply independent evidence](embedding-api.md#compile-only-host-contracts)
+for the same module identities. The comparison includes the owner, non-trivia
+tokens of the generated declarations and targets of qualified package names.
+A renamed parameter or a changed imported type owner invalidates the evidence.
+Ordinary formatting and documentation changes leave it intact. Reordering
+declarations can also require a fresh export. The digest cannot authenticate
+an editor tree or check a newer contract that the editor has never received.
+
 Add a `declaration_imports` table to the project manifest only if an exported
 importer needs an ordinary package alias. For example, if the `acme-game` document
 uses `health_api::traits` to refer to `acme-health`, add:

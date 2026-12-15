@@ -16,12 +16,12 @@ use lsp_types::{
     ClientCapabilities, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
     DidSaveTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, InitializeParams,
     InitializedParams, Location, Position, PositionEncodingKind, ProgressParams,
-    PublishDiagnosticsParams, ServerCapabilities, TextDocumentContentChangeEvent,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
-    VersionedTextDocumentIdentifier, WorkspaceFolder,
+    PublishDiagnosticsParams, ServerCapabilities, ShowMessageParams,
+    TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+    TextDocumentPositionParams, Uri, VersionedTextDocumentIdentifier, WorkspaceFolder,
     notification::{
         DidChangeTextDocument, DidOpenTextDocument, DidSaveTextDocument, Exit, Initialized,
-        Notification as NotificationMethod, Progress, PublishDiagnostics,
+        Notification as NotificationMethod, Progress, PublishDiagnostics, ShowMessage,
     },
     request::{
         GotoDefinition, Initialize, Request as RequestMethod, Shutdown, WorkDoneProgressCreate,
@@ -52,6 +52,7 @@ pub(super) struct TestLspClient {
     pending: HashSet<RequestId>,
     replies: HashMap<RequestId, Reply>,
     diagnostics: Vec<PublishDiagnosticsParams>,
+    pub(super) messages: Vec<ShowMessageParams>,
     progress: Vec<ProgressParams>,
     diagnostic_cursor: HashMap<(Uri, i32), usize>,
 }
@@ -86,6 +87,7 @@ impl TestLspClient {
             pending: HashSet::new(),
             replies: HashMap::new(),
             diagnostics: Vec::new(),
+            messages: Vec::new(),
             progress: Vec::new(),
             diagnostic_cursor: HashMap::new(),
         };
@@ -324,6 +326,10 @@ impl TestLspClient {
             Message::Notification(notification) if notification.method == Progress::METHOD => {
                 self.progress
                     .push(from_value(notification.params).expect("progress payload"));
+            }
+            Message::Notification(notification) if notification.method == ShowMessage::METHOD => {
+                self.messages
+                    .push(from_value(notification.params).expect("showMessage payload"));
             }
             Message::Notification(_) => {}
             Message::Request(request) if request.method == WorkDoneProgressCreate::METHOD => {

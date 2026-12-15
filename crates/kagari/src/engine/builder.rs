@@ -89,12 +89,22 @@ impl Engine {
     /// Publish selected Std and authored Rust provider documents for source tooling.
     #[cfg(feature = "source")]
     pub fn export_declarations(&self, dir: impl AsRef<Path>) -> Result<()> {
+        let evidence = self
+            .0
+            .providers
+            .host_declarations(&CancellationToken::default())?;
         let declarations = self
             .0
             .providers
             .declarations()
             .map(|file| {
-                ModuleDecl::from_source(file.module_identity().clone(), file.text())
+                let owner = file.module_identity();
+                let mut text = evidence
+                    .get(owner)
+                    .map(|record| record.header())
+                    .unwrap_or_default();
+                text.push_str(file.text());
+                ModuleDecl::from_source(owner.clone(), text)
                     .map_err(|error| Error::Configuration(error.to_string()))
             })
             .collect::<Result<Vec<_>>>()?;

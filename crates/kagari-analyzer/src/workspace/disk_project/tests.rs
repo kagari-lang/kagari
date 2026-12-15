@@ -5,6 +5,7 @@ use kagari_base::{
     identity::{ModuleIdentity, PackageId},
 };
 use kagari_core_source::{ALLOC_PACKAGE_ID, CORE_PACKAGE_ID, include_foundation, packaged_modules};
+use kagari_hir::host_declarations::Evidence;
 use kagari_package::{filesystem::FilesystemSources, project::ProjectInputs};
 use kagari_sema::db::ProjectView;
 use kagari_source::{
@@ -301,8 +302,30 @@ fn editor_stdlib_follows_the_published_prelude_across_rescans() {
     assert_missing_prelude_name(absent);
 
     let unrelated_file = absent_sources.module(&unrelated).unwrap();
+    let evidence = Evidence::capture(unrelated_file, absent_sources.packages(), &cancel).unwrap();
+    fs::write(unrelated_file.name(), evidence.header() + unrelated_text).unwrap();
+    assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    let overlay = workspace
+        .open(unrelated_file.name(), updated_text.into())
+        .unwrap();
+    fs::remove_file(unrelated_file.name()).unwrap();
+    // An overlay remains visible while its published base is being replaced.
+    // The invalid draft only blocks views that can reach this provider.
+    let stale = workspace.refresh_watched_declarations(&cancel).unwrap_err();
+    assert!(
+        stale.contains("stale Host declaration other-api"),
+        "{stale}"
+    );
+    assert_eq!(
+        workspace.analyze_files([overlay], &cancel).err().unwrap(),
+        stale
+    );
+    let current = workspace.analyze_files([file], &cancel).unwrap();
+    assert_missing_prelude_name(&current[0].snapshot);
+
     fs::write(unrelated_file.name(), updated_text).unwrap();
     assert!(workspace.refresh_watched_declarations(&cancel).unwrap());
+    workspace.close(unrelated_file.name()).unwrap();
     let partial = workspace.analyze(&cancel).unwrap();
     assert_eq!(
         partial.source(unrelated_file.id()).unwrap().text(),
@@ -661,7 +684,24 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
         &scopes.scope(health.package()).unwrap().dependency_aliases["game"],
         player.package()
     );
-    let player_file = physical.module(&player).unwrap().id();
+    let exported_player = physical.module(&player).unwrap();
+    let evidence = Evidence::capture(exported_player, scopes, &cancel).unwrap();
+    let supplied = [(player.clone(), evidence)];
+    workspace
+        .set_host_declarations(supplied.clone().into(), &cancel)
+        .unwrap();
+    // Identical text cannot validate against a missing provider alias.
+    let error = without_scope
+        .set_host_declarations(supplied.into(), &cancel)
+        .unwrap_err();
+    assert!(error.contains("stale Host declaration"), "{error}");
+    assert_eq!(without_scope.analyze(&cancel).unwrap_err(), error);
+    without_scope
+        .set_host_declarations(Default::default(), &cancel)
+        .unwrap();
+    assert_denied(&without_scope.analyze(&cancel).unwrap());
+
+    let player_file = exported_player.id();
     let health_file = physical.module(&health).unwrap();
     for package in [player.package(), health.package()] {
         assert!(
@@ -736,6 +776,13 @@ fn project_scopes_generated_impl_imports_to_present_packages() {
             .is_empty()
     );
     workspace.close(health_file.name()).unwrap();
+    let error = workspace
+        .analyze(&cancel)
+        .expect_err("closing the last dependency changes the effective scope");
+    assert!(error.contains("stale Host declaration"), "{error}");
+    workspace
+        .set_host_declarations(Default::default(), &cancel)
+        .unwrap();
     let refreshed = workspace.analyze(&cancel).unwrap();
     assert_denied(&refreshed);
     let refreshed_scopes = refreshed.physical_sources().packages();

@@ -210,6 +210,11 @@ revisions and scopes.
 The checker reads `host struct Player` from the exported declaration. It
 does not infer a Host handle from the URI, an import alias or a hidden schema.
 An exported document has an ordinary editor overlay over its disk text.
+For SDK-generated declarations, a [conflict](packages.md#editor-declaration-exports)
+with published or independently supplied evidence blocks affected semantic
+requests, including edits. The language server reports the stale module and
+checks again after the document or its scope changes. Other project contexts
+can continue using their own declarations.
 Navigation uses the real file URI and parsed range, never Rust locations or
 synthetic registration spans. None of this publishes files on behalf of CLI
 `check`, `lint`, `build` or `run`, or installs a callback.
