@@ -83,7 +83,7 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
 }
 
 #[test]
-fn pending_scalar_argument_survives_a_collecting_effect() {
+fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     // Compact permits interleaving argument moves with non-consuming
@@ -91,20 +91,27 @@ fn pending_scalar_argument_survives_a_collecting_effect() {
     let name = "repeat_then_call";
     let child = function_ref(&product, name);
     let effect = opcode_pc(&product, name, Opcode::ArrayRepeatScalar);
-    let arg = instructions(&product, name)
-        .iter()
-        .rfind(|x| x.opcode == Opcode::MoveToOutScalar)
-        .unwrap();
-    assert_eq!(arg.start_pc + 1, arg.next_pc);
-    let last = arg.start_pc;
+    // Stage the second argument of each bank first. Both are parameters,
+    // unlike the first reference, which the repeat has yet to allocate.
+    let [spare, bump] = [Opcode::MoveToOutRef, Opcode::MoveToOutScalar].map(|opcode| {
+        let arg = instructions(&product, name)
+            .iter()
+            .rfind(|x| x.opcode == opcode)
+            .unwrap();
+        assert_eq!(arg.start_pc + 1, arg.next_pc);
+        arg.start_pc
+    });
+    assert!(effect < spare && spare < bump);
     let mut draft = product.into_parts().program;
     let body = &mut draft.functions[child.index()];
-    body.words[effect..=last].rotate_right(1);
-    for origin in &mut body.debug.origins {
-        if (effect..last).contains(&(origin.pc as usize)) {
-            origin.pc += 1;
-        } else if origin.pc as usize == last {
-            origin.pc = effect as u32;
+    for (first, last) in [(effect, spare), (effect + 1, bump)] {
+        body.words[first..=last].rotate_right(1);
+        for origin in &mut body.debug.origins {
+            if (first..last).contains(&(origin.pc as usize)) {
+                origin.pc += 1;
+            } else if origin.pc as usize == last {
+                origin.pc = first as u32;
+            }
         }
     }
     body.debug.origins.sort_unstable_by_key(|o| o.pc);

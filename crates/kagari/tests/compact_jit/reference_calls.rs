@@ -594,6 +594,24 @@ fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
         actor.call_with_cancel(read, (&array,), &cancel).unwrap(),
         i32::MIN
     );
+
+    // Only the unobserved call may bypass staging. Its later alias
+    // must refer to the new array even after repeating earlier inputs.
+    let other = actor.call_with_cancel(make, (5,), &cancel).unwrap();
+    let before = actor.jit_entries();
+    let total = actor
+        .call_with_cancel(carry, (&other, -7, 13), &cancel)
+        .unwrap();
+    assert!(actor.jit_entries() > before);
+    assert_eq!(total, 138);
+    assert_eq!(
+        actor.call_with_cancel(read, (&other,), &cancel).unwrap(),
+        -7
+    );
+    assert_eq!(
+        actor.call_with_cancel(read, (&array,), &cancel).unwrap(),
+        i32::MIN
+    );
 }
 
 #[test]

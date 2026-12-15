@@ -562,37 +562,15 @@ fn snapshot(block: &[JitInstruction], base: u32, count: usize) -> Option<InlineA
     })
 }
 
-/// Reorder only copies of live locals to distinct outgoing slots. Any
-/// intervening operation, repeated destination or partial run keeps staging.
+/// Keep the local sources with the projected call for exact replay.
 fn defer(
     block: &[JitInstruction],
     bases: [u32; 2],
     counts: [usize; 2],
     snapshot: Option<u32>,
 ) -> Option<Box<[u32]>> {
-    let count = counts[0] + counts[1];
-    if count == 0 || count > InlineCall::MAX_ARGS {
-        return None;
-    }
-    let mut slots = [u32::MAX; InlineCall::MAX_ARGS];
-    for op in &block[block.len().checked_sub(count)?..] {
-        let (bank, dst, src) = match *op {
-            JitInstruction::CopyRoot { dst, src } if snapshot.is_none() => (0, dst, src),
-            JitInstruction::StageBank { dst, src } if snapshot.is_none() => (1, dst, src),
-            JitInstruction::Stage { outgoing, src } if snapshot.is_some() => (1, outgoing, src),
-            _ => return None,
-        };
-        let i = dst.checked_sub(snapshot.unwrap_or(bases[bank]))? as usize;
-        if i >= counts[bank] {
-            return None;
-        }
-        let slot = &mut slots[if bank == 0 { i } else { counts[0] + i }];
-        if *slot != u32::MAX {
-            return None;
-        }
-        *slot = src;
-    }
-    Some(slots[..count].into())
+    let mut scratch = [0; InlineCall::MAX_ARGS];
+    JitInstruction::copied_inputs(block, bases, counts, snapshot, &mut scratch).map(Into::into)
 }
 
 /// Admission still covers both calls and their resource demands. On a fast getter

@@ -33,7 +33,6 @@ pub(super) struct CallLowering {
     pub(super) credit: ir::Value,
     admitted: Option<ir::Value>,
     restarted: Variable,
-    function: ir::Value,
     signature: ir::SigRef,
     param_count: usize,
     outgoing_scalars: usize,
@@ -45,7 +44,6 @@ impl CallLowering {
     pub(super) fn new(
         builder: &mut FunctionBuilder<'_>,
         module: &impl Module,
-        vmctx: ir::Value,
         credit: ir::Value,
         body: &JitBody,
         cancel: &CancellationToken,
@@ -56,12 +54,6 @@ impl CallLowering {
             ));
         }
         let pointer = module.target_config().pointer_type();
-        let function = builder.ins().load(
-            pointer,
-            MemFlagsData::trusted(),
-            vmctx,
-            offset_of!(JitVmCtx, call) as i32,
-        );
         let mut signature = module.make_signature();
         // Runtime pointer, Compact word PC, staged scalar pointer, result pointer.
         signature.params.extend([AbiParam::new(pointer); 4]);
@@ -74,7 +66,6 @@ impl CallLowering {
             restarted,
             credit,
             admitted: admission(builder, credit, body, cancel)?,
-            function,
             signature: builder.import_signature(signature),
             param_count: body.param_count,
             outgoing_scalars: body.outgoing_scalars,
@@ -392,12 +383,20 @@ impl BodyLowering<'_> {
     }
 
     fn invoke_call(&mut self, pc: usize, args: ir::Value, out: ir::Value) -> ir::Value {
+        // Materialize the callback only on the route that invokes it.
+        // Otherwise an indirect target stays live across successful loops.
+        let function = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, call) as i32,
+        );
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
         // The callback owns call safepoints and can grow Scratch. Non-null
         // scalar pointers address this native frame, not the ABI ingress window.
         let call = self.builder.ins().call_indirect(
             self.calls.signature,
-            self.calls.function,
+            function,
             &[self.runtime, pc, args, out],
         );
         self.builder.inst_results(call)[0]

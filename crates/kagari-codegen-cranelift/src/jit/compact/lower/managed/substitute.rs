@@ -137,8 +137,7 @@ impl BodyLowering<'_> {
                 .ok_or_else(|| internal_error("invalid scalar argument"))?;
             return self.read_bits(*slot);
         }
-        let bank = self.scalar_bank();
-        self.load_staged(bank, args.scalar_base + index)
+        self.load_staged(&mut None, args.scalar_base + index)
     }
 
     fn interface_receiver(

@@ -3,14 +3,15 @@
 //! are local SSA values and cannot span any safepoint.
 use super::{BodyLowering, managed::root_window, scalar_type};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
-use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{DirectCall, JitBody, JitSlot, ScalarTerminator};
+use kagari_exec::{
+    abi::representation::ValueType,
+    jit::{DirectCall, JitBody, JitSlot, ScalarTerminator},
+};
 use std::mem;
 
 pub(super) struct Region {
-    pub(super) staged: Vec<Variable>,
     pub(super) miss: ir::Block,
     // Compile-time only. Values and guards are emitted in program order.
     // Writes commit in order before a return or a proven infallible suffix.
@@ -85,8 +86,7 @@ impl BodyLowering<'_> {
         let [refs, scalars] = site.extents.map(usize::from);
         let outgoing = root_window(body, self.pointer)?;
         let mut root_vars = Vec::with_capacity(refs);
-        let mut region = Region {
-            staged: Vec::with_capacity(scalars),
+        let region = Region {
             writes: Vec::new(),
             miss,
         };
@@ -105,10 +105,7 @@ impl BodyLowering<'_> {
             }
             root_vars.push(v);
         }
-        for _ in 0..scalars {
-            region.staged.push(self.builder.declare_var(types::I64));
-        }
-        let mut slots = Vec::with_capacity(body.slots.len());
+        let mut slots = Vec::with_capacity(scalars);
         for (index, &ty) in body.slots.iter().enumerate() {
             let var = self.builder.declare_var(scalar_type(ty)?);
             if let Some(&bits) = scalar_prefix.get(index) {
@@ -119,6 +116,11 @@ impl BodyLowering<'_> {
                 self.builder.def_var(var, value);
             }
             slots.push((ty, var));
+        }
+        // Compact numbers outgoing words immediately after typed locals.
+        // Only the suffix holds packed u64 carriers, regardless of source type.
+        for _ in body.slots.len()..scalars {
+            slots.push((ValueType::U64, self.builder.declare_var(types::I64)));
         }
         let blocks = body
             .blocks
@@ -160,7 +162,7 @@ impl BodyLowering<'_> {
                 continue;
             }
             for op in &block.instructions {
-                self.instruction(op, cancel)?;
+                self.instruction(op, &Default::default(), cancel)?;
             }
             let value = match block.terminator {
                 ScalarTerminator::Return { value, .. } => Some(self.result_word(value)?),

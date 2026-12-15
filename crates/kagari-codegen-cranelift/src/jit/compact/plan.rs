@@ -11,12 +11,13 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
+    heap::ArrayKind,
     jit::{
         DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, ScalarTerminator, Transfer,
+        JitCapacity, JitInstruction, JitSlot, ScalarPrimitive, ScalarTerminator, Transfer,
     },
 };
-use std::slice;
+use std::{iter, slice};
 
 pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
@@ -38,6 +39,113 @@ pub(super) struct Plan {
 
 // Word PC within this caller, then the concrete target in the same image.
 type Site = (usize, usize);
+
+#[derive(Default)]
+pub(super) struct Inputs {
+    pub(super) refs: u8,
+    len: u8,
+    slots: [u32; JitBody::CLEAR_LIMIT],
+}
+
+impl Inputs {
+    fn for_op(op: &JitInstruction, before: &[JitInstruction], locals: usize) -> Option<Self> {
+        let (bases, counts) = match *op {
+            JitInstruction::Primitive {
+                kind,
+                receiver,
+                scalar_base,
+                ..
+            } => {
+                let counts = match kind {
+                    InstalledOp::NativeLeaf { .. } => return None,
+                    InstalledOp::Sqrt(..) => [0, 1],
+                    InstalledOp::Scalar(
+                        ScalarPrimitive::ArrayLength | ScalarPrimitive::StringLength,
+                        _,
+                    ) => [1, 0],
+                    InstalledOp::Scalar(ScalarPrimitive::Read(_), _) | InstalledOp::ReadRoot(_) => {
+                        [1, 1]
+                    }
+                    InstalledOp::Write(ArrayKind::Ref) => [2, 1],
+                    InstalledOp::Write(_) => [1, 2],
+                };
+                ([receiver, scalar_base], counts)
+            }
+            JitInstruction::Allocate(ref plan) => (plan.bases, plan.counts.map(usize::from)),
+            JitInstruction::Enum {
+                operation: EnumOp::Construct { payload, .. },
+                ..
+            } => match payload {
+                JitSlot::Root(slot) => ([slot, 0], [1, 0]),
+                JitSlot::Scalar(slot) => ([0, slot], [0, 1]),
+                JitSlot::Empty => return None,
+            },
+            _ => return None,
+        };
+        // Arrays may read a local range directly. Only an outgoing
+        // window may be suppressed and reconstructed on a miss.
+        if counts[0] != 0 && (bases[0] as usize) < locals {
+            return None;
+        }
+        if counts[0] + counts[1] != before.len() {
+            return None;
+        }
+        let mut slots = [0; JitBody::CLEAR_LIMIT];
+        let sources = JitInstruction::copied_inputs(before, bases, counts, None, &mut slots)?;
+        if sources[..counts[0]]
+            .iter()
+            .any(|&src| src as usize >= locals)
+        {
+            return None;
+        }
+        Some(Self {
+            refs: counts[0] as u8,
+            len: sources.len() as u8,
+            slots,
+        })
+    }
+
+    pub(super) fn sources(&self) -> &[u32] {
+        &self.slots[..usize::from(self.len)]
+    }
+
+    pub(super) fn root(&self, base: u32, i: u8) -> u32 {
+        self.sources()
+            .get(usize::from(i))
+            .copied()
+            .unwrap_or(base + u32::from(i))
+    }
+}
+
+/// The plan and physical lowering consume the same adjacent runs.
+/// A partial or nonlocal transfer stays visible to both.
+pub(super) fn instructions(
+    mut ops: &[JitInstruction],
+    locals: usize,
+) -> impl Iterator<Item = (&JitInstruction, Inputs)> {
+    iter::from_fn(move || {
+        let (op, tail) = ops.split_first()?;
+        let n = ops
+            .iter()
+            .take(JitBody::CLEAR_LIMIT)
+            .take_while(|op| {
+                matches!(
+                    op,
+                    JitInstruction::CopyRoot { .. } | JitInstruction::StageBank { .. }
+                )
+            })
+            .count();
+        if n != 0
+            && let Some(next) = ops.get(n)
+            && let Some(inputs) = Inputs::for_op(next, &ops[..n], locals)
+        {
+            ops = &ops[n + 1..];
+            return Some((next, inputs));
+        }
+        ops = tail;
+        Some((op, Inputs::default()))
+    })
+}
 
 impl Plan {
     pub(super) fn route(&self, site: &DirectCall) -> Option<Call> {
@@ -78,7 +186,11 @@ pub(super) fn prepare(
         }
         plans[i].deferred_roots = true;
         let mut remaining = REGION_BUDGET;
-        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+        for (op, _) in body
+            .blocks
+            .iter()
+            .flat_map(|b| instructions(&b.instructions, body.local_refs))
+        {
             check_cancel(cancel)?;
             let (sites, dynamic) = match op {
                 JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {

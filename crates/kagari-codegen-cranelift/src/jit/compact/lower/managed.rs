@@ -19,7 +19,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::BodyLowering;
+use super::{BodyLowering, Inputs};
 use crate::internal_error;
 
 fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
@@ -122,6 +122,7 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn scalar_bank(&mut self) -> ir::Value {
+        debug_assert!(self.region.is_none());
         let physical = self.physical_scalars();
         if self.out.is_some() {
             return physical;
@@ -180,17 +181,34 @@ impl BodyLowering<'_> {
         self.bank_word(roots, src)
     }
 
-    /// The scalar counterpart of load_root for outgoing arguments. A
-    /// nested call sees the stage of its immediate caller, never Scratch.
+    /// Region outputs follow the typed locals as packed words. A
+    /// physical operation can share one bank address across all inputs.
     fn load_staged(
         &mut self,
-        bank: ir::Value,
+        bank: &mut Option<ir::Value>,
         slot: u32,
     ) -> Result<ir::Value, BackendCompileError> {
-        if let Some(region) = &self.region {
-            return Ok(self.builder.use_var(region.staged[slot as usize]));
+        if self.region.is_some() {
+            return self.read_as(slot, ValueType::U64);
         }
-        self.bank_word(bank, slot)
+        let base = *bank.get_or_insert_with(|| self.scalar_bank());
+        self.bank_word(base, slot)
+    }
+
+    pub(super) fn input_scalar(
+        &mut self,
+        inputs: &Inputs,
+        bank: &mut Option<ir::Value>,
+        base: u32,
+        i: u8,
+    ) -> Result<ir::Value, BackendCompileError> {
+        if let Some(&src) = inputs
+            .sources()
+            .get(usize::from(inputs.refs) + usize::from(i))
+        {
+            return self.read_bits(src);
+        }
+        self.load_staged(bank, base + u32::from(i))
     }
 
     // Physical storage only. Region arguments go through load_root
@@ -304,9 +322,8 @@ impl BodyLowering<'_> {
     pub(super) fn stage_bank(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let (ty, value) = self.read(src)?;
         let bits = self.pack_scalar(ty, value);
-        if let Some(region) = &self.region {
-            self.builder.def_var(region.staged[dst as usize], bits);
-            return Ok(());
+        if self.region.is_some() {
+            return self.write(dst, ValueType::U64, bits);
         }
         let base = self.scalar_bank();
         self.builder
@@ -593,6 +610,7 @@ impl BodyLowering<'_> {
         pc: usize,
         kind: InstalledOp,
         [receiver, index]: [u32; 2],
+        inputs: &Inputs,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
         let active = self.builder.ins().load(
@@ -602,6 +620,7 @@ impl BodyLowering<'_> {
             offset_of!(JitVmCtx, installed_primitives) as i32,
         );
         self.require(active, miss);
+        let mut bank = None;
         let scalar = match kind {
             InstalledOp::NativeLeaf { slot, dst } => {
                 // Inputs already occupy the ordinary call windows. A miss
@@ -640,8 +659,7 @@ impl BodyLowering<'_> {
                     FloatType::F32 => ValueType::F32,
                     FloatType::F64 => ValueType::F64,
                 };
-                let bank = self.scalar_bank();
-                let bits = self.load_staged(bank, index)?;
+                let bits = self.input_scalar(inputs, &mut bank, index, 0)?;
                 let value = self.unpack_scalar(ty, bits)?;
                 let result = self.builder.ins().sqrt(value);
                 self.write(dst, ty, result)?;
@@ -651,16 +669,15 @@ impl BodyLowering<'_> {
                 ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength,
                 dst,
             ) => {
-                let ptr = self.load_root(receiver)?;
+                let ptr = self.load_root(inputs.root(receiver, 0))?;
                 let value = self.physical_length(ptr);
                 self.write_bits(dst, value)?;
                 Some(dst)
             }
             kind => {
-                let ptr = self.load_root(receiver)?;
+                let ptr = self.load_root(inputs.root(receiver, 0))?;
                 let length = self.physical_length(ptr);
-                let bank = self.scalar_bank();
-                let position = self.load_staged(bank, index)?;
+                let position = self.input_scalar(inputs, &mut bank, index, 0)?;
                 match kind {
                     InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
                         if !matches!(
@@ -687,9 +704,9 @@ impl BodyLowering<'_> {
                         if element == ArrayKind::Ref {
                             // Admission excludes any reachable Host proxy.
                             // Storage and parking checks are both vacuous.
-                            self.store_edge(receiver + 1, base, 0, miss)?;
+                            self.store_edge(inputs.root(receiver, 1), base, 0, miss)?;
                         } else {
-                            let bits = self.load_staged(bank, index + 1)?;
+                            let bits = self.input_scalar(inputs, &mut bank, index, 1)?;
                             self.store_element(element, base, bits, miss)?;
                         }
                         None
@@ -698,8 +715,11 @@ impl BodyLowering<'_> {
                 }
             }
         };
-        self.clear_outgoing()?;
-        self.recover(miss, |this| this.call_with_banks(pc, scalar))
+        self.retire_inline()?;
+        self.recover(miss, |this| {
+            this.stage_sources(inputs.sources(), inputs.refs, [receiver, index], None)?;
+            this.call_with_banks(pc, scalar)
+        })
     }
 
     fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value) -> ir::Value {

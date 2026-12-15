@@ -174,6 +174,46 @@ pub enum JitInstruction {
     },
 }
 
+impl JitInstruction {
+    /// Reorder only copies of live locals to distinct outgoing slots. Any
+    /// intervening operation, repeated destination or partial run keeps staging.
+    ///
+    /// The caller proves the bank bounds and outgoing destination bases.
+    /// The borrowed result names the local sources, roots before scalars.
+    pub fn copied_inputs<'a>(
+        block: &[JitInstruction],
+        bases: [u32; 2],
+        counts: [usize; 2],
+        snapshot: Option<u32>,
+        scratch: &'a mut [u32],
+    ) -> Option<&'a [u32]> {
+        let count = counts[0].checked_add(counts[1])?;
+        if count == 0 {
+            return None;
+        }
+        let slots = scratch.get_mut(..count)?;
+        slots.fill(u32::MAX);
+        for op in &block[block.len().checked_sub(count)?..] {
+            let (bank, dst, src) = match *op {
+                JitInstruction::CopyRoot { dst, src } if snapshot.is_none() => (0, dst, src),
+                JitInstruction::StageBank { dst, src } if snapshot.is_none() => (1, dst, src),
+                JitInstruction::Stage { outgoing, src } if snapshot.is_some() => (1, outgoing, src),
+                _ => return None,
+            };
+            let i = dst.checked_sub(snapshot.unwrap_or(bases[bank]))? as usize;
+            if i >= counts[bank] {
+                return None;
+            }
+            let slot = &mut slots[if bank == 0 { i } else { counts[0] + i }];
+            if *slot != u32::MAX {
+                return None;
+            }
+            *slot = src;
+        }
+        Some(slots)
+    }
+}
+
 /// Runtime-derived allocation plan for fields, captures or a fixed reference
 /// array. The opaque request is valid only in this image. The reserved slot
 /// fits the header and both consecutive eight-byte tails.

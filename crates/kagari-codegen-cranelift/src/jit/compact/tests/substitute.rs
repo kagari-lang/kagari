@@ -259,8 +259,8 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         &mut owner,
         [JitBody {
             overflow: Default::default(),
-            slots: vec![I32],
-            param_count: 0,
+            slots: vec![U64, I32],
+            param_count: 1,
             local_refs: 33,
             outgoing_refs: 3,
             outgoing_scalars: 1,
@@ -269,17 +269,18 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                     // The final local is beyond the SSA prefix. Also stage a
                     // root outside the actual argument to test full retirement.
                     CopyRoot { src: 32, dst: 35 },
+                    StageBank { dst: 2, src: 0 },
                     CopyRoot { src: 32, dst: 33 },
                     Primitive {
                         pc: 3,
-                        kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 0),
+                        kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 1),
                         receiver: 33,
-                        scalar_base: 1,
+                        scalar_base: 2,
                     },
                 ],
                 terminator: Return {
                     pc: 5,
-                    value: JitSlot::Scalar(0),
+                    value: JitSlot::Scalar(1),
                 },
             }],
         }],
@@ -294,7 +295,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     ] {
         let mut roots = [ptr::null_mut(); 36];
         roots[32] = ptr;
-        let mut scalars = [0, index];
+        let mut scalars = [index, 0, UNWRITTEN];
         let mut banks = JitBanks {
             sites: ptr::null_mut(),
             roots: roots.as_mut_ptr(),
@@ -308,10 +309,12 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             unexpected_effect,
         );
         context.installed_primitives = installed_primitives;
-        assert_eq!(invoke_native(entry, &[], context), expected);
+        assert_eq!(invoke_native(entry, &[index], context), expected);
         let staged = if expected.0 == JIT_STATUS_OK {
             ptr::null_mut()
         } else {
+            // A cold call receives both arguments, including the high bits.
+            assert_eq!(scalars[2], index);
             ptr
         };
         assert_eq!(roots[32..], [ptr, staged, ptr::null_mut(), staged]);

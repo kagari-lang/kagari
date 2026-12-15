@@ -11,7 +11,10 @@ mod region;
 use self::{
     call::CallLowering, direct::DirectCalls, numeric::Exit, recursion::Kernel, region::Region,
 };
-use super::{abi, check_cancel, plan::Plan};
+use super::{
+    abi, check_cancel,
+    plan::{self, Inputs, Plan},
+};
 use crate::internal_error;
 use cranelift_codegen::{
     CodegenResult, Context,
@@ -107,7 +110,7 @@ pub(super) fn define_linked(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, module, vmctx, credit, body, cancel)?;
+    let calls = CallLowering::new(&mut builder, module, credit, body, cancel)?;
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
@@ -277,9 +280,9 @@ impl BodyLowering<'_> {
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
             self.builder.switch_to_block(self.blocks[index]);
-            for instruction in &block.instructions {
+            for (instruction, inputs) in plan::instructions(&block.instructions, body.local_refs) {
                 check_cancel(cancel)?;
-                self.instruction(instruction, cancel)?;
+                self.instruction(instruction, &inputs, cancel)?;
             }
             self.terminator(&block.terminator, cancel)?;
         }
@@ -327,6 +330,7 @@ impl BodyLowering<'_> {
     fn instruction(
         &mut self,
         instruction: &JitInstruction,
+        inputs: &Inputs,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *instruction {
@@ -386,7 +390,9 @@ impl BodyLowering<'_> {
             } => self.equal(pc, dst, [left, right], text, invert)?,
             JitInstruction::Literal { dst, index, .. } => self.literal(dst, index)?,
             JitInstruction::StaticRoot { pc, slot, dst } => self.static_root(pc, slot, dst)?,
-            JitInstruction::Enum { pc, dst, operation } => self.enumeration(pc, dst, operation)?,
+            JitInstruction::Enum { pc, dst, operation } => {
+                self.enumeration(pc, dst, operation, inputs)?
+            }
             JitInstruction::Field {
                 pc,
                 receiver,
@@ -406,7 +412,7 @@ impl BodyLowering<'_> {
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
-            JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
+            JitInstruction::Allocate(ref plan) => self.allocate(plan, inputs)?,
             JitInstruction::BindArrayLength { root, length } => {
                 self.bind_array_length(root, length)?
             }
@@ -415,7 +421,7 @@ impl BodyLowering<'_> {
                 kind,
                 receiver,
                 scalar_base,
-            } => self.primitive(pc, kind, [receiver, scalar_base])?,
+            } => self.primitive(pc, kind, [receiver, scalar_base], inputs)?,
             JitInstruction::CallWithBanks { pc, scalar_result } => {
                 self.call_with_banks(pc, scalar_result)?;
             }

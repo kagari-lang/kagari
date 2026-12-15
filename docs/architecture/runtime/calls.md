@@ -228,7 +228,22 @@ actual range. A non-consuming effect can intervene. For example, a
 caller may stage its second argument, allocate an array, then stage
 the first argument. Publication must restore the second argument too.
 Scalar slots still count against the original limits. Private staging
-cannot increase logical call depth or replace a GC root.
+cannot increase logical call depth or replace a GC root. In an
+expanded region the scalar window has a typed SSA prefix and a suffix
+of raw argument words. Neither part occupies the caller's physical
+stage.
+
+For a complete adjacent sequence of outgoing copies, the
+[argument proof](../../../crates/kagari-exec/src/jit.rs)
+can identify each original local. The bytecode projector keeps this
+mapping on a call. After linking, physical planning and lowering use
+the same bounded scan for installed primitives, fixed constructors and
+immediate variants. The hit consumes locals directly. Construction
+reads the final input before replacing even an aliased destination.
+Before an uncommitted miss, rebuild the original arguments in both
+banks. An intervening effect, an incomplete input or a local array
+range keeps physical staging. A surviving outgoing root copy anywhere
+in the frame prevents assuming the outgoing area stays empty.
 
 The first observable Runtime transition
 [publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)

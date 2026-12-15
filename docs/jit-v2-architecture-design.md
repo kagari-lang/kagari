@@ -5123,3 +5123,86 @@ stripped pair with and without cancellation, plus unchanged VM, verifier
 and layout checks above. Fixture format, compiler-free consumers with
 and without cancellation, diagnostic Clippy and local gates passed.
 Production −6 effective lines. Cross-platform coverage remains with CI.
+
+### JV60 Pass adjacent inputs from their defining locals
+
+In `buffer.write(index, element)`, Compact can stage a root, a scalar
+and another root. The linked operation used to read those words back
+immediately and zero the whole outgoing root area even on success.
+Allow the installed implementation and small constructors to use the
+same [local source proof](../crates/kagari-exec/src/jit.rs) as calls.
+No new stored instruction or source dependency.
+
+```mermaid
+flowchart LR
+    V[Verified Compact] --> C[Call projection]
+    C --> L[Linked operations and constructors]
+    C --> S[Complete adjacent input proof]
+    L --> F[Physical plan and emission]
+    F --> S
+    S -->|Unproved| P[Original physical staging]
+    S -->|Proved| A[Read live locals]
+    A -->|Hit| R[Commit after all inputs]
+    A -->|Miss| B[Rebuild exact banks from locals]
+    P --> T[Original operation]
+    B --> T
+    T --> G[Publish before Runtime and GC]
+```
+
+[Rust 1.90 copy propagation](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/copy_prop.rs#L7-L18)
+unifies single-assignment copies. Here locals can be reassigned.
+Require an uninterrupted suffix of copies to distinct outgoing
+destinations, with the complete input of both banks. Preserve interleaved
+banks, repeated sources and earlier extra arguments. A local array
+input range is never a stage. Other instructions end the run. Keep
+the original path across effects, blocks and variable-length fills.
+The same bounded scan determines the clean-window proof and emission.
+A fixed scratch area replaces a proposed per-PC queue and per-operation
+allocation. Decline an oversized candidate. Private regions use
+[Cranelift frontend SSA](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend.rs#L416-L470):
+typed scalar locals followed by their packed outgoing words. Remove the
+redundant second vector covering both locals and outgoing slots.
+
+Two JV30 checked pairs. Installed operations alone moved Havlak
+276.99 → 267.00 ms. Adding constructors moved Storage 244.00 →
+213.56, Richards 107.00 → 99.41, CD 112.79 → 105.63 and Havlak
+271.82 → 261.17. A separate untimed Havlak run counted warm block
+entries in optimized CLIF and weighted the uninstrumented AArch64
+instructions by block after matching successors. Approximately 1.87 →
+1.58 billion instructions and 845 → 668 million memory operations
+including 332 → 247 million non-stack stores. Same 12,869,321 direct
+entries and 275,595 publications. These are estimates within JIT text,
+excluding Runtime and GC.
+
+Merging the region slots left a spill in the Vec getter. Load the
+indirect call target at the call, as for other helpers. Removing a stack
+load/store per iteration moved the getter from 76.35 to 69.81 µs,
+iteration 201.88 → 184.83. Checked Result chaining regressed. The
+hot loop now copies the context between two registers on both
+sides of its back edge, with a second branch. Keep it as a control.
+
+Final JV30 against JV59, four checked pairs, all native.
+
+| Case | Before ms | After ms | Paired range |
+|---|---:|---:|---:|
+| Storage | 240.47 | 210.03 | 0.855–0.895 |
+| CD | 113.13 | 104.69 | 0.900–0.954 |
+| Havlak | 277.41 | 256.26 | 0.917–0.950 |
+| Bounce | 46.88 | 48.69 | 1.027–1.062 |
+
+Final JV38 four pairs per policy, 16 cases. Checked µs for short
+enum 168.21 → 78.27, Buffer read 67.79 → 35.35, Vec push/pop
+1424 → 1276 and Result 70.17 → 78.02. Wrapping 186.10 → 96.33,
+61.85 → 29.48, 1404.52 → 1264.29 and 78.52 → 86.33 respectively.
+Wrapping Option +10%. Checked sum of per-image medians for native
+preparation 292.12 → 290.00 ms, text 541252 → 530052 B.
+Wrapping 277.64 → 274.85 ms and 527508 → 517048 B.
+
+Four backend, two projector and fifteen SDK cases plus five with
+cancellation passed. Strengthened cold reconstruction of a full-width
+index with an unrelated live argument, aliased nine-element construction
+and a partial root and scalar call interrupted by collection.
+Compiler-free plain and cancellable JIT, diagnostic and workspace
+Clippy, format, structure and diff checks passed. CI retains platform
+coverage. Next examine redundant initialization on ordinary calls,
+retaining the partial-input and late-miss witnesses.

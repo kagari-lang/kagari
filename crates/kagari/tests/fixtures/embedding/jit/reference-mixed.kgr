@@ -113,8 +113,11 @@ fn widen(number: Number) -> i64 {
 }
 
 pub fn carry(items: [i32], signed: i32, unsigned: u32) -> i64 {
-    val options = [Choice::First, Choice::Items(items), Choice::Last];
-    val tags = update(options[0], 1) * 100 + update(options[1], signed) * 10 + update(options[2], 2);
+    val first = Choice::First;
+    val selected = Choice::Items(items);
+    val last = Choice::Last;
+    val options = [first, selected, last, last, first, selected, first, selected, last];
+    val tags = update(options[4], 1) * 100 + update(options[7], signed) * 10 + update(options[8], 2);
     widen(Number::Signed(signed)) + widen(Number::Unsigned(unsigned)) + (tags as i64)
 }
 
