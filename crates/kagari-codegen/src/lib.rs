@@ -2,6 +2,7 @@
 pub mod compact;
 pub mod diagnostic;
 pub mod object;
+pub mod ssa;
 use kagari_exec::abi::native::{BackendId, BackendTarget};
 
 /// Complete code-generation identity for reuse across runtime installations.

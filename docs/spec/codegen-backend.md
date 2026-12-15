@@ -21,7 +21,11 @@ to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original
 Compact word offsets across renumbering.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
-It has no serialization format. Custom implementations of
+It has no serialization format. Scalar-only argument moves keep their
+original word PCs. The shared [native graph](../../crates/kagari-codegen/src/ssa.rs)
+resolves surviving moves into typed values, predecessor transfers and
+ordered call inputs during compilation. The graph and its IDs expire
+with the compilation unit. Custom implementations of
 [`JitPreparation`](../../crates/kagari-runtime/src/compact/jit.rs)
 now accept `&[Option<JitBody>]` after linking. Consume the supplied
 slots directly and preserve empty entries and wire indices. This

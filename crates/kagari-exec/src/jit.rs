@@ -134,8 +134,10 @@ pub enum JitInstruction {
         dst: u32,
         src: u32,
     },
-    /// Stage one canonical scalar into the outgoing bank, relative to its start.
+    /// Evaluate a scalar argument at its original word PC. The relative
+    /// outgoing index describes the verified use, independent of placement.
     Stage {
+        pc: usize,
         outgoing: u32,
         src: u32,
     },
@@ -195,7 +197,9 @@ impl JitInstruction {
             let (bank, dst, src) = match *op {
                 JitInstruction::CopyRoot { dst, src } if snapshot.is_none() => (0, dst, src),
                 JitInstruction::StageBank { dst, src } if snapshot.is_none() => (1, dst, src),
-                JitInstruction::Stage { outgoing, src } if snapshot.is_some() => (1, outgoing, src),
+                JitInstruction::Stage { outgoing, src, .. } if snapshot.is_some() => {
+                    (1, outgoing, src)
+                }
                 _ => return None,
             };
             let i = dst.checked_sub(snapshot.unwrap_or(bases[bank]))? as usize;

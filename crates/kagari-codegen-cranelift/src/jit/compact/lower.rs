@@ -122,7 +122,7 @@ pub(super) fn define_linked(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, pointer, credit, body)?;
+    let calls = CallLowering::new(&mut builder, pointer, credit, body, cancel)?;
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
@@ -328,6 +328,7 @@ impl<'a> BodyLowering<'a> {
             }
             self.instructions(&block.instructions, body.local_refs, cancel)?;
             self.initialize_to(outgoing)?;
+            self.calls.transfer(&mut self.builder, index, cancel)?;
             self.terminator(&block.terminator, cancel)?;
         }
         self.builder.switch_to_block(self.error);
@@ -453,7 +454,7 @@ impl<'a> BodyLowering<'a> {
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::StageBank { dst, src } => self.stage_bank(dst, src)?,
-            JitInstruction::Stage { outgoing, src } => self.stage(outgoing, src)?,
+            JitInstruction::Stage { pc, src, .. } => self.capture_argument(pc, src)?,
             JitInstruction::Call(site) => {
                 self.prepare_outgoing()?;
                 match site.args {
@@ -461,14 +462,17 @@ impl<'a> BodyLowering<'a> {
                         base,
                         count,
                         self_tail,
-                    } => self.call(
-                        site.pc,
-                        base,
-                        count as usize,
-                        site.scalar_result(),
-                        self_tail,
-                        cancel,
-                    )?,
+                    } => {
+                        self.spill_arguments(site.pc, base as usize, count as usize, cancel)?;
+                        self.call(
+                            site.pc,
+                            base,
+                            count as usize,
+                            site.scalar_result(),
+                            self_tail,
+                            cancel,
+                        )?;
+                    }
                     CallArgs::Banks { .. } => {
                         self.call_with_banks(site.pc, site.scalar_result())?
                     }

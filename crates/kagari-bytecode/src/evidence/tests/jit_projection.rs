@@ -397,6 +397,7 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
                 result: JitSlot::Scalar(0)
             }),
             JitInstruction::Stage {
+                pc: 2,
                 outgoing: 1,
                 src: 0
             },
@@ -529,10 +530,12 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         recursive.instructions,
         [
             JitInstruction::Stage {
+                pc: 1,
                 outgoing: 0,
                 src: 0
             },
             JitInstruction::Stage {
+                pc: 2,
                 outgoing: 1,
                 src: 1
             },

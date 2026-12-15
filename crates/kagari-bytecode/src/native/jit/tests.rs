@@ -154,6 +154,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         body.blocks[0].instructions,
         [
             JitInstruction::Stage {
+                pc: 0,
                 outgoing: 1,
                 src: 0
             },
@@ -168,6 +169,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
                 result: JitSlot::Scalar(0)
             }),
             JitInstruction::Stage {
+                pc: 3,
                 outgoing: 0,
                 src: 0
             },
