@@ -1483,6 +1483,71 @@ failure case with a capacity miss at the second level. That miss exposes
 case, full suite and backend matrices remain CI work. The projected
 Rust move now requires its origin. Wire and runtime ABI IDs are unchanged.
 
+### NA01 verified operands
+
+Consider creating a Future with a scalar followed by a String.
+The producer can stage the String first. Root position zero and
+scalar position zero are distinct and the resume parameter order
+is independent of both the move order and the bank order. Similarly
+`HostSetFieldScalar` reads a root receiver and a scalar, while its getter
+reads the root and defines the scalar. The verifier knew all four
+roles. Previously the flow seal discarded them, native projection
+rematched operand layouts and import signatures, and expansion inferred
+the user prefix by subtracting captures or an interface receiver.
+
+[Seal the operand roles](../crates/kagari-bytecode/src/verify/operands.rs)
+at the decoded ordinal before rewriting. Keep the exact local type
+through its Value or Cell declaration, positional reads, temporary and
+final writes, and the window action. Preserve each local reference
+range compactly. A move takes its type from its source. Only the
+verifier compares its temporary type ID against every incoming use.
+Store consumers' slots once in declaration order with the checked
+counts for each bank. A zero-input consume still retires the window.
+The call's receiver remains separate. Reuse these facts for projected
+destinations, original scalar windows, expansion placement and
+Runtime effect operands. Adapter support remains an explicit decision.
+`FormatBuiltin` still supplies interpreted boundaries in mixed execution
+tests. An Await result describes a successful write, independent of
+the park mask for the prior state.
+
+Compared with 5c59a41f9 under the [control-flow protocol](#na01-verified-control-flow),
+including drop and four alternating process pairs on the same Mac.
+Added both stripped [argument controls](#na01-scalar-argument-definitions)
+to the structural comparison. All 24 full projection dumps matched for
+both policies. Median µs per operation follow.
+
+| Input | Decode and verify before → after | Inline projection before → after |
+| --- | ---: | ---: |
+| Equal lengths | 99.36 → 99.96 | 2.28 → 2.23 |
+| Storage | 372.15 → 373.65 | 6.41 → 6.28 |
+| CD | 24,625.29 → 24,590.41 | 132.47 → 129.67 |
+| Havlak | 13,030.08 → 13,086.77 | 93.72 → 94.09 |
+| 193 sites | 853.61 → 851.08 | 41.83 → 41.11 |
+
+The 14 AWFY seals together grew by 369,456 requested bytes to
+15,944,661. Their retained projection stayed at 954,853 bytes. The
+193-site seal grew by 39,344 to 479,567 bytes. No stable timing
+advantage is claimed. This storage is temporary preparation input.
+Avoid keeping a second copy per tier, interpretation or active frame.
+
+**From scratch.** Keep a single verified description of reads, writes
+and consumption, scoped to the body. A right-hand argument can change
+an earlier source and only the verified use identifies the required
+value. Do not give a transformed instruction offset authority over the
+original graph. NA01 still needs to consume these definitions before
+branch folding and substitution, including cyclic inputs, precise
+effects, reference liveness and suspension edges. Retire the temporary
+window-only lookup when the shared builder takes over.
+
+Fifteen projection, five verifier and nine SDK tests passed. Existing
+scenarios now distinguish reversed capture moves, scalar-first Future
+arguments, the separate receiver, both writes of a fused concatenation,
+a missing range endpoint and the old Await destination. SDK sampling
+included Host reentry, live cells, retained closures, interface reload,
+cold statics, packed arrays and result propagation. Structure, workspace
+fmt, all-target Clippy and diff checks passed. Full matrices including
+platform-specific AOT remain in CI. Wire and runtime ABI IDs are unchanged.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

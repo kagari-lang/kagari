@@ -162,7 +162,13 @@ pub(super) fn verify_function<'a>(
     Ok(VerifiedBody {
         decoded,
         receivers,
-        flow: flow.seal(&steps, refs + scalars, params, budget)?,
+        flow: flow.seal(
+            &steps,
+            refs + scalars,
+            params,
+            [ref_count as u32, function.max_out_refs.into()],
+            budget,
+        )?,
         owner,
         park_liveness: parks.into_boxed_slice(),
         self_tail_calls,
@@ -281,7 +287,7 @@ impl Checker<'_, '_> {
         params: impl ExactSizeIterator<Item = &'a Ty> + Clone,
         bases: [u32; 2],
         budget: &mut Budget<'_>,
-    ) -> Result<Box<[(u32, u32)]>, VerifyError> {
+    ) -> Result<flow::WindowInputs, VerifyError> {
         self.window_carriers(params.cloned().map(SlotType::Value), bases, budget)
     }
 
@@ -290,7 +296,7 @@ impl Checker<'_, '_> {
         carriers: impl ExactSizeIterator<Item = SlotType> + Clone,
         bases: [u32; 2],
         budget: &mut Budget<'_>,
-    ) -> Result<Box<[(u32, u32)]>, VerifyError> {
+    ) -> Result<flow::WindowInputs, VerifyError> {
         budget.operands(carriers.len())?;
         budget.work(carriers.len())?;
         let mut counts = [0; 2];
@@ -305,14 +311,19 @@ impl Checker<'_, '_> {
             self.layout.window(SlotBank::Ref, bases[0], counts[0])?,
             self.layout.window(SlotBank::Scalar, bases[1], counts[1])?,
         ];
-        Ok(carriers
+        let slots = carriers
             .map(|ty| {
                 let slot = &mut slots[bank_index(ty.bank())];
                 let entry = (*slot, self.type_id(ty));
                 *slot += 1;
                 entry
             })
-            .collect())
+            .collect();
+        // Each count fits the corresponding verified outgoing bank.
+        Ok(flow::WindowInputs {
+            counts: counts.map(|n| n as u16),
+            slots,
+        })
     }
 
     fn type_id(&mut self, slot: SlotType) -> u32 {

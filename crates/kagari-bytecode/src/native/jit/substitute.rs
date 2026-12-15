@@ -127,13 +127,9 @@ impl Projection<'_> {
             CallArgs::Banks { refs, scalars } => (refs, scalars, None),
             CallArgs::Snapshot {
                 base,
-                count,
                 self_tail: false,
-            } => (
-                0,
-                self.slots.len() as u32 + base,
-                Some((base, count as usize)),
-            ),
+                ..
+            } => (0, self.slots.len() as u32 + base, Some(base)),
             CallArgs::Snapshot {
                 self_tail: true, ..
             } => return None,
@@ -174,10 +170,7 @@ impl Projection<'_> {
             return None;
         }
         let first_out = caller.refs.len() as u32;
-        let (refs, scalars) = self.program.user_inputs(id);
-        if snapshot.is_some_and(|(_, count)| refs != 0 || scalars != count) {
-            return None;
-        }
+        let [refs, scalars] = self.flow.operands.counts(index)?;
         let (r, rend) = placement(refs, ref_base, first_out, ref_count as u32)?;
         let (s, send) = placement(
             scalars,
@@ -187,13 +180,7 @@ impl Projection<'_> {
         )?;
         JitCapacity::demand(1, 1, [rend, send])?;
         let bases = [r, s];
-        let sources = defer(
-            block,
-            bases,
-            [refs, scalars],
-            snapshot.map(|(offset, _)| offset),
-        )
-        .unwrap_or_default();
+        let sources = defer(block, bases, [refs, scalars], snapshot).unwrap_or_default();
         if captures.is_some() && sources.len() != refs + scalars {
             return None;
         }
@@ -203,7 +190,7 @@ impl Projection<'_> {
             pc: call.pc,
             target: target as usize,
             result: call.result,
-            snapshot: snapshot.map(|(offset, _)| offset),
+            snapshot,
             bases,
             params: [refs.try_into().ok()?, scalars.try_into().ok()?],
             ends: [rend, send],
@@ -256,7 +243,7 @@ impl Projection<'_> {
                     (args, base.checked_add(ends[1])?)
                 }
                 CallArgs::Banks { refs, scalars } => {
-                    self.bank_args([refs, scalars], target, ends, block)?
+                    self.bank_args(index, [refs, scalars], target, ends, block)?
                 }
             };
             let body = self
@@ -495,6 +482,7 @@ impl Projection<'_> {
 
     fn bank_args(
         &self,
+        index: usize,
         [ref_base, scalar_base]: [u32; 2],
         target: Target,
         ends: [u32; 2],
@@ -505,19 +493,12 @@ impl Projection<'_> {
         }
         let caller = self.program.function(self.id)?;
         let callee = self.program.function(target.function)?;
-        let (mut refs, mut scalars) = self.program.user_inputs(target.function);
+        let [refs, scalars] = self.flow.operands.counts(index)?;
         let prefix = target.prefix;
         let captured = match prefix {
             Prefix::None => 0,
             Prefix::Closure { scalars, .. } => usize::from(scalars),
-            Prefix::Interface { scalar, .. } => {
-                if scalar {
-                    scalars = scalars.checked_sub(1)?
-                } else {
-                    refs = refs.checked_sub(1)?
-                }
-                usize::from(scalar)
-            }
+            Prefix::Interface { scalar, .. } => usize::from(scalar),
         };
         let first_out = caller.refs.len() as u32;
         let (_, ref_end) = placement(refs, ref_base, first_out, ends[0])?;

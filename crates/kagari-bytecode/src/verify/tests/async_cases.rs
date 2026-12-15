@@ -2,7 +2,10 @@ use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::{
     program::ModuleRef,
     program::{CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank, SlotType},
-    verify::VerifyError,
+    verify::{
+        VerifyError,
+        operands::{Outgoing, Slot},
+    },
     word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
@@ -546,7 +549,13 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
 
     // The resume join needs slot 2 solely for Watch. Slot 1 will be written by
     // Await, and the scalar watch sharing the packed word isn't a GC root.
-    let masks = check_body(&program, 0).unwrap().park_liveness;
+    let sealed = check_body(&program, 0).unwrap();
+    let op = &sealed.flow.operands.operations[2];
+    assert_eq!(sealed.decoded[2].start_pc, park as usize);
+    assert_eq!(op.reads, [Some(Slot::Root(0)), None, None]);
+    assert_eq!(op.write, Some(Slot::Root(1)));
+    assert_eq!(op.outgoing, Outgoing::Clean);
+    let masks = sealed.park_liveness;
     // The two awaits share one block. Only the first must keep slot 0.
     let [before, at_result] = &*masks else {
         panic!("expected both awaits");
@@ -704,7 +713,13 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     with_origin(factory, Opcode::MakeFuture, make);
     with_origin(factory, Opcode::ReturnRef, Operands::A { a: 1 });
     program.functions.push(resume);
-    assert!(check(&program).is_ok());
+    let sealed = check_body(&program, 0).unwrap();
+    // The resume body takes the scalar first, even though its creator
+    // moves the reference first and the verifier numbers roots first.
+    assert_eq!(
+        sealed.flow.operands.arguments(2),
+        Some([Slot::Scalar(0), Slot::Root(0)].as_slice())
+    );
 
     let mut other_creator = program.clone();
     other_creator.functions[0]

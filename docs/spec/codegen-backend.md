@@ -16,7 +16,15 @@ branch destinations, root-bank operations, checked field and array layouts
 and Runtime helper sites from verified bodies in function index order.
 The [verification seal](../../crates/kagari-bytecode/src/verify/flow.rs)
 owns reachable ranges, ordered edges, ingress counts and staged root
-extents. Capture declarations initialize entry values once. A backedge
+extents. Its [operand records](../../crates/kagari-bytecode/src/verify/operands.rs)
+index decoded instructions before fusion or substitution. They identify
+local reads, temporary and final definitions, and outgoing moves and
+consumers. Call arguments follow declaration order. Projection uses the
+verified bank counts for user arguments, excluding capture and receiver
+prefixes. A local identifies the exact value or cell payload through
+its function's typed bank. Runtime effect adapters publish scalar reads
+and recover scalar writes from these same roles.
+Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original
 Compact word offsets across renumbering.

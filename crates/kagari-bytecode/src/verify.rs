@@ -5,6 +5,7 @@ pub(crate) mod flow;
 pub mod inline;
 pub mod layout;
 mod liveness;
+pub(crate) mod operands;
 mod origins;
 mod product;
 mod receiver;
@@ -359,15 +360,6 @@ impl VerifiedCompactProgram {
 
     pub(crate) fn flow(&self, id: FunctionRef) -> &flow::VerifiedFlow {
         &self.flow[id.index()]
-    }
-
-    /// Verified user argument counts by bank. Captures precede the arguments.
-    pub(crate) fn user_inputs(&self, id: FunctionRef) -> (usize, usize) {
-        let [refs, scalars] = self.flow(id).inputs;
-        let (r, s) = self
-            .closure_entry(id)
-            .map_or((0, 0), ClosureEntry::capture_counts);
-        (refs as usize - r, scalars as usize - s)
     }
 
     pub(crate) fn reference_fact(&self, id: FunctionRef, pc: u32) -> Option<ReferenceFact> {

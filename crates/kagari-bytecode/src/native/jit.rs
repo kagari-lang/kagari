@@ -10,9 +10,13 @@ use self::{managed::Layouts, substitute::Budget};
 use super::scalar::ProjectionError;
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
-    verify::{ReferenceFact, SelfTailCall, VerifiedCompactProgram, flow::VerifiedFlow},
+    verify::{
+        ReferenceFact, SelfTailCall, VerifiedCompactProgram,
+        flow::VerifiedFlow,
+        operands::{Operation, Outgoing, Slot},
+    },
     word::{
-        DecodedInstruction, Opcode, Operands, ResultSlot,
+        DecodedInstruction, Opcode, Operands,
         hashing::HashInput,
         numeric::{RightOperand, scalar_operation},
     },
@@ -34,7 +38,10 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::collections::{HashMap, VecDeque};
+use std::{
+    array,
+    collections::{HashMap, VecDeque},
+};
 
 /// Select the call contract of the consuming backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,7 +291,7 @@ impl Projection<'_> {
             for index in range.start..limit {
                 check(self.cancel)?;
                 let instruction = self.code[index];
-                let Some(projected) = self.instruction(instruction)? else {
+                let Some(projected) = self.instruction(index)? else {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected
@@ -562,10 +569,9 @@ impl Projection<'_> {
         }))))
     }
 
-    fn instruction(
-        &mut self,
-        instruction: DecodedInstruction,
-    ) -> Result<Option<JitInstruction>, ProjectionError> {
+    fn instruction(&mut self, index: usize) -> Result<Option<JitInstruction>, ProjectionError> {
+        let instruction = self.code[index];
+        let operation = &self.flow.operands.operations[index];
         let pc = instruction.start_pc;
         Ok(Some(match (instruction.opcode, instruction.operands) {
             (Opcode::LoadImmI | Opcode::LoadConst | Opcode::LoadConstWide, _) => {
@@ -584,23 +590,22 @@ impl Projection<'_> {
                 {
                     JitInstruction::Hash { dst, src, kind }
                 } else {
-                    let source = matches!(input, HashInput::Scalar(_)).then_some(src);
-                    JitInstruction::Effect {
-                        pc,
-                        inputs: [source, None],
-                        output: Some(dst),
-                    }
-                }
-            }
-            (Opcode::MoveToOutScalar, Operands::Ab { a, b }) if !self.managed_staging => {
-                JitInstruction::Stage {
-                    pc,
-                    outgoing: a - self.slots.len() as u32,
-                    src: b,
+                    effect(pc, operation)
                 }
             }
             (Opcode::MoveToOutScalar, Operands::Ab { a, b }) => {
-                JitInstruction::StageBank { dst: a, src: b }
+                if self.managed_staging {
+                    JitInstruction::StageBank { dst: a, src: b }
+                } else {
+                    let Outgoing::Move(Slot::Scalar(outgoing)) = operation.outgoing else {
+                        return Err(ProjectionError::Function(self.id));
+                    };
+                    JitInstruction::Stage {
+                        pc,
+                        outgoing: outgoing.into(),
+                        src: b,
+                    }
+                }
             }
             (Opcode::MoveRef | Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
                 JitInstruction::CopyRoot { dst: a, src: b }
@@ -610,8 +615,8 @@ impl Projection<'_> {
                 Operands::CallDirect {
                     ref_base,
                     scalar_base,
-                    result,
                     target,
+                    ..
                 },
             ) => {
                 let binding = if opcode == Opcode::CallDirect {
@@ -619,59 +624,26 @@ impl Projection<'_> {
                 } else {
                     CallTarget::Helper(target)
                 };
-                if !self.managed_staging {
-                    let (_, count) = self.program.user_inputs(FunctionRef::new(target as usize));
-                    return Ok(Some(self.scalar_call(
-                        pc,
-                        binding,
-                        scalar_base,
-                        result,
-                        count,
-                    )));
-                }
-                banked_call(pc, binding, ref_base, scalar_base, result)
+                self.call(index, binding, ref_base, scalar_base)?
             }
             (
                 Opcode::CallNative,
                 Operands::CallNative {
                     ref_base,
                     scalar_base,
-                    result,
                     import,
+                    ..
                 },
-            ) => {
-                let binding = CallTarget::Native(import);
-                if !self.managed_staging {
-                    let signature = &self
-                        .program
-                        .native_import(self.id, import)
-                        .ok_or(ProjectionError::Function(self.id))?
-                        .signature;
-                    return Ok(Some(self.scalar_call(
-                        pc,
-                        binding,
-                        scalar_base,
-                        result,
-                        signature.params.len(),
-                    )));
-                }
-                banked_call(pc, binding, ref_base, scalar_base, result)
-            }
+            ) => self.call(index, CallTarget::Native(import), ref_base, scalar_base)?,
             (
                 Opcode::CallClosure,
                 Operands::CallClosure {
                     receiver,
                     ref_base,
                     scalar_base,
-                    result,
+                    ..
                 },
-            ) => banked_call(
-                pc,
-                CallTarget::Closure(receiver),
-                ref_base,
-                scalar_base,
-                result,
-            ),
+            ) => self.call(index, CallTarget::Closure(receiver), ref_base, scalar_base)?,
             (
                 Opcode::CallInterface,
                 Operands::CallInterface {
@@ -679,15 +651,14 @@ impl Projection<'_> {
                     contract,
                     ref_base,
                     scalar_base,
-                    result,
+                    ..
                 },
-            ) => banked_call(
-                pc,
+            ) => self.call(
+                index,
                 CallTarget::Interface { receiver, contract },
                 ref_base,
                 scalar_base,
-                result,
-            ),
+            )?,
             _ => {
                 if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
                     if let JitInstruction::Array { length, .. } = &mut access
@@ -699,8 +670,8 @@ impl Projection<'_> {
                     access
                 } else if let Some(constructor) = self.managed.constructor(instruction) {
                     constructor
-                } else if let Some(effect) = project_effect(instruction) {
-                    effect
+                } else if frame_effect(instruction.opcode) {
+                    effect(pc, operation)
                 } else {
                     return Ok(project_numeric(instruction));
                 }
@@ -708,60 +679,45 @@ impl Projection<'_> {
         }))
     }
 
-    fn scalar_call(
+    fn call(
         &self,
-        pc: usize,
+        index: usize,
         target: CallTarget,
-        scalar_base: u32,
-        result: ResultSlot,
-        count: usize,
-    ) -> JitInstruction {
-        // The caller has neither local nor outgoing roots. Verification has
-        // already matched every inhabited argument and the result to those
-        // banks. Unit and Never returns have no physical destination.
-        let base = if count == 0 {
-            0
+        refs: u32,
+        scalars: u32,
+    ) -> Result<JitInstruction, ProjectionError> {
+        let pc = self.code[index].start_pc;
+        let operands = &self.flow.operands;
+        let args = if self.managed_staging {
+            CallArgs::Banks { refs, scalars }
         } else {
-            scalar_base - self.slots.len() as u32
+            // The verified call has no roots. Its ordered inputs form a
+            // contiguous scalar range relative to the outgoing base.
+            let inputs = operands
+                .arguments(index)
+                .ok_or(ProjectionError::Function(self.id))?;
+            let self_tail = matches!(target, CallTarget::Current(_))
+                && self
+                    .self_tail_calls
+                    .binary_search_by_key(&pc, |site| site.call_pc)
+                    .is_ok();
+            CallArgs::Snapshot {
+                base: inputs.first().copied().and_then(Slot::scalar).unwrap_or(0),
+                count: inputs.len() as u32,
+                self_tail,
+            }
         };
-        let self_tail = matches!(target, CallTarget::Current(_))
-            && self
-                .self_tail_calls
-                .binary_search_by_key(&pc, |site| site.call_pc)
-                .is_ok();
-        JitInstruction::Call(CallSite {
+        let result = match operands.operations[index].write {
+            None => JitSlot::Empty,
+            Some(Slot::Scalar(slot)) => JitSlot::Scalar(slot.into()),
+            Some(Slot::Root(slot)) => JitSlot::Root(slot.into()),
+        };
+        Ok(JitInstruction::Call(CallSite {
             pc,
             target,
-            args: CallArgs::Snapshot {
-                base,
-                count: count as u32,
-                self_tail,
-            },
-            result: destination(result),
-        })
-    }
-}
-
-fn banked_call(
-    pc: usize,
-    target: CallTarget,
-    refs: u32,
-    scalars: u32,
-    result: ResultSlot,
-) -> JitInstruction {
-    JitInstruction::Call(CallSite {
-        pc,
-        target,
-        args: CallArgs::Banks { refs, scalars },
-        result: destination(result),
-    })
-}
-
-fn destination(result: ResultSlot) -> JitSlot {
-    match result {
-        ResultSlot::Unit => JitSlot::Empty,
-        ResultSlot::Scalar(slot) => JitSlot::Scalar(slot),
-        ResultSlot::Ref(slot) => JitSlot::Root(slot),
+            args,
+            result,
+        }))
     }
 }
 
@@ -774,84 +730,74 @@ fn scalar_type(ty: &Ty) -> Option<ValueType> {
     }
 }
 
-fn project_effect(instruction: DecodedInstruction) -> Option<JitInstruction> {
-    // Pack only scalar locals, in wire order. Constructors with window operands
-    // consume Runtime's already-staged slots rather than marshalling their bases.
-    let (inputs, output) = match (instruction.opcode, instruction.operands) {
-        (Opcode::MakeRange, Operands::MakeRange { start, end, .. }) => ([start, end], None),
-        (Opcode::RangeBound, Operands::RangeBound { upper, .. }) => ([Some(upper), None], None),
-        (Opcode::MakeCellScalar | Opcode::WriteCellScalar, Operands::Ab { b: src, .. })
-        | (Opcode::SetStructFieldScalar, Operands::StructFieldWrite { src, .. })
-        | (Opcode::HostSetFieldScalar, Operands::Field { value: src, .. })
-        | (Opcode::StoreStaticScalar, Operands::Index { reg: src, .. })
-        | (
-            Opcode::MakeInterface,
-            Operands::MakeInterface {
-                receiver: src,
-                bank: SlotBank::Scalar,
-                ..
-            },
-        )
-        | (Opcode::ArrayRepeatRef, Operands::Abc { c: src, .. })
-        | (Opcode::ArrayGetRef | Opcode::ArraySetRef, Operands::Abc { b: src, .. }) => {
-            ([Some(src), None], None)
-        }
-        (Opcode::ArrayRepeatScalar | Opcode::ArraySetScalar, Operands::Abc { b, c, .. }) => {
-            ([Some(b), Some(c)], None)
-        }
-        (Opcode::ArrayGetScalar, Operands::Abc { b, c, .. }) => ([Some(b), None], Some(c)),
-        (Opcode::ReadCellScalar, Operands::Ab { b: dst, .. })
-        | (Opcode::HostGetFieldScalar, Operands::Field { value: dst, .. })
-        | (Opcode::LoadStaticScalar, Operands::Index { reg: dst, .. })
-        | (Opcode::GetTupleFieldScalar, Operands::TupleField { dst, .. })
-        | (
-            Opcode::GetStructFieldScalar
+// Runtime has a synchronous in-frame adapter for each of these operations.
+// Argument roles belong to verification, independently of adapter selection.
+fn frame_effect(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::MakeRange
+            | Opcode::RangeBound
+            | Opcode::MakeCellScalar
+            | Opcode::WriteCellScalar
+            | Opcode::SetStructFieldScalar
+            | Opcode::HostSetFieldScalar
+            | Opcode::StoreStaticScalar
+            | Opcode::MakeInterface
+            | Opcode::ArrayRepeatRef
+            | Opcode::ArrayGetRef
+            | Opcode::ArraySetRef
+            | Opcode::ArrayRepeatScalar
+            | Opcode::ArraySetScalar
+            | Opcode::ArrayGetScalar
+            | Opcode::ReadCellScalar
+            | Opcode::HostGetFieldScalar
+            | Opcode::LoadStaticScalar
+            | Opcode::GetTupleFieldScalar
+            | Opcode::GetStructFieldScalar
             | Opcode::GetEnumPayloadScalar
             | Opcode::EnumTag
-            | Opcode::TestEnumVariant,
-            Operands::AggregateRead { dst, .. },
-        )
-        | (
-            Opcode::StringEq | Opcode::StringNotEq | Opcode::IdentityEq | Opcode::IdentityNotEq,
-            Operands::Abc { a: dst, .. },
-        ) => ([None, None], Some(dst)),
-        (
-            Opcode::MakeCellRef
+            | Opcode::TestEnumVariant
+            | Opcode::StringEq
+            | Opcode::StringNotEq
+            | Opcode::IdentityEq
+            | Opcode::IdentityNotEq
+            | Opcode::MakeCellRef
             | Opcode::ReadCellRef
             | Opcode::WriteCellRef
             | Opcode::UpcastInterface
-            | Opcode::DisplayString,
-            Operands::Ab { .. },
-        )
-        | (
-            Opcode::LoadString
+            | Opcode::DisplayString
+            | Opcode::LoadString
             | Opcode::LoadStringWide
             | Opcode::LoadStaticRef
-            | Opcode::StoreStaticRef,
-            Operands::Index { .. },
-        )
-        | (Opcode::HostGetFieldRef | Opcode::HostSetFieldRef, Operands::Field { .. })
-        | (
-            Opcode::MakeInterface,
-            Operands::MakeInterface {
-                bank: SlotBank::Ref,
-                ..
-            },
-        )
-        | (Opcode::StrConcatN, Operands::StrConcatN { .. })
-        | (Opcode::StringPartsJoin, Operands::Abc { .. })
-        | (Opcode::MakeArrayScalar, Operands::MakeArray { .. })
-        | (Opcode::MakeTuple, Operands::MakeTuple { .. })
-        | (Opcode::GetTupleFieldRef, Operands::TupleField { .. })
-        | (Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef, Operands::AggregateRead { .. })
-        | (Opcode::SetStructFieldRef, Operands::StructFieldWrite { .. }) => ([None, None], None),
-        _ => return None,
-    };
-    Some(JitInstruction::Effect {
-        pc: instruction.start_pc,
+            | Opcode::StoreStaticRef
+            | Opcode::HostGetFieldRef
+            | Opcode::HostSetFieldRef
+            | Opcode::StrConcatN
+            | Opcode::StringPartsJoin
+            | Opcode::MakeArrayScalar
+            | Opcode::MakeTuple
+            | Opcode::GetTupleFieldRef
+            | Opcode::GetStructFieldRef
+            | Opcode::GetEnumPayloadRef
+            | Opcode::SetStructFieldRef
+    )
+}
+
+fn effect(pc: usize, op: &Operation) -> JitInstruction {
+    // Roots already live in Runtime. Preserve gaps between scalar reads
+    // such as the missing first endpoint in an upper-only range.
+    let mut reads = op
+        .reads
+        .into_iter()
+        .filter(|read| !matches!(read, Some(Slot::Root(_))));
+    let inputs = array::from_fn(|_| reads.next().flatten().and_then(Slot::scalar));
+    debug_assert!(reads.flatten().next().is_none());
+    debug_assert!(op.temporary.and_then(Slot::scalar).is_none());
+    JitInstruction::Effect {
+        pc,
         inputs,
-        output,
-    })
+        output: op.write.and_then(Slot::scalar),
+    }
 }
 
 fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {
