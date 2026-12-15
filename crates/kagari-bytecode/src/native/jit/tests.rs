@@ -281,6 +281,19 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     };
     closure.emit(Opcode::CaptureRef, Operands::A { a: 0 });
     closure.emit(Opcode::CaptureScalar, Operands::A { a: 0 });
+    // Re-enter the first executable word with an updated value. The
+    // capture declarations belong only to initial ingress.
+    closure.emit(
+        Opcode::JumpIfLtI32Imm,
+        Operands::CompareBranchImm {
+            lhs: 0,
+            imm: 0,
+            invert: false,
+            offset: 4,
+        },
+    );
+    closure.emit(Opcode::LoadImmI, Operands::Imm { dst: 0, imm: -1 });
+    closure.emit(Opcode::JumpBack, Operands::Jump { offset: -3 });
     closure.emit(Opcode::ReturnScalar, Operands::A { a: 1 });
     fixture.body(closure, captures);
 
@@ -327,11 +340,32 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         .unwrap();
     assert_eq!(closure.param_count, 2);
     assert_eq!(closure.slots, [ValueType::I32, ValueType::I64]);
-    assert!(closure.blocks[0].instructions.is_empty());
+    let [entry, ret, back] = closure.blocks.as_slice() else {
+        panic!("capture declarations must not form a projected block");
+    };
+    assert!(entry.instructions.is_empty());
+    assert!(matches!(
+        entry.terminator,
+        ScalarTerminator::Branch { yes: 1, no: 2, .. }
+    ));
     assert_eq!(
-        closure.blocks[0].terminator,
+        back.instructions,
+        [JitInstruction::Constant {
+            dst: 0,
+            bits: u64::MAX
+        }]
+    );
+    assert_eq!(
+        back.terminator,
+        ScalarTerminator::Jump {
+            target: 0,
+            poll: Some(5)
+        }
+    );
+    assert_eq!(
+        ret.terminator,
         ScalarTerminator::Return {
-            pc: 2,
+            pc: 6,
             value: JitSlot::Scalar(1)
         }
     );

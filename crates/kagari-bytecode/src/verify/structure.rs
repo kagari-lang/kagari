@@ -32,7 +32,7 @@ pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
     pub owner: usize,
     pub receivers: Receivers,
-    pub staged: Vec<(u32, u32)>,
+    pub flow: flow::VerifiedFlow,
     pub park_liveness: Box<[ParkLiveness]>,
     pub self_tail_calls: Box<[SelfTailCall]>,
 }
@@ -162,7 +162,7 @@ pub(super) fn verify_function<'a>(
     Ok(VerifiedBody {
         decoded,
         receivers,
-        staged: flow.staged,
+        flow: flow.seal(&steps, refs + scalars, params, budget)?,
         owner,
         park_liveness: parks.into_boxed_slice(),
         self_tail_calls,

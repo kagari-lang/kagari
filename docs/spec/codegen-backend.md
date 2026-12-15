@@ -14,6 +14,12 @@ address-free AOT manifest. Runtime owns live admission, bindings and execution.
 The SDK `jit` feature projects reachable blocks with typed scalar operations,
 branch destinations, root-bank operations, checked field and array layouts
 and Runtime helper sites from verified bodies in function index order.
+The [verification seal](../../crates/kagari-bytecode/src/verify/flow.rs)
+owns reachable ranges, ordered edges, ingress counts and staged root
+extents. Capture declarations initialize entry values once. A backedge
+to the first executable word does not reload captures. Block numbers
+are local to each graph. Fault and poll origins retain the original
+Compact word offsets across renumbering.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
 It has no serialization format. Custom implementations of
 [`JitPreparation`](../../crates/kagari-runtime/src/compact/jit.rs)

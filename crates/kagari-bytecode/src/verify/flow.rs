@@ -279,19 +279,15 @@ impl Flow {
 
     fn into_cfg(self, budget: &Budget<'_>, work: usize) -> Result<Cfg, VerifyError> {
         let mut blocks = Vec::with_capacity(self.entries.len());
-        let mut staged = Vec::new();
         for entry in self.entries {
             budget.check()?;
-            // At a join a stage need not be definitely typed to be a physical root.
-            if let Some(n @ 1..) = entry.state.as_ref().and_then(|s| s.staged_refs) {
-                staged.push((entry.range.start as u32, n));
-            }
-            blocks.push((entry.range, entry.state.is_some()));
+            // Even a stage without a definite type can carry a root.
+            let staged = entry.state.map(|state| state.staged_refs.unwrap_or(0));
+            blocks.push((entry.range, staged));
         }
         Ok(Cfg {
             work,
             indices: self.indices,
-            staged,
             blocks,
         })
     }
@@ -326,10 +322,8 @@ impl Flow {
 pub(super) struct Cfg {
     /// Work charged to this body alone by definite assignment.
     pub(super) work: usize,
-    /// Reachable entry instruction ordinals and possible outgoing reference extents.
-    pub(super) staged: Vec<(u32, u32)>,
     indices: Vec<usize>,
-    blocks: Vec<(Range<usize>, bool)>,
+    blocks: Vec<(Range<usize>, Option<u32>)>,
 }
 
 impl Cfg {
@@ -349,11 +343,98 @@ impl Cfg {
         self.blocks
             .iter()
             .enumerate()
-            .map(|(block, (range, reachable))| (block, range.clone(), *reachable))
+            .map(|(block, (range, staged))| (block, range.clone(), staged.is_some()))
     }
 
     pub(super) fn reachable(&self) -> impl Iterator<Item = (usize, Range<usize>)> {
         self.blocks()
             .filter_map(|(block, range, reachable)| reachable.then_some((block, range)))
+    }
+}
+
+/// Sealed, reachable control flow in decoded order. All targets are local
+/// block indices. The edge order is the verifier's `Control::successors`
+/// order, including repeated switch targets. Discarded on Runtime handoff.
+#[derive(Debug)]
+pub(crate) struct VerifiedFlow {
+    /// Incoming reference and scalar prefixes, including captures.
+    pub(crate) inputs: [u32; 2],
+    blocks: Box<[Block]>,
+    targets: Box<[u32]>,
+}
+
+#[derive(Debug)]
+struct Block {
+    ops: Range<u32>,
+    staged: u32,
+    edges: u32,
+}
+
+impl Cfg {
+    /// Consume the ordinal index after the final verification analysis.
+    /// Capture declarations initialize the entry, even when a backedge
+    /// targets the very first executable operation.
+    pub(super) fn seal(
+        mut self,
+        steps: &[Step],
+        captures: usize,
+        inputs: [usize; 2],
+        budget: &Budget<'_>,
+    ) -> Result<VerifiedFlow, VerifyError> {
+        let mut blocks = Vec::new();
+        for (range, staged) in self.blocks {
+            budget.check()?;
+            let Some(staged) = staged else { continue };
+            if range.end <= captures {
+                continue;
+            }
+            self.indices[range.start] = blocks.len();
+            blocks.push(Block {
+                ops: range.start.max(captures) as u32..range.end as u32,
+                staged,
+                edges: 0,
+            });
+        }
+        // Word and operand limits bound all ordinals and edge offsets.
+        let mut targets = Vec::new();
+        for block in &mut blocks {
+            budget.check()?;
+            block.edges = targets.len() as u32;
+            let next = block.ops.end as usize;
+            for ordinal in steps[next - 1].control.successors(next) {
+                budget.check()?;
+                targets.push(self.indices[ordinal] as u32);
+            }
+        }
+        Ok(VerifiedFlow {
+            inputs: inputs.map(|n| n as u32),
+            blocks: blocks.into_boxed_slice(),
+            targets: targets.into_boxed_slice(),
+        })
+    }
+}
+
+impl VerifiedFlow {
+    pub(crate) fn len(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Decoded instruction ordinals, including any explicit terminator.
+    pub(crate) fn operations(&self, block: usize) -> Range<usize> {
+        let range = &self.blocks[block].ops;
+        range.start as usize..range.end as usize
+    }
+
+    pub(crate) fn staged_entry(&self, block: usize) -> u32 {
+        self.blocks[block].staged
+    }
+
+    pub(crate) fn successors(&self, block: usize) -> &[u32] {
+        let start = self.blocks[block].edges as usize;
+        let end = self
+            .blocks
+            .get(block + 1)
+            .map_or(self.targets.len(), |next| next.edges as usize);
+        &self.targets[start..end]
     }
 }
