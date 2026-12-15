@@ -101,6 +101,7 @@ and selected [micro cases](suites/matched/micro_ops/).
 javac -encoding UTF-8 -d target/bench/java-matched benchmarks/tools/MatchedRunner.java
 java -cp target/bench/java-matched MatchedRunner
 java -Xint -cp target/bench/java-matched MatchedRunner forms_direct forms_helper
+java -cp target/bench/java-matched MatchedRunner switch_dispatch switch_call delta_call delta_pair
 ```
 
 For each case the worker reads a volatile input on every invocation, doubles
@@ -240,6 +241,10 @@ The direct, helper, field and captured-cell forms use the same
 recurrence as the concrete generic and known interface rows. Keep
 their costs visible without weighting that recurrence four more times.
 
+The `UNOBSERVED_JIT_ENTRIES` record contains the workload, warmup
+invocations and entries, then measured invocations and entries.
+The first invocation can grow Scratch and take a different route.
+Compute `entries_per_invocation` from measured invocations alone.
 Counts are a screen. Confirm the actual machine edge with a separate
 [diagnostic worker](#inspect-jit-code), `--check --micro-ops`,
 `--only=delta_pair`, `--fixture-evidence` and the timed KBC and policy.

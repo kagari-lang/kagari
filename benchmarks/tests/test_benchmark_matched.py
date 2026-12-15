@@ -307,6 +307,22 @@ class MatchedHarnessTests(unittest.TestCase):
             with self.assertRaisesRegex(EvidenceError, "mismatch for script/plain"):
                 jit_reference.compare(times, contracts, ordinary=True)
 
+    def test_cold_capacity_miss_does_not_count_as_a_timed_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "micro.log"
+            lines = ["BENCH_OVERFLOW_CHECKS,on",
+                     "UNOBSERVED_JIT_ENTRIES,switch_dispatch,3,4,11,11",
+                     "UNOBSERVED_JIT_ENTRIES,switch_call,3,50007,11,11",
+                     "UNOBSERVED_JIT_ENTRIES,delta_call,3,50007,11,11",
+                     "UNOBSERVED_JIT_ENTRIES,delta_pair,3,150015,11,550055"]
+            log.write_text("\n".join(lines), encoding="utf-8")
+            self.assertEqual(jit_reference.evidence("micro", log, "on"),
+                             dict(switch_dispatch=1, switch_call=1, delta_call=1, delta_pair=50005))
+            lines[2] = "UNOBSERVED_JIT_ENTRIES,switch_call,3,50007,11,12"
+            log.write_text("\n".join(lines), encoding="utf-8")
+            with self.assertRaisesRegex(EvidenceError, "irregular switch_call"):
+                jit_reference.evidence("micro", log, "on")
+
     def test_folded_pair_must_face_the_inline_reference(self):
         cases = {k: jit_reference.CASES[k] for k in ("delta_pair", "delta_pair/inline")}
         variants = (*cases["delta_pair"][1], *cases["delta_pair/inline"][1])

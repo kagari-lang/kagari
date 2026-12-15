@@ -278,32 +278,32 @@ impl<'a> Comparison<'a> {
             let value = invoke(actor, *function, self.cancel);
             case.verify(Backend::Jit, value.into(), 1);
         }
-        let initial_entries = jit_actor
-            .as_ref()
-            .map_or(0, |(actor, _)| actor.jit_entries());
+        let entries = |state: &Option<(Runtime, _)>| {
+            state.as_ref().map_or(0, |(actor, _)| actor.jit_entries())
+        };
+        let initial_entries = entries(&jit_actor);
         let mut aot_actor = aot.map(make_timing_actor);
         let cancel = self.cancel;
         let vm_function = entry.bind(self.interpreter);
         let mut vm = || invoke(interpreter, vm_function, cancel);
-        let mut jit = || {
-            let (actor, function) = jit_actor.as_mut().expect("prepared JIT actor");
-            invoke(actor, *function, cancel)
-        };
-        let mut aot = || {
-            let (actor, function) = aot_actor.as_mut().expect("prepared AOT actor");
+        let native = |state: &mut Option<(Runtime, _)>| {
+            let (actor, function) = state.as_mut().expect("prepared native actor");
             invoke(actor, *function, cancel)
         };
         for _ in 0..options.warmups {
             for &backend in &backends {
                 let value = match backend {
                     Backend::Interpreter => vm(),
-                    Backend::Jit => jit(),
-                    Backend::Aot => aot(),
+                    Backend::Jit => native(&mut jit_actor),
+                    Backend::Aot => native(&mut aot_actor),
                     Backend::Lua => lua(),
                 };
                 case.verify(backend, value.into(), 1);
             }
         }
+        // The first unobserved invocation can still grow Scratch and
+        // take a different call route from every measured invocation.
+        let after_warmup = entries(&jit_actor);
         for sample in 0..options.samples {
             let len = backends.len();
             for slot in 0..len {
@@ -315,22 +315,22 @@ impl<'a> Comparison<'a> {
                 let backend = backends[(index + sample % len) % len];
                 match backend {
                     Backend::Interpreter => case.timed(backend, sample, &mut vm),
-                    Backend::Jit => case.timed(backend, sample, &mut jit),
-                    Backend::Aot => case.timed(backend, sample, &mut aot),
+                    Backend::Jit => case.timed(backend, sample, || native(&mut jit_actor)),
+                    Backend::Aot => case.timed(backend, sample, || native(&mut aot_actor)),
                     Backend::Lua => case.timed(backend, sample, &mut lua),
                 }
             }
         }
         // Observation selects ordinary call admission. Read the existing
         // actor counter outside timing to see which entries actually ran.
-        if options.fixture_evidence
-            && let Some((actor, _)) = jit_actor
-        {
-            let invocations = options.warmups + options.samples * case.batch;
-            let entries = actor.jit_entries() - initial_entries;
+        if options.fixture_evidence && jit_actor.is_some() {
             eprintln!(
-                "UNOBSERVED_JIT_ENTRIES,{},{invocations},{entries}",
-                case.report.name
+                "UNOBSERVED_JIT_ENTRIES,{},{},{},{},{}",
+                case.report.name,
+                options.warmups,
+                after_warmup - initial_entries,
+                options.samples * case.batch,
+                entries(&jit_actor) - after_warmup,
             );
         }
     }

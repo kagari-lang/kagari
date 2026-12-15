@@ -149,6 +149,84 @@ public final class MatchedRunner {
     }
   }
 
+  private static int switchDispatch(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; i = addExact(i, 1)) {
+      int value = switch (i & 7) {
+        case 0 -> 7;
+        case 1 -> 19;
+        case 2 -> 3;
+        case 3 -> 29;
+        case 4 -> 11;
+        case 5 -> 23;
+        case 6 -> 5;
+        case 7 -> 17;
+        default -> 0;
+      };
+      sum = addExact(sum, value);
+    }
+    return sum;
+  }
+
+  // Keep the same selection in a separate ordinary method. HotSpot
+  // decides whether to inline it with the caller's loop profile.
+  private static int switchStep(int sum, int i) {
+    int value = switch (i & 7) {
+      case 0 -> 7;
+      case 1 -> 19;
+      case 2 -> 3;
+      case 3 -> 29;
+      case 4 -> 11;
+      case 5 -> 23;
+      case 6 -> 5;
+      case 7 -> 17;
+      default -> 0;
+    };
+    return addExact(sum, value);
+  }
+
+  private static int switchCall(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; i = addExact(i, 1)) {
+      sum = switchStep(sum, i);
+    }
+    return sum;
+  }
+
+  private static int sampleDelta(int sample, Counter state) {
+    int previous = state.value;
+    state.value = sample;
+    return sample < previous ? subtractExact(previous, sample) : subtractExact(sample, previous);
+  }
+
+  private static int deltaCall(int n) {
+    Counter state = new Counter(0);
+    int sum = 0;
+    for (int i = 0; i < n; i = addExact(i, 1)) {
+      sum = addExact(sum, sampleDelta(subtractExact(i & 255, 128), state));
+    }
+    return addExact(sum, state.value);
+  }
+
+  private static int pairDelta(Counter input, Counter state) {
+    int sample = input.value;
+    int previous = state.value;
+    state.value = sample;
+    return sample < previous ? subtractExact(previous, sample) : subtractExact(sample, previous);
+  }
+
+  private static int deltaPair(int n) {
+    Counter state = new Counter(0);
+    Counter staging = new Counter(0);
+    int sum = 0;
+    for (int i = 0; i < n; i = addExact(i, 1)) {
+      Counter input = (i & 7) == 2 ? state : staging;
+      input.value = subtractExact(i & 255, 128);
+      sum = addExact(sum, pairDelta(input, state));
+    }
+    return addExact(sum, state.value);
+  }
+
   private static int field(int n) {
     Counter counter = new Counter(1);
     int sum = 0;
@@ -544,6 +622,10 @@ public final class MatchedRunner {
       new Case("forms_helper", 5000, 569840, MatchedRunner::helper),
       new Case("forms_interface", 5000, 569840, MatchedRunner::dispatch),
       new Case("forms_field", 5000, 569840, MatchedRunner::field),
+      new Case("switch_dispatch", 50003, 712529, MatchedRunner::switchDispatch),
+      new Case("switch_call", 50003, 712529, MatchedRunner::switchCall),
+      new Case("delta_call", 50003, 99614, MatchedRunner::deltaCall),
+      new Case("delta_pair", 50003, 93363, MatchedRunner::deltaPair),
       new Case("arrays", 2000, 286670, MatchedRunner::arrays),
       new Case("maps", 1000, 47995, MatchedRunner::maps),
       new Case("array_i32_rw", 50003, 1366, MatchedRunner::packed),

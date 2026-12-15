@@ -93,14 +93,15 @@ def evidence(label, path, policy):
         require(lines.count(f"RAW_LOOP_LATCH,{latch}") == 1, f"missing loop layout at {path}")
     if label == "micro":
         counts = {}
-        for name in ("switch_call", "delta_call", "delta_pair"):
+        for name in ("switch_dispatch", "switch_call", "delta_call", "delta_pair"):
             calls = [line.split(",") for line in lines if line.startswith(f"UNOBSERVED_JIT_ENTRIES,{name},")]
-            require(len(calls) == 1 and len(calls[0]) == 4, f"missing {name} route at {path}")
-            outer, entries = map(int, calls[0][2:])
-            require(outer == 14 and entries >= outer, f"invalid {name} count at {path}")
-            if name == "switch_call":
-                require(entries % outer == 0, f"irregular switch_call count at {path}")
-            # A cold capacity miss can precede a folded warm loop. Do not round.
+            require(len(calls) == 1 and len(calls[0]) == 6, f"missing {name} route at {path}")
+            warmups, cold, outer, entries = map(int, calls[0][2:])
+            require(warmups == 3 and cold >= warmups, f"invalid {name} warmup count at {path}")
+            require(outer == 11 and entries >= outer, f"invalid {name} count at {path}")
+            if name in ("switch_dispatch", "switch_call"):
+                require(entries % outer == 0, f"irregular {name} count at {path}")
+            # Use only timed invocations for the ordinary-call screen. Do not round.
             counts[name] = entries / outer
         return counts
 

@@ -3277,3 +3277,113 @@ The 17 heap, seven SDK and two cancellation cases and local gates
 passed. Production −1 effective line. Full tests and other platforms
 remain CI scope. Next isolate loss of selection structure and the
 cost of extracting a helper.
+
+### JV67 Audit the execution pipeline and separate cold entries
+
+**Pipeline.** Re-emitted the [direct and extracted switches](../benchmarks/suites/matched/micro_ops/control.kgr)
+at 50003 with checked Release scripts. Use `KAGARI_DEV_MIR` with a
+debug-assertions benchmark binary and `--emit-kbc` for each function.
+Both products matched the release worker byte for byte. In the helper,
+MIR CSE shares the zero with the default, 5 with the value on the 6
+edge, and 7 with the mask and result. In the direct loop zero comes
+from the preheader. The [selector](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/branches.rs)
+required a private adjacent load for each test. Both products have a
+1–4 table. Projection preserves those exact keys, four comparisons and
+the default. Cranelift also adds carrier-width checks. No budget change
+can reconstruct a missing case.
+
+```mermaid
+flowchart LR
+    H[Checked match] --> M[MIR SSA and edge arguments]
+    M --> S[Selection and physical slots]
+    S --> W[Compact words and tables]
+    W --> V[Independent verifier]
+    V --> T[Prepared interpreter]
+    V --> P[Projected blocks and word PCs]
+    P --> L[Current image and call plan]
+    L --> F[CLIF SSA and recovery edges]
+    F --> N[Native code owned by image]
+```
+
+[Rust 1.100](https://github.com/rust-lang/rust/blob/1.100.0/compiler/rustc_mir_build/src/builder/matches/test.rs#L104-L134)
+can encode integer cases in MIR. Kagari's MIR block has two argument
+lists and liveness zips them with successors. Supporting additional
+successors needs changes to CFG, liveness, remapping, slot allocation
+and evidence. The existing verified Compact table already serves
+both consumers. First fix selection and expansion. Keep exact types
+and effect PCs at the seal. Physical slot reuse can obscure object
+identity and aliases. Require a reaching definition or a checked
+constructor proof, never trust a serialized optimization hint.
+CLIF can infer ranges using expanded callers unseen by MIR. Conversely,
+fusing an induction step retains its predicate, step and both edges
+but disqualifies a callee. Test eligibility with the same recovery
+edge as separate arithmetic.
+
+**Planning.** In separate release probes record the first failing
+qualification at each (image, caller, PC, target), remaining work,
+loop membership, and dynamic counters on actual full, partial,
+machine and fallback edges. One warmup and one full AWFY iteration,
+three warmups and eleven samples for 17 controls. Use the last
+unobserved invocation. Machine counts reconcile with direct entry
+counts for all 31. The switch helper was refused with 123 of 128
+units left. Both sample helpers failed on arithmetic after a write.
+
+- Across the 14 full inputs, 151006224 planned Direct or Dispatch
+  edges, 73083095 full, 2542282 partial successes, 75377370 machine
+  calls and 3477 fallbacks. Excludes 68240 Inline and the ordinary
+  bridges. Of 986 static arms 234 fully expanded, 38 partially.
+- Excluding self and statically known Direct cycles leaves 49131500
+  machine calls including Dispatch. Write and post-commit restrictions
+  explain 31479315 first refusals, including 7500000 at Bounce's
+  conditional update. Only four Switch refusals on AWFY. Budget first
+  failed on 1548308, all CD, 1044472 on a self edge. A first rejection
+  is an upper bound on recoverable calls. Other checks can also fail.
+  [C2](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/bytecodeInfo.cpp#L149-L160)
+  can use call frequency in size decisions. Kagari prepares ahead of
+  invocation. Keep bounded growth and measure effects before ranking
+  competing candidates by loop depth.
+
+**Matched boundaries.** The [Java controls](../benchmarks/README.md#java-controls-for-matched-workloads)
+use checked operations. JV08 JDK, four fresh pairs vs JV66, alternate
+process order and reverse cases in pairs 2 and 3. Separate javap and
+compilation logs show tableswitch and hot inlining for all three helpers.
+Times in µs. Raw columns reuse JV63's two rounds and fastest level
+for each boundary. They exclude managed state and are not paired with
+the new Java observations.
+
+| Computation | JVM median (range) | JV66 | Ordinary checked CLIF | Bounded or scalarized |
+| --- | ---: | ---: | ---: | ---: |
+| Direct selection | 73.96 (73.80–79.61) | 117.44 | 92.52 table | 31.48 packed |
+| Extracted selection | 72.95 (71.90–76.33) | 187.06 | 124.09 called table | 31.48 expanded |
+| Signed sample | 27.66 (27.57–28.47) | 137.73 | 74.75 called | 29.34 expanded |
+| Aliasing pair | 84.29 (84.23–84.31) | 155.04 | 96.00 called | 51.18 called, 32.79 expanded |
+
+A cold invocation can require 50005 entries while all later invocations
+need one. Snapshot the unobserved actor before and after warmup and
+after timing. Require a regular switch count across measured calls.
+Keep the independent route inspection. All 41 harness tests, the four
+Java controls including interpreter checks, the checked worker, wrapping
+checks, raw check and local gates passed. No execution model change.
+
+**Runtime amplification.** Separate unstressed counts on the second
+full Havlak invocation. Snapshot physical depth before a helper and
+on entering its action. Reconcile by operation with pending PC walks
+and completions. Of 7091326 callbacks, 4501813 were reservations,
+2276326 native leaves, 15854 calls, 21738 effects and 275595 finishes.
+The 30126 nonempty chains added 275595 frames. MakeStruct reproduced
+12301 callbacks and 220621 frames. At dfs PC 6, 3416 page misses in the
+48 B class added 199346 frames, six pressure misses another 29. The
+longest chain was 82. Separately verified publication counts on CD,
+JSON, Storage and DeltaBlue.
+
+Use three fresh stock workers with four warmups and 54 full iterations.
+Attach macOS sample to the child after sample index 1 for 10 seconds
+at 1 ms. Isolate the execution thread, subtract children for leaf
+occupancy, count each ancestor once per stack. 6973 / 7011 / 7015
+samples. Publication accounted for 1.72% self and 2.90% inclusive.
+Edge visitation and marking 18.77% self combined, callable insertion
+and weak pruning 16.44%, closure reservation another 2.24% self.
+Collection 24–25% inclusive overlaps pruning. 34.11% unsymbolized
+leaves. These are stack frequencies. Confirm causal effects with
+uninstrumented pairs. Prioritize closure ownership and common
+post-write recovery alongside the selection control.
