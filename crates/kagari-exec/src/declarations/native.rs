@@ -92,6 +92,7 @@ pub enum BufferMethod {
     Swap,
     ShiftRight,
     ShiftLeft,
+    ToArray,
 }
 
 impl Provider {
@@ -128,6 +129,7 @@ impl Provider {
                 "new" => BufferMethod::New,
                 "capacity" => BufferMethod::Capacity,
                 "read" => BufferMethod::Read,
+                "to_array" => BufferMethod::ToArray,
                 "write" => BufferMethod::Write,
                 "copy" => BufferMethod::Copy,
                 "release" => BufferMethod::Release,
@@ -267,6 +269,7 @@ impl BufferMethod {
             Self::New => (vec![("capacity", uint)], buffer),
             Self::Capacity => (vec![receiver], uint),
             Self::Read => (vec![receiver, index], item),
+            Self::ToArray => (vec![receiver, count], Ty::array(Box::new(item))),
             Self::Write => (vec![receiver, index, ("value", item)], unit),
             Self::Copy => (
                 vec![

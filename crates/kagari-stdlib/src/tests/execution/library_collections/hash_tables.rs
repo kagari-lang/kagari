@@ -26,7 +26,11 @@ fn hash_nc03_protocols_run_from_source_and_stripped_artifact() {
             .runtime(Default::default())
             .run_entry(&cancel)
             .unwrap();
-        assert_eq!(value.scalar::<i32>(), Some(42), "{route}: 1 = map, 2 = set");
+        assert_eq!(
+            value.scalar::<i32>(),
+            Some(42),
+            "{route}: 1 = map, 2 = set, 3 = entry snapshot"
+        );
     }
 }
 

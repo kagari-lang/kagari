@@ -718,8 +718,24 @@ a later element during the first visit. Duplicate detection uses destination
 insertion during the same indexed walk. These codecs implement the direct
 Value path. The separate Serde visitor still accepts its existing subset.
 
-Next implement explicit batch adapters and their demands. Host methods
-and their coordinated acceptance remain open.
+The first batch operations are [HashMap::from_entries and to_entries](spec/collection-access.md).
+Std owns hashing, duplicate handling and iteration. For example, exporting
+a map of mutable records needs a fresh pair for each row, even though each
+record remains shared. Generic pair repetition cannot prove the restrictions
+on [repeat arrays](spec/value-semantics.md#repeat-arrays-and-bulk-replacement).
+Std fills a typed Buffer before requesting a [checked prefix copy](spec/builtins.md#backing-storage-and-guards).
+[OpenJDK 21 GA ArrayList.toArray](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/java.base/share/classes/java/util/ArrayList.java#L347-L349)
+also copies the logical prefix into independent storage. In Kagari, the
+collection supplies the count and a vacant managed slot cannot be published
+as an ordinary array element. The sealed operation checks vacancies before
+allocation, retains the original bank across the allocation poll and copies
+to private storage before publication.
+
+Next bind explicit Value field adapters and retain their operations even
+when script code never mentions them. Carry the checked declaration and
+concrete type arguments into ordinary compiler demand closure. Check the
+retained calls again at installation, including stripped images. Host
+methods and coordinated acceptance remain open.
 
 Local checks covered the module and SDK value cases, including the
 previously failing nested-first registration order, mixed argument banks
@@ -737,7 +753,12 @@ record, a record-array callback, non-UTF-8 bytes, both map and set families,
 boxed slices and deques. The SDK checks input limits before effects and
 indexed duplicate failures after effects. Runtime tests replace a later
 edge and collect during a visit, and check staged root release after
-mid-encode cancellation. Broader feature and backend coverage remains
+mid-encode cancellation. The [HashMap scenario](../crates/kagari-stdlib/tests/fixtures/collections/hash-protocols.kgr)
+checks empty maps, duplicate replacement and shallow snapshots in source and
+stripped programs with explicit calls. Buffer tests check the physical
+prefix, independent mutation, bounds and vacancies. The refreshed Core
+and Std images passed the generator's freshness check and the SDK inventory
+and Native identity samples. Broader feature and backend coverage remains
 with CI.
 
 - Define the [provider contract](#provider-contract). Check equivalent exports

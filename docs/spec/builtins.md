@@ -293,6 +293,13 @@ Managed slots start vacant. Reading a vacancy traps; vacancy is not `None`.
 `release(start, count)` clears managed edges so unused slots need not retain
 objects. A fixed `[T]` instead contains a value at every valid index.
 
+[`to_array(count)`](../../library/core/alloc/buffer.kgr) copies the first
+`count` slots to a fresh fixed array. The count must fit the physical extent
+and every managed slot in the prefix must be occupied. An invalid count or
+a vacancy traps before publication. Vacancies after the prefix are allowed.
+Subsequent slot replacement is independent. Referenced objects remain shared.
+Validation and copying poll for cancellation in bounded chunks.
+
 `read`, `write`, `swap`, `copy`, `shift_right` and `shift_left` use checked
 `u64` coordinates. Copying between buffers of the same element type preserves
 vacancies and supports overlap. A right shift opens a position and writes the

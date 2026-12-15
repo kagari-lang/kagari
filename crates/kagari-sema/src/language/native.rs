@@ -253,6 +253,7 @@ fn foundation(
             "new" => signature(&[("capacity", uint)], receiver.clone()),
             "capacity" => signature(&[this], uint),
             "read" => signature(&[this, index], t),
+            "to_array" => signature(&[this, count], Ty::array(Box::new(t))),
             "write" => signature(&[this, index, ("value", t)], unit),
             "copy" => signature(
                 &[

@@ -666,6 +666,8 @@ Other methods include the shared read, membership, removal and iteration surface
 ```text
 HashMap<K: Eq + Hash, V> {
     new() -> HashMap<K, V>
+    from_entries(entries: [(K, V)]) -> HashMap<K, V>
+    to_entries(self) -> [(K, V)]
     from_iter<I: Iterable<Item = (K, V)>>(source: I) -> HashMap<K, V>
     insert(self, key: K, value: V) -> HashMap<K, V>
     clear(self) -> HashMap<K, V>
@@ -683,15 +685,15 @@ HashSet<T: Eq + Hash> {
 
 Insert/clear return the same receiver, **not** Rust's Option/bool insert result.
 Map remove returns Option<V>; set remove returns bool. Traversal order is unspecified;
-equal map keys keep the last inserted value. HashMap has no registered array from;
-neither hash collection currently has Default. HashSet.from is inherent.
+equal map keys keep the last inserted value. HashMap supports shallow array
+snapshots through `from_entries` and `to_entries`. Neither hash collection
+currently has Default. HashSet.from is inherent.
 
 **Draft — gap**:
 
 ```text
 HashMap<K: Eq + Hash, V> {
     default() -> HashMap<K, V>
-    from(entries: [(K, V)]) -> HashMap<K, V>
     with_capacity(capacity: u64) -> HashMap<K, V>
     capacity(self) -> u64
     reserve(self, additional: u64) -> ()
