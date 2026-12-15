@@ -54,10 +54,12 @@ mod records {
         first.value += 1;
         first.value += 2;
         slots[index] = other.value;
-        first.value = if other.value == 53 {
+        first.value = if other.value == 53 && first === other {
             41
-        } else {
+        } else if first !== other {
             50
+        } else {
+            99
         };
     }
 }

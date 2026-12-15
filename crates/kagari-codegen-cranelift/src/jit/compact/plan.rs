@@ -513,7 +513,8 @@ fn qualify(
                 | JitInstruction::StageBank { .. }
                 // These operations read only carriers and immutable tags.
                 // A guard can still miss before committing this block.
-                | JitInstruction::Enum { .. } => continue,
+                | JitInstruction::Enum { .. }
+                | JitInstruction::Equal { text: false, .. } => continue,
                 JitInstruction::Field {
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
@@ -616,6 +617,7 @@ fn infallible_suffix<'a>(
                     | JitInstruction::Copy { .. }
                     | JitInstruction::CopyRoot { .. }
                     | JitInstruction::StageBank { .. }
+                    | JitInstruction::Equal { text: false, .. }
                     | JitInstruction::Enum {
                         operation: EnumOp::Construct { .. },
                         ..

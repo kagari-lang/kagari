@@ -3664,3 +3664,28 @@ padding. Two Windows-only checks skipped. Raw and micro maps cover all
 65 / 29 binary extents. Both driver routes for Richards and Storage,
 feature Clippy and local gates passed. Diagnostic support adds seven
 effective production lines across the measured crates.
+
+### JV75 Preserve carrier identity across expansion
+
+The verifier distinguishes identity from text equality. The existing
+[lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+compares two rooted words for identity. It reads no payload, cannot
+miss and needs no poll. Allow it in the ordinary plan and the proven
+[return suffix](#jv53-commit-before-a-proven-return-suffix). String
+contents can require cancellation and keep their original route.
+
+Four checked full-size JIT pairs against JV74 on M1 Max (release,
+2 warmups and 4 samples). Separate JV72 edge counts include enclosing
+calls that now expand. The collector-only JV73 did not change the plan.
+
+| Case | ms | Paired ratio and range | Warm machine edges |
+|---|---:|---:|---:|
+| DeltaBlue | 42.23 → 39.56 | 0.935 (0.927–0.975) | 2041375 → 1645307 |
+| CD | 98.80 → 96.60 | 0.979 (0.907–0.983) | 7289305 → 6529957 |
+| Richards | 90.92 → 91.00 | 1.001 (0.996–1.008) | uncounted control |
+
+All fully native. The strengthened exchange witness used two physical
+entries before the change and one after, retaining both alias outcomes
+and the exact failing store. Five SDK cases, two cancellation cases,
+fixture formatting and local gates passed. Net +2 production lines.
+Next isolate the JSON byte comparison, publication and return samples.
