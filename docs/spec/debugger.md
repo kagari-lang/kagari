@@ -381,7 +381,7 @@ Evaluate Expression is an optional host tooling feature.
 
 When enabled, it uses the same evaluator as watch expressions but may allow a larger expression subset according to host policy.
 Side-effecting evaluation is disabled by default.
-If an embedding enables side effects, they must run through ordinary installed interfaces, Host field and method contracts, cancellation and call-depth limits.
+If an embedding enables side effects, they must run through ordinary installed interfaces, Host field and method contracts, cancellation and execution storage limits.
 
 ## Trap and Exception Breakpoints
 

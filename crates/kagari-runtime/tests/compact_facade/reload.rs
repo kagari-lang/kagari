@@ -57,6 +57,14 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
         )
         .replace("seed + 1", "seed + 10");
     let next = compile_fixture(SourceFile::new(URI, next), None, &[], &cancel);
+    // One 24-byte Compact frame and this scalar-only caller's entire outgoing area.
+    let caller = next
+        .functions
+        .iter()
+        .find(|body| body.identity.declaration.name() == Some("wide_caller"))
+        .unwrap();
+    let caller_bytes =
+        24 + (caller.scalars.len() + usize::from(caller.max_out_scalars)) * size_of::<u64>();
     let update = shared.prepare_update(next, &cancel).unwrap();
     shared.publish(update).unwrap();
     assert_eq!(
@@ -84,14 +92,17 @@ fn queued_resume_keeps_its_body_but_calls_and_submissions_see_publication() {
     assert_eq!(sibling.call_with_cancel(wide, (2,), &cancel).unwrap(), 47);
     let current_wide = shared.bind::<(i32,), i32>("wide_caller").unwrap();
     let mut small: Runtime = shared.runtime(RuntimeLimits {
-        frames: 1,
+        bytes: caller_bytes,
         ..RuntimeLimits::default()
     });
+    small.start_backend_observation();
+    let denied = small
+        .call_with_cancel(current_wide, (2,), &cancel)
+        .unwrap_err();
+    assert_eq!(denied.code(), "KG_RUNTIME_STACK_OVERFLOW");
     assert_eq!(
-        small
-            .call_with_cancel(current_wide, (2,), &cancel)
-            .unwrap_err()
-            .code(),
-        "KG_RUNTIME_STACK_OVERFLOW"
+        denied.location().unwrap().function().declaration.name(),
+        Some("wide_caller")
     );
+    assert_eq!(small.take_backend_observation().unwrap().interpreted, 1);
 }

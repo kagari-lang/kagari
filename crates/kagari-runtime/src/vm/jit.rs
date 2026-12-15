@@ -238,26 +238,13 @@ impl Execution<'_> {
             .host
             .as_ref()
             .is_none_or(|host| !host.has_issued_handles());
-        let (depth, slots, refs) = if active
-            && self.scratch.admits(
-                [self.scratch.refs.len(), self.scratch.scalars.len()],
-                self.limits,
-            ) {
-            let cap = |n: usize| n.min(u32::MAX as usize);
-            let depth = self
-                .scratch
-                .frames
-                .capacity()
-                .min(self.limits.frames)
-                .saturating_sub(self.scratch.frames.len());
-            (
-                cap(depth) as u32,
-                cap(self.scratch.scalars.capacity()).saturating_sub(outgoing_base) as u32,
-                cap(self.scratch.refs.capacity()).saturating_sub(ref_out) as u32,
-            )
-        } else {
-            (0, 0, 0)
-        };
+        // Every admitted frame already owns its byte-checked allocation.
+        // A pending call needs one spare CallFrame for both its temporary
+        // PC and eventual publication. Expansion uses neither.
+        let spare = self.scratch.frames.capacity() - self.scratch.frames.len();
+        let cap = |n: usize| n.min(u32::MAX as usize);
+        let slots = cap(self.scratch.scalars.capacity()) - outgoing_base;
+        let refs = cap(self.scratch.refs.capacity()) - ref_out;
         let mut state = Invocation {
             banks: self.jit_banks(),
             execution: self,
@@ -278,7 +265,7 @@ impl Execution<'_> {
             context.native_leaf = Some(native_leaf);
         }
         context.finish = Some(direct::finish);
-        // An explicitly polled scalar leaf needs logical space only.
+        // An explicitly polled scalar leaf can expand without machine credit.
         // All other calls retain Runtime's cancellation boundaries.
         let stack_credit = if active && !EXECUTION_CANCELLATION {
             context.installed_primitives = 1;
@@ -297,7 +284,13 @@ impl Execution<'_> {
         } else {
             0
         };
-        context.capacity = JitCapacity::available(depth, stack_credit, [refs, slots]);
+        if active {
+            context.capacity = JitCapacity::available(
+                cap(spare) as u32,
+                stack_credit,
+                [refs as u32, slots as u32],
+            );
+        }
         let mut result = 0;
         #[cfg(feature = "jit-dump")]
         let _metrics = if active && state.execution.scratch.frames.len() == 1 {

@@ -13,6 +13,8 @@ mod reference_calls;
 mod scalar_calls;
 #[path = "compact_jit/scalar_cfg.rs"]
 mod scalar_cfg;
+#[path = "support/scratch.rs"]
+mod scratch;
 #[path = "compact_jit/tiered.rs"]
 mod tiered;
 #[cfg(feature = "stdlib")]
@@ -42,6 +44,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
+use scratch::scratch_for;
 
 const MIXED_URI: &str = "memory:///reference-mixed.kgr";
 const MIXED: &str = include_str!("fixtures/embedding/jit/reference-mixed.kgr");

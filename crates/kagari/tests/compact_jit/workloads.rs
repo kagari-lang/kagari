@@ -38,22 +38,35 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
         let program = engine
             .link(product, &cancel)
             .unwrap_or_else(|error| panic!("link {name}: {error}"));
-        let mut actor = program.runtime(Default::default());
-        if name == "fibonacci" {
-            actor.start_backend_observation();
+        if name != "fibonacci" {
+            // The loop can expand even before a child has grown Scratch.
+            // Polled loops need a real call, but each mix still expands.
+            let mut cold = program.runtime(Default::default());
+            assert_eq!(
+                cold.run_entry(&cancel).unwrap().scalar::<i32>(),
+                Some(expected),
+                "{name}"
+            );
+            assert_eq!(
+                cold.jit_entries(),
+                if EXECUTION_CANCELLATION { 2 } else { 1 },
+                "{name}"
+            );
         }
+        let mut actor = program.runtime(Default::default());
+        actor.start_backend_observation();
         let result = actor
             .run_entry(&cancel)
             .unwrap_or_else(|error| panic!("run {name}: {error}"));
 
         assert_eq!(result.scalar::<i32>(), Some(expected), "{name}");
         assert_eq!(actor.jit_entries(), entries, "{name}");
+        let counts = actor.take_backend_observation().unwrap();
+        assert_eq!(
+            (counts.interpreted, counts.jit, counts.aot),
+            (0, entries, 0)
+        );
         if name == "fibonacci" {
-            let counts = actor.take_backend_observation().unwrap();
-            assert_eq!(
-                (counts.interpreted, counts.jit, counts.aot),
-                (0, entries, 0)
-            );
             let before = actor.jit_entries();
             let result = actor.run_entry(&cancel).unwrap();
             assert_eq!(result.scalar::<i32>(), Some(expected));

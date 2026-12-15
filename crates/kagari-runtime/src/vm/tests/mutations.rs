@@ -5,7 +5,7 @@ use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, FunctionRef, GcError, GcHeap, Opcode,
     RuntimeLimits, Scratch, StagedProgram, TypedRoot, Value, Vm, assert_idle, compile_with_level,
-    function,
+    entry_bytes, function,
 };
 
 const URI: &str = "compact-kernel-mutations.kgr";
@@ -270,7 +270,7 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
 }
 
 #[test]
-fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() {
+fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf() {
     let cancel = CancellationToken::default();
     let product = compile_with_level(URI, SOURCE, OptLevel::Release);
     let [item, count, calculate, divide, increment, next] = [
@@ -310,32 +310,49 @@ fn conditional_call_checks_depth_after_the_store_and_reports_the_failing_leaf() 
         ]
     };
 
-    // Warm all three frames so lack of capacity cannot mask a missing depth check.
+    let caller = entry_bytes(&vm.active, calculate);
+    let outer = vm.active.function(calculate).unwrap();
+    let middle = vm.active.function(next).unwrap();
+    let end = outer.instruction(call_pc).b() as usize + middle.bank_extents[1];
+    let nested = caller
+        + size_of::<CallFrame>()
+        + end.saturating_sub(outer.bank_extents[1]) * size_of::<u64>();
+    let full = RuntimeLimits::default().bytes;
+
     assert!(matches!(
         vm.run(calculate, &args(1, 1), &cancel),
         Ok(Value::Scalar(5))
     ));
-    vm.limits.frames = 1;
+    vm.limits.bytes = caller;
     assert!(matches!(
         vm.run(calculate, &args(0, 0), &cancel),
         Ok(Value::Scalar(u64::MAX))
     ));
     assert_eq!(field(&mut vm, count, &log), 2);
 
-    for (limit, x, target, pc, expression, committed) in [
-        // The middle call must consume logical depth even after substitution.
-        (1, 1, calculate, call_pc, "next_value(x)", 3),
-        (1, i32::MAX as u64, calculate, call_pc, "next_value(x)", 4),
-        (2, 1, next, nested_pc, "increment(x)", 5),
-        (2, i32::MAX as u64, next, nested_pc, "increment(x)", 6),
-        (3, i32::MAX as u64, increment, add_pc, "x + 1", 7),
-        (3, u64::MAX, divide, divide_pc, "x / y", 8),
+    let max = i32::MAX as u64;
+    for (bytes, x, target, pc, expression, committed) in [
+        (caller, 1, calculate, call_pc, "next_value(x)", 3),
+        (caller, max, calculate, call_pc, "next_value(x)", 4),
+        (nested, 1, next, nested_pc, "increment(x)", 5),
+        (nested, max, next, nested_pc, "increment(x)", 6),
+        (full, max, increment, add_pc, "x + 1", 7),
+        (full, u64::MAX, divide, divide_pc, "x / y", 8),
     ] {
-        vm.limits.frames = limit;
+        // Observation forces ordinary calls on the successful arithmetic path.
+        // Checked arithmetic faults require replay even without observation.
+        vm.limits.bytes = bytes;
+        if x == 1 {
+            vm.start_backend_observation();
+        }
         let Err(error) = vm.run(calculate, &args(x, 1), &cancel) else {
-            panic!("the taken branch must fail with {limit} frames");
+            panic!("the taken branch must fail with {bytes} bytes");
         };
-        let expected = if limit < 3 {
+        if x == 1 {
+            let seen = vm.take_backend_observation().unwrap();
+            assert_eq!(seen.interpreted, if target == calculate { 1 } else { 2 });
+        }
+        let expected = if bytes != full {
             matches!(error.fault, Fault::StackOverflow)
         } else if target == increment {
             matches!(error.fault, Fault::Overflow)
@@ -365,24 +382,28 @@ fn terminal_store_commits_only_after_admission_and_survives_a_later_fault() {
     );
     let target = reference(&mut vm, item, &[Argument::Scalar(0)]);
     let args = |x| [Argument::Ref(&target), Argument::Scalar(x)];
+    // Substituted stores, an untaken conditional and a checked add need no child.
+    vm.limits.bytes = entry_bytes(&vm.active, write);
     assert!(matches!(
         vm.run(write, &args(7), &cancel),
         Ok(Value::Scalar(8))
     ));
     assert_eq!(field(&mut vm, inspect, &target), 130);
-    vm.limits.frames = 1;
+    vm.start_backend_observation();
     let Err(denied) = vm.run(write, &args(9), &cancel) else {
-        panic!("setter must require a logical child")
+        panic!("observing the setter requires storage for another frame")
     };
+    assert_eq!(vm.take_backend_observation().unwrap().interpreted, 1);
     assert!(matches!(denied.fault, Fault::StackOverflow));
     let span = denied.location.unwrap().source.unwrap().span;
     assert_eq!(
         &SOURCE[span.start as usize..span.end as usize],
         "assign(target, value)"
     );
+    assert_idle(vm.dedicated.as_ref().unwrap());
     assert_eq!(field(&mut vm, count, &target), 7);
 
-    vm.limits.frames = 2;
+    vm.limits = RuntimeLimits::default();
     let Err(failed) = vm.run(write, &args(i32::MAX as u64), &cancel) else {
         panic!("the increment must overflow")
     };

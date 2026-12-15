@@ -131,6 +131,11 @@ pub(super) fn link_core_fixture(
     .unwrap()
 }
 
+fn entry_bytes(image: &ProgramImage, entry: FunctionRef) -> usize {
+    let [refs, scalars] = image.function(entry).unwrap().bank_extents;
+    size_of::<CallFrame>() + refs * size_of::<GcSlot>() + scalars * size_of::<u64>()
+}
+
 pub(super) fn function(
     product: &VerifiedCompactProgram,
     name: &str,
@@ -258,7 +263,6 @@ fn actor_entry_can_bypass_a_scratch_with_the_wrong_bank_capacity() {
     let mut vm = Vm::actor(
         Arc::new(SharedProgram::new(image)),
         RuntimeLimits {
-            frames: 1,
             bytes,
             ..RuntimeLimits::default()
         },
@@ -646,8 +650,11 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
     let ref_capacity = execution.scratch.refs.capacity();
     execution.scratch.fail_frame_growth = true;
     for limits in [
+        // Even all inherited capacity and both banks leave room for only the caller.
         RuntimeLimits {
-            frames: 1,
+            bytes: 6 * size_of::<GcSlot>()
+                + execution.scratch.scalars.capacity() * size_of::<u64>()
+                + size_of::<CallFrame>(),
             ..RuntimeLimits::default()
         },
         // Fits both callee bank lengths and both frames, but not the inherited scalar capacity.

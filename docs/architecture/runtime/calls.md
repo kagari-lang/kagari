@@ -16,7 +16,7 @@ The limits apply even when this particular call passes a single reference.
 
 The VM admits a frame with the selected body, bank bases and continuation.
 [Scratch](../../../crates/kagari-runtime/src/vm/scratch.rs)
-checks depth, representable bank and lease indices, and the current byte limit.
+checks representable bank and lease indices and the current byte limit.
 The charge includes unused capacity in both banks, frames, retained images
 and guard cleanup storage. Growth budgets the proposed allocations before
 changing lengths. When storage fits, a direct or validated closure call
@@ -27,16 +27,14 @@ and returns to static initializers. A frame or queued task retains that
 exact executable body.
 
 The interpreter can [substitute a verified scalar expression](../runtime.md#program-product-installation-and-publication)
-after checking that the same call would fit. For `x = inc(x)` it still
-reads the staged argument, polls at the call and checks depth. If
-`inc` only returns `x + 1`, success can publish the checked result
-without pushing a child. Overflow takes the untouched ordinary call
-and reports the add in `inc`. A retained caller or an observer uses
-ordinary selection from the start. In a forwarding chain, for example
-`next(x) = inc(x)`, a single admission check covers both logical calls.
-Insufficient room re-enters the original edge. A limit of two including
-the outer caller fails at the call inside next, before the add. Calls
-that could expose intermediate frames or roots remain explicit.
+after current target selection and any required call poll. For
+`next(x) = inc(x)` and `inc(x) = x + 1`, a checked result can use
+the caller's evaluated argument even when no spare frame is available.
+Neither eliminated call needs new Scratch storage. On overflow the
+ordinary call takes the unchanged arguments. Each materialized call
+must fit before execution reaches the failing add. An observer sees
+the individual calls. Calls that could expose intermediate frames or
+roots remain explicit.
 
 ## Same-image machine calls
 
@@ -55,7 +53,7 @@ Each projected return names its own source and exact PC. The
 declares local targets before emitting calls, including recursive edges.
 One finalized module owns the graph. The active invocation pins that
 module. A different image, exclusion, observer, enabled cancellation or
-sticky reentry failure withholds capacity. A Host scope does not by itself
+sticky reentry failure prevents private machine calls. A Host scope does not by itself
 change script call admission. Host operations still publish pending
 callers and use the original field or Native adapter. A target requiring its own literal table
 or outside this compilation uses Runtime selection.
@@ -89,8 +87,8 @@ alternatives across a caller can use its existing call budget. Runtime
 to each projected target of a dynamic call before specialization.
 The interpreter and native constructor put the same value in the
 callable header. A match selects a region or private target and fixes
-both capture prefixes. Each route still checks logical capacity.
-Retained and observed callers have zero credit. A named value, an
+both capture prefixes. Each route checks its own physical requirements.
+Retained and observed callers cannot take either private route. A named value, an
 untagged target or a closure from another lease takes the original call.
 
 The dispatch identity names a body in one exact lease. Successors
@@ -165,14 +163,14 @@ If complete expansion fails, a direct machine edge can still carry one
 acyclic path around a conditional call. Spend remaining budget first on
 terminal forwarding chains and then on branching callees. This can include
 the return path of a recursive child. The selected path cannot recurse.
-It must pass the same capacity, alias and commit checks, including logical
-depth for that child. Any other successor resumes the uncommitted machine
+It must pass the same selection, alias and commit checks. Any
+other successor resumes the uncommitted machine
 call once. No partial attempt runs with cancellation enabled.
 
 ```mermaid
 flowchart LR
     B[Verified batch] --> P[Select each outer call once]
-    P -->|Bounded region| X[Record capacity demand and nested loops]
+    P -->|Bounded region| X[Record nested loops and commit obligations]
     P -->|Machine edge| M[Declare private target]
     P -->|Outside batch| R[Original call]
     X -->|Expands a loop| W[Private caller]
@@ -198,11 +196,13 @@ write only a scalar to the output pointer.
 Wider inputs and loop parameters use a bank pointer instead of scalar
 words. No private signature crosses an image or AOT boundary.
 
-At outer entry, reserve the measured machine frames including the
-adapter, and helper margin from available stack. Limit direct nesting
+Before entering code, check the final frame size including the adapter
+and reserve helper headroom on the embedding thread's stack. Limit direct nesting
 by the largest final entry bound in this image. This conservatively
-counts the adapter even on an internal edge. Independently bound logical depth, reference
-slots and scalar slots by both limits and already paid Scratch capacity.
+counts the adapter even on an internal edge. Scratch supplies the spare
+physical frame slots and the reference and scalar bank capacities. Each
+private machine child reserves one slot for its pending PC and eventual
+publication as a complete frame, even if only a trap can expose it.
 At each taken call, [generated code](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
 checks both full bank ends before subtracting the displacement to the
 child's outgoing starts. A shortfall follows the original call, which
@@ -210,10 +210,10 @@ can grow Scratch, report a fault or enter another backend. No direct
 machine call starts before all four checks pass.
 
 An [inline call](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
-compares its own chain's logical depth and both complete bank demands
-against the same credit. A deeper site on a cold branch may need the
-original handler even if a shallower call in a loop fits. An expanded
-region still checks the entire nested plan at its outer guard.
+or expanded region uses the caller's values. Its private temporaries
+belong to the generated frame. It needs permission to substitute even
+when it consumes no spare Scratch space. A miss uses ordinary admission
+at the original site with the evaluated arguments.
 
 [`JitCapacity`](../../../crates/kagari-exec/src/jit.rs) packs these four
 amounts in unsigned 16-bit lanes. Clamp available space to 32767 per
@@ -223,12 +223,17 @@ the least significant deficient lane has no incoming borrow. Its
 negative difference sets its high bit even if a higher lane absorbs
 the borrow. Never reuse a rejected difference. A child receives only
 the verified displacement charge after its full ends have passed.
+An eligible invocation can have zero available in every lane.
+`INACTIVE` encodes a different decision. Every lane starts at 0xffff,
+so subtracting even the largest valid demand leaves every guard bit set.
+This excludes even a zero-storage substitution in a retained or observed
+body, an excluded activation or one with a sticky reentry failure.
 
 ```mermaid
 flowchart LR
     I[Pinned image and admitted Scratch] --> E[C entry or adapter]
     E --> W[Current caller windows and credit]
-    W --> A{Depth, machine stack and both bank ends fit}
+    W --> A{Private route allowed and publication slot, machine stack and both bank ends fit}
     A -->|No| B[Original call and PC]
     A -->|Yes| F[Initialize child locals and pass scalar arguments]
     F -->|Can expose state| P[Append parent PC to spare frame storage]
@@ -254,18 +259,17 @@ that bound. Combine its possible leaf result with the already proved
 result interval. Stop at an unsupported operation, overflow or exhausted
 analysis budget. Only the extent of this proof reaches generated code.
 
-At height `h = x - cut + 1` at most `h` additional script frames
-are live. Charge the largest scalar end plus `h - 1` times the largest
-scalar displacement. Siblings reuse space. With `k >= 2` expanded
-levels, the worker and its descendants need at most
-`1 + floor(h / k) <= h` additional native frames. Include the worker
+At height `h = x - cut + 1` with `k >= 2` expanded levels,
+admit `1 + floor(h / k)` additional machine frames. The proof rules
+out traps, collection and transfers to Runtime. Neither the scalar
+worker nor its descendants use extra Scratch or pending PCs. Include the worker
 in the image's frame bound. The worker takes and returns one integer.
 The [diagnostic build](../../spec/jit.md) threads an extra 64-bit count
 through its arguments, joins and results. Only physical child calls
 add entries. The worker for the current frame implements an already
 counted call.
-The guard rejects zero credit, including observation and inactive
-images. Cancellation builds keep all polls on the ordinary route.
+The guard requires both private permission and sufficient machine stack.
+Cancellation builds keep all polls on the ordinary route.
 
 The reference bank overlaps the caller's outgoing suffix. Empty user
 windows start at that same base even with captures. Read captures before
@@ -393,7 +397,7 @@ belongs to the selected compiled body. Consider a checked add reached
 through two private calls. The middle frame can transfer to Runtime.
 Its PC is already pending. The arithmetic child accepts only scalar
 inputs and returns a value or a terminal status. On success the parent
-retains its existing depth and banks. On overflow the caller appends
+retains its pending count and banks. On overflow the caller appends
 the child's call site before reporting the child's exact failing PC.
 The original admission reserved that word. An enabled loop poll or a
 call with a stateful miss requires exposure from entry.
@@ -447,7 +451,8 @@ Before a stateful transfer it initializes the suffix as above. Its
 clears the whole outgoing window through the renewed bank on success.
 A child returning through a published frame gets the same protection
 from Runtime's non-collecting return and caller-window restoration.
-This avoids a pending-depth branch on every successful child return.
+The completion test checks status and the pending count independently.
+Only an unpublished success decrements the count.
 
 On publication or failure the completion callback
 receives the control word and only a scalar result, zero otherwise.

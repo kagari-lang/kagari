@@ -59,7 +59,7 @@ Invalid frame slots, mutation through a suspended scope and out-of-order scope
 destruction are engine invariant failures and quarantine the runtime.
 Missing linked function, module or Host field slots and unsupported verified call targets
 also indicate broken execution state, not recoverable script traps. Quarantine
-still unwinds frames and releases their roots and call-depth accounting.
+still unwinds frames and releases their roots and execution storage for reuse.
 Candidate access to any static cell is an execution-phase violation, including
 Ready cells and indirect or host-reentrant access. It leaves the runtime usable
 and the active entry unchanged; publication does not grant candidate execution
@@ -86,7 +86,7 @@ temporary roots, and host resources on failure, including after quarantine.
 [Lazy static activation](module-activation.md#lazy-static-activation) distinguishes
 failure to admit an attempt from failure after it starts. Admission failure before
 the transition to Initializing leaves the cell Uninitialized. After that
-transition, a trap, cancellation, depth exhaustion, observer/GC failure or dropped
+transition, a trap, cancellation, stack exhaustion, observer/GC failure or dropped
 execution stack must leave the cell Failed, never stranded Initializing. A
 successful result is rooted through frame retirement and semantic validation
 until the Ready commit.
@@ -193,7 +193,7 @@ requires a host-owned transaction; Kagari does not infer or emulate one.
 - A Host setter preparation failure or cancellation before commit does not publish
   the prepared field update.
 - A trap during nested host reentry clears all execution resources exactly once.
-- Reentry shares the outer version, cancellation state and call-depth limit.
+- Reentry shares the outer version, cancellation state and execution storage budget.
 
 ## Async outcomes
 

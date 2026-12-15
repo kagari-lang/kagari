@@ -291,8 +291,8 @@ view does not prove absence of writes through another alias. Keep reflection,
 exported functions, callbacks, providers, statics and retained demands in
 the reachability analysis before dead-code elimination.
 
-Apply the [shared call depth decision](native-execution-architecture-design.md#call-depth-and-storage)
-when the Runtime migrates. Earlier prototypes follow the installed contract.
+Apply the [shared execution contract](spec/execution.md#optimized-synchronous-calls)
+to generated code and its Runtime adapters.
 
 1. **Execution storage.** Admit actual frame and scratch storage. Do not
    introduce a logical call-depth quota or charge inlined calls for

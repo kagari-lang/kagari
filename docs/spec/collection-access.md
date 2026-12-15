@@ -290,8 +290,8 @@ Structural edits to Std collections invalidate existing cursors; the next affect
 Custom iterators retain their declared behavior. Working values stay rooted.
 Script calls and loops follow [execution cancellation](execution.md#opt-in-execution-cancellation);
 finite storage moves need no internal polls. No implicit snapshot, freeze,
-rollback or coinductive cycle comparison is introduced; recursion retains
-call-depth limits.
+rollback or coinductive cycle comparison is introduced; recursive calls need
+sufficient execution storage and native stack space.
 
 ## Foundation algorithms
 

@@ -14,7 +14,10 @@ use crate::{
     vm::{CallFrame, Execution, ExecutionError, Fault, FaultOrigin, RuntimeLimits, Value, Vm},
 };
 
-use super::GuardOperation::{Exclusive, Leave, Probe};
+use super::{
+    GuardOperation::{Exclusive, Leave, Probe},
+    GuardScope,
+};
 
 fn fixture(cancel: &CancellationToken, limits: RuntimeLimits) -> (Vm, FunctionRef, FunctionRef) {
     let program = calling_product(i32_constant(42), false);
@@ -176,8 +179,8 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
         assert_eq!(state(execution.heap, full), u64::MAX - 1);
     });
     vm.limits = RuntimeLimits {
-        frames: 1,
-        ..RuntimeLimits::default()
+        bytes: limits.bytes + size_of::<GuardScope>(),
+        ..limits
     };
     let owner = vm.heap.alloc_leaf(0, &[0]).unwrap();
     vm.with_execution([0, 1], &cancel, |execution| {

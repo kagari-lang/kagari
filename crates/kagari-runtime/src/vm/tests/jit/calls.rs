@@ -437,7 +437,6 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
             shared.snapshot(),
             RuntimeLimits {
                 bytes,
-                frames: 2,
                 ..RuntimeLimits::default()
             },
         );

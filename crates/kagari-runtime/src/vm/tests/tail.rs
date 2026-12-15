@@ -5,7 +5,8 @@ use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use super::{
     Argument, CallFrame, CancellationToken, Execution, Fault, GcHeap, Opcode, RuntimeLimits,
-    Scratch, StagedProgram, Value, Vm, assert_idle, compile_as, compile_draft, function,
+    Scratch, StagedProgram, Value, Vm, assert_idle, compile_as, compile_draft, entry_bytes,
+    function,
 };
 
 const SOURCE: &str = include_str!("../../../../kagari-compiler/tests/fixtures/compact-tail.kgr");
@@ -21,8 +22,10 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     let (_, returns_ref) = function(&product, "returns_ref");
     let image = StagedProgram::link(product, &cancel).unwrap();
     let rotate = image.function_ref(&rotate).unwrap();
+    let with_ref = image.function_ref(&with_ref).unwrap();
+    let returns_ref = image.function_ref(&returns_ref).unwrap();
     let limits = RuntimeLimits {
-        frames: 1,
+        bytes: entry_bytes(&image.image, rotate),
         ..RuntimeLimits::default()
     };
     let mut vm = Vm::dedicated(image.image.clone(), limits);
@@ -53,27 +56,21 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
         "left - right"
     );
 
-    let Err(error) = vm.run(
-        image.function_ref(&returns_ref).unwrap(),
-        &[Argument::Scalar(4)],
-        &cancel,
-    ) else {
+    vm.limits.bytes = entry_bytes(&image.image, returns_ref);
+    let Err(error) = vm.run(returns_ref, &[Argument::Scalar(4)], &cancel) else {
         panic!("ref return must not reuse the frame")
     };
     assert!(matches!(error.fault, Fault::StackOverflow));
     assert!(!error.location.unwrap().tail_calls_elided);
     let Value::Ref(label) = vm
-        .run(
-            image.function_ref(&returns_ref).unwrap(),
-            &[Argument::Scalar(0)],
-            &cancel,
-        )
+        .run(returns_ref, &[Argument::Scalar(0)], &cancel)
         .unwrap()
     else {
         panic!("expected label")
     };
+    vm.limits.bytes = entry_bytes(&image.image, with_ref);
     let Err(error) = vm.run(
-        image.function_ref(&with_ref).unwrap(),
+        with_ref,
         &[Argument::Scalar(1), Argument::Ref(&label)],
         &cancel,
     ) else {
@@ -82,7 +79,7 @@ fn scalar_tail_reuse_keeps_argument_snapshots_origin_and_one_frame() {
     assert!(matches!(error.fault, Fault::StackOverflow));
     assert!(!error.location.unwrap().tail_calls_elided);
 
-    // Observation restores the ordinary Call ABI; frame limits remain mandatory.
+    // Instruction observation restores the ordinary Call ABI and needs another frame.
     for cancel_call in [false, true] {
         let cancel = CancellationToken::default();
         let mut scratch = Scratch::default();
@@ -145,33 +142,41 @@ fn a_retained_body_calls_the_current_self_target_without_replacing_itself() {
     let slot = old.function_ref(&rotate).unwrap();
     let mut vm = Vm::dedicated(current.image.clone(), RuntimeLimits::default());
     let args = [3, 30, 7].map(Argument::Scalar);
-    for frames in [1, 2] {
+    let retained = entry_bytes(&old.image, slot) + size_of_val(&old.image.code);
+    let old_body = old.image.function(slot).unwrap();
+    let new_body = current.image.function(slot).unwrap();
+    let extra_words = (old_body.local_scalars + new_body.bank_extents[1])
+        .saturating_sub(old_body.bank_extents[1]);
+    let both = retained + size_of::<CallFrame>() + extra_words * size_of::<u64>();
+    for bytes in [retained, both] {
         let mut scratch = Scratch::default();
         let mut execution = Execution {
             conversion_limits: Default::default(),
             native: None,
             observation: None,
             tasks: None,
-            image: &old.image,
+            image: &current.image,
             scratch: &mut scratch,
             heap: &mut vm.heap,
             statics: &mut vm.statics,
             limits: RuntimeLimits {
-                frames,
+                bytes,
                 ..RuntimeLimits::default()
             },
             cancel: &cancel,
             host: None,
             before_instruction: None,
         };
-        execution.enter(slot, &args).unwrap();
-        // No parkable named activation exists in this slice. Exercise the
-        // guard with an exact retained body, as an eventual resumer would.
-        execution.image = &current.image;
-        execution.scratch.images.push(Arc::clone(&old.image.code));
-        execution.scratch.frames[0].image = 1;
+        execution
+            .enter_body(
+                old.image.body_index(slot).unwrap(),
+                Some(Arc::clone(&old.image.code)),
+                None,
+                &args,
+            )
+            .unwrap();
         let result = execution.run_loop(&mut FaultOrigin::Instruction);
-        if frames == 1 {
+        if bytes == retained {
             assert!(matches!(result, Err(Fault::StackOverflow)));
             let location = execution.location(FaultOrigin::Instruction).unwrap();
             assert_eq!(location.image_id, old.image.image_id());

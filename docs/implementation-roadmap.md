@@ -426,9 +426,9 @@ owns the active NA00–NA09 migration. Start with [NA00 controls](native-executi
 [LLVM deployment](llvm-aot-design.md#implementation-and-evidence) owns
 the LA00–LA09 toolchain, packaging and compiler-free loader gates. Keep the
 verified scalar prototype independent until the NA01 handoff.
-[Removing the logical call-depth quota](native-execution-architecture-design.md#call-depth-and-storage)
-is decided for the interpreter, JIT and AOT. Keep actual storage and machine
-stack protection during NA02.
+[Call admission](native-execution-architecture-design.md#call-depth-and-storage)
+uses actual execution storage and machine stack capacity across the
+interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
 landed independently. NA01 continues with verified executable SSA and
@@ -3002,7 +3002,7 @@ SA14 named local functions are implemented. The
 noncapturing block scope, forward references/recursion, independent generics,
 function values and async behavior. Source-free artifact, imported default-body,
 query/navigation/lint/formatting and retained-generation lifecycle cases pass.
-Focused checks cover traps, depth exhaustion, cancellation and GC cleanup;
+Focused checks cover traps, stack exhaustion, cancellation and GC cleanup;
 structure, formatting, workspace all-target Clippy and diff checks pass.
 Complete workspace and backend/feature/platform acceptance remain pending CI.
 The LF01-LF06 plan is retired; Git history owns the phase ledger. SA11 remains

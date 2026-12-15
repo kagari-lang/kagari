@@ -33,11 +33,9 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             count: 3,
         }),
         depth: 1,
-        slots: 3,
         body: sum(5),
     };
-    // The caller grants three slots. A different snapshot starting one
-    // word later must still replay its own arguments on a capacity miss.
+    // The inactive route must still replay a snapshot starting one word later.
     let larger = InlineCall {
         pc: 40,
         args: InlineArgs::Snapshot(ScalarSnapshot {
@@ -45,7 +43,6 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             base: 4,
             count: 3,
         }),
-        slots: 4,
         body: sum(3),
         ..site.clone()
     };
@@ -120,13 +117,36 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     assert_eq!(trace.calls, [(40, args)]);
     assert_eq!(trace.polls.sites, [instruction(40)]);
 
+    // The same activation with no spare storage may substitute either
+    // leaf. Its caller already owns every input, even at a nonzero offset.
+    let current = |args: &[u64], reply, stop_at| {
+        invoke_with_capacity(
+            entry,
+            args,
+            reply,
+            stop_at,
+            JitCapacity::available(0, 0, [0, 0]),
+        )
+    };
+    let (outcome, trace) = current(&args, CallReply::Scalar(99), None);
+    assert_eq!(outcome, (JIT_STATUS_OK, 7));
+    assert!(trace.calls.is_empty());
+    assert_eq!(
+        trace.polls.sites,
+        if EXECUTION_CANCELLATION {
+            vec![instruction(40)]
+        } else {
+            vec![]
+        }
+    );
+
     let called = instruction(42);
-    let (outcome, trace) = invoke_call(entry, &[3, 4, 5], CallReply::Scalar(99), Some(called));
+    let (outcome, trace) = current(&[3, 4, 5], CallReply::Scalar(99), Some(called));
     assert!(trace.calls.is_empty());
     if EXECUTION_CANCELLATION {
         assert_eq!(outcome, (JIT_STATUS_CANCELLED, UNWRITTEN));
         assert_eq!(trace.polls.sites, [called]);
-        let (outcome, trace) = invoke_call(entry, &[3, 4, 5], CallReply::Scalar(99), None);
+        let (outcome, trace) = current(&[3, 4, 5], CallReply::Scalar(99), None);
         assert_eq!(outcome, (JIT_STATUS_OK, 6));
         assert!(trace.calls.is_empty());
         assert_eq!(trace.polls.sites, [called]);
@@ -139,14 +159,14 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     // and owns the outcome, here a recognizable stand-in for the callee.
     let args = [i32::MAX as u64, 8, 5];
     let staged = [args[0], 4, args[2]];
-    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(99), None);
+    let (outcome, trace) = current(&args, CallReply::Scalar(99), None);
     assert_eq!(trace.calls, [(42, staged)]);
     assert_eq!(trace.polls.sites, [called]);
     assert_eq!(outcome, (JIT_STATUS_OK, 98));
 
     // The fast sum is at least MIN + 4. That bound cannot survive
     // the join with the original call's independent return value.
-    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(i32::MIN as u64), None);
+    let (outcome, trace) = current(&args, CallReply::Scalar(i32::MIN as u64), None);
     assert_eq!(trace.calls, [(42, staged)]);
     assert_eq!(trace.polls.sites, [called]);
     assert_eq!(

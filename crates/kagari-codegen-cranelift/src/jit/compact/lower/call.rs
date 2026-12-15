@@ -6,11 +6,7 @@ use super::{
 };
 use crate::{
     internal_error,
-    jit::compact::{
-        banks::bank_word,
-        check_cancel,
-        plan::{InlineLoop, inline_ends},
-    },
+    jit::compact::{banks::bank_word, check_cancel, plan::InlineLoop},
 };
 use cranelift_codegen::ir::{
     self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC, types,
@@ -79,10 +75,6 @@ fn stack_words(builder: &mut FunctionBuilder<'_>, words: usize) -> ir::StackSlot
         (words * SCALAR_BYTES) as u32,
         SCALAR_BYTES.trailing_zeros() as u8,
     ))
-}
-
-fn demand(site: &InlineCall) -> Option<u64> {
-    JitCapacity::demand(site.depth.into(), 0, inline_ends(site))
 }
 
 pub(super) fn capacity(
@@ -173,9 +165,14 @@ impl BodyLowering<'_> {
         self.load_scalar_result(result, out)
     }
 
-    /// Substitute a call only if the exact invocation admitted all its
-    /// logical frames. A miss stages the original snapshot in a cold block.
-    /// The caller has not published a result, even on arithmetic overflow.
+    /// A substitution uses only caller values. Only the current activation
+    /// may bypass Runtime, even when no physical storage is available.
+    pub(super) fn require_current(&mut self, miss: ir::Block) {
+        let current = fits(&mut self.builder, self.calls.credit);
+        self.require(current, miss);
+    }
+
+    /// A miss stages the original snapshot before any result is published.
     pub(super) fn inline_call(
         &mut self,
         site: &InlineCall,
@@ -195,13 +192,7 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         if self.region.is_none() {
-            // Credit is a lower bound for this activation. Only this invocation's
-            // original call can raise a depth error or grow the banks on a miss.
-            let admitted = match demand(site) {
-                Some(request) => capacity(&mut self.builder, self.calls.credit, request),
-                None => self.builder.ins().iconst(types::I8, 0),
-            };
-            self.require(admitted, miss);
+            self.require_current(miss);
         }
         match &site.args {
             InlineArgs::Snapshot(inputs) => {

@@ -27,7 +27,6 @@ fn pending_callers_preserve_temporaries_and_publish_before_collection() {
         .bind::<(ArrayRoot<i32>, i32), ArrayRoot<i32>>("handoff")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits {
-        frames: 3,
         max_heap_bytes: 32 * 1024,
         ..RuntimeLimits::default()
     });
@@ -191,7 +190,6 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits {
         max_heap_bytes: 16 * 1024,
-        frames: 3,
         ..RuntimeLimits::default()
     });
     let spare = actor.call_with_cancel(make, (2,), &cancel).unwrap();

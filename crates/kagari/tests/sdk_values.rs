@@ -10,6 +10,9 @@ mod game;
 #[cfg(feature = "derive")]
 #[path = "sdk_values/purchase.rs"]
 mod purchase;
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+#[path = "support/scratch.rs"]
+mod scratch;
 #[cfg(feature = "derive")]
 #[path = "sdk_values/shared.rs"]
 mod shared;
@@ -35,6 +38,8 @@ use kagari::{
 use kagari::{advanced::InstallError, engine::source::export};
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_base::identity::ModuleIdentity;
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari_bytecode::artifact::CompactArtifact;
 #[cfg(all(feature = "derive", feature = "std-collections"))]
 use kagari_source::source::SourceFile;
 
@@ -372,10 +377,12 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
     let bytes = engine.export_bytes(source)?;
     let compiled = engine.compile(source)?;
     let promote = compiled.bind::<(Ranking,), Ranking>("promote")?;
-    let mut constrained = compiled.actor_with_limits(RuntimeLimits {
-        frames: 1,
-        ..RuntimeLimits::default()
-    });
+    // Admit from_entries during input conversion but leave no space for HashMap::new.
+    let (verified, _) = CompactArtifact::from_bytes(&bytes, &CancellationToken::default())
+        .unwrap()
+        .into_parts();
+    let mut constrained =
+        compiled.actor_with_limits(scratch::scratch_for(&verified, &["from_entries"]));
     let error = constrained
         .call(
             promote,

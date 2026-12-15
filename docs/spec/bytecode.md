@@ -219,7 +219,7 @@ Verification checks the exact implementation identity, concrete arguments, bindi
 and normalized method signature. Native targets enter a rooted callable frame and
 use the same bounded continuation/callback driver as direct native imports.
 They do not require a fabricated script body. The frame pins the implementation
-generation until return and obeys call-depth limits and cooperative cancellation.
+generation until return and preserves execution storage checks and cooperative cancellation.
 
 MIR records each concrete native interface target with its complete native import
 contract. Bytecode lowering consumes these verified applications; it does not

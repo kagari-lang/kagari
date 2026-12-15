@@ -1,5 +1,9 @@
 # Compact Runtime Architecture, Interpreter & CLI Startup Review (`1465b8773`)
 
+The historical measurements in this review precede
+[physical storage admission](spec/execution.md#optimized-synchronous-calls).
+Current callers enforce committed storage and machine stack bounds.
+
 **Status:** Post-`RE04` benchmark review (`1465b8773` baseline); P0.1–P0.3
 implemented. [Phase 1](#94-phase-1-experiment-ledger) is complete locally:
 A4a, A2a and A2b retained, A4b rejected by measurement. The

@@ -503,15 +503,15 @@ bound or a target-supported early guard, covering every recursive cycle.
 Unknown bounds must block unsafe entry. Report real exhaustion and unwind
 owned state. Do not require the same recursion count on different backends.
 
-The current [packed guard](../crates/kagari-exec/src/jit.rs) also protects
-storage and uses zero logical credit to block substitutions in retained or
-observed code. Preserve these permissions explicitly at activation or binding.
-[Pending PCs](../crates/kagari-runtime/src/vm/jit.rs) use spare Scratch
-frame storage. The [private return protocol](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
-also relies on bounded pending counts. Prove room for the actual PCs and
-separate publication status from the old depth encoding before dropping
-the lane. Keep independent eligibility checks.
-Update SDK callers, specs and behavioral tests in the same migration.
+The [packed guard](../crates/kagari-exec/src/jit.rs) separates inactive
+bindings from active ones with zero spare capacity. Retained or observed
+code cannot substitute. [Pending PCs](../crates/kagari-runtime/src/vm/jit.rs)
+use the high end of spare Scratch frame storage. Each pending edge
+reserves a whole slot. Reading the next PC before writing the next
+caller from the low end preserves the unread suffix because a frame
+holds at least one PC. The [private return protocol](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+checks failure and publication independently. Only a successful
+unpublished return can pop a pending PC and reuse its old roots.
 
 ### Entry and private calls
 
@@ -2684,6 +2684,70 @@ Scratch again. Check observed recovery first and warmed private
 dispatch separately. CI retains exact physical oracles. Structure,
 fmt, workspace Clippy, links and diff passed. Platform and exhaustive
 coverage remain in CI.
+
+### NA02 physical storage admission
+
+**From scratch, yes for resource ownership.** When a caller can hold
+`next(x) = inc(x)` entirely in SSA, a full Scratch need not reject
+`inc(1)`. Observation materializes the calls. Arithmetic overflow
+replays the untouched call and can first exhaust actual storage at its
+caller. The interpreter and JIT no longer transport synthetic bank
+ends through verification, projection, installation or expansion.
+Expression depth still bounds compilation and identifies hidden polls.
+As in [Go 1.24 stack guards](https://github.com/golang/go/blob/go1.24.0/src/runtime/stack.go#L16-L60),
+bound physical use and leave space for helpers. Kagari cannot move the
+embedding thread's stack. The proved scalar worker needs at most
+`1 + floor(height / expanded_levels)` concurrent worker frames and
+no Scratch. The existing Rust reentry guard is independent. Native
+reentry with unknown headroom and final prologue accounting remain
+under review before changing private argument layout.
+
+**Checks.** The interpreter executed 4,097 non-tail recursive entries
+under default limits. The checked worker succeeded with only its
+outer frame's storage. Observed calls, fault replay, Host reentry,
+GC, parked chains, nested leases, cancellation and retry retained
+their exact outcomes. Early test budgets undercounted outgoing words
+or spare capacity, and some cold assertions assumed a first call
+would always grow Scratch. Use actual windows for tight failures and
+check observed and unobserved routes separately. Passed eight projection
+tests, 11 Cranelift cases, one polling and three diagnostic reruns,
+23 Runtime unit cases plus seven with cancellation, reload integration,
+SDK conversion and 53 ordinary, 43 diagnostic and 19 cancellation JIT
+cases including focused repairs. Stripped carrier and standalone JIT
+consumers, both orders of the embedded admission check, its cancellation
+build and the 1 KiB tail check passed. Structure, formatting, workspace
+Clippy, links and diff passed. Full matrices and Windows AOT remain in CI.
+
+**From scratch, no for surviving scalar calls.** Same machine, toolchain
+and execution protocol as the preceding checkpoint. Fixed checked KBC,
+default release workers against `79aa1360f`. Four alternating pairs
+on the 26/27 scalar controls returned 1 with 1,912,002 observed VM or
+JIT frames each, 1,092,401 warm private calls and 32,496 publications.
+Medians were 30.41 and 30.60 ms during concurrent test builds. Use
+these as route evidence only. Six separate alternating quiet pairs
+(10 ms batches) measured hot-last 128/129 at 9.48/9.49 µs, one
+private call each. Site 193 fell from 23.85 to 15.34 µs with the
+same checked child and two fewer latch moves. Hand CLIF with the
+192 cold branches and optional invariant credit check took 14.03–14.17
+µs on packed, separate-status and typed variants.
+
+Hot-first 128/129 regressed from 60.18/74.77 to 64.68/99.48 µs
+(1.076×/1.334× paired, 15,001 private calls each). The outer hot
+loops differ only in the relocated call. The child now saves an
+extra register pair at 129, with different branch layout. Neither
+explains the full gap yet. Hand CLIF `step(value, delta, marker)`
+used the same checked add, negative marker loop and 127/128 cold
+conditions, then reset the marker after each step. Check 0, −1,
+−128, −129 and overflow. Six reversing processes, two warm and
+five measured batches of 256. Three typed i32 arguments with status
+took 13.99/14.03 µs. The packed credit, staged words and status form
+took 39.00/38.97 µs, adding pending PC and publication checks gave
+40.50/40.47 µs. These isolate successful work with a failure exit,
+without Runtime recovery. The actual callee also saves registers for
+cold callbacks. The earliest unnecessary staging decision is
+[private signature selection](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs),
+which forces any looping callee through an argument pointer. Replace
+that model and separate helper conventions. Keep the regression open.
 
 ### Evidence at each checkpoint
 

@@ -1258,7 +1258,7 @@ Kagari installation with shared script objects and lazy statics.
 ID. Current helpers interpret PCs using the
 [active Scratch frame](../crates/kagari-runtime/src/vm/jit.rs#L123-L143).
 A flat pointer table therefore still needs an equivalent callee activation,
-root window, code owner, stack/depth admission and fault body/PC protocol. A
+root window, code owner, stack and storage admission and fault body/PC protocol. A
 universal interpreter trampoline also needs to know its target. The proposed
 “3–5 cycle call” is not an established total-call cost.
 
@@ -2989,7 +2989,7 @@ The distinction matters in a call such as `add(p.x, p.y)`. Static
 selection can remove almost all work for the two field coordinates.
 The reads use the actual object. The argument writes remain. Replacing
 the call itself by a sum would need proof about the selected implementation
-and a way to account for its frame on depth exhaustion, a cancelled
+and a way to account for its frame on storage exhaustion, a cancelled
 call or an overflow in add. A local arithmetic rewrite alone cannot
 supply that proof.
 
@@ -3188,7 +3188,7 @@ for replacing indirect branches alone.
 The owner subsequently chose [physical heap accounting](spec/runtime.md#collection-pressure-and-failure)
 in OC02, allowing representation changes to move the success threshold. See
 [the threshold witness](compiler-mir-modernization-plan.md#ie20-one-reference-options-and-temporary-elimination).
-There is no measured reason here to freeze ordinary calls, waive depth
+There is no measured reason here to freeze ordinary calls, waive storage
 checks, expose null to scripts, disable backtraces or change arithmetic.
 
 ## 16. Shared optimization and physical work

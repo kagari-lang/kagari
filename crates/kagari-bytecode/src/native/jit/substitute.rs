@@ -209,7 +209,7 @@ impl Projection<'_> {
             return None;
         }
         let site = self.select_call(index, call.target, |target| {
-            let (body, depth, ends) = self.body_at(target, result)?;
+            let (body, depth) = self.body_at(target, result)?;
             // A direct scalar leaf has exactly one call poll and no visible
             // effects before its result. Flattened calls lose their inner PCs.
             if EXECUTION_CANCELLATION
@@ -219,15 +219,10 @@ impl Projection<'_> {
             {
                 return None;
             }
-            let (args, slots) = if self.has_roots {
-                self.bank_args(call.args, target, ends, deferred)?
+            let args = if self.has_roots {
+                self.bank_args(call.args, target, deferred)?
             } else {
-                if ends[0] != 0 {
-                    return None;
-                }
-                let inputs = call.args.scalars;
-                let (_, slots) = placement(inputs.count, inputs.base, self.slots.len(), ends[1])?;
-                (InlineArgs::Snapshot(inputs), slots)
+                InlineArgs::Snapshot(call.args.scalars)
             };
             let body = self.forward_getter(&body, &args, block).unwrap_or(body);
             Some(InlineCall {
@@ -235,7 +230,6 @@ impl Projection<'_> {
                 target: call.target,
                 args,
                 depth: depth.try_into().ok()?,
-                slots: slots.try_into().ok()?,
                 body,
             })
         })?;
@@ -308,7 +302,7 @@ impl Projection<'_> {
         })
     }
 
-    fn body_at(&self, target: Target, result: Option<u32>) -> Option<(InlineBody, u32, [u32; 2])> {
+    fn body_at(&self, target: Target, result: Option<u32>) -> Option<(InlineBody, u32)> {
         let function = target.function;
         if let Some(result) = result {
             let summary = self.program.inline_target(function)?;
@@ -320,7 +314,7 @@ impl Projection<'_> {
                     value: summary.value.clone(),
                 }
             };
-            return Some((body, summary.depth, summary.ends));
+            return Some((body, summary.depth));
         }
         let callee = self.program.function(function)?;
         if target.prefix != Prefix::None
@@ -329,11 +323,7 @@ impl Projection<'_> {
         {
             return None;
         }
-        let ends = [
-            callee.refs.len() as u32 + u32::from(callee.max_out_refs),
-            callee.scalars.len() as u32 + u32::from(callee.max_out_scalars),
-        ];
-        Some((self.field_body(function, 0, None)?, 1, ends))
+        Some((self.field_body(function, 0, None)?, 1))
     }
 
     fn field_body(
@@ -451,14 +441,7 @@ impl Projection<'_> {
         }
     }
 
-    fn bank_args(
-        &self,
-        inputs: CallArgs,
-        target: Target,
-        ends: [u32; 2],
-        deferred: bool,
-    ) -> Option<(InlineArgs, u32)> {
-        let caller = self.program.function(self.id)?;
+    fn bank_args(&self, inputs: CallArgs, target: Target, deferred: bool) -> Option<InlineArgs> {
         let callee = self.program.function(target.function)?;
         let scalars = usize::from(inputs.scalars.count);
         let prefix = target.prefix;
@@ -467,13 +450,6 @@ impl Projection<'_> {
             Prefix::Closure { scalars, .. } => usize::from(scalars),
             Prefix::Interface { scalar, .. } => usize::from(scalar),
         };
-        let (_, ref_end) = placement(inputs.roots, inputs.ref_base, caller.refs.len(), ends[0])?;
-        let (_, slots) = placement(
-            inputs.scalars.count,
-            inputs.scalars.base,
-            self.slots.len(),
-            ends[1],
-        )?;
         if scalars + captured > InlineCall::MAX_ARGS {
             return None;
         }
@@ -488,9 +464,8 @@ impl Projection<'_> {
             inputs,
             prefix,
             types,
-            refs: ref_end.try_into().ok()?,
         };
-        Some((InlineArgs::Banks(Box::new(args)), slots))
+        Some(InlineArgs::Banks(Box::new(args)))
     }
 }
 
@@ -504,7 +479,7 @@ fn placement(users: u16, wire: u16, locals: usize, extent: u32) -> Option<(u16, 
     Some((base, end))
 }
 
-/// Admission still covers both calls and their resource demands. On a fast getter
+/// Both calls require the active installation. On a fast getter
 /// the adopted image is current, so even a slow setter has performed the
 /// very same write. No instruction can intervene or change either local.
 fn stored_scalar(

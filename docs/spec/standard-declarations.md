@@ -502,7 +502,7 @@ Core adapters store cursors, callbacks and progress in ordinary Script objects
 and closures. Zip and chain retain both cursors. Construction performs no
 `next` or callback calls. Aliases share progress; map consumes its input before
 invoking the mapper, even if the mapper traps or advances the same cursor.
-There is no adapter-wide reentry guard. Normal cancellation, call depth and
+There is no adapter-wide reentry guard. Normal cancellation, stack checks and
 concrete source checks apply. Base collection cursors still validate revisions
 on reads; early termination needs no iteration lease. The generic execution loop does
 not identify an adapter by its library name.

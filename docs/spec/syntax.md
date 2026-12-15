@@ -984,7 +984,7 @@ Calling `outer(41)` returns `42`. Reading `base` directly inside `add` is an err
   name-as-value support for arbitrary module/native functions or methods.
 - A declaration executes no initialization or body code. Its body is checked even
   when unused or unreachable. Return, propagation, loop control and await stay
-  inside their own callable boundaries. Recursion retains call-depth limits and
+  inside their own callable boundaries. Recursion retains execution storage limits and
   cooperative cancellation; async functions retain ordinary future semantics.
 - Local declarations remain private to their block: module paths, imports and
   exports cannot name them. Visibility modifiers and declarations in constant
@@ -1233,7 +1233,7 @@ remain distinct types. No arbitrary trait obligations
 are waived because a value or expression is uninhabited.
 
 Loops and recursive calls returning Never retain cooperative cancellation,
-call-depth limits, roots and cleanup. It does not change trap
+execution storage limits, roots and cleanup. It does not change trap
 categories or roll back side effects completed before a trap.
 
 ### Expressions
@@ -1755,8 +1755,8 @@ Each occurrence reads its name once and immediately formats it, from left to
 right. The next name is read only after the previous formatting call returns.
 Reading a static can initialize it; repeated names are read again, not captured
 once on entry to the string. For example, `"{first}{STATE}"` observes an update to
-STATE made by `first`'s Display implementation. Traps, cancellation and call-depth
-failure skip later reads and formatting; completed effects are not rolled back.
+STATE made by `first`'s Display implementation. Traps, cancellation and stack
+exhaustion skip later reads and formatting; completed effects are not rolled back.
 Display/Debug implementations may themselves contain interpolation.
 
 When migrating expression holes, preserve this order rather than hoisting every

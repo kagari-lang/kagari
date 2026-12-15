@@ -539,9 +539,11 @@ dynamic counts. Static sites alone do not tell you how often they executed.
 
 Compact opcodes and Lua hook events are different units, neither CPU cycles
 nor allocations. A wrapper can add instructions; a nested drive from a Native
-callback can escape the outer observer. Observation disables self-tail frame
-reuse, so `tail_recursion` also records the observed total before subtracting
-one extra return per self-call to reconstruct the ordinary path.
+callback can escape the outer observer. The timed `tail_recursion` run
+uses 1 KiB of Scratch, too little for 1,000 separate frames. Instruction
+observation disables self-tail reuse and uses the normal storage budget.
+The report records that observed total before subtracting one extra
+return per self-call to reconstruct the ordinary path.
 
 ## Host interop
 

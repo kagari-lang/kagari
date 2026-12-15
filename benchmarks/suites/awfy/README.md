@@ -140,8 +140,8 @@ engine round. Each case still verifies and links its own program and creates
 its own actor or Lua state. Engines rotate by round. Full runs rotate by case
 and round with a new process for every case and engine. Java always gets a
 fresh JVM per case. Timers are `Instant` or `System.nanoTime`; normal GC stays
-on. The Rust worker stack is 64 MiB; Compact permits 16,384 frames and 32 MiB
-of execution storage for Havlak DFS.
+on. The Rust worker stack is 64 MiB. Compact permits 32 MiB of execution
+storage for Havlak DFS.
 
 The [Java worker](../../tools/AwfyRunner.java) allocates one duration per
 sample before warmup. It formats batch and sample lines only after all

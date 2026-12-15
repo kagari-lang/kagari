@@ -30,6 +30,11 @@ target of the original phases. IE18 also requires isolated JIT experiments.
 
 ## OC01–OC10 Cross-function optimization and abstraction costs
 
+The OC experiments below predate [physical storage admission](spec/execution.md#optimized-synchronous-calls).
+Their frame quotas and inline bank demands describe the measured baseline.
+Current substitution preserves call polls and selection without reserving
+space for eliminated calls.
+
 Started 2026-12-14 on clean `7e0acd701`. The owner authorized
 autonomous experiments, implementation, independent review and verified
 phase commits. Measure real allocation. A physical layout change may

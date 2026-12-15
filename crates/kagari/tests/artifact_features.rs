@@ -71,7 +71,6 @@ fn source_free_try_carriers_execute_with_selected_residual_calls() {
         .bind::<(), i32>("native_propagation_values")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits {
-        frames: 64,
         max_heap_bytes: 8 * 1024,
         ..RuntimeLimits::default()
     });

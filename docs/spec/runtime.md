@@ -11,7 +11,7 @@ and [activation](module-activation.md).
 
 The interpreter operates over verified scalar and reference banks. Numeric widths,
 overflow, division, character representation and argument/result types follow the
-language contracts. Physical allocation sizes, bank spans, call depth, array
+language contracts. Physical allocation sizes, bank spans, frame indices, array
 indices and rooting operations require checked host-range and ownership arithmetic.
 Failures report their own reason and instruction origin. An actor's memory or stack
 exhaustion does not consume another actor's heap, tasks or execution limits.
@@ -66,8 +66,8 @@ collection points and the minimum heap quota required by a program.
 For example, if `Some(node)` reuses an existing struct reference,
 no wrapper is allocated or charged. Every remaining allocation and
 backing growth must still pass admission. This gives no permission to
-move storage outside resource limits, skip logical call or conversion
-limits, change shared identity or replay completed effects.
+move storage outside resource limits, skip stack or conversion
+checks, change shared identity or replay completed effects.
 
 ## Module store
 

@@ -158,7 +158,7 @@ impl HostFn for Reentrant {
         assert_eq!(cx.read(&player, |hp| *hp)?, 7);
         let recursive = RECURSIVE.get().unwrap();
         let Err(NativeFault::Execution(error)) = cx.reenter(recursive, (64,)) else {
-            panic!("nested call must exhaust the actor's frame budget");
+            panic!("nested call must exhaust the actor's stack storage");
         };
         assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
         assert!(
@@ -204,9 +204,19 @@ fn reentrant_host_cannot_swallow_stack_exhaustion_or_keep_its_reservation() {
     let adjust = program
         .bind::<(HostRoot<Player>, HostRoot<Player>, i32, HostRoot<Player>), i32>("adjust")
         .unwrap();
-    RECURSIVE.set(Some(program.bind::<(i32,), i32>("recursive").unwrap()));
+    let recursive = program.bind::<(i32,), i32>("recursive").unwrap();
+    let mut roomy = program.runtime(RuntimeLimits::default());
+    roomy.start_backend_observation();
+    assert_eq!(
+        roomy.call_with_cancel(recursive, (4096,), &cancel).unwrap(),
+        4097
+    );
+    let seen = roomy.take_backend_observation().unwrap();
+    assert_eq!((seen.interpreted, seen.jit, seen.aot), (4097, 0, 0));
+
+    RECURSIVE.set(Some(recursive));
     let mut actor = program.runtime(RuntimeLimits {
-        frames: 4,
+        bytes: 1024,
         ..RuntimeLimits::default()
     });
     let [player, source, keep] = [7_i32, 3, 23].map(|hp| {

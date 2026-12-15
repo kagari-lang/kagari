@@ -93,8 +93,7 @@ impl BodyLowering<'_> {
         let done = self.builder.create_block();
         self.builder.set_cold_block(miss);
         // A verified callable is a live object. Its weak entry pins
-        // the lease. Even a hit needs one logical frame in route(),
-        // which retained and observed callers never receive.
+        // the lease. Even a hit requires a current activation in route().
         let receiver = self.load_root(inputs.receiver)?;
         let actual = self.builder.ins().load(
             types::I16,
@@ -172,9 +171,8 @@ impl BodyLowering<'_> {
         };
         if let Call::Machine(_, _, Some(partial)) = route {
             let slow = self.miss_block();
-            let enough = capacity(&mut self.builder, self.calls.credit, partial.need);
-            self.require(enough, slow);
-            self.expand(site, slow, Some(&partial.path), false, cancel)?;
+            self.require_current(miss);
+            self.expand(site, slow, Some(partial), false, cancel)?;
             self.recover(slow, call)?;
         } else {
             call(self)?;
@@ -194,9 +192,8 @@ impl BodyLowering<'_> {
     ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
         let available = self.calls.credit;
         let (target, demand) = match *route {
-            Call::Expand { need, defer_entry } => {
-                let ready = capacity(&mut self.builder, available, need);
-                self.require(ready, miss);
+            Call::Expand { defer_entry } => {
+                self.require_current(miss);
                 self.expand(site, miss, None, defer_entry, cancel)?;
                 return Ok(None);
             }
@@ -268,12 +265,12 @@ impl BodyLowering<'_> {
         [bits, terminal, roots]: [ir::Value; 3],
     ) -> Result<(), BackendCompileError> {
         let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
-        // Every pending entry consumed one logical credit (at most 15 bits).
-        // A stateful transfer consumed the chain, so only publication makes
-        // the decrement underflow into the status half of the private word.
-        let previous = self.builder.ins().iadd_imm_s(pending, -1);
-        let state = self.builder.ins().bor(terminal, previous);
-        let finish = abi::status(&mut self.builder, state);
+        // A stateful transfer consumed the chain. Only an unpublished
+        // success can pop a PC and resume with the saved root base.
+        let status = abi::status(&mut self.builder, terminal);
+        let failed = self.builder.ins().icmp_imm_u(IntCC::NotEqual, status, 0);
+        let published = self.builder.ins().icmp_imm_u(IntCC::Equal, pending, 0);
+        let finish = self.builder.ins().bor(failed, published);
         let ordinary = self.builder.create_block();
         let publish = self.builder.create_block();
         self.builder.set_cold_block(publish);
@@ -292,6 +289,7 @@ impl BodyLowering<'_> {
 
         self.builder.switch_to_block(ordinary);
         // Only this edge guarantees the caller root base is still live.
+        let previous = self.builder.ins().iadd_imm_s(pending, -1);
         self.set_banks(site, previous, roots);
         if let JitSlot::Root(dst) = site.result {
             self.store_root(dst, bits)?;
@@ -349,7 +347,7 @@ impl BodyLowering<'_> {
         let flags = MemFlagsData::trusted();
         let previous = self.header_word(self.runtime, offset_of!(JitBanks, pending));
         let sites = self.header_word(self.runtime, offset_of!(JitBanks, sites));
-        // Depth admission guarantees a free PC word. A verified word
+        // Publication capacity guarantees a free PC word. A verified word
         // start fits u32, independently of the host pointer width.
         let offset = self.builder.ins().ishl_imm_u(previous, 2);
         let address = self.builder.ins().iadd(sites, offset);

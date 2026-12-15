@@ -21,7 +21,6 @@ fn source_free_numeric_sampling_executes_and_reclaims_temporary_objects() {
     let program = engine.link(verified, &cancel).unwrap();
     let checksum = program.bind::<(), u64>("sampling_checksum").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
-        frames: 64,
         max_heap_bytes: 16 * 1024,
         ..RuntimeLimits::default()
     });

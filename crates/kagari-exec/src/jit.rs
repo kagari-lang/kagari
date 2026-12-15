@@ -641,7 +641,6 @@ pub struct BankArgs {
     pub inputs: CallArgs,
     pub prefix: Prefix,
     pub types: Box<[ValueType]>,
-    pub refs: u16,
 }
 
 impl BankArgs {
@@ -684,7 +683,7 @@ pub enum InlineBody {
     },
 }
 
-/// Depth and window extents include every nested logical call.
+/// Depth bounds expansion work and identifies calls with nested polls.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineCall {
     /// Original binding, including the receiver for a guarded substitution.
@@ -692,7 +691,6 @@ pub struct InlineCall {
     pub pc: u32,
     pub args: InlineArgs,
     pub depth: u8,
-    pub slots: u16,
     pub body: InlineBody,
 }
 
@@ -918,7 +916,7 @@ pub struct JitBanks {
     pub pending: usize,
     pub roots: *mut *mut c_void,
     pub scalars: *mut u64,
-    /// One caller word PC per spare logical frame, oldest first.
+    /// One caller word PC per spare physical frame, oldest first.
     /// Only the pending prefix has been initialized.
     pub sites: *mut u32,
     /// The published caller lends its outgoing start through the admitted
@@ -935,9 +933,9 @@ pub struct JitBanks {
     pub static_roots: *const *mut c_void,
 }
 
-/// Independent headroom for logical frames, machine frames and both
+/// Independent headroom for publication slots, machine frames and both
 /// outgoing banks. A caller can subtract four demands in one operation.
-/// Both inputs use only 15 bits per lane. The lowest insufficient lane
+/// Active inputs use only 15 bits per lane. The lowest insufficient lane
 /// sets its high bit. Higher lanes may borrow on this rejected path.
 /// Only a difference with all high bits clear is usable as child credit.
 #[derive(Clone, Copy)]
@@ -945,26 +943,30 @@ pub struct JitBanks {
 pub struct JitCapacity(u64);
 
 impl JitCapacity {
+    /// The invocation cannot use private routes, even zero-storage expansions.
+    /// Every lane starts at 0xffff. Subtracting any valid demand leaves
+    /// all four guard bits set, without borrowing from a neighboring lane.
+    pub const INACTIVE: Self = Self(u64::MAX);
     pub const GUARDS: u64 = 0x8000_8000_8000_8000;
     const LIMIT: u32 = 0x7fff;
 
     /// Excess capacity is unusable on the fast path. Runtime can still
     /// admit larger calls at their actual sites.
-    pub fn available(logical: u32, machine: u32, banks: [u32; 2]) -> Self {
-        let lanes = [logical, machine, banks[0], banks[1]].map(|n| n.min(Self::LIMIT));
+    pub fn available(frames: u32, machine: u32, banks: [u32; 2]) -> Self {
+        let lanes = [frames, machine, banks[0], banks[1]].map(|n| n.min(Self::LIMIT));
         Self(Self::encode(lanes))
     }
 
-    pub fn demand(logical: u32, machine: u32, banks: [u32; 2]) -> Option<u64> {
-        let lanes = [logical, machine, banks[0], banks[1]];
+    pub fn demand(frames: u32, machine: u32, banks: [u32; 2]) -> Option<u64> {
+        let lanes = [frames, machine, banks[0], banks[1]];
         lanes
             .iter()
             .all(|&n| n <= Self::LIMIT)
             .then(|| Self::encode(lanes))
     }
 
-    fn encode([logical, machine, refs, scalars]: [u32; 4]) -> u64 {
-        u64::from(logical)
+    fn encode([frames, machine, refs, scalars]: [u32; 4]) -> u64 {
+        u64::from(frames)
             | (u64::from(machine) << 16)
             | (u64::from(refs) << 32)
             | (u64::from(scalars) << 48)
@@ -991,8 +993,8 @@ pub struct JitVmCtx {
     /// Successful entries write the exact body's terminal instruction PC.
     /// References stay in Runtime's root bank; this field does not publish them.
     pub return_pc: usize,
-    /// Zero logical depth forces the original call, including for
-    /// retained code, observation and exclusions.
+    /// Only current eligible activations receive usable capacity.
+    /// Zero spare frames still allow substitution without publication.
     pub capacity: JitCapacity,
     /// Diagnostic child count for this invocation. The context layout is
     /// identical across builds. Ordinary code leaves this field untouched.
@@ -1047,7 +1049,7 @@ impl JitVmCtx {
             rem_f32,
             rem_f64,
             return_pc: usize::MAX,
-            capacity: JitCapacity::available(0, 0, [0, 0]),
+            capacity: JitCapacity::INACTIVE,
             installed_primitives: 0,
             no_host_handles: 0,
             constant_owner: u32::MAX,
@@ -1097,7 +1099,7 @@ impl JitEntry {
     /// # Safety
     /// The function must implement the JIT ABI for its exact projected body,
     /// report its word PCs and bound its own machine frame by `stack_bytes`.
-    /// Direct calls must consume machine and logical capacity before entry,
+    /// Direct calls must reserve machine and publication storage before entry,
     /// keep the exact target alive in this image and initialize all root
     /// locals before entry. Initialize arguments before use and the youngest
     /// outgoing roots before publication. The publisher must initialize
@@ -1132,7 +1134,7 @@ impl JitEntry {
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
-    /// Positive direct-call capacity requires a matching current image,
+    /// Active capacity requires a matching current image. Machine calls need
     /// initialized JitBanks with no pending calls, a valid finish callback
     /// and enough space for the stated number of largest machine frames.
     /// Starting at the current outgoing bases, each bank must be exclusively
@@ -1141,7 +1143,7 @@ impl JitEntry {
     /// Only ranges initialized by the transfer may be read in spare storage.
     /// A successful helper must restore
     /// at least that much storage at the renewed bases. The sites buffer
-    /// must hold one u32 per spare logical frame. Its initialized prefix
+    /// must hold one u32 per spare physical frame. Its initialized prefix
     /// stays private to this invocation until the next publication.
     /// All observable callbacks must publish pending calls oldest first
     /// into admitted Scratch storage, including the live scalar stage,

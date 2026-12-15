@@ -92,7 +92,7 @@ pub(super) unsafe fn publish(
             // SAFETY: admission bounds the base and all preceding slots.
             unsafe { scratch.refs.as_mut_ptr().add(slot).write(GcSlot::NULL) };
         }
-        // SAFETY: this pointer starts at the existing top. Depth admission
+        // SAFETY: this pointer starts at the existing top. Physical admission
         // reserves count additional frames without any reallocation.
         unsafe { slots.add(i).write(caller) };
         caller = frame;

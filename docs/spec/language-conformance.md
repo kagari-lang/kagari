@@ -61,7 +61,7 @@ Cancellation fixtures install an explicit execution session and request cancella
 from a committed host log callback. Rejection is a distinct outcome: it records the
 call without committing its log append. Loop-cancellation fixtures finish their initial heap
 and host writes, then request cancellation in the compound assignment's
-RHS. In all three cases no final assignment is committed, and call-depth/root
+RHS. In all three cases no final assignment is committed, and frame and root
 cleanup is checked before post-execution collection and observation. Cancellation
 and host-rejection positions count the full host-call sequence, including the array
 provider call. The enclosing cancellation session is released before collection.
@@ -119,7 +119,7 @@ R02 acceptance evidence (run the shared command above):
 | Source and expected value/diagnostic | `Case`, `compile`, `assert_outcome`; invalid programs stop before code generation |
 | Host calls and modification records | `RecordingHost`, ordered arguments, commits and final log; rejection has no commit |
 | Value/expression contract | Scalar/tuple/enum values, mutable identity and aliases, shallow copies, evaluation order, overflow and compound assignment |
-| Failure contract | Rooted post-trap array contents, rejected writes, cancellation and call-depth termination and cleanup |
+| Failure contract | Rooted post-trap array contents, rejected writes, cancellation, storage exhaustion and cleanup |
 | Module contract | Diamond and cyclic imports link without executing code at load time |
 | Activation contract | Host-top-level publication, stale candidate rejection, retained old body with current dependency calls, exact native version validation |
 | Backend/load equivalence | Fresh source/artifact × interpreter/JIT runtimes; selected scalar fixtures require native invocation |

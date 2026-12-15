@@ -19,7 +19,7 @@ its roots, frame suffix and any scoped borrow. See
 
 Operations preserve exact numeric width and the
 [script overflow policy](value-semantics.md#explicit-integer-arithmetic).
-The actor watchdog, heap pressure and call/scratch depth limits have distinct
+The actor watchdog, heap pressure and execution storage limits have distinct
 failures. Operations do not charge a logical instruction or mutation tariff.
 Cancellation across a callback or resumed continuation releases only the owned
 execution and borrow scope.
@@ -86,7 +86,7 @@ explicit provider token checks remain active, as do Host ingress/lifecycle check
 queued/waiting cancellation and retirement, scope retirement and terminal result
 arbitration. An observed nested execution failure remains sticky even when a
 provider returns success. Host borrowing, owner/generation validation, roots and
-heap/call/scratch/native-stack limits remain enforced in both modes. Host ingress
+heap, execution storage and native stack limits remain enforced in both modes. Host ingress
 or lifecycle code may therefore reject cancelled work even in a default-off build;
 this is not a guarantee that active pure computation can be interrupted.
 
@@ -124,10 +124,16 @@ activations keep their exact contexts.
 ### Optimized synchronous calls
 
 [Direct calls and substitutions](jit.md#runtime-abi-and-safepoints)
-must respect the same logical frame, slot, committed storage and
-cancellation rules as their original call sites. Bound native stack
-use separately. A failed speculative check can discard only private
-work. Preserve completed effects and the evaluated call arguments.
+preserve target selection, cancellation points and fault origins.
+The host limits actual [execution storage](security.md#execution-control)
+in bytes. There is no fixed number of Script calls. Eliminated calls
+use no additional Scratch. A pending call must have room for its PC,
+eventual frame and live bank contents. Bound machine stack separately
+before entry. Backends and optimizations can therefore reach different
+recursion depths within the same limits.
+
+A failed speculative check can discard only private work. Preserve
+completed effects and the evaluated call arguments.
 Publish the complete pending root and frame chain before collection,
 reentry or failure inspection. A backend choice cannot restart a
 running activation or change the selected version.

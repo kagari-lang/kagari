@@ -1,6 +1,6 @@
 use super::{
     compile, counted_entries, function_ref, instructions, link_jit, opcode_pc, release_lowering,
-    warm_inline_call,
+    scratch_for, warm_inline_call,
 };
 use kagari::engine::{
     core_engine,
@@ -354,8 +354,6 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     let mut actor = program.runtime(RuntimeLimits {
         // Force collections during the reentered allocation loop.
         max_heap_bytes: 32 * 1024,
-        // The scheduled route must fit resume, run and reentered producer exactly.
-        frames: 3,
         ..Default::default()
     });
     // Observation forces ordinary calls and warms all three frame windows.
@@ -439,8 +437,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         committed_after_attempt
     );
 
-    // Reacquire the same unique loan; the scheduled route below will also use
-    // the full frame limit. Pre-fault Rust payload mutations are not rolled back.
+    // Reacquire the same unique loan. Pre-fault Rust payload mutations survive.
     let before = actor.jit_entries();
     assert_eq!(
         actor.call_with_cancel(run, (&root, 0, 3), &cancel).unwrap(),
@@ -557,7 +554,6 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     let invoke = program.bind::<(i32,), StringRoot>("invoke").unwrap();
     let current = program.bind::<(i32,), i32>("current").unwrap();
     let limits = RuntimeLimits {
-        frames: 4,
         max_heap_bytes: 8192,
         ..Default::default()
     };
@@ -763,6 +759,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     let lowering = release_lowering(&cancel);
     let product = prepare(&checked, &lowering).unwrap();
     let pc = opcode_pc(&product, "selected", Opcode::CallInterface);
+    let limits = scratch_for(&product, &["selected"]);
     let program = link_jit(product, &cancel).into_shared();
     let selected = program.bind::<(bool,), i32>("selected").unwrap();
     let reread = program.bind::<(bool,), i32>("reread").unwrap();
@@ -798,15 +795,18 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
 
-    let mut shallow = program.runtime(RuntimeLimits {
-        frames: 1,
-        ..Default::default()
-    });
+    let mut shallow = program.runtime(limits);
+    shallow.start_backend_observation();
     let error = shallow
         .call_with_cancel(selected, (false,), &cancel)
         .unwrap_err();
+    assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(error.location().unwrap().word_pc(), pc);
+    if !EXECUTION_CANCELLATION {
+        assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
+        assert_eq!(shallow.jit_entries(), 2);
+    }
 
     // Identical headers and signatures, different field ordinals. The
     // old closure must also select the new method on its old receiver.

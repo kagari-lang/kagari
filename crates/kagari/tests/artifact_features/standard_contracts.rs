@@ -177,7 +177,6 @@ fn source_free_native_bindings_execute_and_release_scopes() {
     let methods = program.bind::<(), i32>("required_methods").unwrap();
     let vector = program.bind::<(), i32>("required_vec").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
-        frames: 64,
         max_heap_bytes: 8 * 1024,
         ..RuntimeLimits::default()
     });

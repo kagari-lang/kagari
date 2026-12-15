@@ -127,7 +127,7 @@ impl Scratch {
     ) -> bool {
         self.frames.len().checked_add(depth).is_some_and(|frames| {
             self.has_capacity(ends, frames, self.images.len())
-                && self.fits_limits(ends, frames, self.images.len(), limits)
+                && self.fits_limits(ends, self.images.len(), limits)
         })
     }
 
@@ -135,12 +135,10 @@ impl Scratch {
     fn fits_limits(
         &self,
         [refs, scalars]: [usize; 2],
-        frames: usize,
         images: usize,
         limits: RuntimeLimits,
     ) -> bool {
-        frames <= limits.frames
-            && refs <= u32::MAX as usize
+        refs <= u32::MAX as usize
             && scalars <= u32::MAX as usize
             && images <= u32::MAX as usize
             && self
@@ -204,7 +202,7 @@ impl Scratch {
         images: usize,
         limits: RuntimeLimits,
     ) -> Result<(), Fault> {
-        if !self.fits_limits([refs, scalars], frames, images, limits) {
+        if !self.fits_limits([refs, scalars], images, limits) {
             return Err(Fault::StackOverflow);
         }
         if self.has_capacity([refs, scalars], frames, images) {
@@ -455,7 +453,6 @@ mod tests {
         .unwrap();
         let limits = RuntimeLimits {
             bytes: committed,
-            frames: 3,
             ..RuntimeLimits::default()
         };
         scratch.reserve_chain([1, 1], 3, 2, limits).unwrap();
@@ -472,15 +469,7 @@ mod tests {
             Err(Fault::StackOverflow)
         ));
         assert!(matches!(
-            scratch.reserve_chain(
-                [1, 1],
-                3,
-                2,
-                RuntimeLimits {
-                    frames: 2,
-                    ..limits
-                }
-            ),
+            scratch.reserve_chain([1, 1], scratch.frames.capacity() + 1, 2, limits),
             Err(Fault::StackOverflow)
         ));
         assert!(scratch.frames.is_empty() && scratch.images.is_empty());
@@ -511,7 +500,7 @@ mod tests {
         assert!(scratch.admits([1, 1], tight));
         scratch.reserve(1, 1, false, tight).unwrap();
         assert_eq!(committed(&scratch), tight.bytes);
-        // A smaller limit, a frame beyond the depth limit or an extra
+        // A smaller limit, growth of the reference bank or an extra
         // image lease must fail before any lengths change.
         assert!(matches!(
             scratch.reserve(
@@ -526,7 +515,7 @@ mod tests {
             Err(Fault::StackOverflow)
         ));
         assert!(matches!(
-            scratch.reserve(1, 1, false, RuntimeLimits { frames: 0, ..tight }),
+            scratch.reserve(scratch.refs.capacity() + 1, 1, false, tight),
             Err(Fault::StackOverflow)
         ));
         assert!(matches!(
@@ -588,7 +577,6 @@ mod tests {
         // keeping its spare ref capacity leaves no headroom for the chain.
         let banks = [3, 7];
         let limits = RuntimeLimits {
-            frames: 3,
             bytes: stack_bytes(3, 7, 3, 2, 0).unwrap(),
             ..RuntimeLimits::default()
         };

@@ -184,14 +184,13 @@ additional managed substitutions. Do not introduce another backend or a
 general deoptimizer to run this test. Actual DLL execution remains a
 Windows acceptance gate.
 
-The [call depth decision](native-execution-architecture-design.md#call-depth-and-storage)
-retires `RuntimeLimits.frames` across all backends. The [current execution
-rules](spec/execution.md#optimized-synchronous-calls) still apply to baseline
-measurements. Migrate the SDK, interpreter, native admission, specs and
-tests together. Keep actual storage and machine bounds. Separate the
-[zero-credit exclusions](../crates/kagari-exec/src/jit.rs) for retained
-code, observation and active guards before removing the depth lane.
-Measure the change independently from other ABI changes.
+The [execution contract](spec/execution.md#optimized-synchronous-calls)
+bounds committed Scratch storage and machine stack use. Eligible calls
+that disappear need no spare frame or additional bank storage. A private
+machine edge reserves one publication slot, machine headroom and its
+bank extents. [Private eligibility](../crates/kagari-exec/src/jit.rs)
+is independent of spare capacity. Historical measurements of logical
+admission below describe the earlier implementation.
 
 Follow the [shared optimizer scope](native-execution-architecture-design.md#scope-of-the-shared-optimizer)
 during migration. Preserve array facts and ordinary targets independently
@@ -557,7 +556,7 @@ register inputs across the growth-and-retry path. Stack copying uses
 Kagari can reserve separately from initialization and pass several
 words directly. Its native stack belongs to the embedding thread.
 Protect that stack and the actual storage consumed by materialized
-frames and banks. Inlining will consume no logical frame credit.
+frames and banks. Inlining needs no extra Scratch.
 
 [Backward liveness](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/liveness/plive.go#L648-L852)
 propagates union over successors, produces entry and call maps and
@@ -800,9 +799,10 @@ idea is separating a pinned owner from an adopted dispatch table.
   extends across sibling drafts. Releasing the last known script static
   does not establish that a GC ran or that every code and layout dependency
   was reclaimed. Old tasks and parked images also need explicit owners.
-* [Native entry](../crates/kagari-runtime/src/vm/jit.rs) currently
-  bundles dispatch, private stack and bank capacity, observation, prior
-  reentry failure and exclusion state. A retained image gets zero credit.
+* [Native entry](../crates/kagari-runtime/src/vm/jit.rs) uses
+  current dispatch, observation, prior reentry failure and exclusion state
+  to determine private eligibility separately from physical capacity.
+  A retained image gets `INACTIVE`.
   The [callback](../crates/kagari-runtime/src/vm/jit/call.rs)
   reads the original instruction and argument windows. `CallDirect`
   resolves the ordinary slot through the adopted image. `CallHelper`
@@ -1099,8 +1099,8 @@ is already in Scratch.
 | 8 outgoing roots on banked substitutions, 16 on other direct sites, enums and installed operations | Heuristics for clear expansion. Remove the eligibility checks. Retain the original 16-word code budget only on *actual clears*. Above it pay one counted loop with no call, safepoint, allocation or failure edge. |
 | 12 fixed payload words | Local copy and replay budget. The argument recognizer shares that bound. A longer constructor retains its original effect. |
 | 32 private bank words | The scalar array requires a real bound at this checkpoint. Root storage has no such array. Keep 32 as a variable budget for complete mirrors and expanded regions. Larger root extents can still enter machine code. A recurrence proof owns its own local table. |
-| Four 15-bit lanes | Packed, non-borrowing admission for logical depth, physical depth and both bank ends. Check all four for the actual operation. Unrepresentable requests use the original checked handler. No change to the script or machine stack limits. |
-| Maximum inline depth and ends over all sites | A common guard reduced comparisons but could reject every hot operation. Compute a full predicate per selected chain. The original call owns admission failure. |
+| Four 15-bit lanes | Packed admission for publication slots, machine frames and both bank ends. Unrepresentable demands use the original checked handler. The inactive sentinel also rejects zero-cost substitutions. |
+| Maximum inline depth and ends over all sites | A common guard reduced comparisons but could reject every hot operation. Current expansion checks private eligibility. Only actual transfers need new storage. |
 | Largest machine frame in the image | A conservative stack bound. Per-target accounting would require final frame bytes after register allocation and alignment. Retain this safety boundary pending a separate test. |
 
 The [new physical invariant](architecture/runtime/calls.md#same-image-machine-calls)
@@ -1243,7 +1243,7 @@ were between 0.994 and 1.008. The ordinary suite has little of the
 perturbation's lost-call cost. This establishes stability on this
 sample, with the larger managed execution gap still open.
 
-**Independent inline limit.** A loop sums `helper(i)` where the helper
+**Historical inline admission experiment.** A loop sums `helper(i)` where the helper
 adds one. On zero its caller evaluates either `helper(n) + 1` or an
 equivalent `offset(n)` wrapping it. Baseline admission merges the
 cold depth two and four scalar slots with the hot depth one and two
@@ -1435,7 +1435,9 @@ added as independent costs.
 Build the [embedding example](../benchmarks/examples/embedding_jit/main.rs)
 in a separate worker per candidate. `--check` exercises results and
 routes. Omit it for measurement. Use `--reverse` to alternate order.
-The admission comparison reproduces the [mixed demand experiment](#outgoing-capacity-and-site-admission).
+The admission comparison uses the [mixed demand fixture](#outgoing-capacity-and-site-admission).
+Its tight actor now limits Scratch bytes. Observation forces actual nested
+frames so the storage failure remains observable in both engines.
 
 ```sh
 cargo build --release --locked -p kagari-bench --example embedding_jit
@@ -1677,14 +1679,14 @@ successful transfers and restore guards, limits and exact leases on
 every exit. The nonmoving collector preserves live object addresses. A pointer
 into a growable bank has a different lifetime.
 
-- **Current admission before the [frame quota migration](native-execution-architecture-design.md#call-depth-and-storage).**
+- **[Admission](native-execution-architecture-design.md#call-depth-and-storage).**
   [Frame placement](../crates/kagari-runtime/src/vm/call.rs)
-  and [Scratch](../crates/kagari-runtime/src/vm/scratch.rs) account for both
-  complete bank windows, frames, retained images and cleanup under
-  [the actor's limits](spec/embedding-api.md), including after expansion.
-  With one frame left, `if enabled { extra() + 1 } else { 42 }` must
-  succeed when the branch is disabled. A conservative miss can
-  select the original edge. Only a taken call can fail there.
+  and [Scratch](../crates/kagari-runtime/src/vm/scratch.rs) account for
+  actual bank windows, frames, retained images and cleanup under
+  [the actor's limits](spec/embedding-api.md). Even with no spare frame,
+  `if enabled { extra() + 1 } else { 42 }` succeeds when the branch
+  is disabled. A fully substituted call can also fit. Only a taken
+  transfer requiring more storage can fail admission.
 - **Machine admission.** [Runtime](../crates/kagari-runtime/src/vm/jit.rs)
   checks headroom before native entry and reentry, including helper
   margins, adapters and Windows probes. Unknown or insufficient headroom
@@ -1805,7 +1807,7 @@ owns subsequent gates.
 | Scope | Proposed v2 target | What to check on a miss |
 | --- | --- | --- |
 | Eight Java controls above | At most 1.5× Java elapsed time per case, stretch goal 1.0×. | Compare optimized IR and machine code for checked arithmetic, remainder, loop branches, surviving calls, stores and spills. Separate recursion from inlineable leaves. |
-| Equivalent 5,000-step forms | Helper, concrete generic, local field and exact-receiver interface each within 10% of optimized `forms_direct`. Meet the external Java target for the direct loop too. | Count surviving dispatch, logical admission, root traffic and field operations. Recheck aliasing, trapping, depth and reload semantics before removing work. |
+| Equivalent 5,000-step forms | Helper, concrete generic, local field and exact-receiver interface each within 10% of optimized `forms_direct`. Meet the external Java target for the direct loop too. | Count surviving dispatch, physical admission, root traffic and field operations. Recheck aliasing, trapping, stack safety and reload semantics before removing work. |
 | Packed arrays, collections and allocation | Target parity with equivalent Java operations. Establish separate matched controls before setting interpreter multiples. | Separate prebuilt random reads, construction, updates, lookup, escaping allocation and scalar replacement. Match representations and check overflow behavior. |
 | Polymorphic and external calls | Compare three-receiver dispatch separately from an exact receiver. Reach at least interpreter throughput on Native and Host callbacks. | Split unavoidable adapter work from repeated preparation and measure the script loop separately. |
 | Full official-size AWFY | Aim for at least 10× Tier 0 throughput and at most 2× Java default elapsed time, each as a 14-case geometric mean. Stretch to Java parity. | Show every case, native coverage, port differences and regressions. Analyze the largest gaps even when the mean passes. |
@@ -2283,7 +2285,7 @@ do not need native preparation.
 | Fact or representation | Owner and lifetime | Boundary to keep |
 | --- | --- | --- |
 | [Verified MIR](../crates/kagari-mir/src/passes.rs) | Compiler, one checked transformation sequence | Existing promotion, memory, CSE and loop passes can use permanent local proofs. Reverify results and preserve source and update obligations. |
-| [InlineTarget](../crates/kagari-bytecode/src/verify/inline.rs) | Verifier, exact sealed product | One checked expression plus depth and bank demands serves two consumers. A new implementation can invalidate the choice of callee. |
+| [InlineTarget](../crates/kagari-bytecode/src/verify/inline.rs) | Verifier, exact sealed product | One checked expression plus nesting information serves two consumers. A new implementation can invalidate the choice of callee. |
 | [PreparedFunc](../crates/kagari-runtime/src/code.rs) and [JitBody](../crates/kagari-exec/src/jit.rs) | Runtime installation, selected code image | VM actions and native projections have different consumers. Installed provider identity and layout belong at link. Do not push backend policy into the wire format. |
 | [JitBanks and Scratch](architecture/runtime/calls.md#same-image-machine-calls) | Running activation and suspended native parents | Publish loop copies before any observer. Preserve fault PCs and completed effects. Reborrow banks after successful helpers. |
 | [CLIF](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs) | Backend, one compilation | Choose instructions, registers and cold paths from supplied proofs. No type resolution or independent reload policy. |
@@ -2292,7 +2294,7 @@ For example, a parked v1 Future resumes its old body after publication, but
 its ordinary `helper()` must run v2, even within one module. Unconditional
 source-level inlining would freeze v1. A replacement needs permanent proof
 or a current-image guard and the original call with already evaluated inputs.
-Preserve logical admission, cancellation, ordered traps and the
+Preserve physical storage checks, cancellation, ordered traps and the
 [retained-body rules](spec/module-activation.md#live-installations-and-call-selection).
 Source-free installations must retain the optimization opportunity.
 
