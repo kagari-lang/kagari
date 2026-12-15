@@ -127,16 +127,13 @@ impl Work {
         eprintln!("export_ns,{}", start.elapsed().as_nanos());
         eprintln!("kbc_bytes,{}", bytes.len());
         let start = Instant::now();
-        let program = engine.load_bytes(&bytes)?.into_shared();
+        let program = engine.load_bytes(&bytes)?;
         assert!(program.overflow_checks());
         let reset = program.bind::<(Vec<rust::Player>,), ()>("reset")?;
         let tick = program.bind::<(i32,), i32>("tick")?;
         let hosted = program.bind_scoped::<Feed, (), i32>("hosted")?;
         let state = program.bind::<(i32,), i32>("state")?;
-        eprintln!("load_bind_ns,{}", start.elapsed().as_nanos());
-        eprintln!("cancellation,{}", u8::from(EXECUTION_CANCELLATION));
-        let mut actors = self.actors(|players, seed| {
-            let mut actor = program.actor();
+        let prepare = |mut actor: Runtime, players, seed| {
             if mode == "issued" {
                 // Revoke one scoped capability on the empty roster. The
                 // measured scalar entry never receives another handle.
@@ -147,7 +144,17 @@ impl Work {
                 .call(reset, (rust::players(players, seed).collect(),))
                 .unwrap();
             actor
-        });
+        };
+        let shared;
+        let mut actors = if mode == "fixed" {
+            eprintln!("load_bind_ns,{}", start.elapsed().as_nanos());
+            self.actors(|players, seed| prepare(program.actor(), players, seed))
+        } else {
+            shared = program.into_shared();
+            eprintln!("load_bind_ns,{}", start.elapsed().as_nanos());
+            self.actors(|players, seed| prepare(shared.actor(), players, seed))
+        };
+        eprintln!("cancellation,{}", u8::from(EXECUTION_CANCELLATION));
         if self.observe {
             for (_, actor) in &mut actors {
                 actor.start_backend_observation();
@@ -200,7 +207,7 @@ fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let mode = args
         .next()
-        .expect("rust|jit|issued|host|vm ACTORS PLAYERS TICKS SEED [--observe]");
+        .expect("rust|fixed|jit|issued|host|vm ACTORS PLAYERS TICKS SEED [--observe]");
     let work = Work {
         actors: args.next().unwrap().parse().unwrap(),
         players: args.next().unwrap().parse().unwrap(),
@@ -230,7 +237,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        "vm" | "jit" | "issued" | "host" => work.script(&mode),
-        _ => panic!("expected rust, jit, issued, host or vm"),
+        "vm" | "fixed" | "jit" | "issued" | "host" => work.script(&mode),
+        _ => panic!("expected rust, fixed, jit, issued, host or vm"),
     }
 }

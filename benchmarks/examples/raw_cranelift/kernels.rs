@@ -669,6 +669,27 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
 ) -> Value {
     let n = args[0];
     match name {
+        "reload_helper" => {
+            let two = b.ins().iconst(I32, 2);
+            return add::<CHECKED>(b, n, two);
+        }
+        "reload_inline" | "reload_direct" | "reload_indirect" => {
+            // The caller has selected the current helper before entering the old body.
+            let zero = b.ins().iconst(I32, 0);
+            let [total] = counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
+                let term = match name {
+                    "reload_direct" => call(b, target.unwrap(), i),
+                    "reload_indirect" => indirect(b, args[1], i),
+                    _ => {
+                        let two = b.ins().iconst(I32, 2);
+                        add::<CHECKED>(b, i, two)
+                    }
+                };
+                [add::<CHECKED>(b, sum, term)]
+            });
+            let ten = b.ins().iconst(I32, 10);
+            return add::<CHECKED>(b, total, ten);
+        }
         _ if READERS.contains(&name) => return field(b, n, 8),
         "interface_poly" | "interface_poly_scalarized" => {
             return rotate::<CHECKED, LATCH>(b, n, args[1], name == "interface_poly_scalarized");

@@ -22,13 +22,17 @@ state and the committed points. The order is fixed across all workers.
 
 | Worker | Timed route |
 | --- | --- |
+| `fixed` | Same scalar call as `jit` on a detached image with dedicated Scratch. |
 | `jit` | Rust passes a scalar to [one script call](world.kgr) per actor. The Host type is registered and no handle has been issued. |
 | `issued` | Same scalar route after one scoped call on the empty roster during setup. That scope has ended and its capability is revoked. |
 | `host` | A scoped script entry calls Rust to read and commit once each around the same script loop. This includes the wrapper, capability checks and two callbacks. |
 | [Rust](rust.rs), [Go](tick.go), [Java](GameTick.java) | Direct service loops with the same inputs, reference arrays and commit order. |
 
-The first three workers use a shared live installation, eager JIT and
-checked script arithmetic. The `issued` contrast isolates persistent
+The four script workers use eager JIT and checked script arithmetic.
+All except `fixed` subscribe to a shared live installation. Compare
+`jit` with `fixed` for actual public costs and repeat with the
+[matched Scratch control](../../../docs/jit-v2-architecture-design.md#publication-admission-and-retained-code)
+to separate storage effects. The `issued` contrast isolates persistent
 effects of Host history, including any change to allocation admission.
 It adds a setup call, so its first tick can already have warmed code.
 Compare `host` to `issued` for the additional scoped route. Inspect

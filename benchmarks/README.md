@@ -394,6 +394,43 @@ and native entries. Divide by batch. Stderr reports setup in ns. Each
 row doubles to at least 10 ms, warms three batches and measures eleven.
 Cancellation builds use a live, uncancelled token.
 
+### Cold sites and reload
+
+Build the [saved workers](#jit-isolation-controls) and the Release CLI
+with `cargo build --locked --release -p kagari-cli --bin kg`. Run the
+[placement driver](tools/storage_windows.py) outside the AWFY score.
+
+```sh
+a=target/bench/A
+uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --sites last
+uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --sites first
+uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --widths 16 17
+uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --scalars --widths 26 27
+uv run python benchmarks/tools/storage_windows.py target/release/kg "$a/kagari-bench" --scalars --rare --widths 23 24 25 26 64
+"$a/embedding_jit" --reload --check
+"$a/embedding_jit" --reload
+"$a/raw_cranelift" speed --reload --check
+"$a/raw_cranelift" speed --reload
+```
+
+Add `--rare` to either placement and the reference case. Each placement
+executes 15,000 required additions of three and zero or one extra addition.
+Compare 128 with 129 within one placement. The first-hot variant calls
+a step function per iteration. Storage runs 200 trees and verifies the
+first leaf in the rare case. Use `--check` for observation alone.
+For [diagnostic code](#inspect-jit-code), also set `KAGARI_JIT_METRICS=1`
+and run the diagnostic worker with `awfy jit full 2 1 0 false storage 0 PATH_TO_KBC`
+on the generated artifact. Compare first and warmed transfers separately.
+
+Run four fresh reload processes, reversing actor or kernel order on even
+runs with `--reverse`. In the timed handler both versions add 10 after
+summing `i + 2`. The separate check distinguishes old and fresh closure
+bodies. Compare `unrelated` with `repeated` for the same loop after changing
+only main. The raw worker checks the same arithmetic after binding, with
+an expanded helper, a direct call and an indirect call. Its normal
+calibration uses 20 ms, six warmups and eleven samples. Report public
+entry and managed work separately.
+
 ## Fast interpreter micro runs
 
 ```sh
