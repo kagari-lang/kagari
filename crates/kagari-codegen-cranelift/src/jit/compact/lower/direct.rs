@@ -1,10 +1,11 @@
 //! Same-image direct calls overlap the caller's outgoing area with the
 //! child's Scratch frame. The result stays in registers until publication.
-use super::{BodyLowering, call::capacity, check_cancel, import_callback, managed::bank_word};
+use super::{BodyLowering, call::capacity, check_cancel, import_callback};
 use crate::{
     internal_error,
     jit::compact::{
         abi,
+        banks::{bank_word, clear_words},
         plan::{Call, Plan},
     },
 };
@@ -13,6 +14,7 @@ use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{DirectCall, JitBanks, JitCapacity, JitSlot, JitVmCtx},
 };
@@ -55,38 +57,17 @@ struct Child {
 }
 
 impl BodyLowering<'_> {
-    fn private_outgoing(&self) -> bool {
-        self.direct_calls
-            .plan
-            .core
-            .is_some_and(|target| target.root_prefix.is_some())
-    }
-
-    // Initialize before reconstructing any operands. Clearing at the
-    // callback itself could discard a just-restored argument.
-    pub(super) fn prepare_outgoing(&mut self) -> Result<(), BackendCompileError> {
-        self.publish_copies()?;
-        if self.private_outgoing() {
-            self.clear_outgoing()?;
-        }
-        Ok(())
-    }
-
-    // Private expansions neither stage additional physical roots nor
-    // expose a deferred outgoing window.
-    pub(super) fn retire_inline(&mut self) -> Result<(), BackendCompileError> {
-        if self.region.is_some() || self.direct_calls.plan.deferred_roots {
-            return Ok(());
-        }
-        self.clear_outgoing()
-    }
-
     fn fallback_call(
         &mut self,
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        self.stage_sources(&site.sources, site.params[0], site.bases, site.snapshot)?;
+        self.stage_sources(
+            &site.sources,
+            site.params[0].into(),
+            site.bases,
+            site.snapshot,
+        )?;
         let result = match site.result {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
@@ -307,17 +288,11 @@ impl BodyLowering<'_> {
         if let JitSlot::Root(dst) = site.result {
             self.store_root(dst, bits)?;
         }
-        if self.private_outgoing() {
-            // A public or already published caller must return a clean
-            // window. Only a still pending caller can defer this clear.
-            let clean = self.builder.create_block();
-            self.builder.set_cold_block(clean);
-            self.builder
-                .ins()
-                .brif(previous, completed, &[], clean, &[]);
-            self.builder.switch_to_block(clean);
+        // A core can defer the entire suffix until a stateful transfer
+        // or its C adapter. A standalone entry has no adapter.
+        if !self.private_outgoing {
+            self.clear_outgoing()?;
         }
-        self.clear_outgoing()?;
         self.builder.ins().jump(completed, &[]);
         self.builder.switch_to_block(completed);
         if let JitSlot::Scalar(dst) = site.result {
@@ -400,51 +375,62 @@ impl BodyLowering<'_> {
         } else {
             inputs.push(banks[1]);
         }
-        let roots = usize::from(target.root_prefix.unwrap_or(site.extents[0]));
-        let zero = self.builder.ins().iconst(types::I64, 0);
+        let body = self
+            .bodies
+            .get(site.target)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| internal_error("unknown direct target"))?;
+        let roots = if EXECUTION_CANCELLATION {
+            usize::from(site.extents[0])
+        } else {
+            body.local_refs
+        };
+        if usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE {
+            return Err(internal_error("invalid direct scalar extent"));
+        }
         let mut sources = site.sources.iter();
         for bank in 0..2 {
-            let count = site.params[bank];
-            let end = site.extents[bank];
             let prefix = captures[bank];
+            let args = usize::from(site.params[bank]) + prefix.len();
             let limit = if bank == 0 { roots } else { arity };
-            if usize::from(count) + prefix.len() > limit
-                || limit > usize::from(end)
-                || usize::from(end) > DirectCall::BANK_LIMIT
-            {
+            if args > limit || limit > usize::from(site.extents[bank]) {
                 return Err(internal_error("invalid direct argument window"));
             }
-            for i in 0..limit {
-                let value = if let Some(&capture) = prefix.get(i) {
-                    capture
-                } else if i >= usize::from(count) + prefix.len() {
-                    zero
-                } else if site.sources.is_empty() {
-                    if !prefix.is_empty() {
-                        return Err(internal_error("unstaged closure argument"));
-                    }
-                    if bank == 1 && target.words.is_some() {
-                        inputs.push(bank_word(&mut self.builder, banks[1], i as u32)?);
-                    }
-                    continue;
-                } else {
-                    let src = *sources
-                        .next()
-                        .ok_or_else(|| internal_error("missing deferred argument"))?;
-                    if bank == 0 {
-                        self.load_root(src)?
+            let registers = bank == 1 && target.words.is_some();
+            // Already staged parameters need no instructions. Closure
+            // arguments follow captures and must come from exact sources.
+            if !prefix.is_empty() && site.sources.is_empty() && args != prefix.len() {
+                return Err(internal_error("unstaged closure argument"));
+            }
+            if registers || !prefix.is_empty() || !site.sources.is_empty() {
+                for i in 0..args {
+                    let value = if let Some(&capture) = prefix.get(i) {
+                        capture
+                    } else if site.sources.is_empty() {
+                        bank_word(&mut self.builder, banks[bank], i as u32)?
                     } else {
-                        self.read_bits(src)?
+                        let src = *sources
+                            .next()
+                            .ok_or_else(|| internal_error("missing deferred argument"))?;
+                        if bank == 0 {
+                            self.load_root(src)?
+                        } else {
+                            self.read_bits(src)?
+                        }
+                    };
+                    if registers {
+                        inputs.push(value);
+                    } else {
+                        self.store_word(banks[bank], i as u32, value)?;
                     }
-                };
-                if bank == 1 && target.words.is_some() {
-                    inputs.push(value);
-                } else {
-                    // Child indices (including its scalar stage) are never
-                    // definitions of the suspended caller's local roots.
-                    self.store_word(banks[bank], i as u32, value)?;
                 }
             }
+            if bank == 0 {
+                clear_words(&mut self.builder, banks[0], args as u32..limit as u32)?;
+            }
+        }
+        if sources.next().is_some() {
+            return Err(internal_error("excess deferred argument"));
         }
         Ok(inputs)
     }

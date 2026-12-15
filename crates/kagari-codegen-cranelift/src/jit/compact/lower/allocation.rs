@@ -52,7 +52,7 @@ impl BodyLowering<'_> {
         self.store_root(plan.dst, slot)?;
         self.retire_inline()?;
         self.recover(miss, |this| {
-            this.stage_sources(inputs.sources(), inputs.refs, plan.bases, None)?;
+            this.stage_sources(inputs.sources(), inputs.refs.into(), plan.bases, None)?;
             this.effect(plan.pc, [None, None], None)
         })
     }

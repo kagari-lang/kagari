@@ -343,6 +343,7 @@ impl Projection<'_> {
                     continue;
                 }
             };
+            let staged_entry = self.program.staged_entry(self.id, index);
             let mut instructions = Vec::new();
             let terminator = loop {
                 check(self.cancel)?;
@@ -398,6 +399,7 @@ impl Projection<'_> {
                 }
             };
             blocks.push(JitBlock {
+                staged_entry,
                 instructions,
                 terminator,
             });
@@ -628,6 +630,9 @@ impl Projection<'_> {
         }
         // The miss still reads the incoming selector. A real projected
         // switch keeps the same edge costs and fallback in every backend.
+        // The residual switch observes the same window as the original
+        // default. Other paths into that default can only widen this fact.
+        let staged_entry = self.program.staged_entry(self.id, default);
         let mut default = starts.include(default);
         if !other.is_empty() {
             for (_, start) in &mut other {
@@ -640,6 +645,7 @@ impl Projection<'_> {
                 default,
             };
             default = starts.schedule(Pending::Residual(Box::new(JitBlock {
+                staged_entry,
                 instructions: Vec::new(),
                 terminator,
             })));

@@ -1,5 +1,6 @@
 //! Internal machine entries use the platform register convention with
 //! two word results. Rust only calls the ordinary C entry adapter.
+use super::banks;
 use crate::internal_error;
 use cranelift_codegen::{
     Context, RelocTarget,
@@ -10,8 +11,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
 use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
-    abi::native_call::JIT_STATUS_OK,
-    jit::{JitBody, JitSlot, JitVmCtx, ScalarTerminator},
+    abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
+    jit::{JitBanks, JitBody, JitSlot, JitVmCtx, ScalarTerminator},
 };
 use std::{iter::repeat_n, mem::offset_of};
 
@@ -23,9 +24,6 @@ pub(super) struct Target {
     pub(super) id: FuncId,
     pub(super) literals: Option<u32>,
     pub(super) words: Option<u8>,
-    /// When present, initialize just this many root locals on entry.
-    /// The callee will clear the unstaged suffix before any transfer.
-    pub(super) root_prefix: Option<u8>,
 }
 
 impl Target {
@@ -51,7 +49,6 @@ pub(super) fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
     literals: Option<u32>,
-    root_prefix: Option<u8>,
 ) -> Result<Target, BackendCompileError> {
     // A long-lived precolored argument can force moves on every back edge.
     let mut sig = module.make_signature();
@@ -77,7 +74,6 @@ pub(super) fn declare_core(
         id,
         words,
         literals,
-        root_prefix,
     })
 }
 
@@ -170,6 +166,20 @@ pub(super) fn adapter(
         )
     }) {
         b.ins().store(MemFlagsData::trusted(), bits, out, 0);
+    }
+    // Runtime can observe the caller again. A successful core may have
+    // borrowed this entire suffix for a chain of private children.
+    // Use the renewed root base, never the one preceding the call.
+    if !EXECUTION_CANCELLATION && body.outgoing_refs != 0 {
+        let pointer = module.target_config().pointer_type();
+        let flags = MemFlagsData::trusted();
+        let runtime = b
+            .ins()
+            .load(pointer, flags, ctx, offset_of!(JitVmCtx, runtime) as i32);
+        let roots = b
+            .ins()
+            .load(pointer, flags, runtime, offset_of!(JitBanks, roots) as i32);
+        banks::clear_words(&mut b, roots, banks::root_window(body, pointer)?)?;
     }
     publish(&mut b, ctx, code);
     b.seal_all_blocks();

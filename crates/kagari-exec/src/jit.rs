@@ -37,14 +37,12 @@ pub struct JitBody {
     pub blocks: Vec<JitBlock>,
 }
 
-impl JitBody {
-    /// Maximum outgoing root suffix retired inline by generated code.
-    /// Larger windows remain valid through Runtime.
-    pub const CLEAR_LIMIT: usize = 16;
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBlock {
+    /// One past the highest outgoing reference index any predecessor
+    /// may leave staged, relative to the outgoing base. Entering paths
+    /// provide an initialized prefix this long, including holes.
+    pub staged_entry: u32,
     pub instructions: Vec<JitInstruction>,
     pub terminator: ScalarTerminator,
 }
@@ -231,6 +229,11 @@ pub struct Allocation {
     pub dst: u32,
 }
 
+impl Allocation {
+    /// Bound per-constructor copying and guard replay in generated code.
+    pub const MAX_INPUTS: usize = 12;
+}
+
 /// Sealed adapter and exact result bank from the linked call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstalledOp {
@@ -289,14 +292,16 @@ pub struct DirectCall {
     /// Complete adjacent argument copies, roots first, otherwise empty.
     pub sources: Box<[u32]>,
     pub bases: [u32; 2],
-    pub params: [u8; 2],
+    pub params: [u16; 2],
     pub ends: [u32; 2],
     pub consumed: [u32; 2],
-    pub extents: [u8; 2],
+    /// Complete admitted windows, independent of the number of user arguments.
+    pub extents: [u16; 2],
 }
 
 impl DirectCall {
-    pub const BANK_LIMIT: usize = 32;
+    /// The pending scalar stage is fixed. References already live in admitted Scratch.
+    pub const SCALAR_STAGE: usize = 32;
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.
@@ -620,9 +625,10 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 /// Prefix of the Runtime invocation for entries that use managed operations.
 /// Roots follow the current frame, including admitted child windows in spare
 /// Scratch capacity. Initialize every local before entry and start with
-/// null outgoing roots on public entry. Only a pending private window
-/// without staged roots may defer its clear until a transfer. Publication
-/// fills gaps between initialized local banks and sees complete outgoing
+/// null outgoing roots on public entry. Only an unstaged suffix of a
+/// pending frame may remain uninitialized. A staged prefix must also
+/// initialize holes on paths into a join. Publication preserves all live
+/// arguments, fills gaps between local banks and sees complete outgoing
 /// roots at the youngest frame. Consuming callbacks retire the whole window.
 /// Other successful callbacks preserve it, even across relocation.
 /// The scalar base stays at the last published frame. Pending children share
@@ -644,7 +650,7 @@ pub struct JitBanks {
     /// Only the pending prefix has been initialized.
     pub sites: *mut u32,
     /// Canonical scalar operands of the innermost pending call only.
-    pub staged: [u64; DirectCall::BANK_LIMIT],
+    pub staged: [u64; DirectCall::SCALAR_STAGE],
     /// Read-only between helpers. Every linked StaticRoot slot in this
     /// invocation must be in bounds, including those in retained bodies.
     /// Only a committed reference cell has a non-null word.

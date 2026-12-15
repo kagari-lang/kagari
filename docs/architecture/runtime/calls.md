@@ -201,6 +201,12 @@ child's outgoing starts. A shortfall follows the original call, which
 can grow Scratch, report a fault or enter another backend. No direct
 machine call starts before all four checks pass.
 
+An [inline call](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
+compares its own chain's logical depth and both complete bank demands
+against the same credit. A deeper site on a cold branch may need the
+original handler even if a shallower call in a loop fits. An expanded
+region still checks the entire nested plan at its outer guard.
+
 [`JitCapacity`](../../../crates/kagari-exec/src/jit.rs) packs these four
 amounts in unsigned 16-bit lanes. Clamp available space to 32767 per
 lane and decline demands above that limit. Subtract once. If every
@@ -252,13 +258,35 @@ windows start at that same base even with captures. Read captures before
 filling the prefix. Initialize every child local, including unused ones,
 even beyond the current vector length in admitted spare capacity.
 
-The [plan](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-fixes each machine target's entry obligations before selecting calls.
-A pending child with no surviving outgoing root copy may leave a short
-outgoing suffix untouched. Only the private, unobservable suffix may
-contain unspecified words. Restore it to null **before** staging operands
-on a miss or handing off a trap. A transfer preserves earlier partial
-arguments in every other body. Polling builds use full initialization.
+The [verifier](../../../crates/kagari-bytecode/src/verify/flow.rs)
+intersects definite types and joins the **maximum possible staged
+reference index plus one** at incoming edges. A scalar move dirties the
+window even if this count stays zero. A consuming operation resets both
+facts. Only nonempty incoming reference prefixes need a record in the
+verified product. Projection addresses them by function and instruction
+ordinal. No external product supplies these proofs.
+
+[Physical lowering](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
+tracks that prefix after omitting recoverable adjacent argument moves.
+The prefix contains initialized words, including nulls in gaps. The
+remaining suffix is null on entry from Runtime. A child can borrow
+those words while the parent is executing native code. Only a pending
+machine child may leave the suffix uninitialized. Before a sparse
+write, initialize the gap. Before
+a join, initialize up to the maximum required by its successors. Before
+a trap or possible Runtime transfer, complete the suffix **before**
+restoring any omitted inputs. A non-consuming helper preserves the
+prefix, even across a collection. Polling builds initialize the full
+bank on entry. None of these facts is a mutable counter in a frame.
+
+For instance, suppose one path writes outgoing slot 32 and a second
+path skips that move. A zero-argument call is valid on either path.
+The first path needs its first 32 holes initialized and the second
+needs 33 nulls at the join. An operation that can collect before
+the call must retain the first path's staged value. The call consumes
+all 33 words even though the argument count is zero. A separate cold
+operation reserving another 200 words changes admission and publication
+size without adding 200 stores to an unrelated successful substitution.
 
 For example a child can use slots 4 and 5 as locals and reserve slots
 6 through 9. Its caller has already initialized 4 and 5. If the next
@@ -266,7 +294,7 @@ child starts at 8, publication fills 6 and 7 without overwriting the
 descendant's arguments. A later sibling must initialize its own locals
 again. A returned child can leave live words in any part of this suffix.
 
-Mirror a complete local bank in SSA if it fits one direct frame and
+Mirror a complete local bank in SSA if it fits the 32-variable budget and
 either has a private machine entry or has no possible re-entry.
 Other bodies use the same bound, first for deferred loop copies,
 then for local arguments crossing call guards in the same interval.
@@ -301,7 +329,7 @@ Scalar locals are SSA values. An acyclic entry accepts up to three
 scalar words in registers, or two with Windows fastcall. Wider entries
 and loops read the full prefix from the supplied snapshot or bank
 before writing any stage. Each [invocation](../../../crates/kagari-exec/src/jit.rs)
-owns one 32-word scalar stage, the maximum direct frame extent. While
+owns one 32-word scalar stage, the maximum direct scalar extent. While
 any child is pending only the youngest can stage operands. Each
 [consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
 retires the whole outgoing window, including arguments outside the call's
@@ -326,8 +354,10 @@ immediate variants. The hit consumes locals directly. Construction
 reads the final input before replacing even an aliased destination.
 Before an uncommitted miss, rebuild the original arguments in both
 banks. An intervening effect, an incomplete input or a local array
-range keeps physical staging. A surviving outgoing root copy anywhere
-in the frame prevents assuming the outgoing area stays empty.
+range keeps physical staging. After success clear the initialized
+prefix, including arguments outside the selected range. Short clears
+use individual stores. Larger ones use a bounded loop with no transfer
+point. The expansion limit controls just the local machine sequence.
 
 The first observable Runtime transition
 [publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
@@ -365,8 +395,17 @@ that block. No return or failure of an actual child can retry the call.
 
 When the pending count is still nonzero on success, no collecting
 or reentrant operation intervened. Restore the parent root base and
-depth and protect the returned word at its destination. Clear outgoing
-roots unless the caller itself remains pending with a private suffix.
+depth and protect the returned word at its destination. A standalone
+entry or polling build clears its outgoing roots. A private core
+logically retires the suffix even when it entered from Runtime.
+An ordinary continuation in that core cannot inspect the dead words.
+Before a stateful transfer it initializes the suffix as above. Its
+[C adapter](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+clears the whole outgoing window through the renewed bank on success.
+A child returning through a published frame gets the same protection
+from Runtime's non-collecting return and caller-window restoration.
+This avoids a pending-depth branch on every successful child return.
+
 On publication or failure the completion callback
 receives the control word and only a scalar result, zero otherwise.
 Runtime resolves the actual return word once in the selected body's

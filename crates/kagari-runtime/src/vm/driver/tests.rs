@@ -671,6 +671,7 @@ mod native_return {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![JitInstruction::Constant { dst: 0, bits: 7 }],
                     terminator: ScalarTerminator::Return {
                         pc: 1,

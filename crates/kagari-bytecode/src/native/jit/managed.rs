@@ -5,9 +5,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::opaque_storage_reference,
     heap::ArrayKind,
-    jit::{
-        EnumOp, FieldLayout, FieldShape, JitBody, JitInstruction, JitSlot, TagStorage, Transfer,
-    },
+    jit::{EnumOp, FieldLayout, FieldShape, JitInstruction, JitSlot, TagStorage, Transfer},
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
@@ -133,10 +131,6 @@ impl<'a> Layouts<'a> {
                 } else {
                     return Ok(None);
                 };
-                // Avoid unbounded unrolling on large call windows.
-                if usize::from(self.function.max_out_refs) > JitBody::CLEAR_LIMIT {
-                    return Ok(None);
-                }
                 Some(JitInstruction::Enum {
                     pc,
                     dst,

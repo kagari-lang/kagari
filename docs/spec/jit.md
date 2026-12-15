@@ -83,8 +83,10 @@ See [native ingress and return validation](../../crates/kagari-runtime/src/vm/ji
 and [direct Return lowering](../../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs).
 
 A verified pure scalar call can use a bounded sequence of typed operations
-when the full logical chain fits and current dispatch is guaranteed. A
-failed check discards only private intermediates. The original call receives
+when the full logical chain fits and current dispatch is guaranteed.
+Admission covers the selected chain. An unrelated site requiring more
+space must not disqualify a smaller substitution. A failed check
+discards only private intermediates. The original call receives
 the already evaluated arguments and reports any fault in the original body,
 including faults from discarded computations. Observation retains
 individual calls. With execution cancellation enabled, only a single
@@ -160,8 +162,13 @@ child can use a private scalar stage because calls consume the whole
 outgoing window. Preserve partially staged arguments across any
 non-consuming operation. Retain the precise parent PC and all live bank
 contents. Initialize all root locals before entry. An unstaged private
-suffix may remain uninitialized until first use. Publication initializes
-skipped slots and includes the youngest frame's full outgoing bank.
+suffix may remain uninitialized until first use. At a control-flow
+join, a partial argument on even one incoming path can still be a root.
+Losing a definite type does not establish an empty slot. Publication
+initializes skipped slots and includes the youngest frame's full
+outgoing bank without overwriting any staged inputs. Consuming an
+operation retires the entire window logically, including unused inputs.
+The size of an inline clear alone cannot disqualify an unrelated call.
 Before any collection, reentry or
 error inspection, publish every pending frame in order. On success the
 verified terminal determines the result slot. A private caller may

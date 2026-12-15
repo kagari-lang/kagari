@@ -14,14 +14,19 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap::ArrayKind,
     jit::{
-        DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, JitSlot, ScalarPrimitive, ScalarTerminator, Transfer,
+        Allocation, DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall,
+        InstalledOp, JitBody, JitCapacity, JitInstruction, JitSlot, ScalarPrimitive,
+        ScalarTerminator, Transfer,
     },
 };
 use std::{iter, slice};
 
 pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
+
+// Bound CLIF variables allocated for a private region or mirrored locals.
+// A machine call needs neither an expanded region nor complete mirrors.
+const ROOT_VARIABLES: usize = 32;
 
 pub(super) enum Call {
     Expand { need: u64, defer_entry: bool },
@@ -41,10 +46,6 @@ pub(super) struct Plan {
     pub(super) expansion: Expansion,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
-    /// No outgoing CopyRoot survives. A successful substitution need
-    /// not clear staged roots. A pending child can reconstruct its empty
-    /// suffix before staging a transfer. Unplanned bodies stay eager.
-    pub(super) deferred_roots: bool,
     /// Physical locals mirrored in SSA. Only the first `copies` entries
     /// may defer a loop copy until the next observable transfer.
     mirrors: Vec<u32>,
@@ -60,7 +61,7 @@ type Site = (usize, usize);
 pub(super) struct Inputs {
     pub(super) refs: u8,
     len: u8,
-    slots: [u32; JitBody::CLEAR_LIMIT],
+    slots: [u32; Allocation::MAX_INPUTS],
 }
 
 impl Inputs {
@@ -106,7 +107,7 @@ impl Inputs {
         if counts[0] + counts[1] != before.len() {
             return None;
         }
-        let mut slots = [0; JitBody::CLEAR_LIMIT];
+        let mut slots = [0; Allocation::MAX_INPUTS];
         let sources = JitInstruction::copied_inputs(before, bases, counts, None, &mut slots)?;
         if sources[..counts[0]]
             .iter()
@@ -143,7 +144,7 @@ pub(super) fn instructions(
         let (op, tail) = ops.split_first()?;
         let n = ops
             .iter()
-            .take(JitBody::CLEAR_LIMIT)
+            .take(Allocation::MAX_INPUTS)
             .take_while(|op| {
                 matches!(
                     op,
@@ -171,7 +172,6 @@ impl Plan {
         tables: &mut Tables,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        self.deferred_roots = true;
         self.first_reentry = body.blocks.len();
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
@@ -196,10 +196,11 @@ impl Plan {
             for (op, _) in instructions(&block.instructions, body.local_refs) {
                 check_cancel(cancel)?;
                 match op {
-                    JitInstruction::CopyRoot { dst, .. } if *dst as usize >= body.local_refs => {
-                        self.deferred_roots = false;
-                    }
-                    JitInstruction::CopyRoot { dst, .. } if latch && !EXECUTION_CANCELLATION => {
+                    JitInstruction::CopyRoot { dst, .. }
+                        if latch
+                            && !EXECUTION_CANCELLATION
+                            && (*dst as usize) < body.local_refs =>
+                    {
                         self.mirror(*dst);
                     }
                     // All verified literal indices in this body use one table.
@@ -213,7 +214,7 @@ impl Plan {
     }
 
     fn mirror(&mut self, slot: u32) {
-        if self.mirrors.len() < DirectCall::BANK_LIMIT && !self.mirrors.contains(&slot) {
+        if self.mirrors.len() < ROOT_VARIABLES && !self.mirrors.contains(&slot) {
             self.mirrors.push(slot);
         }
     }
@@ -223,7 +224,7 @@ impl Plan {
     // Physical slot numbers do not affect the bound.
     pub(super) fn mirror_roots(&self, body: &JitBody, mirror: impl FnMut(u32)) {
         let whole = self.core.is_some() || self.first_reentry == body.blocks.len();
-        if whole && body.local_refs <= DirectCall::BANK_LIMIT {
+        if whole && body.local_refs <= ROOT_VARIABLES {
             (0..body.local_refs as u32).for_each(mirror);
         } else {
             self.mirrors.iter().copied().for_each(mirror);
@@ -254,15 +255,7 @@ impl Plan {
         if let Some(core) = self.core {
             return Ok(core);
         }
-        // Cooperative cancellation can expose any pending frame at a poll.
-        // Preserve full entry initialization for it and for opaque scalar entries.
-        let root_prefix = u8::try_from(body.local_refs).ok().filter(|&locals| {
-            !EXECUTION_CANCELLATION
-                && self.deferred_roots
-                && locals != 0
-                && (1..=JitBody::CLEAR_LIMIT).contains(&body.outgoing_refs)
-        });
-        let core = abi::declare_core(module, body, self.literals, root_prefix)?;
+        let core = abi::declare_core(module, body, self.literals)?;
         self.core = Some(core);
         Ok(core)
     }
@@ -602,6 +595,7 @@ fn qualify(
     path: Option<&Path>,
 ) -> Option<Demand> {
     if levels == 0
+        || usize::from(site.extents[0]) > ROOT_VARIABLES
         || site.params.iter().copied().map(usize::from).sum::<usize>() != site.sources.len()
     {
         return None;

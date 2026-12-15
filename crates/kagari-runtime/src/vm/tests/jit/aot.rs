@@ -82,6 +82,7 @@ fn image(
         assert_eq!(
             projected.blocks,
             [JitBlock {
+                staged_entry: 0,
                 instructions: vec![JitInstruction::Constant { dst: 0, bits }],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,

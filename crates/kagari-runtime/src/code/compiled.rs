@@ -189,7 +189,6 @@ impl NativeDispatch {
         }
         for (body, prepared) in projected.iter_mut().zip(bodies) {
             let Some(body) = body else { continue };
-            let can_clear = body.outgoing_refs <= JitBody::CLEAR_LIMIT;
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
             // Only a non-repeating entry may consume the surplus guaranteed
@@ -229,9 +228,7 @@ impl NativeDispatch {
                                     slot: wire.index(),
                                     dst: wire.a(),
                                 };
-                            } else if can_clear
-                                && let Some(plan) = allocation(bodies, prepared, pc, wire)
-                            {
+                            } else if let Some(plan) = allocation(bodies, prepared, pc, wire) {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
                         }
@@ -243,9 +240,7 @@ impl NativeDispatch {
                             }
                         }
                         // Native calls keep their own cancellation polls.
-                        JitInstruction::CallWithBanks { pc, .. }
-                            if can_clear && !EXECUTION_CANCELLATION =>
-                        {
+                        JitInstruction::CallWithBanks { pc, .. } if !EXECUTION_CANCELLATION => {
                             let wire = prepared.instruction(pc);
                             if let Some(kind) = self.primitive(wire, &mut leaves) {
                                 *op = JitInstruction::Primitive {
@@ -395,7 +390,7 @@ fn allocation(
         ),
         _ => return None,
     };
-    if counts[0] + counts[1] > 12 {
+    if counts[0] + counts[1] > Allocation::MAX_INPUTS {
         return None;
     }
     let (request, header) = GcHeap::native_layout(tail, counts)?;

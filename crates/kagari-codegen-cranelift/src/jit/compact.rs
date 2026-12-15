@@ -1,5 +1,6 @@
 //! In-process image compilation for verified Compact bodies.
 mod abi;
+mod banks;
 mod column;
 pub(crate) mod lower;
 mod plan;

@@ -22,6 +22,7 @@ pub(super) enum Window {
     #[default]
     Unchanged,
     Move {
+        reference: bool,
         slot: u32,
         ty: u32,
     },
@@ -99,8 +100,9 @@ struct State {
     initialized: Box<[u64]>,
     // Zero means not definitely written with one exact type.
     window: Box<[u32]>,
-    // A failed must-write proof does not imply that the physical window is clean.
-    window_may_be_dirty: bool,
+    // None means clean. Some(0) still carries scalar writes. A failed
+    // must-write proof does not imply the physical window is clean.
+    staged_refs: Option<u32>,
 }
 
 impl State {
@@ -129,9 +131,15 @@ impl State {
         }
         match &effect.window {
             Window::Unchanged => {}
-            Window::Move { slot, ty } => {
+            Window::Move {
+                reference,
+                slot,
+                ty,
+            } => {
                 self.window[*slot as usize] = *ty;
-                self.window_may_be_dirty = true;
+                // Reference slots precede scalar slots in the verifier window.
+                let end = if *reference { *slot + 1 } else { 0 };
+                self.staged_refs = self.staged_refs.max(Some(end));
             }
             Window::Consume { inputs, mismatch } => {
                 budget.work(inputs.len() + self.window.len())?;
@@ -139,13 +147,13 @@ impl State {
                     require(self.window[slot as usize] == ty, mismatch)?;
                 }
                 self.window.fill(0);
-                self.window_may_be_dirty = false;
+                self.staged_refs = None;
             }
             Window::LocalRefs(_) => require(
-                !self.window_may_be_dirty,
+                self.staged_refs.is_none(),
                 "dirty window at local array construction",
             )?,
-            Window::Clean(reason) => require(!self.window_may_be_dirty, reason)?,
+            Window::Clean(reason) => require(self.staged_refs.is_none(), reason)?,
         }
         for local in [effect.write, effect.temporary_write].into_iter().flatten() {
             self.initialize(local);
@@ -154,8 +162,8 @@ impl State {
     }
 
     fn join(&mut self, incoming: &Self) -> bool {
-        let mut changed = !self.window_may_be_dirty && incoming.window_may_be_dirty;
-        self.window_may_be_dirty |= incoming.window_may_be_dirty;
+        let mut changed = incoming.staged_refs > self.staged_refs;
+        self.staged_refs = self.staged_refs.max(incoming.staged_refs);
         for (stored, incoming) in self.initialized.iter_mut().zip(&incoming.initialized) {
             let joined = *stored & incoming;
             changed |= joined != *stored;
@@ -205,7 +213,7 @@ pub(super) fn verify(
     let mut entry = State {
         initialized: vec![0; local_count.div_ceil(64)].into_boxed_slice(),
         window: vec![0; window_count].into_boxed_slice(),
-        window_may_be_dirty: false,
+        staged_refs: None,
     };
     for parameter in parameters {
         entry.initialize(parameter);
@@ -270,12 +278,18 @@ impl Flow {
 
     fn into_cfg(self, budget: &Budget<'_>) -> Result<Cfg, VerifyError> {
         let mut blocks = Vec::with_capacity(self.entries.len());
+        let mut staged = Vec::new();
         for entry in self.entries {
             budget.check()?;
+            // At a join a stage need not be definitely typed to be a physical root.
+            if let Some(n @ 1..) = entry.state.as_ref().and_then(|s| s.staged_refs) {
+                staged.push((entry.range.start as u32, n));
+            }
             blocks.push((entry.range, entry.state.is_some()));
         }
         Ok(Cfg {
             indices: self.indices,
+            staged,
             blocks,
         })
     }
@@ -308,6 +322,8 @@ impl Flow {
 }
 
 pub(super) struct Cfg {
+    /// Reachable entry instruction ordinals and possible outgoing reference extents.
+    pub(super) staged: Vec<(u32, u32)>,
     indices: Vec<usize>,
     blocks: Vec<(Range<usize>, bool)>,
 }

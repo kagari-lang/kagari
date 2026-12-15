@@ -148,6 +148,9 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
     assert!(effect < spare && spare < bump);
     let mut draft = product.into_parts().program;
     let body = &mut draft.functions[child.index()];
+    // The pending child has room for many more roots than these two.
+    // Publication must preserve the earlier argument and initialize the rest.
+    body.max_out_refs = 41;
     for (first, last) in [(effect, spare), (effect + 1, bump)] {
         body.words[first..=last].rotate_right(1);
         for origin in &mut body.debug.origins {

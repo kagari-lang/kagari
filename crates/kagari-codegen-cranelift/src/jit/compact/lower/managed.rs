@@ -3,61 +3,25 @@
 mod enumeration;
 mod substitute;
 
-use std::{mem::offset_of, ops::Range};
+use std::mem::offset_of;
 
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
-use cranelift_frontend::FunctionBuilder;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitBody, JitVmCtx,
-        ScalarOperand, ScalarPrimitive, Transfer,
+        ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks, JitVmCtx, ScalarOperand,
+        ScalarPrimitive, Transfer,
     },
     numeric_exec::payload::operation::FloatType,
 };
 
 use super::{BodyLowering, Inputs, import_callback};
-use crate::internal_error;
-
-fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
-    slot.checked_mul(width)
-        .and_then(|n| i32::try_from(n).ok())
-        .ok_or_else(|| internal_error("Compact bank offset exceeds CLIF range"))
-}
-
-// Check the entire physical window before narrowing any slot, even
-// when only a few locals have SSA definitions.
-pub(super) fn root_window(
-    body: &JitBody,
-    pointer: ir::Type,
-) -> Result<Range<u32>, BackendCompileError> {
-    let end = body
-        .local_refs
-        .checked_add(body.outgoing_refs)
-        .and_then(|end| u32::try_from(end).ok())
-        .ok_or_else(|| internal_error("invalid Compact JIT root window"))?;
-    if let Some(last) = end.checked_sub(1) {
-        offset(last, pointer.bytes())?;
-    }
-    Ok(body.local_refs as u32..end)
-}
-
-// Physical banks only. Region arguments go through load_root or load_staged.
-pub(super) fn bank_word(
-    builder: &mut FunctionBuilder<'_>,
-    bank: ir::Value,
-    src: u32,
-) -> Result<ir::Value, BackendCompileError> {
-    let word = builder.func.dfg.value_type(bank);
-    Ok(builder.ins().load(
-        word,
-        MemFlagsData::trusted(),
-        bank,
-        offset(src, word.bytes())?,
-    ))
-}
+use crate::{
+    internal_error,
+    jit::compact::banks::{bank_word, offset},
+};
 
 impl BodyLowering<'_> {
     pub(super) fn bind_array_length(
@@ -200,22 +164,6 @@ impl BodyLowering<'_> {
         self.load_staged(bank, base + u32::from(i))
     }
 
-    pub(super) fn clear_outgoing(&mut self) -> Result<(), BackendCompileError> {
-        let window = self.outgoing_refs.clone();
-        if window.is_empty() {
-            return Ok(());
-        }
-        // Wider windows remain legal for bodies using Runtime handoff.
-        if window.len() > JitBody::CLEAR_LIMIT {
-            return Err(internal_error("oversized Compact JIT root clear"));
-        }
-        let null = self.builder.ins().iconst(self.pointer, 0);
-        for slot in window {
-            self.store_root(slot, null)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn store_root(
         &mut self,
         dst: u32,
@@ -285,6 +233,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
+        self.stage_root(dst)?;
         if self.region.is_none() && self.copies.contains(&dst) {
             self.builder.def_var(self.root_vars[&dst], value);
             return Ok(());
@@ -687,7 +636,12 @@ impl BodyLowering<'_> {
         };
         self.retire_inline()?;
         self.recover(miss, |this| {
-            this.stage_sources(inputs.sources(), inputs.refs, [receiver, index], None)?;
+            this.stage_sources(
+                inputs.sources(),
+                inputs.refs.into(),
+                [receiver, index],
+                None,
+            )?;
             this.call_with_banks(pc, scalar)
         })
     }

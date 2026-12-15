@@ -139,6 +139,7 @@ unsafe impl JitPreparation for ScalarShim {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions: vec![],
                 terminator: ScalarTerminator::Return {
                     pc: RETURN_PC,
@@ -956,6 +957,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![JitInstruction::Copy { dst: 1, src: 0 }],
                     terminator: ScalarTerminator::Return {
                         pc: 1,

@@ -4,7 +4,7 @@ use kagari_exec::{
     inline::{Input, Right, ScalarExpr, Step},
     jit::{
         DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
-        JitInstruction::{Direct, Enum, Inline, Literal, Primitive},
+        JitInstruction::{Direct, Enum, Equal, Inline, Literal, Primitive},
         ScalarPrimitive, TagStorage,
     },
 };
@@ -30,6 +30,13 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             }),
         },
     };
+    // The test caller grants exactly three scalar slots. A callee
+    // with a fourth local must not disable its smaller sibling.
+    let larger = InlineCall {
+        pc: 40,
+        slots: 4,
+        ..site.clone()
+    };
     let mut owner = host_module();
     let [entry] = compile(
         &mut owner,
@@ -40,28 +47,57 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             local_refs: 0,
             outgoing_refs: 0,
             outgoing_scalars: 3,
-            blocks: vec![JitBlock {
-                instructions: vec![
-                    Constant { dst: 1, bits: 4 },
-                    Inline(Box::new(site)),
-                    Numeric {
-                        pc: 43,
-                        op: ScalarOperation::Integer {
-                            domain: IntegerType::I32,
-                            op: IntegerBinaryOp::Sub,
+            blocks: vec![
+                JitBlock {
+                    staged_entry: 0,
+                    instructions: vec![],
+                    terminator: Branch {
+                        condition: LessI32 {
+                            lhs: 2,
+                            rhs: Immediate(1),
                         },
-                        dst: 0,
-                        lhs: Slot(0),
-                        rhs: Some(Immediate(1)),
+                        yes: 1,
+                        no: 2,
                     },
-                ],
-                terminator: Return {
-                    pc: 44,
-                    value: JitSlot::Scalar(0),
                 },
-            }],
+                JitBlock {
+                    staged_entry: 0,
+                    instructions: vec![Inline(Box::new(larger))],
+                    terminator: Return {
+                        pc: 41,
+                        value: JitSlot::Scalar(0),
+                    },
+                },
+                JitBlock {
+                    staged_entry: 0,
+                    instructions: vec![
+                        Constant { dst: 1, bits: 4 },
+                        Inline(Box::new(site)),
+                        Numeric {
+                            pc: 43,
+                            op: ScalarOperation::Integer {
+                                domain: IntegerType::I32,
+                                op: IntegerBinaryOp::Sub,
+                            },
+                            dst: 0,
+                            lhs: Slot(0),
+                            rhs: Some(Immediate(1)),
+                        },
+                    ],
+                    terminator: Return {
+                        pc: 44,
+                        value: JitSlot::Scalar(0),
+                    },
+                },
+            ],
         }],
     );
+    let args = [3, 4, 0];
+    let (outcome, trace) = invoke_call(entry, &args, CallReply::Scalar(99), None);
+    assert_eq!(outcome, (JIT_STATUS_OK, 99));
+    assert_eq!(trace.calls, [(40, args)]);
+    assert_eq!(trace.polls.sites, [instruction(40)]);
+
     let called = instruction(42);
     let (outcome, trace) = invoke_call(entry, &[3, 4, 5], CallReply::Scalar(99), Some(called));
     assert!(trace.calls.is_empty());
@@ -114,6 +150,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         outgoing_scalars: 0,
         blocks: vec![
             JitBlock {
+                staged_entry: 0,
                 instructions: vec![],
                 terminator: Branch {
                     condition: Truthy(0),
@@ -122,6 +159,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 },
             },
             JitBlock {
+                staged_entry: 0,
                 instructions: vec![Literal {
                     owner: 42,
                     dst: 0,
@@ -133,6 +171,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 },
             },
             JitBlock {
+                staged_entry: 0,
                 instructions: vec![],
                 terminator: Trap { pc: 23 },
             },
@@ -171,6 +210,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             outgoing_refs: 0,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions,
                 terminator: Trap { pc: 5 },
             }],
@@ -257,7 +297,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
 }
 
 #[test]
-fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
+fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roots() {
     // Stop without publishing. This leaves the triggering child's live
     // window untouched for inspection at the first Runtime boundary.
     unsafe extern "C" fn stop(_: *mut c_void, control: u64, _: u64) -> i32 {
@@ -277,8 +317,9 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         }
     }
 
-    let call = |pc, target, bases, locals: u8, outgoing: u8| {
+    let call = |pc, target, bases, locals: u16, outgoing: u16| {
         let words = locals + outgoing;
+        let scalars = u16::from(target == 3);
         Direct(Box::new(DirectCall {
             captures: None,
             pc,
@@ -288,9 +329,9 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
             sources: Box::new([]),
             bases,
             params: [0, 0],
-            ends: [u32::from(words), 0],
-            consumed: [u32::from(locals), 0],
-            extents: [words, 0],
+            ends: [u32::from(words), scalars.into()],
+            consumed: [u32::from(locals), scalars.into()],
+            extents: [words, scalars],
         }))
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
@@ -302,6 +343,7 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
             outgoing_refs,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions,
                 terminator,
             }],
@@ -311,22 +353,69 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         pc: 18,
         value: JitSlot::Empty,
     };
-    // Both loop destinations must be visible at the grandchild trap,
-    // including one beyond the private call bank limit. The middle
-    // frame owns local 33 and the next two outgoing slots. Its first
-    // child dirties [34, 38). Its second needs that whole window clean.
+    // The middle frame owns local 33. Its first child dirties
+    // [34, 74). The second stages a high argument on one incoming path
+    // only. The trap must expose initialized holes, that exact argument
+    // and an empty suffix on both paths, plus both outer loop copies.
+    let mut trapping = body(
+        2,
+        38,
+        vec![
+            StaticRoot {
+                pc: 10,
+                slot: 0,
+                dst: 0,
+            },
+            StaticRoot {
+                pc: 11,
+                slot: 1,
+                dst: 1,
+            },
+            Equal {
+                pc: 12,
+                dst: 0,
+                left: 0,
+                right: 1,
+                text: false,
+                invert: false,
+            },
+        ],
+        Branch {
+            condition: Truthy(0),
+            yes: 1,
+            no: 2,
+        },
+    )
+    .unwrap();
+    trapping.slots = vec![Bool];
+    trapping.blocks.extend([
+        JitBlock {
+            staged_entry: 0,
+            instructions: vec![CopyRoot { src: 0, dst: 34 }],
+            terminator: Jump {
+                target: 2,
+                poll: None,
+            },
+        },
+        JitBlock {
+            staged_entry: 33,
+            instructions: vec![],
+            terminator: Trap { pc: 17 },
+        },
+    ]);
     let mut dirty = vec![StaticRoot {
         pc: 11,
         slot: 0,
         dst: 0,
     }];
-    dirty.extend((1..4).map(|dst| CopyRoot { src: 0, dst }));
+    dirty.extend((1..40).map(|dst| CopyRoot { src: 0, dst }));
     let mut outer = body(33, 1, vec![call(3, 1, [33, 2], 1, 2)], done()).unwrap();
     outer.slots = vec![I32; 2];
     outer.param_count = 2;
     outer.blocks.insert(
         0,
         JitBlock {
+            staged_entry: 0,
             instructions: vec![CopyRoot { src: 0, dst: 32 }, CopyRoot { src: 32, dst: 1 }],
             terminator: ForLoop {
                 predicate: LoopPredicate::Less,
@@ -344,51 +433,135 @@ fn pending_trap_exposes_initialized_roots_after_a_wider_sibling_returns() {
         body(
             1,
             2,
-            vec![call(5, 2, [1, 0], 4, 0), call(8, 3, [1, 0], 2, 2)],
+            vec![call(5, 2, [1, 0], 40, 0), call(8, 3, [1, 0], 2, 38)],
             done(),
         ),
-        body(4, 0, dirty, done()),
-        body(2, 2, vec![], Trap { pc: 17 }),
+        body(40, 0, dirty, done()),
+        Some(trapping),
+        // Enter the same kind of core via C. The first effect relocates
+        // its bank. Its child then borrows all 40 outgoing slots.
+        body(
+            1,
+            40,
+            vec![
+                Effect {
+                    pc: 1,
+                    inputs: [None, None],
+                    output: None,
+                },
+                call(4, 2, [1, 0], 40, 0),
+            ],
+            done(),
+        ),
+        body(0, 0, vec![call(2, 4, [0, 0], 1, 40)], done()),
     ];
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(&bodies, &CancellationToken::default())
         .unwrap();
     let held = ptr::without_provenance_mut(5);
-    let mut roots = [ptr::null_mut(); 38];
-    roots[0] = held;
-    let mut scalars = [0; 2];
-    let mut sites = [u32::MAX; 2];
-    let mut banks = JitBanks {
-        sites: sites.as_mut_ptr(),
-        roots: roots.as_mut_ptr(),
-        scalars: scalars.as_mut_ptr(),
-        static_roots: ptr::from_ref(&held),
-        ..JitBanks::default()
-    };
+    let other = ptr::without_provenance_mut(9);
+    for (second, staged) in [(held, held), (other, ptr::null_mut())] {
+        let cells = [held, second];
+        let mut roots = [ptr::null_mut(); 74];
+        roots[0] = held;
+        let mut scalars = [0; 3];
+        let mut sites = [u32::MAX; 2];
+        let mut banks = JitBanks {
+            sites: sites.as_mut_ptr(),
+            roots: roots.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+            static_roots: cells.as_ptr(),
+            ..JitBanks::default()
+        };
 
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            back,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(2, 2, [41, 1]);
+        ctx.finish = Some(stop);
+        let mut out = UNWRITTEN;
+        let entry = image.entry(0).unwrap();
+        // SAFETY: both admitted call levels fit. The outer scalar pair, all
+        // root words and static cell live through this non-collecting invocation.
+        let status = unsafe { entry.invoke(&mut ctx, [0, 2].as_ptr(), &mut out) };
+        assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
+        assert_eq!(ctx.direct_entries, 3);
+        assert_eq!(sites, [3, 8]);
+        assert_eq!(banks.pending, 2);
+        assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(34));
+        assert_eq!(roots[..2], [held, held]);
+        assert_eq!(roots[2..32], [ptr::null_mut(); 30]);
+        assert_eq!(roots[32], held);
+        assert_eq!(roots[33..36], [ptr::null_mut(), held, second]);
+        assert_eq!(roots[36..68], [ptr::null_mut(); 32]);
+        assert_eq!(roots[68], staged);
+        assert_eq!(roots[69..], [ptr::null_mut(); 5]);
+    }
+
+    #[repr(C)]
+    struct Renewal {
+        banks: JitBanks,
+        fresh: *mut *mut c_void,
+    }
+
+    unsafe extern "C" fn renew(runtime: *mut c_void, pc: usize) -> i32 {
+        // SAFETY: entry four lends this exact renewal and both banks.
+        let state = unsafe { &mut *runtime.cast::<Renewal>() };
+        if pc != 1 || state.banks.pending != 0 {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        // SAFETY: the discarded bank has exactly 41 words. Poison it to
+        // distinguish any later writes through the obsolete base.
+        unsafe {
+            state
+                .banks
+                .roots
+                .cast::<[*mut c_void; 41]>()
+                .write([ptr::without_provenance_mut(9); 41]);
+        }
+        state.banks.roots = state.fresh;
+        JIT_STATUS_OK
+    }
+
+    let mut previous = [ptr::null_mut(); 41];
+    previous[0] = held;
+    let mut fresh = [ptr::null_mut(); 41];
+    fresh[0] = held;
+    let mut site = u32::MAX;
+    let mut renewal = Renewal {
+        banks: JitBanks {
+            sites: &mut site,
+            roots: previous.as_mut_ptr(),
+            static_roots: &held,
+            ..JitBanks::default()
+        },
+        fresh: fresh.as_mut_ptr(),
+    };
     let mut ctx = JitVmCtx::new(
-        ptr::from_mut(&mut banks).cast(),
-        back,
+        ptr::from_mut(&mut renewal).cast(),
+        unexpected_poll,
         unexpected_call,
-        unexpected_effect,
+        renew,
     );
-    ctx.capacity = JitCapacity::available(2, 2, [5, 0]);
-    ctx.finish = Some(stop);
+    ctx.capacity = JitCapacity::available(1, 1, [40, 0]);
     let mut out = UNWRITTEN;
-    let entry = image.entry(0).unwrap();
-    // SAFETY: both admitted call levels fit. The outer scalar pair, all
-    // root words and static cell live through this non-collecting invocation.
-    let status = unsafe { entry.invoke(&mut ctx, [0, 2].as_ptr(), &mut out) };
-    assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
-    assert_eq!(ctx.direct_entries, 3);
-    assert_eq!(sites, [3, 8]);
-    assert_eq!(banks.pending, 2);
-    assert_eq!(banks.roots, roots.as_mut_ptr().wrapping_add(34));
-    assert_eq!(roots[..2], [held, held]);
-    assert_eq!(roots[2..32], [ptr::null_mut(); 30]);
-    assert_eq!(roots[32], held);
-    assert_eq!(roots[33..], [ptr::null_mut(); 5]);
+    // SAFETY: only the 40-root child can enter. It has no scalar inputs
+    // and does not need a second site. Both banks stay live for inspection.
+    let status = unsafe {
+        image
+            .entry(4)
+            .unwrap()
+            .invoke(&mut ctx, [].as_ptr(), &mut out)
+    };
+    assert_eq!((status, ctx.direct_entries, site), (JIT_STATUS_OK, 1, 4));
+    assert_eq!(renewal.banks.pending, 0);
+    assert_eq!(previous, [other; 41]);
+    assert_eq!(fresh[0], held);
+    assert_eq!(fresh[1..], [ptr::null_mut(); 40]);
 }
 
 #[test]
@@ -401,13 +574,14 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             slots: vec![U64, I32],
             param_count: 1,
             local_refs: 33,
-            outgoing_refs: 3,
+            outgoing_refs: 33,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions: vec![
                     // Use a wide local bank with an unstaged last slot. Stage a
                     // root outside the actual argument to test full retirement.
-                    CopyRoot { src: 32, dst: 35 },
+                    CopyRoot { src: 32, dst: 65 },
                     StageBank { dst: 2, src: 0 },
                     CopyRoot { src: 32, dst: 33 },
                     Primitive {
@@ -432,7 +606,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         (1, (1u64 << 32) + 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
         (1, 1, (JIT_STATUS_OK, (-128i64) as u64)),
     ] {
-        let mut roots = [ptr::null_mut(); 36];
+        let mut roots = [ptr::null_mut(); 66];
         roots[32] = ptr;
         let mut scalars = [index, 0, UNWRITTEN];
         let mut banks = JitBanks {
@@ -456,7 +630,9 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             assert_eq!(scalars[2], index);
             ptr
         };
-        assert_eq!(roots[32..], [ptr, staged, ptr::null_mut(), staged]);
+        assert_eq!(roots[32..34], [ptr, staged]);
+        assert_eq!(roots[34..65], [ptr::null_mut(); 31]);
+        assert_eq!(roots[65], staged);
     }
 }
 
@@ -480,6 +656,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions: vec![Enum {
                     pc: 2,
                     dst: 0,

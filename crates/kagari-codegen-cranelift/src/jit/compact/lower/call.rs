@@ -2,12 +2,12 @@
 
 use super::{
     BodyLowering, Ingress, import_callback,
-    managed::bank_word,
     numeric::{Exit, Operand},
 };
 use crate::{
     internal_error,
     jit::compact::{
+        banks::bank_word,
         check_cancel,
         plan::{InlineLoop, inline_ends},
     },
@@ -23,8 +23,8 @@ use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
-        InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity, JitInstruction,
-        JitVmCtx, PollSite, ScalarTerminator,
+        InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity, JitVmCtx,
+        PollSite, ScalarTerminator,
     },
 };
 use std::mem::{offset_of, size_of};
@@ -33,7 +33,6 @@ const SCALAR_BYTES: usize = size_of::<u64>();
 
 pub(super) struct CallLowering {
     pub(super) credit: ir::Value,
-    admitted: Option<ir::Value>,
     restarted: Variable,
     signature: ir::SigRef,
     param_count: usize,
@@ -48,7 +47,6 @@ impl CallLowering {
         pointer: ir::Type,
         credit: ir::Value,
         body: &JitBody,
-        cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         if body.outgoing_scalars > i32::MAX as usize / SCALAR_BYTES {
             return Err(internal_error(
@@ -62,7 +60,6 @@ impl CallLowering {
         Ok(Self {
             restarted,
             credit,
-            admitted: admission(builder, credit, body, cancel)?,
             // Runtime, Compact word PC, staged scalars and output.
             signature: import_callback(builder, [pointer; 4], types::I32),
             param_count: body.param_count,
@@ -88,32 +85,8 @@ fn stack_words(builder: &mut FunctionBuilder<'_>, words: usize) -> ir::StackSlot
     ))
 }
 
-/// The minimum available capacity is fixed at entry. A failed aggregate
-/// check only selects canonical calls, never reports failure or reserves
-/// anything. The original path and PC still decide whether admission fails.
-fn admission(
-    builder: &mut FunctionBuilder<'_>,
-    credit: ir::Value,
-    body: &JitBody,
-    cancel: &CancellationToken,
-) -> Result<Option<ir::Value>, BackendCompileError> {
-    let (mut depth, mut slots, mut refs) = (0, 0, 0);
-    for op in body.blocks.iter().flat_map(|b| &b.instructions) {
-        check_cancel(cancel)?;
-        if let JitInstruction::Inline(site) = op {
-            let [r, s] = inline_ends(site);
-            depth = depth.max(site.depth);
-            slots = slots.max(s);
-            refs = refs.max(r);
-        }
-    }
-    if depth == 0 {
-        return Ok(None);
-    }
-    let Some(demand) = JitCapacity::demand(depth.into(), 0, [refs, slots]) else {
-        return Ok(Some(builder.ins().iconst(types::I8, 0)));
-    };
-    Ok(Some(capacity(builder, credit, demand)))
+fn demand(site: &InlineCall) -> Option<u64> {
+    JitCapacity::demand(site.depth.into(), 0, inline_ends(site))
 }
 
 pub(super) fn capacity(
@@ -203,10 +176,12 @@ impl BodyLowering<'_> {
         }
         let miss = self.miss_block();
         if self.region.is_none() {
-            let admitted = self
-                .calls
-                .admitted
-                .ok_or_else(|| internal_error("missing inline admission"))?;
+            // Credit is a lower bound for this activation. Only this invocation's
+            // original call can raise a depth error or grow the banks on a miss.
+            let admitted = match demand(site) {
+                Some(request) => capacity(&mut self.builder, self.calls.credit, request),
+                None => self.builder.ins().iconst(types::I8, 0),
+            };
             self.require(admitted, miss);
         }
         match &site.args {
@@ -258,7 +233,7 @@ impl BodyLowering<'_> {
                 }
                 self.stage_sources(
                     &args.sources,
-                    args.root_sources,
+                    args.root_sources.into(),
                     [args.ref_base, args.scalar_base],
                     None,
                 )?;
@@ -338,7 +313,7 @@ impl BodyLowering<'_> {
     pub(super) fn stage_sources(
         &mut self,
         sources: &[u32],
-        refs: u8,
+        refs: usize,
         bases: [u32; 2],
         snapshot: Option<u32>,
     ) -> Result<(), BackendCompileError> {
@@ -346,7 +321,7 @@ impl BodyLowering<'_> {
             return Ok(());
         }
         let (roots, scalars) = sources
-            .split_at_checked(usize::from(refs))
+            .split_at_checked(refs)
             .ok_or_else(|| internal_error("invalid root count"))?;
         if !roots.is_empty() {
             // Reconstruct the call from the published local words. The

@@ -282,6 +282,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
                         pc: 17,
@@ -297,6 +298,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
                         pc: 29,
@@ -312,6 +314,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
                         pc: 43,
@@ -363,6 +366,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![Numeric {
                         pc: 9,
                         op: ScalarOperation::Integer {
@@ -387,6 +391,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![
                         Copy { dst: 2, src: 0 },
                         Constant {
@@ -436,6 +441,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    staged_entry: 0,
                     instructions: vec![Hash {
                         dst: 1,
                         src: 0,
@@ -508,6 +514,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions,
                 terminator: Return {
                     pc: 12,
@@ -547,6 +554,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 outgoing_scalars: 0,
                 blocks: vec![
                     JitBlock {
+                        staged_entry: 0,
                         instructions: vec![],
                         terminator: ForLoop {
                             predicate: LoopPredicate::Less,
@@ -559,6 +567,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         },
                     },
                     JitBlock {
+                        staged_entry: 0,
                         instructions: vec![],
                         terminator: Return {
                             pc: 6,
@@ -576,6 +585,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 outgoing_scalars: 0,
                 blocks: vec![
                     JitBlock {
+                        staged_entry: 0,
                         instructions: vec![],
                         terminator: ForLoop {
                             predicate: LoopPredicate::Less,
@@ -588,6 +598,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         },
                     },
                     JitBlock {
+                        staged_entry: 0,
                         instructions: vec![],
                         terminator: Return {
                             pc: 10,
@@ -652,6 +663,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
             outgoing_scalars: 0,
             blocks: vec![
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
                         condition: LessI32 {
@@ -663,6 +675,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
                         condition: Truthy(1),
@@ -671,6 +684,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![Numeric {
                         pc: 30,
                         op: ScalarOperation::Integer {
@@ -687,6 +701,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
                         pc: 33,
@@ -694,6 +709,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Jump {
                         target: 3,
@@ -746,6 +762,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
             outgoing_scalars: 0,
             blocks: vec![
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Switch {
                         slot: 0,
@@ -754,6 +771,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
                         pc: 20,
@@ -761,6 +779,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
                         pc: 21,
@@ -768,6 +787,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Trap { pc: 22 },
                 },
@@ -821,6 +841,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
             outgoing_refs: 0,
             outgoing_scalars: 4,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions: vec![
                     // A base of zero would read this decoy instead of the first argument.
                     Stage {
@@ -896,6 +917,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions: vec![
                     Effect {
                         pc: 10,
@@ -977,6 +999,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         outgoing_scalars: 1,
         blocks: vec![
             JitBlock {
+                staged_entry: 0,
                 instructions: vec![
                     StaticRoot {
                         pc: 9,
@@ -996,6 +1019,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 },
             },
             JitBlock {
+                staged_entry: 0,
                 instructions: vec![
                     CopyRoot { src: 0, dst: 3 },
                     CopyRoot { src: 2, dst: 4 },
@@ -1117,6 +1141,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
             outgoing_scalars: 3,
             blocks: vec![
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
                         condition: LessI32 {
@@ -1128,6 +1153,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![
                         Numeric {
                             pc: 42,
@@ -1165,6 +1191,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     },
                 },
                 JitBlock {
+                    staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
                         pc: base_pc,

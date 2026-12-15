@@ -113,6 +113,59 @@ JDK versions gave 1.98 / 3.01 / 2.30 and Storage 4.80. The reported
 earlier `6bac58dae` overall was 3.11. Three same-host pairs reported
 21.9% less elapsed time. These are historical controls only.
 
+### Checked scalar and managed controls
+
+Use the same Release configuration as the AWFY baseline, prebuilt
+plain workers, warm file caches, default workspace parallelism and
+serial measurement. The [reference driver](../benchmarks/tools/jit_reference.py)
+checks matching input and checksum, tries three compiler settings with
+two loop latch shapes, and selects the fastest legal comparison for
+each case across four rounds.
+
+```sh
+cargo build --locked --release -p kagari-bench --example raw_cranelift
+uv run python benchmarks/tools/jit_reference.py target/release/kagari-bench target/release/examples/raw_cranelift --rounds 4
+```
+
+| Workload | JIT µs | Selected hand CLIF | Median ratio | Range | Existing screen |
+|---|---:|---|---:|---:|---:|
+| arithmetic | 31.209 | none/arithmetic | 1.005 | 1.004–1.006 | 1.1 |
+| float_f64_loop | 46.667 | speed_and_size-latch/float_f64_loop | 1.004 | 1.003–1.004 | 1.1 |
+| branches | 189.188 | speed/branches_divisible_bounded | 1.055 | 1.027–1.081 | 1.1 |
+| nested_loop | 18.209 | none-latch/nested_loop_bounded | 1.040 | 1.040–1.042 | 1.1 |
+| calls | 6.438 | none-latch/calls_specialized | 1.037 | 1.033–1.061 | 1.1 |
+| forms_concrete_generic | 20.292 | speed_and_size-latch/forms_specialized_bounded | 1.092 | 1.092–1.127 | 1.1 |
+| forms_interface | 20.375 | speed_and_size-latch/forms_specialized_bounded | 1.097 | 1.094–1.131 | 1.1 |
+| array_i32_rw | 23.792 | none-latch/array_i32_rw | 1.131 | 1.021–1.165 | 1.15 |
+| array_ref_rw | 27.459 | speed_and_size/array_ref_rw | 0.884 | 0.881–0.909 | 1.15 |
+| struct_field_flat_rw | 15.729 | speed_and_size-latch/struct_field_scalarized | 1.013 | 1.012–1.041 | 1.15 |
+| struct_field_rw | 15.729 | speed_and_size-latch/struct_field_scalarized | 1.014 | 1.012–1.015 | 1.15 |
+| fibonacci | 15.229 | speed_and_size/fib_depth_4_bounded | 1.027 | 1.019–1.047 | 1.3 |
+| switch_call | 29.291 | speed/switch_dispatch_bounded | 0.944 | 0.943–0.945 | 1.1 |
+| switch_dispatch | 29.250 | speed/switch_dispatch_bounded | 0.943 | 0.942–0.944 | — |
+| delta_call | 47.666 | speed-latch/delta_scalarized_bounded | 1.645 | 1.603–1.648 | 1.1 |
+| delta_pair | 57.396 | speed/delta_pair_scalarized_bounded | 1.746 | 1.718–1.793 | 1.1 |
+| delta_window | 67.876 | speed_and_size-latch/delta_window_scalarized_bounded | 1.944 | 1.941–2.004 | 1.1 |
+| palette_call | 26.438 | none-latch/palette_flat_bounded | 0.917 | 0.913–0.942 | 1.1 |
+| forms_direct | 20.584 | speed_and_size-latch/forms_specialized_bounded | 1.108 | 1.089–1.125 | — |
+| forms_helper | 20.313 | speed_and_size-latch/forms_specialized_bounded | 1.093 | 1.092–1.127 | — |
+| forms_field | 20.270 | speed_and_size-latch/forms_specialized_bounded | 1.091 | 1.089–1.127 | — |
+| forms_capture_cell | 31.959 | speed_and_size-latch/forms_specialized_bounded | 1.720 | 1.715–1.780 | — |
+| array_ref_rw_host | 27.375 | speed_and_size/array_ref_rw | 0.882 | 0.881–0.910 | — |
+| interface_poly | 31.459 | none-latch/interface_poly_scalarized | 1.348 | 1.292–1.349 | — |
+
+The geometric mean over 17 rows with an existing numerical screen
+was 1.121. Including the seven other distinct diagnostics gave 1.128.
+Alternative inline denominators for the same work do not count twice.
+Both exceed 1.10. These are descriptive, not an ABI acceptance result.
+Two entries per invocation in all three delta cases, and one in the
+palette case, mean the intended loop call has folded. The driver
+therefore withholds its ordinary-call aggregate. The scalarized controls
+do not reproduce every managed admission, precise exit or mutable alias.
+Investigate checked induction, scalarization and an actual surviving
+call separately. Include a matched managed reference before assigning
+the residual to the backend.
+
 ### An untaken reference-array arm
 
 Use the [Random](../benchmarks/suites/awfy/som/random.kgr) and
@@ -139,10 +192,10 @@ The verifier checks the exact inputs and logically consumes the
 **whole** outgoing window. A high slot written on just one predecessor
 can still hold a root even when it is absent from the current argument
 list. A private descendant can overwrite a wider ancestor's suffix.
-The carrier counts alone cannot justify a shorter clear. Test a bounded
-physical clear independently of a more precise staging model, including
-joins, observers, reentry and recovery. Keep the original resource
-limits, stack and code-owner guards on each taken path.
+The carrier counts alone cannot justify a shorter clear. The [staging experiment](#outgoing-capacity-and-site-admission)
+isolates physical clearing from eligibility, including joins, observers,
+reentry and recovery. Original resource limits, stack and code-owner
+guards still apply to every taken path.
 
 ### Prior decisions still relevant
 
@@ -419,6 +472,596 @@ cancellation and failed transfers. A no-GC leaf can read only explicitly
 allowed inputs from an incomplete bank. It must neither grow storage
 nor reenter script. Every path that can promote a private frame into
 a visible one must meet the same root and recovery invariants.
+
+### Installation selection, invalidation and ordinary calls
+
+The relevant unit is an admitted execution. Suppose revision 1 returns
+`helper(x) + 10` from a generated closure and the replacement changes the
+bias to 20 and the helper from `x + 1` to `x + 2`. A retained closure called
+on 7 after adoption owes 19. Calling its original direct target would give
+18 and rebinding the closure would give 29. The same split applies to a
+Future created before publication but first run afterwards, an admitted
+queued invocation and a suspended frame. A computed value from before a
+suspension remains old. An ordinary call made after resume selects current.
+See [call selection](spec/module-activation.md#live-installations-and-call-selection).
+
+**What HotSpot pays and when.** In OpenJDK 17u
+[`jdk-17.0.7+7`](https://github.com/openjdk/jdk17u/tree/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48),
+[JVMTI redefinition](https://docs.oracle.com/en/java/javase/17/docs/specs/jvmti.html#RedefineClasses)
+preserves existing active method bodies and changes subsequent invocations.
+Thread state, class metadata and generated code participate together.
+
+* [Tier policy](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/compiler/compilationPolicy.cpp#L967-L1090)
+  uses invocation and backedge counters plus queue pressure. C1 can
+  collect profiles for C2. A profiled receiver can be
+  [guarded with a fallback or uncommon trap](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/opto/doCall.cpp#L229-L291).
+  A [unique concrete target](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/opto/doCall.cpp#L1120-L1172)
+  can instead carry a hierarchy dependency. Where evolution is possible
+  [parsing a method](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/opto/parse1.cpp#L493-L498) records
+  [evolution dependencies](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/code/dependencies.hpp#L98-L154)
+  even for inlined bodies. [Installation](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/ci/ciEnv.cpp#L962-L1029)
+  validates assumptions under compilation locks before exposing code.
+* [A direct Java call](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/opto/callGenerator.cpp#L143-L174)
+  initially targets a resolution stub.
+  [Resolution](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/runtime/sharedRuntime.cpp#L1256-L1337)
+  pins code, takes the patching lock and rechecks currentness.
+  [Static call patching](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/code/compiledIC.cpp#L610-L655)
+  targets the verified entry or an interpreter adapter.
+  [AArch64 Java ABI](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/cpu/aarch64/sharedRuntime_aarch64.cpp#L267-L345)
+  has integer/reference and floating registers with stack overflow
+  arguments. [Interpreter trampoline updates](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/cpu/aarch64/compiledIC_aarch64.cpp#L90-L117)
+  require instruction cache maintenance. The resolved steady edge can avoid
+  repeating this work.
+* [Class and call-site dependency indexes](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/code/nmethod.cpp#L601-L620)
+  support selective invalidation. Redefinition has different coverage.
+  At [the safepoint](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/prims/jvmtiRedefineClasses.cpp#L237-L282),
+  [incomplete historical recording](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/prims/jvmtiRedefineClasses.cpp#L4074-L4124)
+  can require broad invalidation. Otherwise a
+  [code-cache scan](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/code/codeCache.cpp#L1105-L1163) also checks
+  [evolving metadata and call relocations](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/code/compiledMethod.cpp#L741-L770).
+  [Non-entrant code](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/code/nmethod.cpp#L1414-L1462)
+  stops accepting new calls. [Threads are inspected](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/runtime/deoptimization.cpp#L897-L918)
+  and [sweeping](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/runtime/sweeper.cpp#L478-L523)
+  requires a later proof that no frame or lock still owns the code.
+* [C2 final emission](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/opto/output.cpp#L1000-L1062)
+  associates GC maps with machine PCs including call returns. Reconstructing
+  an inlined stack also takes [per-scope values, object descriptions,
+  bytecode positions and reexecution flags](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/opto/output.cpp#L1132-L1163).
+  [Deoptimization](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/runtime/deoptimization.cpp#L330-L423)
+  can rematerialize scalar-replaced objects and
+  [unpack virtual frames](https://github.com/openjdk/jdk17u/blob/22cdf79dce8b2ec7c68e3ba71550d70e4eeb2c48/src/hotspot/share/runtime/vframeArray.cpp#L561-L614).
+  A root map alone cannot recover which effects were already committed.
+
+**An alternative publication boundary.** In
+[Erlang/OTP 27.3.4](https://github.com/erlang/otp/tree/c388a2d1b3f9918652276d4798692dd4d8ef97fc),
+[code indices](https://github.com/erlang/otp/blob/c388a2d1b3f9918652276d4798692dd4d8ef97fc/erts/emulator/beam/code_ix.h#L26-L49) allow a
+[staged publication](https://github.com/erlang/otp/blob/c388a2d1b3f9918652276d4798692dd4d8ef97fc/erts/emulator/beam/code_ix.c#L100-L140).
+The AArch64 JIT emits [local label calls](https://github.com/erlang/otp/blob/c388a2d1b3f9918652276d4798692dd4d8ef97fc/erts/emulator/beam/jit/arm/instr_call.cpp#L67-L69)
+and [external dispatch](https://github.com/erlang/otp/blob/c388a2d1b3f9918652276d4798692dd4d8ef97fc/erts/emulator/beam/jit/arm/instr_call.cpp#L144-L157) through a
+[code index cached in a register](https://github.com/erlang/otp/blob/c388a2d1b3f9918652276d4798692dd4d8ef97fc/erts/emulator/beam/jit/arm/beam_asm.hpp#L384-L399).
+[Local references can stay old](https://www.erlang.org/doc/system/code_loading.html#code-replacement)
+and [old code can obstruct another load](https://github.com/erlang/otp/blob/c388a2d1b3f9918652276d4798692dd4d8ef97fc/erts/emulator/beam/beam_bif_load.c#L438-L451).
+Kagari needs current ordinary calls even from an old body in the same
+module, with potentially many older selected bodies alive. The useful
+idea is separating a pinned owner from an adopted dispatch table.
+
+**Kagari at 911b55711.**
+
+* [Named entries](../crates/kagari-runtime/src/code/entry.rs)
+  bind a lineage, slot and introduction. The
+  [publication owner](../crates/kagari-runtime/src/vm/publication.rs)
+  checks the exact prepared base and reserves introduction records before
+  replacing the committed image under a mutex. It publishes an epoch with
+  release ordering. [Admission](../crates/kagari-runtime/src/vm.rs)
+  checks the subscriber with an acquire load. A miss captures one committed
+  snapshot, reserves actor static storage and commits that snapshot only
+  after successful preparation. [Runnable drives](../crates/kagari-runtime/src/vm/driver.rs)
+  adopt before execution. Neither an ordinary script edge nor a synchronous
+  reentry can replace the current image of an admitted execution.
+* [Generated closures](../crates/kagari-runtime/src/vm/closures.rs)
+  keep the exact lease and live captures.
+  [Tag ownership](../crates/kagari-runtime/src/code/closure_tags.rs)
+  extends across sibling drafts. Releasing the last known script static
+  does not establish that a GC ran or that every code and layout dependency
+  was reclaimed. Old tasks and parked images also need explicit owners.
+* [Native entry](../crates/kagari-runtime/src/vm/jit.rs) currently
+  bundles dispatch, private stack and bank capacity, observation, prior
+  reentry failure and exclusion state. A retained image gets zero credit.
+  The [callback](../crates/kagari-runtime/src/vm/jit/call.rs)
+  reads the original instruction and argument windows. `CallDirect`
+  resolves the ordinary slot through the adopted image. `CallHelper`
+  follows the defining lease. A retained scalar loop may enter Runtime
+  for each ordinary call, even if no further publication happens.
+  The default current case can already inline or branch to a private
+  compiled entry. A slow retained case cannot establish a per-edge
+  publication tax on current code.
+
+**Decision and proof obligations.** Keep immutable verified code and
+select once per activation or resumed drive. Bind any unconditional
+ordinary direct edge or transitive inline body to its *installation*
+and ABI. Reject a stale draft before installation. A retained body
+requires a current target check or a current slot dispatch at its
+ordinary edges. Its generated helpers, local type environment, original
+PCs and committed effects stay pinned. A future shared JIT/AOT contract
+can express exactly these dependencies independently of relocations.
+A guard may send an uncommitted operation to its original handler.
+Replaying a partially executed call requires reconstruction plus proofs
+for all mutations, GC roots, cancellation and host borrows. No global
+patching, speculative deoptimization, OSR, profiling compiler or blanket
+credit for old code follows from these measurements. First test whether
+a bound current target per retained activation can amortize dispatch
+while covering target changes, ABI adapters, observations and old code
+reclamation. Keep the canonical path for unsupported transitions.
+
+## Proof ownership and native inputs
+
+### Fact ownership from source to native execution
+
+Baseline at `911b55711`. The [AST](../crates/kagari-syntax/src/ast/expr.rs)
+owns syntax and the [HIR](../crates/kagari-hir/src/hir/expr.rs) owns
+arena-qualified structure. Neither authorizes a call or layout. Only
+[checked bodies](../crates/kagari-sema/src/compile_input/body.rs) bind HIR to
+semantic types, names, completions and declarations. [Elaboration and lowering](../crates/kagari-compiler/src/source/lower/expr.rs)
+select concrete operations. The [candidate](../crates/kagari-compiler/src/source/program/candidate.rs)
+captures update obligations before optimization. [MIR passes](../crates/kagari-mir/src/passes.rs)
+consume the seal, edit a private graph and reverify. The [source driver](../crates/kagari/src/engine/source/driver.rs)
+drops MIR after [emission](../crates/kagari-compiler/src/bytecode/compact_emit/function.rs).
+Both in-memory and [stripped artifacts](../crates/kagari-bytecode/src/artifact.rs)
+need [independent verification](../crates/kagari-bytecode/src/verify.rs).
+A diagnostic text attachment conveys no authority.
+
+The table distinguishes four lifetimes. **S** denotes language meaning,
+**P** one exact checked product, **I** one linked installation or code
+image, **D** a live object, actor or taken path. A change to MIR, physical
+code or links requires a new proof in its own domain. A retained body
+can keep its old exact proofs while an ordinary call needs current
+selection. The right column describes the common JIT/AOT input.
+A portable image cannot assume a live adapter or an active lease.
+Work estimates are structural. A pass or map walk adds preparation work.
+A missed optimization can leave execution work on each visit.
+
+| Fact and first reliable owner | What survives and what has to be recovered | Cost, loss and shared contract |
+|---|---|---|
+| Concrete types and generic selections. Sema checks applications, [instance scheduling](../crates/kagari-compiler/src/source/program.rs) closes reachable bodies. S/P | [MIR](../crates/kagari-mir/src/function.rs) has semantic types plus carrier overrides. [Compact](../crates/kagari-bytecode/src/program.rs) has closed identities, exact slot and signature types. Projection reduces these to operation domains and physical banks. | Validate every imported application and table once per graph. Carrier equality cannot recover the type or grant member access. Keep verified operations, supplying module and dispatch kind. No backend trait solver. |
+| Physical representation. MIR semantic slots then verified [layout](../crates/kagari-bytecode/src/verify/layout.rs). P/I/D | Field shape, array kind, tag strategy and ordinal survive [projection](../crates/kagari-bytecode/src/native/jit/managed.rs). Exact header and allocator class can depend on the linked epoch. | Recompute offsets for the target. Read the live discriminant where required. Repeated layout discovery at use would lose precision, while a payload address cached across a helper could become invalid. |
+| SSA identity. Verified MIR temps, block parameters and edge arguments. P | [Intervals](../crates/kagari-compiler/src/bytecode/compact_emit/liveness.rs) and [linear scan](../crates/kagari-compiler/src/bytecode/compact_emit/slots/scan.rs) coalesce equal types. [Edge copies](../crates/kagari-compiler/src/bytecode/compact_emit/slots.rs) serialize parallel assignments. CLIF rebuilds SSA from physical variables. | Original temp IDs are gone. Reaching definitions on the emitted CFG are recoverable. A unique physical writer rule misses disjoint definitions. Carry proved uses keyed by body and word PC. Recompute joins after expansion. |
+| CFG and dominance. Typed control flow then verified [SSA](../crates/kagari-mir/src/verify/ssa.rs). P | Physical layout, copies, fusion and fallthrough can change the graph. [Verifier flow](../crates/kagari-bytecode/src/verify/flow.rs) checks block entries then discards the CFG. [Projection](../crates/kagari-bytecode/src/native/jit.rs) rediscovers targets and schedules reachable blocks. | Verification must analyze physical edges. The later scan plus binary searches cost O(instructions + targets × log instructions) before expansion. Consume verifier edges for common proofs while available. Redo dominance on newly emitted control flow. |
+| Induction and invariants. MIR rotation, promotion and [literal LICM](../crates/kagari-mir/src/passes/licm.rs). P | [Fusion](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/loops.rs) keeps some steps, predicates and the distinct back-edge origin. Other loops retain ordinary instructions. CLIF threads eligible empty latches again. | Fusion retains the operation. Bounds and absence of overflow still require proof. Keep the taken edge and committed step explicit. Invariants of an expanded graph need a new dominance and mutation proof. |
+| Ranges and overflow. Sema knows widths and constants. The program fixes policy. P/D | Checked results may refine later uses. [CLIF intervals](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs) reason over actual successful edges, including fallback. General interval proofs are absent from the MIR seal. | Up to eight scans within entity and edge budgets. Losing convergence keeps checks. Share pre-expansion bounds only when established, distinguish signed and unsigned, and retain the original fault PC. Do not infer a fallback result from a speculative hit. |
+| Array extent and bounds. Fixed literal length at MIR construction, repeat count at execution. P/D | Compact preserves count and element type. [Receiver analysis](../crates/kagari-bytecode/src/verify/receiver.rs) requires one reachable writer to bind an extent. [Lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs) otherwise reads the live header. | One full sweep for definitions, one for sites. A second writer can remove all bindings even when lengths agree. Preserve an immutable length per proved use and still check the full index. Growable buffers, mutable contents and element addresses require separate proofs. |
+| Constants. Sema evaluates required expressions, [MIR propagation](../crates/kagari-mir/src/passes/constants.rs) joins values. S/P | Literal operands, exact bits and folded branches survive. Equality of values through copies, block parameters and removed edges does not. | Revisit changed uses up to the MIR work bound. Expose exact immediates and typed operator semantics. A backend can refold after substitution, preserving NaNs, signed zero and checked failures. |
+| Object identity and allocation provenance. MIR constructor result. P/D | [Promotion](../crates/kagari-mir/src/passes/memory/constructors/private.rs) removes some private fields. Compact preserves constructor PCs. The verifier counts physical writers and follows up to eight copies at dynamic calls. | Multiple writers lose the origin. A loop can produce distinct objects at one PC. Preserve definition and use separately. A construction site alone never justifies identity equality or forwarding a payload pointer. |
+| Reference lifetime. [MIR points](../crates/kagari-mir/src/analysis.rs) and [point verification](../crates/kagari-mir/src/verify/analysis.rs). P/D | Emission builds slot intervals. [Await analysis](../crates/kagari-bytecode/src/verify/liveness.rs) computes backward masks for saved references and debugger watches only when needed. The synchronous route retains no complete per-PC last-use relation. | Separate bitset work at joins is justified by physical copies, temporary writes and watches. A synchronous root plan needs the actual publishing PCs and the live versions at each. A dead MIR temp does not authorize dropping a published bank slot. |
+| Aliases and memory order. [MIR memory pass](../crates/kagari-mir/src/passes/memory.rs). P/D | Exact locations reuse proved values. Potential aliasing stores kill affected facts. Calls and suspension are barriers. Compact encodes the operations, losing the dependence relation. [Native regions](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) check pending stores against later reads again. | Snapshot above 32 facts drops the entire edge summary. Native checks scale with reads times pending writes within a budget. Share affected location classes, require fresh proof after expansion. Readonly access does not exclude mutation via another alias. |
+| Escape and observability. MIR use graph plus observable effects. P/D | Private promotion survives as removed work. The verifier's adjacent, single-read outgoing constructor case is narrower and drops out for an unrelated local array range, even in dead code. | Whole-body scan misses independent lifetimes. A reference slice can preserve use counts and range membership per definition. A value transferred to a host, closure, static, watch or Future requires separate escape and recovery reasoning. |
+| Field and array effects. Typed MIR operation. P/I/D | Exact read, write, element or ordinal survives in a verified opcode. Native field and array operations retain access kind. Generic Effect reduces the operation to PC and scalar carriers. | Runtime can recover the operation by PC at link or callback. Other optimization consumers see a barrier. Retain operand roles until selecting helpers, including temporary writes, aliasable stores and fault order. |
+| Function purity and call effects. [MIR effects](../crates/kagari-mir/src/instruction.rs) and [effect domain](../crates/kagari-exec/src/effects.rs). P/I/D | These are conservative operation effects. No stable general purity summary follows an ordinary function identity through reload. [Restricted inline expressions](../crates/kagari-bytecode/src/verify/inline.rs) prove a subset from executable instructions. | Up to four depth sweeps. A failed proof keeps the call. Summaries of substituted bodies require exact selected dependencies, logical stack admission and precise trap behavior. Do not infer purity from a signature. |
+| Direct call target. Sema selects an item, MIR closes an instance. S/P/I | The checked target and signature survive. [Substitution](../crates/kagari-bytecode/src/native/jit/substitute.rs) tests the image and calling constraints. Runtime resolves ordinary calls against current implementations. | Keep the exact source body, requested target and selection rule independent. Residual [callbacks](../crates/kagari-runtime/src/vm/jit/call.rs) pay frame and selection work per execution. A retained caller need not target a retained callee. |
+| Interface and closure targets. Checked contract, verified receiver origin, image candidate set and live tag. P/I/D | Projection groups eligible closures by signature and interface suppliers by interface. An extra entry detects overflow past eight candidates. A single-function projection lacks the image index. | One image scan plus bounded dispatch. Adding an unused matching implementation can defeat specialization. Preserve exact origin where proved. Require guard and fallback for dynamic receivers and old captures. A bounded list cannot silently become exhaustive. |
+| Runtime intervention. MIR requests a semantic operation. [Linked specialization](../crates/kagari-runtime/src/code/compiled.rs) knows the installed implementation. P/I/D | Layout and target may allow a native operation. Authenticated primitives and allocator classes depend on the installation. A reachable unsupported instruction can reject an entire body. | One preparation walk plus any surviving helper on every visit. Distinguish always-required callbacks, guarded native operations and cold repair. Preserve host ownership, borrowing and reentry. No portable assumption about an installed provider. |
+| Allocation, collection, traps, cancellation and suspension. MIR effects and control edges. P/I/D | Compact retains allocation, call, await, trap and taken back-edge sites. Async bodies decline synchronous projection. Allocation success, collection, depth failure, cancellation requests and pending Futures are dynamic. | Keep each continuation kind separate. Charge actual polls and slow paths. A check-free successful path does not remove its miss behavior. A no-allocation fast path can still call or poll. Restrict assumptions to the execution configuration. |
+| Outgoing staging. Emission knows sources, bank-relative bases and arity. [Flow validation](../crates/kagari-bytecode/src/verify/flow.rs) knows initialized slots. P/D | The join intersects guaranteed types and unions possible dirtiness as one bit. Consumption requires only its inputs, then resets the entire abstract window. Local ranges and back edges require clean windows. | The verifier scans window width at joins and consumes. Capacity is also used as a clearing bound and code selection switch downstream. Preserve a separate may-dirty bound at consumption. Include child overlap, partially staged slots, failed or unpublished calls and reentry. |
+| GC roots and safepoints. MIR classifies potential boundaries. Physical roots depend on execution. P/I/D | [JIT ABI](../crates/kagari-exec/src/jit.rs) defines pending calls and banks. [Native direct calls](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs) can defer publication. [Runtime](../crates/kagari-runtime/src/vm.rs) needs valid roots on every observable collection. | Per-boundary publication and per-collection scanning differ. Share logical reference sets and recovery requirements. Register allocation, spills, PC maps and the stack walker must agree before removing any bank guarantee. |
+| Reload assumptions. Source update evidence, verified [executable evidence](../crates/kagari-bytecode/src/evidence/canonical.rs), [linked dependencies](../crates/kagari-runtime/src/code/reload.rs). S/P/I/D | A body can own exact literals, helper bodies and a type environment. A closure or admitted frame retains that body. Its ordinary inner call still selects current code. | Validate the product graph and installation at their owners. Guard substitutions whose selection can change. Compare published generations only where they establish the required selection. No permanent current-code proof in a portable artifact. |
+| Precise exceptions and recovery. Source spans, MIR operation ordering, emitted [origins](../crates/kagari-bytecode/src/verify/origins.rs). S/P/D | Verified word PCs survive projection, including distinct step and back-edge locations. A [packed trap](../crates/kagari-exec/src/jit.rs) preserves kind and PC. [Pending frames](../crates/kagari-runtime/src/vm/jit/direct.rs) need materialization at observable exits. | Validate origins during admission. Keep the exact continuation and committed effects, including already executed writes, before transferring control. Recovery after a commit must never restart an effectful prefix. Machine return addresses and unwind metadata are backend-specific. |
+
+For example, feed one arm of a branch an extra staged reference, then
+call a function using only the common first parameter. The verifier
+must accept the common initialized slot but cannot infer a clean tail
+from the missing type agreement. Conversely, a maximum reservation
+for a disjoint construction does not establish that this tail ever
+received a value. While a native child runs, its banks may overlap
+the parent's outgoing storage. Before shrinking a clear, account for
+both writes before the call and slots dirtied by private descendants.
+The [partial-join test](../crates/kagari-bytecode/src/verify/tests/park_cases.rs)
+and [await tests](../crates/kagari-bytecode/src/verify/tests/async_cases.rs)
+exercise different boundaries. The [projection test](../crates/kagari-bytecode/src/native/jit/tests.rs)
+also distinguishes a stale copy, a fused temporary and a dead writer.
+
+### Consequences for native preparation
+
+Keep the independent executable seal. While verified control edges,
+writes and window transfers are in scope, produce only facts with an
+actual consumer. Bind a use to the exact product, function, word PC,
+operand role and physical definition where necessary. Failure or
+exhaustion of optional analysis leaves the original checked operation.
+It cannot turn malformed input into valid code. Give both JIT and AOT
+these product facts. Link-dependent rewrites belong to installation,
+and guards, precise faults and root publication to generated execution.
+Keep physical bounds of the expanded CFG and machine locations in the
+target pipeline. The current AOT canonical call policy remains distinct.
+
+Three different limits illustrate the distinction. The packed fault
+PC width is tied to checked decode bounds. Guarded 15-bit capacity
+lanes restrict a private admission and fall back to full admission.
+A 16-slot unroll budget restricts emitted instructions but cannot
+establish call eligibility. Audit other shared heuristics separately.
+Projection spends a 128-unit substitution budget across discovered
+blocks. A different 128-unit region budget and depth three bound
+nested replay. A 32-lane direct bank cap also dimensions scalar staging
+and limits some mirrors. Whole-body managed staging is selected by any
+reference local or reserved reference output. Record why an operation
+declined and scope the fallback to its actual dependency. Preserve
+resource and representation bounds until their replacement is proved.
+
+### Which representations survive optimization
+
+* Go 1.27.3 [orders inlining and escape before SSA](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/gc/main.go#L259-L285).
+  [Devirtualization](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/devirtualize/devirtualize.go#L25-L106)
+  accounts for concrete types and dictionary restrictions. The
+  [escape graph](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/escape/escape.go#L18-L92)
+  relates storage locations and dereference counts, distinguishes
+  loop lifetimes and publishes parameter flow summaries. Go has a
+  closed build and a runtime that understands stack objects. A Kagari
+  summary crossing a mutable call target needs an installation proof.
+  Preserve declaration identity and observable uses early. Require
+  root and lifetime support before choosing stack storage.
+* Go keeps [typed SSA and memory dependencies](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/README.md)
+  through [generic rewriting and proof before ABI expansion](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/compile.go#L455-L519).
+  A [bounds operation with a panic edge](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssagen/ssa.go#L5479-L5540)
+  gives [prove](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L1573-L1710)
+  a chance to propagate dominating facts and undo them on exit.
+  [Induction analysis](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/loopbce.go#L117-L250)
+  checks update dominance and wrap conditions.
+  [Dead code](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/deadcode.go#L56-L106)
+  and [argument decomposition](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/expand_calls.go#L21-L105)
+  then operate on the changed graph. Adopt separate control,
+  immutable extent and mutable element facts. Preserve Kagari's
+  checked overflow edge even if a later use would be safe.
+* OpenJDK 17.0.7+7 C2 builds a new graph from
+  [method flow and execution state](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse1.cpp#L391-L550).
+  [Block parsing](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse1.cpp#L633-L708)
+  handles late predecessors and [merges memory slices and values](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/parse1.cpp#L1644-L1885).
+  [Call selection](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/doCall.cpp#L161-L374)
+  can specialize with a receiver test and fallback or uncommon trap.
+  [Graph optimization](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/compile.cpp#L2061-L2277)
+  combines iterative value numbering, escape analysis, loop transforms,
+  propagation and late macro expansion. The
+  [escape graph](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/escape.cpp#L240-L358)
+  separately checks eligibility for scalar replacement.
+  [Recoverable object fields](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/macro.cpp#L547-L810)
+  feed state reconstruction. After [machine selection and register allocation](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/compile.cpp#L2685-L2771),
+  [scope records and physical OopMaps](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/output.cpp#L998-L1167)
+  serve different consumers. Adopt executable-derived joins and
+  explicit state at observable boundaries. Kagari lacks arbitrary
+  deoptimization with reconstructed objects. Retain original operations
+  on misses before effects commit.
+* Rust 1.90.0 can drive native compilation through
+  [optimized MIR queries](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/lib.rs#L648-L782),
+  [reachable concrete instances](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_monomorphize/src/collector.rs)
+  and [per-local representation decisions](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_codegen_ssa/src/mir/mod.rs#L173-L248).
+  That pipeline owns its compiler inputs. Kagari also admits KBC
+  without the source compiler. Test a bound MIR-derived hint against
+  the same independently verified executable before treating MIR as
+  a second native input. Exact bytes identify the product but cannot
+  prove a source-derived claim.
+
+### Native entry experiment
+
+Use one fact whose effect can be isolated. An eight-element array
+selected from two different constructors still has length eight.
+A read or write must use the actual base and full index. A constant
+length can replace a header load. It does not permit omitting the
+check. An otherwise identical join of lengths eight and nine loses
+the constant. A late shorter loop-carried array must trap at the
+original read. A fused secondary write kills the old definition.
+
+| Candidate | Native input and validation | Distinguishing test or limitation |
+|---|---|---|
+| Existing projection | Keep the constructor-side single-writer binding as the control. | Disjoint writes to one physical slot can defeat it. Dynamic repeat lengths can still succeed. |
+| Additional local verified facts | Within one verified block propagate literal lengths through reference moves and kill unknown writes. | Cheap, source-free, deliberately fails across joins. |
+| Bound MIR input | Propagate literal extents through sealed temp definitions and edge arguments. Bind single-instruction accesses to final word PC and physical receiver in the same emission. Intersect with independently reconstructed executable facts. | Charge both analyses. A stale or stripped product supplies no hint. This conservative experiment measures the value of this hint. Direct MIR code generation could behave differently. |
+| Shared reconstruction | While verifier effects exist, name incoming references, fresh definitions and merge definitions by block and slot. Apply moves, transfer all writes and temporary kills, merge equal lengths, revisit late edges and emit use records only after convergence. | Tests a reference SSA slice. Excludes scalars, full def-use lists and heap locations. The same derivation must work after stripping and reloading KBC. |
+| Separate optimizing input | Consume a sparse per-use table after admission and discard temporary graph state. Preserve the original portable instruction and cold exit. | This is an independent design choice shared by the trials. It measures a side table with an existing consumer. A standalone retained native graph would need additional evidence. |
+
+Record source checking, MIR lowering, emission plus verification,
+encoding, decoding plus verification, projection alone, full link
+including projection, executable fingerprint, KBC size, executable
+code bytes, process peak RSS, use-site counts and actual frame route.
+Never add standalone projection time to link. Compare the same Release
+binary with modes chosen before preparation, three unobserved warmups
+on a fresh actor and balanced process ordering. Use an independent
+interpreter for the precise fault code, concrete function and word PC.
+Inspect separate diagnostic machine dumps for changed loads, calls and
+register spills. Distinguish product equivalence and path coverage
+from measurable execution benefit. Reject an additional long-lived
+representation if the only demonstrated effect is a larger proof table.
+
+#### Entry experiment results on arm64
+
+Measured on the baseline M1 Max configuration above. The experimental
+Release worker used the standard source SDK, checked arithmetic, default
+cancellation off, eager required-entry JIT and normal GC. One binary
+selected the additional proof before preparation. The control retained
+the original binding logic and the new optional field set to unknown.
+Every process checked source, lowered once, emitted and independently
+verified, encoded stripped KBC, decoded and reverified, projected once
+for counts, then linked the in-memory product including normal projection.
+File I/O was outside the check timer. Repeated this without a product
+cache in eight rounds of fresh processes, rotating the order
+`base local ssa mir` across all four positions and reversing the second
+cycle. Each used a separate observed actor for frame counts, then three
+warmups and fifteen checked samples. The ratios below are medians of
+paired process medians. No concurrent benchmark or build.
+
+The loop applied `k = i & 7`, `values[k] = (values[k] + i) & 255`,
+`sum += values[k]` for 250,003 successive indices starting at zero.
+A was `[3, 5, 7, 11, 13, 17, 19, 23]`. B was
+`[2, 4, 6, 8, 10, 12, 14, 16]`. C appended one element of value
+one to B. Every invocation processed two arrays. The control used
+two calls with A. The joins called the same function once for each
+choice. The disjoint version used two consecutive loops in the same
+body with A then C. Expected sums from an independent integer model
+were 61,996,624 for the control and 61,809,017 otherwise.
+
+| Shape | KBC bytes | Native bytes base → SSA | New use proofs local / MIR / SSA | Base µs | Local ratio | MIR ratio | SSA ratio |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| One writer A | 1,204 | 1,132 → 1,132 | 0 / 3 / 3 | 372.67 | 1.0004 | 1.0001 | 1.0003 |
+| A or B | 1,341 | 1,716 → 1,428 | 0 / 3 / 3 | 622.42 | 1.0005 | 0.6508 | 0.6505 |
+| A or C | 1,362 | 1,748 → 1,748 | 0 / 0 / 0 | 620.71 | 1.0000 | 0.9999 | 1.0002 |
+| A then C | 1,393 | 1,752 → 1,204 | 0 / 6 / 6 | 620.06 | 1.0001 | 0.6210 | 0.6196 |
+
+Each row had identical executable fingerprints and native-only probes
+across modes. The control already bound its length. At the A/B join,
+the baseline arm64 loop had 29 instructions per successful back edge.
+Each access loaded header offset four, compared the full-width index
+and branched on unsigned failure. The recovered constant let the backend
+prove all three comparisons against the masked index. The resulting
+19 instructions retained both checked additions, the actual element
+loads and store. Core body size fell from 936 to 648 bytes. With A/C,
+the two counts disagreed and this experiment retained all checks.
+Both invalid-index variations matched independent interpreter traps
+in every mode, including after a stripped reload. Using mask 15 on
+A/C failed at PC 47. Reading index three on the second iteration
+after replacing four elements by three failed at PC 16.
+
+A/B median preparation in µs, in control / local / MIR / SSA order,
+was 303.5 / 301.9 / 303.3 / 302.7 for emission plus verification,
+157.5 / 156.2 / 157.7 / 158.4 for decode plus verification, and
+1,302 / 1,304 / 1,158 / 1,160 for link. Standalone projection
+was 7.6–7.7 µs. Process peak RSS medians were 70.3–70.6 MiB,
+including frontend and serialized products. This does not resolve
+small differences in proof memory. Count native bytes independently.
+The pure local proof covered two operations in a separate same-block
+case. In a nested-array join, only the outer fixed extent was recovered.
+
+On the 14 full-input AWFY sources, a **static preparation** sweep
+found 43 projected fixed-array operations. The local trial bound
+none. MIR and SSA recovered two uses in NBody and one in Bounce,
+where existing bindings already supplied the count. Only SSA found
+one additional use in Storage. Its emitted image shrank by four bytes.
+All other sizes were unchanged. Stripped re-verification reproduced
+SSA coverage. The source-side trial deliberately omitted paths
+through local storage, so its result does not imply that MIR lacks
+the information. The execution gains above are specific to the new
+cases. This sweep gives no AWFY timing claim.
+
+Prefer a verified use fact as the shared contract. Keep the sparse
+projection separate from portably encoded instructions. For this fact
+a source-side path paid for two analyses and recovered no extra precision.
+A full new retained SSA graph is unnecessary. Preserve successful
+dynamic count snapshots and argument propagation. Any smaller production
+solver needs its own timing, negative and checked-reload tests.
+
+## Execution experiments and migration
+
+### Outgoing capacity and site admission
+
+At `911b55711` the new 16- and 17-element literals both exceed
+the [fixed constructor](../crates/kagari-runtime/src/code/compiled.rs)
+limit of twelve input words. Either compiles to one cold effect.
+The difference on the hot path comes from three conflated decisions
+(C, D, G). The [projector](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+and linker use the caller's maximum for unrelated sites. The
+[planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+uses one surviving cold copy to suppress private suffixes. Both banks
+use the pending scalar array's width even though reference storage
+is already in Scratch.
+
+| Baseline limit | Reason and chosen scope |
+|---|---|
+| 8 outgoing roots on banked substitutions, 16 on other direct sites, enums and installed operations | Heuristics for clear expansion. Remove the eligibility checks. Retain the original 16-word code budget only on *actual clears*. Above it pay one counted loop with no call, safepoint, allocation or failure edge. |
+| 12 fixed payload words | Local copy and replay budget. The argument recognizer shares that bound. A longer constructor retains its original effect. |
+| 32 private bank words | The scalar array requires a real bound at this checkpoint. Root storage has no such array. Keep 32 as a variable budget for complete mirrors and expanded regions. Larger root extents can still enter machine code. A recurrence proof owns its own local table. |
+| Four 15-bit lanes | Packed, non-borrowing admission for logical depth, physical depth and both bank ends. Check all four for the actual operation. Unrepresentable requests use the original checked handler. No change to the script or machine stack limits. |
+| Maximum inline depth and ends over all sites | A common guard reduced comparisons but could reject every hot operation. Compute a full predicate per selected chain. The original call owns admission failure. |
+| Largest machine frame in the image | A conservative stack bound. Per-target accounting would require final frame bytes after register allocation and alignment. Retain this safety boundary pending a separate test. |
+
+The [new physical invariant](architecture/runtime/calls.md#same-image-machine-calls)
+separates reservation, verified partial staging, omitted copies, private
+machine slots and public roots. Flow already walks every incoming edge.
+It retains a maximum instead of a dirty bit, including a distinct dirty
+scalar-only state. The product stores a sparse sorted triple of function,
+instruction ordinal and count at nonempty joins or block entries.
+Projection looks up one record per block. No KBC field, new trust,
+machine dirty bit or independent native dataflow pass. The backend
+accounts for omitted copies, gaps and alternate guard exits. The existing
+Runtime publication path still initializes skipped ancestor gaps and
+publishes the youngest complete bank before any stateful helper. A public
+parent still retires the whole suffix logically after a private machine
+return. The C adapter cleans its renewed bank before returning to Rust.
+The full semantics of each case apply even at zero actual arity.
+
+**Controls.** Same machine and release policy as the baseline. Build
+the compiler once and save normal workers outside Cargo's build output
+names before switching versions. The [perturbation driver](../benchmarks/tools/storage_windows.py)
+uses identical checked KBC for both workers, fresh serial processes,
+alternating direction, a separate observed actor, two warmups and five
+samples per process. Use four rounds, with no concurrent builds. For
+the zero-arm series, width 0 omits the arm. Add `--rare` to execute it
+once at the first leaf of every tree without dropping an RNG update.
+That version allocates a different number of words. Use it to check
+cold execution and label its extra work separately.
+
+```sh
+cargo build --locked --release -p kagari-cli --bin kg
+uv run python benchmarks/tools/storage_windows.py target/release/kg WORKER --baseline BASE --widths 16 17
+uv run python benchmarks/tools/storage_windows.py target/release/kg WORKER --widths 0 12 13 16 17 24 25 32 33 64 128
+uv run python benchmarks/tools/storage_windows.py target/release/kg WORKER --rare --widths 16 17 25 64
+```
+
+The rejected intermediate control removed the 8/16 site checks and
+used an inline zero loop above 16. It retained whole-window clears,
+the original planner and the 32-word cap on both banks. It reduced the
+17/16 ratio to 1.347 (1.339–1.351). Crossing 24 to 25 then lost the
+recursive machine call as eight locals pushed the extent past 32.
+The measured implementation below changed the staging and extent
+contracts, before the independent inline predicate change.
+
+| Untaken width | Baseline ms | Clear loop only ms | Staged prefix ms | Relative to no arm | Text bytes with prefix |
+|---:|---:|---:|---:|---:|---:|
+| 0 | — | — | 31.664 | 1.000 | 3524 |
+| 12 | — | — | 31.608 | 0.996 | — |
+| 13 | — | — | 31.704 | 1.004 | — |
+| 16 | 44.425 | 44.461 | 31.891 | 1.011 | 3612 |
+| 17 | 376.331 | 59.911 | 31.744 | 1.005 | 3616 |
+| 24 | — | 73.552 | 31.909 | 1.009 | — |
+| 25 | — | 174.591 | 32.054 | 1.012 | 3648 |
+| 32 | — | — | 32.272 | 1.024 | — |
+| 33 | — | — | 32.141 | 1.013 | — |
+| 64 | — | — | 32.754 | 1.036 | 3804 |
+| 128 | — | — | 34.797 | 1.103 | — |
+
+Each column is a separate series. Median paired ratios within the
+prefix series were 0.9971 (0.9766–1.0025) for 17/16 and 1.0036
+(0.9871–1.0137) for 25/24. The 128-slot row still costs more. A wider
+public window remains observable, and admission still covers its size.
+
+**Machine evidence.** Wrap the dumped recursive `.bin` in a `.text`
+section with `.incbin`, assemble for arm64 and disassemble with
+`xcrun llvm-objdump -d`. Use the wire ID and the planned edge in the
+projection to select the core, since internal symbol numbers change.
+The 16-slot baseline prologue saves FP/LR and five register pairs and
+reserves another 16 bytes. Before its recursive `bl` it writes two
+arguments and zeros six locals plus sixteen outgoing words. It writes
+the scalar argument to the stage, saves the site PC, advances pending
+depth and switches the root base. After return it increments the physical
+entry count, combines status with the depth decrement, restores the
+parent and protects the result. Sixteen more stores clear the outgoing
+window. The 17-slot baseline has no `bl` and reaches Runtime via `blr`.
+The first staged-prefix prototype at both widths zeros only six locals on ingress,
+keeps the PC, result and status protocol, and branches to the complete
+clear only for a public caller. Both have one `bl`, 27 static `blr`
+sites and 29 SP-relative instructions. Most helper sites are cold.
+
+Use three fresh pairs per cell with `/usr/bin/time -l` around the saved
+worker, changing only the sample count from one to ten (one to four
+for the slow baseline at 17) and reversing the middle pair. Subtract
+within each pair, divide by added samples and take the median. This
+estimates incremental *process* work, including GC, harness and output,
+after removing the common probe and preparation. It cannot count cache
+misses or attribute cycles to a particular instruction.
+
+| Worker, width | Million retired instructions per run(200) | Million cycles | Peak footprint MB of longer process |
+|---|---:|---:|---:|
+| Baseline 16 | 472.49 | 143.43 | 35.91 |
+| Baseline 17 | 5399.97 | 1184.74 | 35.62 |
+| Clear loop 17 | 796.76 | 192.46 | 36.06 |
+| Staged prefix 16 | 359.33 | 102.45 | 35.96 |
+| Staged prefix 17 | 359.47 | 102.57 | 35.83 |
+| Staged prefix 25 | 361.31 | 102.74 | 35.96 |
+| Staged prefix 64 | 369.68 | 105.60 | 35.90 |
+
+**Where to pay for a public root window.** The first combined prototype
+used eight stores before switching to a loop and tested the parent's
+pending count at every private-child return. In three full AWFY pairs
+it took 1.010 times baseline overall. Bounce rose to 1.098 and Storage
+to 1.026. The former has 102 local roots and a one-word outgoing area.
+It now enters its large caller by machine call. An array construction
+publishes that caller before its loop. On returning from a physical
+child, the new `cbz` sends an already public parent to a distant cold
+block just to clear a single root. The warmed call mix changes from
+1,501 Runtime JIT entries and 2,146,501 direct children to 1 and
+2,148,001. The 153,000 allocations, 1,890 reservation misses and 32
+collections stay constant. Calling more children directly cannot
+compensate for that extra work.
+
+Four fresh pairs on each original full input with two warmups and
+seven samples isolated that decision. The median of per-process ratios
+for Bounce was 1.108. Deferring the branch to the return of the whole
+core gave 0.932 (0.915–0.947). Storage still paid on recursive returns
+at 1.046 (1.033–1.054). Unrolling 16 words alone in a separate control
+gave 1.023 (0.978–1.035) for Storage. A small saving is uncertain.
+Keep its original local code budget. Move the remaining return clear
+to the C adapter. A stateful transfer or a trap within a core still
+completes the bank. A published child's non-collecting completion
+restores the caller's window. Neither private return needs a test
+just to decide whether to clear. A native regression replaces the
+whole bank in a callback and poisons the old one. A child dirties 40
+slots and the adapter must clear the new suffix without touching the
+old bank, pending count or surviving local.
+
+The resulting four-pair `run(200)` control took 30.734 / 31.216 ms
+for 16 / 17 with the untaken arm, versus 44.276 / 372.472 ms on the
+same KBC at baseline. The 17/16 ratio fell from 8.395 to 1.016
+(1.005–1.028). With the rare arm the new ratio was 1.026
+(1.012–1.032). This distinguishes a small change in generated work
+from the original loss of machine calls.
+
+For the integrated control run
+`uv run python benchmarks/tools/awfy_pair.py BASE WORKER --full --engines jit --runs 3 --warmups 2 --samples 5`.
+All 84 observed routes were full native. Geometric mean of median
+paired ratios 0.989. Bounce 0.892 (0.870–0.961), unmodified Storage
+1.010 (0.993–1.019), Permute 0.978, CD 0.985. Other per-case medians
+were between 0.994 and 1.008. The ordinary suite has little of the
+perturbation's lost-call cost. This establishes stability on this
+sample, with the larger managed execution gap still open.
+
+**Independent inline limit.** A loop sums `helper(i)` where the helper
+adds one. On zero its caller evaluates either `helper(n) + 1` or an
+equivalent `offset(n)` wrapping it. Baseline admission merges the
+cold depth two and four scalar slots with the hot depth one and two
+slots. Warming only the positive path can leave the larger demand
+forever unsatisfied. Even at default limits this takes 5,001 JIT entries
+instead of one on 5,000 iterations, all still native. Warming the zero
+case once restores one entry. A two-frame cap keeps the cold case
+failing at the original `offset` call to `helper`. The interpreter
+agrees on that PC. The next positive call must succeed.
+
+At baseline the nested AArch64 loop tests the larger admission and
+branches to a callback with word PC 12. We compared sharing predicates
+by exact demand at entry with emitting each comparison at its use.
+Both alternatives gave identical text on this example, 488 bytes flat
+and 492 nested (baseline 488 and 496). The backend moved the smaller
+packed subtraction and mask out of the loop. Only the conditional branch
+remained inside. Choose the local expression. It removes one body scan
+and its shared state. A substituted region still covers its entire
+transitive demand. Compare repeated demands on the full suite.
+
+Six balanced process rounds, detached fresh actors, 10 ms calibrated
+batches, three more warmups and eleven samples per row. All positive
+checksums were 12,502,500. Paired nested/flat ratio ranges were
+153.16–159.09 at baseline and 0.9985–1.0284 with local comparisons.
+
+| Build | Flat / nested µs | Untaken nested/flat | After zero | Two frames | Nested verification + link + JIT µs |
+|---|---:|---:|---:|---:|---:|
+| Baseline | 3.218 / 510.996 | 158.646 | 0.9989 | 158.649 | 540.0 |
+| Exact demand at entry | 3.218 / 3.218 | 1.0003 | 0.9995 | 0.9996 | 544.8 |
+| Local comparison | 3.218 / 3.217 | 0.9996 | 0.9996 | 0.9991 | 542.2 |
+
+The combined build, paired with the original normal worker on the same
+KBC, gave 44.31 / 371.33 ms at baseline and 31.73 / 31.85 ms at 16 / 17.
+Its paired 17/16 ratio was 1.0037 (0.9974–1.0345), compared with 8.3872
+(8.3610–8.4493) in the paired baseline. In the separate rare run the
+combined worker took 31.60, 31.68, 32.37 and 32.79 ms at widths 16, 17,
+25 and 64. The 17/16 ratio was 1.0025 (0.9933–1.0134). All probes
+used only native frames and all invocations verified the tree count.
+
+**Checkpoint coverage.** Focused verification includes scalar-only
+dirtiness rejection, a one-sided high write followed by a no-argument
+call, and loss of the definite type at a join. Actual Cranelift tests
+exercise both incoming paths after a wider sibling dirties 40 words,
+the exact trap and pending sites, a high root beyond the selected
+primitive arguments, and the larger sibling's miss and smaller sibling's
+hit. The [SDK collecting scenario](../crates/kagari/tests/compact_jit/pending.rs)
+now reserves 41 roots, moves one reference and scalar before an
+intervening effect and verifies the returned array and alias changes.
+Targeted SDK coverage also includes observation, synchronous Host
+reentry, checked failure, quotas, machine stack recovery, guarded stores
+and current call selection. The selected Cranelift and pending-argument
+cases passed in both cancellation configurations. Workspace Clippy,
+formatting, structure and diff checks passed. Other platforms, full
+workspace tests and exhaustive combinations remain CI work.
 
 ## Current design boundaries
 

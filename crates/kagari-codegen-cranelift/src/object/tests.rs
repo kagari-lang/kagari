@@ -35,6 +35,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             outgoing_refs: 0,
             outgoing_scalars: 1024,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions: vec![
                     Numeric {
                         pc: 5,
@@ -71,6 +72,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                staged_entry: 0,
                 instructions: Vec::new(),
                 terminator: Return {
                     pc: 0,

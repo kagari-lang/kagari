@@ -237,6 +237,56 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
 }
 
 #[test]
+fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
+    let mut fixture = Fixture::new();
+    let [flag, text] = [Bool, String].map(Ty::builtin);
+    fixture.native(1, "ready", vec![], flag.clone());
+    let mut body = fixture.script(1, "probe", vec![text.clone(), flag.clone()], flag.clone());
+    body.refs = vec![SlotType::Value(text)];
+    body.scalars = vec![SlotType::Value(flag)];
+    body.max_out_refs = 40;
+    body.emit(
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 2,
+        },
+    );
+    body.emit(Opcode::MoveToOutRef, Operands::Ab { a: 33, b: 0 });
+    // Zero actual arguments still consume all staged roots.
+    body.emit(
+        Opcode::CallNative,
+        Operands::CallNative {
+            ref_base: 0,
+            scalar_base: 0,
+            result: ResultSlot::Scalar(0),
+            import: 0,
+        },
+    );
+    body.emit(Opcode::Jump, Operands::Jump { offset: 1 });
+    body.emit(Opcode::ReturnScalar, Operands::A { a: 0 });
+    fixture.body(body, vec![]);
+    let cancel = CancellationToken::default();
+    let sealed = fixture.seal(&cancel);
+    let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
+        .unwrap()
+        .unwrap();
+    let mut joined = false;
+    for block in projected.blocks {
+        if matches!(
+            block.instructions.first(),
+            Some(JitInstruction::CallWithBanks { pc: 2, .. })
+        ) {
+            assert_eq!(block.staged_entry, 33);
+            joined = true;
+        } else {
+            assert_eq!(block.staged_entry, 0);
+        }
+    }
+    assert!(joined);
+}
+
+#[test]
 fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
     let text = Ty::builtin(String);
     let array = Ty::array(Box::new(text.clone()));

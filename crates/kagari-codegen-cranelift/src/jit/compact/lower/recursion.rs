@@ -23,13 +23,16 @@ use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
-        DirectCall, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarCondition,
+        JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarCondition,
         ScalarOperand as Arg, ScalarTerminator as End,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::mem::offset_of;
+
+// Compile-time storage for the scalar recurrence proof.
+const SCALAR_SLOTS: usize = 32;
 
 struct Tree<'a> {
     cut: i32,
@@ -72,7 +75,7 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
         || body.param_count != 1
         || body.local_refs != 0
         || body.outgoing_refs != 0
-        || body.slots.len() > DirectCall::BANK_LIMIT
+        || body.slots.len() > SCALAR_SLOTS
         || body.blocks.len() > 4
         || body.slots.iter().any(|&t| t != ValueType::I32)
     {
@@ -174,7 +177,7 @@ enum Step<T> {
 impl Tree<'_> {
     // Both proof and emission consume exactly these definitions in order.
     fn fold<T: Copy>(&self, input: T, mut apply: impl FnMut(Step<T>) -> Option<T>) -> Option<T> {
-        let mut values = [None; DirectCall::BANK_LIMIT];
+        let mut values = [None; SCALAR_SLOTS];
         values[0] = Some(input);
         for op in self.ops {
             let get = |s: u32| *values.get(s as usize)?;

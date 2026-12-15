@@ -27,7 +27,7 @@ const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 pub(super) unsafe fn publish(
     sites: *const u32,
     count: usize,
-    staged: &[u64; DirectCall::BANK_LIMIT],
+    staged: &[u64; DirectCall::SCALAR_STAGE],
     e: &mut Execution<'_>,
 ) -> Result<(), Fault> {
     let scratch = &mut *e.scratch;
@@ -78,8 +78,9 @@ pub(super) unsafe fn publish(
         let index = index.ok_or(Fault::InvalidEntry)?;
         let result = result.ok_or(Fault::InvalidEntry)?;
         let body = owner.body(index).ok_or(Fault::InvalidEntry)?;
-        let [refs, scalars] = body.bank_extents;
-        if refs > DirectCall::BANK_LIMIT || scalars > DirectCall::BANK_LIMIT {
+        // The following handoff validates both complete extents against
+        // Scratch. Only the independent scalar stage needs a second bound.
+        if body.bank_extents[1] > DirectCall::SCALAR_STAGE {
             return Err(Fault::InvalidEntry);
         }
         let handoff = CallHandoff::new(from, caller, bases);

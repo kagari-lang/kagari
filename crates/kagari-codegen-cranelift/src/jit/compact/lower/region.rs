@@ -1,10 +1,13 @@
 //! Substitute bounded control flow before emitting any call protocol.
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
-use super::{BodyLowering, managed::root_window, scalar_type};
+use super::{BodyLowering, scalar_type};
 use crate::{
     internal_error,
-    jit::compact::plan::{Path, block_order},
+    jit::compact::{
+        banks::root_window,
+        plan::{Path, block_order},
+    },
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::Variable;

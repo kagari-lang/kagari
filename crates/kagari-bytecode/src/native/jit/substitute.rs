@@ -12,7 +12,7 @@ use kagari_exec::{
     inline::ScalarExpr,
     jit::{
         BankArgs, ClosureInputs, DirectCall, FieldLayout, FieldShape, InlineArgs, InlineBody,
-        InlineCall, JitBody, JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
+        InlineCall, JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -123,11 +123,7 @@ impl Projection<'_> {
         // selection charge the actual projected work at their own boundaries.
         let ref_count = callee.refs.len() + usize::from(callee.max_out_refs);
         let scalar_count = callee.scalars.len() + usize::from(callee.max_out_scalars);
-        if callee.is_async
-            || usize::from(caller.max_out_refs) > JitBody::CLEAR_LIMIT
-            || ref_count > DirectCall::BANK_LIMIT
-            || scalar_count > DirectCall::BANK_LIMIT
-        {
+        if callee.is_async || scalar_count > DirectCall::SCALAR_STAGE {
             return None;
         }
         // The seal matches destinations and every return to the signature.
@@ -169,13 +165,13 @@ impl Projection<'_> {
             result,
             snapshot: snapshot.map(|(offset, _)| offset),
             bases,
-            params: [refs as u8, scalars as u8],
+            params: [refs.try_into().ok()?, scalars.try_into().ok()?],
             ends: [rend, send],
             consumed: [
                 rend - u32::from(callee.max_out_refs),
                 send - u32::from(callee.max_out_scalars),
             ],
-            extents: [ref_count as u8, scalar_count as u8],
+            extents: [ref_count.try_into().ok()?, scalar_count.try_into().ok()?],
         })
     }
 
@@ -475,9 +471,6 @@ impl Projection<'_> {
             return None;
         }
         let caller = self.program.function(self.id)?;
-        if caller.max_out_refs > 8 {
-            return None;
-        }
         let callee = self.program.function(target.function)?;
         let (ref_base, scalar_base) = match self.code[index].operands {
             Operands::CallDirect {

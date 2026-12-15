@@ -7,12 +7,13 @@ mod numeric;
 mod ranges;
 mod recursion;
 mod region;
+mod roots;
 
 use self::{
     call::CallLowering, direct::DirectCalls, numeric::Exit, recursion::Kernel, region::Region,
 };
 use super::{
-    abi, check_cancel,
+    abi, banks, check_cancel,
     column::Tables,
     plan::{self, Expansion, InlineLoop, Inputs, Plan},
 };
@@ -121,13 +122,15 @@ pub(super) fn define_linked(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, pointer, credit, body, cancel)?;
+    let calls = CallLowering::new(&mut builder, pointer, credit, body)?;
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
         root_base,
         root_vars: BTreeMap::new(),
-        outgoing_refs: managed::root_window(body, pointer)?,
+        outgoing_refs: banks::root_window(body, pointer)?,
+        private_outgoing: declared.is_some() && !EXECUTION_CANCELLATION && body.outgoing_refs != 0,
+        staged_end: 0,
         builder,
         overflow: body.overflow,
         slots: Vec::with_capacity(body.slots.len()),
@@ -244,6 +247,8 @@ struct BodyLowering<'a> {
     root_base: Variable,
     root_vars: BTreeMap<u32, Variable>,
     outgoing_refs: Range<u32>,
+    private_outgoing: bool,
+    staged_end: u32,
     blocks: Vec<ir::Block>,
     vmctx: ir::Value,
     pointer: ir::Type,
@@ -312,11 +317,17 @@ impl<'a> BodyLowering<'a> {
             check_cancel(cancel)?;
             self.copies = plan.delayed_copies(index);
             self.builder.switch_to_block(self.blocks[index]);
-            if let Some(path) = InlineLoop::select(body, index, &mut recovery_budget) {
+            self.staged_end = self.staged_limit(block.staged_entry)?;
+            let outgoing = self.successor_limit(body, &block.terminator, cancel)?;
+            if block.staged_entry == 0
+                && outgoing == self.outgoing_refs.start
+                && let Some(path) = InlineLoop::select(body, index, &mut recovery_budget)
+            {
                 self.inline_loop(body, index, path, cancel)?;
                 continue;
             }
             self.instructions(&block.instructions, body.local_refs, cancel)?;
+            self.initialize_to(outgoing)?;
             self.terminator(&block.terminator, cancel)?;
         }
         self.builder.switch_to_block(self.error);
@@ -369,6 +380,7 @@ impl<'a> BodyLowering<'a> {
         for (instruction, inputs) in plan::instructions(ops, locals) {
             check_cancel(cancel)?;
             self.instruction(instruction, &inputs, cancel)?;
+            self.consumed(instruction);
         }
         Ok(())
     }

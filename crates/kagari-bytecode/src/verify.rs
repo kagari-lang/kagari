@@ -210,6 +210,8 @@ pub struct VerifiedCompactProgram {
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
     constructors: Vec<(u32, u32, ConstructorUse)>,
+    // Sparse exceptional block entries. Projection consumes these before linking.
+    staged_entries: Vec<(u32, u32, u32)>,
     owners: Vec<ModuleRef>,
     vtable_abis: Vec<Vec<VerifiedVTableAbi>>,
     closures: Vec<Option<ClosureEntry>>,
@@ -297,6 +299,7 @@ impl VerifiedCompactProgram {
         let mut decoded = Vec::with_capacity(program.functions.len());
         let mut known_receivers = Vec::new();
         let mut constructors = Vec::new();
+        let mut staged_entries = Vec::new();
         let mut owners = Vec::with_capacity(program.functions.len());
         let mut park_liveness = Vec::with_capacity(program.functions.len());
         let mut self_tail_calls = Vec::with_capacity(program.functions.len());
@@ -310,6 +313,12 @@ impl VerifiedCompactProgram {
                     .constructors
                     .into_iter()
                     .map(|(pc, usage)| (index as u32, pc, usage)),
+            );
+            staged_entries.extend(
+                verified
+                    .staged
+                    .into_iter()
+                    .map(|(start, end)| (index as u32, start, end)),
             );
             decoded.push(verified.decoded);
             owners.push(ModuleRef::new(verified.owner));
@@ -343,12 +352,20 @@ impl VerifiedCompactProgram {
             decoded,
             known_receivers,
             constructors,
+            staged_entries,
             owners,
             vtable_abis,
             closures,
             park_liveness,
             self_tail_calls,
         })
+    }
+
+    pub(crate) fn staged_entry(&self, id: FunctionRef, start: usize) -> u32 {
+        let key = (id.index() as u32, start as u32);
+        self.staged_entries
+            .binary_search_by_key(&key, |&(function, index, _)| (function, index))
+            .map_or(0, |i| self.staged_entries[i].2)
     }
 
     pub(crate) fn constructor_use(&self, id: FunctionRef, pc: u32) -> Option<ConstructorUse> {

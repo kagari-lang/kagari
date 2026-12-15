@@ -190,6 +190,7 @@ impl Checker<'_, '_> {
                 effect.reads[0] = Some(source);
                 if matches!(opcode, MoveToOutRef | MoveToOutScalar) {
                     effect.window = Window::Move {
+                        reference: opcode == MoveToOutRef,
                         slot: layout.window(bank, a, 1)?,
                         ty: self.type_id(ty.clone()),
                     };

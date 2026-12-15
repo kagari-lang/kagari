@@ -54,6 +54,7 @@ fn empty() -> JitBody {
         outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![JitBlock {
+            staged_entry: 0,
             instructions: vec![],
             terminator: ScalarTerminator::Return {
                 pc: 0,
