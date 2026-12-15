@@ -3387,3 +3387,37 @@ Collection 24–25% inclusive overlaps pruning. 34.11% unsymbolized
 leaves. These are stack frequencies. Confirm causal effects with
 uninstrumented pairs. Prioritize closure ownership and common
 post-write recovery alongside the selection control.
+
+### JV68 Preserve the eligibility of fused control flow
+
+A case table is a set of [verified forward edges](../crates/kagari-bytecode/src/verify/structure/control.rs).
+Charge each choice in addition to its block. Reuse ordinary
+terminator lowering. Charge a fused step for the extra arithmetic
+and mark the region as looping. Share the numeric exit selected by
+the active expansion. No relaxation of depth, growth, post-write,
+poll or trap rules. The existing subtract-on-success budget covers
+nested expansions. Retain full fallback after any pre-commit miss.
+
+For example, select 22 then count by twos from 18. Three observed
+entries become one warm unobserved entry. Starting at MAX − 2 takes
+one step to MAX before overflowing. Replay from the original arguments
+gives the loop child's exact step PC. Cancellation keeps three entries.
+[The combined witness](../crates/kagari/tests/compact_jit/scalar_cfg.rs)
+also exercises the default after the error.
+
+JV38, four pairs, 12 cases per policy. Against JV67 checked direct
+selection 117.46 → 96.38 µs, extracted 177.94 → 97.96 (0.535–0.568).
+The latter's three warmups used 50007 entries, all eleven measured
+iterations used one each. Switch eligibility alone on JV66 gave
+185.40 → 99.08. Wrapping extracted 186.50 → 117.44. The switch
+still has a table and four tests. Image preparation for both controls
+grew about 15%. Across the checked group preparation 266.11 →
+267.59 ms, text 489896 → 489544 B. The previously fused step and
+direct field controls lost an entry each with checked medians flat.
+Two JV30 pairs on Queens, CD, Mandelbrot and NBody gave 1.000,
+1.004, 1.015 and 0.998. No VM change.
+
+Six backend, one bytecode and eight SDK checks including cancellation
+passed. Fixture formatting and local gates passed. Production +13
+effective lines. Full tests and platform execution remain CI scope.
+Next compare literal selection and rematerialization at the SSA join.

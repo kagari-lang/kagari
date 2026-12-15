@@ -449,8 +449,20 @@ fn qualify(
         // earlier ID. Only JumpBack carries a poll among these jumps.
         let returning = match block.terminator {
             ScalarTerminator::Branch { .. } => false,
+            // Every case is a verified forward edge, counted separately
+            // because one Compact instruction can own many destinations.
+            ScalarTerminator::Switch { ref cases, .. } => {
+                *budget = budget.checked_sub(cases.len())?;
+                false
+            }
             ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {
                 demand.has_loop |= poll.is_some();
+                false
+            }
+            ScalarTerminator::ForLoop { .. } if !EXECUTION_CANCELLATION => {
+                // Count the fused arithmetic as well as the branch.
+                *budget = budget.checked_sub(1)?;
+                demand.has_loop = true;
                 false
             }
             ScalarTerminator::Return { .. } => {

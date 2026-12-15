@@ -378,14 +378,7 @@ impl BodyLowering<'_> {
             } => {
                 let lhs = self.operand(lhs)?;
                 let rhs = rhs.map(|operand| self.operand(operand)).transpose()?;
-                let (ty, value) = self.numeric(
-                    self.region
-                        .as_ref()
-                        .map_or(Exit::Trap(pc), |r| Exit::Miss(r.miss)),
-                    op,
-                    lhs,
-                    rhs,
-                )?;
+                let (ty, value) = self.numeric(self.numeric_exit(pc), op, lhs, rhs)?;
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Array {
@@ -547,6 +540,13 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    // A private expansion can only recover at its original caller.
+    fn numeric_exit(&self, pc: usize) -> Exit {
+        self.region
+            .as_ref()
+            .map_or(Exit::Trap(pc), |r| Exit::Miss(r.miss))
+    }
+
     fn for_loop(
         &mut self,
         pc: usize,
@@ -561,7 +561,13 @@ impl BodyLowering<'_> {
             return Err(internal_error("Compact JIT loop index requires I32 or I64"));
         }
         let step = self.builder.ins().iconst(scalar_type(ty)?, i64::from(step));
-        let next = self.arithmetic(Exit::Trap(pc), IntegerBinaryOp::Add, true, value, step)?;
+        let next = self.arithmetic(
+            self.numeric_exit(pc),
+            IntegerBinaryOp::Add,
+            true,
+            value,
+            step,
+        )?;
         self.write(index, ty, next)?;
         // The comparison sees the updated index even when the limit aliases it.
         let limit = self.read_as(limit, ty)?;

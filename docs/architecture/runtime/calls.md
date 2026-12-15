@@ -124,6 +124,13 @@ targets can make different choices at the same PC. A nested expansion
 uses the outer proof and recovery edge. A missing target retains the
 original Runtime call. Drop each plan after lowering that caller.
 
+Expansion follows verified successors. Charge a multiway switch for
+its keys as well as the dispatch. A fused counted step has the same
+loop and arithmetic obligations as separate add, comparison and jump.
+On overflow before commitment, return to the original call with its
+inputs intact. Only the actual callee can report the failing word PC.
+Keep back edges requiring cancellation polls out of expansion.
+
 ```mermaid
 flowchart LR
     B[Verified batch] --> P[Select each outer call once]

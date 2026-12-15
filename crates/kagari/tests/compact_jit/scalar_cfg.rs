@@ -1,4 +1,6 @@
-use super::{compile, function_ref, instructions, opcode_pc, release_lowering};
+use super::{
+    EXECUTION_CANCELLATION, compile, function_ref, instructions, opcode_pc, release_lowering,
+};
 use kagari::{
     Runtime,
     engine::{
@@ -444,4 +446,28 @@ fn scalar_cfg_reaches_switch_arms_returns_and_loop_exits() {
         wide_step_pc,
         "a trapping step must report the ForLoop instruction, not its back edge"
     );
+
+    // The selector and the fused step both cross real call boundaries.
+    // An expanded step must retry the callee instead of using its PC
+    // to report a fault in the caller.
+    let (program, actor) = &mut backends.native;
+    let selected = program.bind::<(i32, i32), i32>("selected_count").unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(selected, (-100, 5)).unwrap(), 3);
+    let entries = actor.take_backend_observation().unwrap();
+    assert_eq!((entries.interpreted, entries.jit), (0, 3));
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(selected, (7, 18)).unwrap(), 2);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
+
+    let error = actor.call(selected, (7, i32::MAX - 2)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), OVERFLOW);
+    let location = error.location().unwrap();
+    assert_eq!(location.function().declaration.name(), Some("until_equal"));
+    assert_eq!(location.word_pc(), until_pc);
+    assert_eq!(actor.call(selected, (0, 42)).unwrap(), 1);
 }

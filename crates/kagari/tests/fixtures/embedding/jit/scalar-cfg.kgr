@@ -72,3 +72,7 @@ pub fn until_equal(start: i32, limit: i32) -> i32 {
     }
     count
 }
+
+pub fn selected_count(key: i32, start: i32) -> i32 {
+    until_equal(start, sparse_dispatch(key))
+}
