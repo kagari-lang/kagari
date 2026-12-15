@@ -314,8 +314,12 @@ impl Replay {
             Some(path) => Location::new(path, Some(base))?,
             None => base.clone(),
         };
-        let session =
+        let mut session =
             SourceSession::new(Some("/"), self.inputs.source_providers.providers.clone())?;
+        session
+            .analysis
+            .get_mut()
+            .set_semantic_reuse(&self.inputs.semantic_reuse);
         let candidate = location.acquire(&session, cancel)?;
         if candidate.0.module_identity() != self.inputs.root() {
             return Err(Error::Configuration(
@@ -323,5 +327,67 @@ impl Replay {
             ));
         }
         Ok(candidate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::program::Executable;
+    use kagari_hir::hir::ids::BodyOwner;
+    use kagari_sema::{program::CheckedProgram, typeck::table::BodyCheckResult};
+    use std::ptr;
+
+    fn score_body(program: &CheckedProgram) -> &BodyCheckResult {
+        let root = program.root();
+        let score = root
+            .lowered
+            .module
+            .headers
+            .functions
+            .iter()
+            .find(|function| function.name == "score")
+            .unwrap();
+        root.typed.body(BodyOwner::Function(score.id)).unwrap()
+    }
+
+    #[test]
+    fn combat_edit_and_package_reacquisition_reuse_the_checked_server_score() -> Result<()> {
+        let combat = include_str!("../../../tests/fixtures/sdk/graph/combat/src/lib.kgr");
+        let cancel = CancellationToken::default();
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sdk/graph/Kagari.toml");
+        let engine = Engine::builder().build()?;
+        let initial = engine.project(&manifest, &cancel)?;
+        let first = initial.0.program().clone();
+        let edited = initial.capture().files(
+            [("combat/src/lib.kgr", combat.replace("19", "20"))],
+            &cancel,
+        )?;
+        let second = edited.0.program().clone();
+        let changed = engine.link_source(edited, &cancel)?;
+        assert_eq!(
+            changed
+                .actor()
+                .call(changed.bind::<(), i32>("score")?, ())?,
+            43
+        );
+        let acquired = changed.replay.as_ref().unwrap().package(None, &cancel)?;
+        for (old, new) in [(&first, &second), (&second, acquired.0.program())] {
+            let before = &old.root().lowered;
+            let after = &new.root().lowered;
+            assert_ne!(before.source.id(), after.source.id());
+            assert_ne!(before.module.nodes.arena(), after.module.nodes.arena());
+            // Recomputing an equal result would give it a different allocation.
+            assert!(ptr::eq(score_body(old), score_body(new)));
+        }
+        let restored = engine.link_source(acquired, &cancel)?;
+        assert_eq!(
+            restored
+                .actor()
+                .call(restored.bind::<(), i32>("score")?, ())?,
+            42
+        );
+        Ok(())
     }
 }

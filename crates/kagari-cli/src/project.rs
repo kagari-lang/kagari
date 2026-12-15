@@ -27,11 +27,17 @@ use kagari_package::{
     snapshot::{ProgramCapture, ProgramInputs},
     workspace::MemberSelection,
 };
-use kagari_source::presentation::DiagnosticRecord;
+use kagari_source::{
+    diagnostic::Severity,
+    presentation::{DiagnosticRecord, DiagnosticReport},
+};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, ErrorKind},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
+    thread::available_parallelism,
 };
 
 pub(crate) fn clean(args: &ProjectArgs, release: bool, cwd: &Path) -> Result<(), CliError> {
@@ -144,6 +150,9 @@ fn run_from(
     let reuse = args
         .incremental
         .unwrap_or(args.script.profile() == Profile::Dev);
+    let jobs = args
+        .jobs
+        .unwrap_or_else(|| available_parallelism().unwrap_or(NonZeroUsize::MIN));
     build_roots(roots, request, report, |unit, inputs| {
         let ticket = target.begin(inputs.root(), kind, cancel)?;
         let package = session
@@ -151,7 +160,7 @@ fn run_from(
             .map_err(embedding_error)?;
         let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
         ticket.build(input, output.as_deref(), reuse, cancel, || {
-            let driver = unit.driver();
+            let driver = unit.driver().with_jobs(jobs);
             let checked = driver
                 .compile_package(&session, inputs, cancel)
                 .map_err(embedding_error)?;
@@ -185,16 +194,34 @@ fn build_roots<'a>(
         let name = inputs.root().family.name();
         let unit = request.unit(index, name);
         let result = build(&unit, inputs);
-        if result.as_ref().is_ok_and(|publication| publication.reused) {
-            unit.fresh();
-        } else {
-            unit.finish(result.is_ok());
-        }
         let cancelled = request.cancel.check().is_err();
         let failed = result.is_err();
         match result {
-            Ok(published) => report.published(published.product, published.export),
-            Err(error) => report.built(name, Err(error)),
+            Ok(published) => {
+                if published.reused {
+                    unit.fresh();
+                } else {
+                    unit.finish(true);
+                }
+                report.published(published.product, published.export);
+            }
+            Err(CliError::Source(diagnostics))
+                if !cancelled
+                    && let Some(blockers) = blocking_dependencies(inputs, &diagnostics) =>
+            {
+                unit.skipped();
+                report.summary.incomplete += 1;
+                report.extend(name, &diagnostics);
+                report.operational(
+                    name,
+                    "KG_BLOCKED",
+                    format!("cannot build {name} because checking failed in {blockers}"),
+                );
+            }
+            Err(error) => {
+                unit.finish(false);
+                report.built(name, Err(error));
+            }
         }
         report.flush_root(request, index + 1 < total && !cancelled);
         if failed && cancelled {
@@ -202,6 +229,29 @@ fn build_roots<'a>(
             break;
         }
     }
+}
+
+// The checked program has already selected the participating closure. Inspect
+// only primary error owners. An error in the root itself (or an unknown owner)
+// is a root failure, even if other diagnostics point into dependencies.
+fn blocking_dependencies(inputs: &ProgramInputs, report: &DiagnosticReport) -> Option<String> {
+    let dependencies = inputs
+        .packages()
+        .keys()
+        .filter(|selection| *selection != inputs.root())
+        .map(|selection| (selection.family.package_id(), selection))
+        .collect::<BTreeMap<_, _>>();
+    let mut blocked = BTreeSet::new();
+    for record in report
+        .records()
+        .iter()
+        .filter(|record| record.severity == Severity::Error)
+    {
+        let source = report.source(record.span?)?;
+        let selection = dependencies.get(source.module_identity().package())?;
+        blocked.insert(format!("{}@{}", selection.family.name(), selection.version));
+    }
+    (!blocked.is_empty()).then(|| blocked.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 /// Capture once. The command chooses whether incomplete inputs block all roots.

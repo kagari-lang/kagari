@@ -342,7 +342,15 @@ missing, all selected roots count as incomplete for build. After acquisition
 a local compilation or publication failure affects only its root. For example,
 if `admin` fails type checking and `app` succeeds, a workspace build reports
 one failed and one successful root, lists the new `app` product and exits
-with status 1. No earlier `admin` product appears in that report. Cancellation
+with status 1. No earlier `admin` product appears in that report.
+
+Declaring `admin` as a dependency still permits that result if `app` makes
+no reference to it. Adding `use admin as _;` to `app` can bring the failing
+package into its participating closure. A build whose only checking errors
+belong to dependencies keeps their diagnostics in the root context,
+identifies the blocking packages with `KG_BLOCKED` and counts the root as
+incomplete. A root with its own errors counts once as failed. Independent
+roots can still publish. Cancellation
 stops admission of remaining roots. The [output contract](toolchain-tools.md#output-contracts)
 defines product and diagnostic ordering.
 

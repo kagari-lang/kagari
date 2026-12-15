@@ -6,6 +6,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File, FileTimes},
     path::{Path, PathBuf},
+    process::Output,
 };
 
 fn immutable(profile: &Path, path: &str, extension: &str) -> Vec<u8> {
@@ -67,14 +68,30 @@ fn retry_export(source: &Project, profile: &Path, args: &[&str]) -> wire::Artifa
     retried.artifacts.pop().unwrap()
 }
 
-fn assert_score(source: &Project, server: &wire::Artifact, expected: &[u8]) {
-    let mut run = vec!["run", server.path.as_str()];
-    for path in server.dependencies.iter().rev() {
-        run.extend(["--dep", path.as_str()]);
+fn with_dependencies(source: &Project, command: &[&str], dependencies: &[String]) -> Output {
+    let mut args = command.to_vec();
+    for path in dependencies.iter().rev() {
+        args.extend(["--dep", path.as_str()]);
     }
-    let result = source.run(&run);
+    source.run(&args)
+}
+
+fn assert_score(source: &Project, server: &wire::Artifact, expected: &[u8]) {
+    let result = with_dependencies(source, &["run", &server.path], &server.dependencies);
     assert!(result.status.success(), "{result:?}");
     assert_eq!(result.stdout, expected);
+}
+
+fn reject_mixed(source: &Project, root: &str, dependencies: &[String]) {
+    let result = with_dependencies(source, &["run", root], dependencies);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(result.stdout.is_empty(), "{result:?}");
+    let diagnostic = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        diagnostic.contains("artifact dependency:")
+            && diagnostic.contains("requires matching records from source-package:"),
+        "{result:?}"
+    );
 }
 
 fn build_server(source: &Project, profile: &Path) -> wire::Artifact {
@@ -109,7 +126,7 @@ fn repair_generation(source: &Project, profile: &Path, server: &wire::Artifact) 
     assert!(fs::read(&manifest).unwrap() == before);
 }
 
-fn edit_dependency(source: &Project, profile: &Path, original: &wire::Artifact) {
+fn edit_dependency(source: &Project, profile: &Path, original: &wire::Artifact, rules: usize) {
     // Restore a valid baseline before changing only the dependency bytes.
     source.write("src/lib.kgr", include_str!("fixtures/diamond-entry.kgr"));
     assert_eq!(&build_server(source, profile), original);
@@ -119,7 +136,7 @@ fn edit_dependency(source: &Project, profile: &Path, original: &wire::Artifact) 
     let text = fs::read_to_string(&path).unwrap();
     let edited = text.replacen("19 +", "20 +", 1);
     assert_ne!(edited, text);
-    fs::write(&path, edited).unwrap();
+    fs::write(&path, &edited).unwrap();
     File::options()
         .write(true)
         .open(&path)
@@ -136,6 +153,19 @@ fn edit_dependency(source: &Project, profile: &Path, original: &wire::Artifact) 
     assert_eq!(build_server(source, profile), changed);
     assert_score(source, &changed, b"score=43\n");
     assert_score(source, original, b"score=42\n");
+    reject_mixed(source, &original.path, &changed.dependencies);
+
+    let built = source.run(&["build", "--app", "--message-format", "json"]);
+    assert!(built.status.success(), "{built:?}");
+    let report = wire::report(&built, "build", [1, 0, 0]);
+    let [app] = report.artifacts.as_slice() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(app.kind, "kapp");
+    assert!(app.dependencies.is_empty());
+    immutable(profile, &app.path, "kapp");
+    assert_score(source, app, b"score=43\n");
+
     let clean = source.run(&["clean", "-p", "server"]);
     assert!(clean.status.success(), "{clean:?}");
     assert!(!Path::new(&changed.path).exists());
@@ -146,6 +176,27 @@ fn edit_dependency(source: &Project, profile: &Path, original: &wire::Artifact) 
             .all(|path| !Path::new(path).exists())
     );
     assert_eq!(build_server(source, profile), changed);
+
+    // Only combat changes its call. Loot still needs the original instance
+    // and the unchanged rules source must now supply both.
+    let widened = edited.replacen("rules::bonus(1)", "rules::bonus(1.0)", 1);
+    assert_ne!(widened, edited);
+    fs::write(path, widened).unwrap();
+    let specialized = build_server(source, profile);
+    assert_ne!(specialized.dependencies[rules], changed.dependencies[rules]);
+    let inspection = with_dependencies(
+        source,
+        &["inspect", &specialized.path, "--list-functions"],
+        &specialized.dependencies,
+    );
+    assert!(inspection.status.success(), "{inspection:?}");
+    let listing = String::from_utf8(inspection.stdout).unwrap();
+    assert_eq!(listing.matches("bonus<i32>").count(), 1, "{listing}");
+    assert_eq!(listing.matches("bonus<f64>").count(), 1, "{listing}");
+    assert_score(source, &specialized, b"score=43\n");
+    let mut mixed = specialized.dependencies;
+    mixed[rules].clone_from(&changed.dependencies[rules]);
+    reject_mixed(source, &specialized.path, &mixed);
 }
 
 #[test]
@@ -204,6 +255,10 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
         "{server:?}"
     );
 
+    let rules = dependencies
+        .iter()
+        .position(|(name, _)| *name == "rules")
+        .unwrap();
     let dependencies: BTreeMap<_, _> = dependencies.into_iter().collect();
     assert_eq!(
         dependencies.keys().copied().collect::<Vec<_>>(),
@@ -234,10 +289,9 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
     let listing = String::from_utf8(inspection.stdout).unwrap();
     assert!(listing.contains("delivery: Package"), "{listing}");
     assert_eq!(listing.matches("dependency: ").count(), 3, "{listing}");
-    assert!(
-        listing.contains("main") && listing.contains("bonus"),
-        "{listing}"
-    );
+    assert!(listing.contains("main"), "{listing}");
+    assert_eq!(listing.matches("bonus<i32>").count(), 1, "{listing}");
+    assert!(!listing.contains("bonus<f64>"), "{listing}");
 
     let app = source.run(&["build", "--app", "-o", "server.kapp"]);
     assert!(app.status.success(), "{app:?}");
@@ -268,7 +322,7 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
         fs::read(root).unwrap() == package,
         "failed build replaced the previous package"
     );
-    edit_dependency(&source, &profile, &server);
+    edit_dependency(&source, &profile, &server, rules);
     drop(source);
     let app = clean.run(&["run", "server.kapp"]);
     assert!(app.status.success(), "{app:?}");

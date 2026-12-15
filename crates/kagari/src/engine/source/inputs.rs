@@ -15,7 +15,10 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_exec::source::MAX_SOURCE_BYTES;
-use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
+use kagari_sema::{
+    analysis::inputs::AnalysisInputs,
+    db::{ProjectView, SemanticReuse},
+};
 use kagari_source::{
     identity::FileId,
     presentation::DiagnosticSource,
@@ -31,6 +34,9 @@ use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
 pub(crate) struct CheckedInputs {
     sources: SourceSnapshot,
     environment: Arc<AnalysisInputs>,
+    // Detached results are an optimization shared by candidates, never a
+    // source of inputs or evidence that a candidate was published.
+    pub(super) semantic_reuse: SemanticReuse,
     pub(super) source_providers: ProviderSelection,
     root: ModuleIdentity,
     pub(super) libraries: Option<LibraryContext>,
@@ -82,6 +88,7 @@ impl CheckedInputs {
         Ok(Arc::new(Self {
             sources: snapshot.physical_sources().clone(),
             environment: snapshot.inputs().clone(),
+            semantic_reuse: snapshot.semantic_reuse(),
             source_providers,
             root: root.source().module_identity().clone(),
             provenance,
@@ -296,6 +303,7 @@ impl CheckedInputs {
         Ok(Arc::new(Self {
             sources,
             environment: self.environment.clone(),
+            semantic_reuse: self.semantic_reuse.clone(),
             source_providers: self.source_providers.clone(),
             root: self.root.clone(),
             provenance: self.provenance.clone(),
@@ -320,6 +328,7 @@ impl CheckedInputs {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         self.source_providers.validate(&self.sources, cancel)?;
         let mut database = self.environment.database()?;
+        database.set_semantic_reuse(&self.semantic_reuse);
         let snapshot = database
             .snapshot(self.sources.clone(), cancel)
             .map_err(analysis_error)?;
@@ -485,7 +494,7 @@ mod tests {
     use kagari_core_source::packaged_modules;
     #[cfg(feature = "stdlib")]
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
-    use kagari_sema::typeck::const_budget::ConstLimits;
+    use kagari_sema::{db::SemanticCacheLimits, typeck::const_budget::ConstLimits};
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
         source_database::SourceLayer,
@@ -881,7 +890,15 @@ mod tests {
 
     #[test]
     fn explicit_snapshot_replay_does_not_collapse_equal_display_origins() {
-        let engine = core_session();
+        let mut engine = core_session();
+        engine
+            .analysis
+            .get_mut()
+            .set_semantic_cache_limits(SemanticCacheLimits {
+                signatures: 1,
+                bodies: 1,
+                ..Default::default()
+            });
         let cancel = CancellationToken::default();
         let root = ModuleIdentity::root("app");
         let dep = ModuleIdentity::root("rules");
@@ -953,7 +970,31 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-        let error = invalid.recheck(&cancel).unwrap_err();
+        let failed = invalid.analyze(&cancel).unwrap();
+        let error = failed.check(&cancel).unwrap_err();
+        assert!(failed.snapshot().signature_reuse().unwrap().type_surfaces);
+        drop(failed);
+        drop(invalid);
+
+        // A new signature and body displace the failed candidate in both
+        // one-entry pools. Its report must still own both physical sources.
+        checked
+            .inputs()
+            .with_edits(
+                &[SourceEdit::Document {
+                    file,
+                    text: "pub fn answer() -> i64 { 43 }".into(),
+                }],
+                &cancel,
+            )
+            .unwrap()
+            .recheck(&cancel)
+            .unwrap();
+        let replay = checked.inputs().analyze(&cancel).unwrap();
+        let recovered = replay.check(&cancel).unwrap();
+        assert!(!replay.snapshot().signature_reuse().unwrap().type_surfaces);
+        assert_eq!(execute(&recovered), 42);
+
         let report = error.diagnostics().expect("cross-package argument error");
         let [record] = report.records() else {
             panic!("{report:?}")

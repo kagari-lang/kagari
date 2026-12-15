@@ -1,0 +1,5 @@
+use admin as _;
+
+fn main() -> i32 {
+    monitor::points()
+}

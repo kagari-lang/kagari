@@ -1,5 +1,8 @@
+mod schedule;
+
+use self::schedule::Schedule;
 use super::{
-    SignatureReuse,
+    SemanticReuse, SignatureReuse,
     declarations::ModuleEntry,
     full::{AnalysisPolicy, analyze_parsed},
     semantic_cache::{SemanticCache, WorkspaceCache, workspace_key},
@@ -36,6 +39,7 @@ use kagari_source::{
 use kagari_syntax::ast::module::ModuleSyntax;
 use std::{
     collections::BTreeMap,
+    num::NonZeroUsize,
     sync::{Arc, OnceLock},
 };
 
@@ -102,6 +106,7 @@ impl ProjectData {
     fn analyze_modules(
         &self,
         files: impl IntoIterator<Item = FileId>,
+        schedule: Option<Schedule<'_>>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
         cancel.check()?;
@@ -122,29 +127,36 @@ impl ProjectData {
         let signatures = self.signature_facts(cancel)?;
         let mut environments =
             signatures.body_environments(&selected, self.inputs.const_limits(), cancel)?;
-        let mut completed = Vec::with_capacity(selected.len());
-        for id in selected {
+        let check = |id: FileId, environment| {
             cancel.check()?;
-            let module = &self.modules[&id];
-            let result = analyze_parsed(
+            analyze_parsed(
                 &signatures.files[&id],
-                &module.parsed,
+                &self.modules[&id].parsed,
                 AnalysisPolicy {
                     const_limits: self.inputs.const_limits(),
                     max_semantic_diagnostics: self.inputs.max_semantic_diagnostics(),
                 },
-                environments
-                    .remove(&id)
-                    .expect("requested module environment"),
+                environment,
                 cancel,
-            )?;
-            completed.push((module, result));
-        }
+            )
+        };
+        let completed = if let Some(schedule) = schedule {
+            schedule.run(environments, check, cancel)?
+        } else {
+            let mut completed = Vec::with_capacity(selected.len());
+            for id in selected {
+                let environment = environments
+                    .remove(&id)
+                    .expect("requested module environment");
+                completed.push((id, check(id, environment)?));
+            }
+            completed
+        };
         #[cfg(test)]
         checkpoint(Checkpoint::Publish);
         cancel.check()?;
-        for (module, result) in completed {
-            let _ = module.checked.set(result);
+        for (id, result) in completed {
+            let _ = self.modules[&id].checked.set(result);
         }
         Ok(())
     }
@@ -166,6 +178,11 @@ impl ProjectView {
     /// Settings captured before any lazy query runs.
     pub fn inputs(&self) -> &Arc<AnalysisInputs> {
         &self.0.inputs
+    }
+
+    /// Shares only bounded, source-independent query products with later analyses.
+    pub fn semantic_reuse(&self) -> SemanticReuse {
+        SemanticReuse(self.0.cache.clone())
     }
 
     /// Supplied documents and package bindings, excluding derived inline modules.
@@ -293,7 +310,21 @@ impl ProjectView {
         files: impl IntoIterator<Item = FileId>,
         cancel: &CancellationToken,
     ) -> Result<(), AnalysisError> {
-        self.0.analyze_modules(files, cancel)
+        self.0.analyze_modules(files, None, cancel)
+    }
+
+    pub(crate) fn analyze_program(
+        &self,
+        order: &[ModuleIdentity],
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Result<(), AnalysisError> {
+        let graph = self.module_graph();
+        let files = order
+            .iter()
+            .map(|id| graph.node(id).expect("ordered graph node").file);
+        let schedule = Schedule::new(graph, order, jobs);
+        self.0.analyze_modules(files, schedule, cancel)
     }
 }
 
@@ -319,7 +350,7 @@ impl ProjectData {
             .modules
             .iter()
             .filter(|(_, module)| include(module.source().origin_id()));
-        self.analyze_modules(selected.clone().map(|(id, _)| *id), cancel)?;
+        self.analyze_modules(selected.clone().map(|(id, _)| *id), None, cancel)?;
         for (_, module) in selected {
             cancel.check()?;
             diagnostics
@@ -438,7 +469,8 @@ impl<'a> ModuleView<'a> {
         &self,
         cancel: &CancellationToken,
     ) -> Result<&'a AnalysisResult<AnalyzedModule>, AnalysisError> {
-        self.project.analyze_modules([self.source().id()], cancel)?;
+        self.project
+            .analyze_modules([self.source().id()], None, cancel)?;
         Ok(self.entry.checked.get().expect("completed module"))
     }
 

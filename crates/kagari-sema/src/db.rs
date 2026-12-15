@@ -34,7 +34,10 @@ use kagari_source::{
 use kagari_syntax::parser::ParseLimits;
 use semantic_cache::SemanticCache;
 use source_cache::SourceCache;
-use std::sync::{Arc, OnceLock};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
 
@@ -71,6 +74,20 @@ impl Default for SemanticCacheLimits {
             constant_owners: 512,
             bodies: 4096,
         }
+    }
+}
+
+/// A shared, bounded pool of detached signature, constant and body results.
+/// Clones share eviction and publication. No source view or lowering is retained.
+#[derive(Clone)]
+pub struct SemanticReuse(SemanticCache);
+
+impl fmt::Debug for SemanticReuse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The pool can contain facts from other candidates.
+        f.debug_struct("SemanticReuse")
+            .field("limits", &self.0.limits())
+            .finish_non_exhaustive()
     }
 }
 
@@ -149,6 +166,13 @@ impl SemanticDb {
         if self.semantic_cache.limits() != limits {
             self.semantic_cache = SemanticCache::new(limits);
         }
+    }
+
+    /// Use the supplied pool and its budgets for future snapshots. The current
+    /// inputs still determine reuse and each hit binds to its new lowering.
+    /// Existing snapshots keep their own pool.
+    pub fn set_semantic_reuse(&mut self, reuse: &SemanticReuse) {
+        self.semantic_cache = reuse.0.clone();
     }
 
     /// Prepares parsing, lowering, imports and declaration sites only.

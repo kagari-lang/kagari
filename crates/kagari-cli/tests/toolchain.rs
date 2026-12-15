@@ -14,7 +14,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_stdlib::{io, portable};
-use std::fs;
+use std::{fs, path::Path};
 
 mod contracts;
 mod libraries;
@@ -1031,6 +1031,111 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
             .iter()
             .any(|d| d.context == "app" && d.code == "KG_INPUT_INCOMPLETE")
     );
+}
+
+#[test]
+fn participating_dependency_blocks_one_root_and_keeps_its_sibling() {
+    let project = Project::new();
+    // Both branches use rules. The uncalled error is confined to admin.
+    // Check the entire report, including the immutable successful sibling.
+    project.write(
+        "Kagari.toml",
+        "[workspace]\nmembers=['admin','app','monitor','rules']",
+    );
+    project.write(
+        "app/Kagari.toml",
+        "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nadmin={path='../admin'}\nmonitor={path='../monitor'}",
+    );
+    for branch in ["admin", "monitor"] {
+        project.write(
+            &format!("{branch}/Kagari.toml"),
+            &format!("[package]\nname='{branch}'\nversion='1.0.0'\n[dependencies]\nrules={{path='../rules'}}"),
+        );
+    }
+    project.write(
+        "rules/Kagari.toml",
+        include_str!("../../kagari/tests/fixtures/sdk/graph/rules/Kagari.toml"),
+    );
+    project.write(
+        "rules/src/lib.kgr",
+        include_str!("../../kagari/tests/fixtures/sdk/graph/rules/src/lib.kgr"),
+    );
+    project.write(
+        "monitor/src/lib.kgr",
+        include_str!("../../kagari/tests/fixtures/sdk/graph/loot/src/lib.kgr"),
+    );
+    project.write(
+        "admin/src/lib.kgr",
+        include_str!("fixtures/blocked/admin.kgr"),
+    );
+    // Acquire the invalid admin package without participating. Adding just
+    // the import must block app even with the earlier product in the store.
+    let source = include_str!("fixtures/blocked/app.kgr");
+    project.write(
+        "app/src/lib.kgr",
+        source.strip_prefix("use admin as _;\n").unwrap(),
+    );
+    let build = |jobs: &str, cache: &str, counts| {
+        let run = project.run(&[
+            "build",
+            "--workspace",
+            "--jobs",
+            jobs,
+            "--message-format=json",
+            cache,
+        ]);
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        wire::report(&run, "build", counts)
+    };
+    let previous = build("1", "--incremental", [3, 1, 0]);
+    let app = previous
+        .artifacts
+        .iter()
+        .find(|a| a.context == "app")
+        .unwrap();
+    assert_eq!(app.dependencies.len(), 2);
+    project.write("app/src/lib.kgr", source);
+    let parallel = build("4", "--incremental", [2, 1, 1]);
+    assert_eq!(parallel, build("1", "--no-incremental", [2, 1, 1]));
+    assert!(Path::new(&app.path).is_file());
+    assert!(
+        parallel
+            .artifacts
+            .iter()
+            .all(|product| previous.artifacts.contains(product))
+    );
+    assert_eq!(
+        parallel
+            .artifacts
+            .iter()
+            .map(|a| a.context.as_str())
+            .collect::<Vec<_>>(),
+        ["monitor", "rules"]
+    );
+    assert_eq!(parallel.artifacts[0].dependencies.len(), 1);
+    assert!(
+        parallel
+            .artifacts
+            .iter()
+            .all(|a| Path::new(&a.path).is_file())
+    );
+    let blocked = parallel
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "KG_BLOCKED")
+        .unwrap();
+    assert_eq!(blocked.context, "app");
+    assert!(blocked.message.contains("admin@1.0.0"), "{blocked:?}");
+    for root in ["admin", "app"] {
+        assert!(
+            parallel.diagnostics.iter().any(|d| d.context == root
+                && d.code == "E0229"
+                && d.location
+                    .as_ref()
+                    .is_some_and(|loc| loc.path.ends_with("admin/src/lib.kgr"))),
+            "{parallel:?}"
+        );
+    }
 }
 
 fn execute(session: &SourceSession, engine: &Engine, inputs: &ProgramInputs) -> i32 {

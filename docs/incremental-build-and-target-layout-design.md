@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Active in the joint rollout.** IB01–IB04 passed focused local acceptance. IB05 is active. The
+> **Active in the joint rollout.** IB01–IB05 passed focused local acceptance. IB06 is active. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
@@ -710,6 +710,46 @@ required instances, failed branches and deterministic diagnostic ordering.
 Exercise an acquired but unused dependency, then introduce participation
 through `use ... as _;`. Check the [joint reload sequence](implementation-roadmap.md#joint-acceptance)
 including retained instances and a subsequent source update.
+
+**Implementation.** Cargo 0.90.0's [job queue](https://github.com/rust-lang/cargo/blob/0.90.0/src/cargo/core/compiler/job_queue/mod.rs)
+bounds concurrent ready work and separates scheduling from reporting.
+Kagari resolves participation inside a single program before admitting
+[body workers](../crates/kagari-sema/src/db/views/schedule.rs). Workers
+share declarations and constant prerequisites in a frozen view. A wave
+joins before the next wave starts. Package cycles fall back to serial
+checking. Root selection, generation decisions, planning and publication
+stay with the caller. The job limit includes the caller. A failed thread
+start leaves the same queue for the remaining workers. A diagnostic does
+not suppress other participating checks. Only a successful checked program
+can reach demand planning and linking.
+
+For example, after the score edit the root's full input changes. The
+session body memo compares declaration, participation, constant and body
+inputs before reusing unchanged results. A source replay now carries
+bounded detached results across short-lived databases. It still rebuilds
+current source views and plans executable demands. Distinct root selections
+retain separate checked closures. No sharing is assumed across incompatible
+scope inventories. Cross-process reuse of individual bodies belongs to IB06.
+
+**Local acceptance.** The [scheduler tests](../crates/kagari-sema/src/db/views/schedule/tests.rs)
+synchronize two workers behind one shared supplier, exercise cancellation
+and compare serial and parallel diagnostics. Three unchanged bodies hit
+after editing only combat. In the CLI workspace a single `use admin as _;`
+turns a successful app into a blocked one. One and four workers agree on
+two successes, one failure, one incomplete root, locations and paths.
+Both delivery forms of the [diamond](../crates/kagari-cli/tests/managed.rs)
+print `score=43`. The old set still prints 42 and mixed sets are rejected.
+Requesting a new specialization changes the unchanged supplier's output
+to include one instance each for `i32` and `f64`.
+
+The [replay check](../crates/kagari/src/engine/source/replay.rs) observes
+the same checked score allocation under fresh lowerings after a combat
+edit and reacquisition from disk. A one-entry pool evicts a failed
+candidate while the report retains its source excerpts. A retained closure
+observes 12, 13 and 14 across edits and a failed replacement. Recreating
+it observes 104. Retained generic calls and a directory switch were also
+sampled. Local gates passed. The full workspace, feature and platform
+matrices remain with CI.
 
 ### IB06 — Checked bodies and MIR
 

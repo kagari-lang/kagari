@@ -169,7 +169,21 @@ alone. Managed paths reject symbolic links and Windows reparse points.
 The host must control the target tree and prevent outside processes from
 replacing directories while commands run.
 
-### Exact build reuse
+### Project check workers
+
+For a project build, `kg build -j N` or `--jobs N` sets a positive limit on
+simultaneous package checks, including the caller. The default uses available
+parallelism. Each root checks up to 32 packages concurrently. Lower the limit
+to reduce the number of worker stacks. A limit of one checks serially.
+Workers share resolved declarations and constant prerequisites. Each ready
+package runs once in a selected closure. Packaging, publication and reporting
+retain selection order. The limit does not affect the cache key.
+
+If checking fails only in [participating dependencies](packages.md#graph-resolution-and-locking),
+`KG_BLOCKED` names the blockers. The build omits the affected product even
+when a previous successful generation remains on disk.
+
+## Exact build reuse
 
 For a project, `kg build` reuses a verified generation by default in dev.
 Use `--incremental` to opt in for release or `--no-incremental` to force

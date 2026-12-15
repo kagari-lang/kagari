@@ -22,6 +22,7 @@ use kagari_lint::{
 };
 use std::{
     ffi::{OsStr, OsString},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -173,6 +174,7 @@ pub(crate) struct ProjectArgs {
     pub output: Option<PathBuf>,
     pub target_dir: Option<PathBuf>,
     pub incremental: Option<bool>,
+    pub jobs: Option<NonZeroUsize>,
     pub script: ScriptBuild,
 }
 
@@ -418,6 +420,10 @@ struct BuildArgs {
     /// Set the standalone output path or export a copy of one project root. With --aot, supply a directory.
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
+
+    /// Maximum concurrent package checks per project root (default: available CPUs).
+    #[arg(short = 'j', long, value_name = "N", conflicts_with = "target")]
+    jobs: Option<NonZeroUsize>,
 
     /// Reuse verified project generations (default in dev).
     #[arg(long, conflicts_with_all=["no_incremental","target"])]
@@ -675,6 +681,7 @@ impl BuildArgs {
                     contracts: self.contracts,
                     output: self.output,
                     target_dir: self.target_dir,
+                    jobs: self.jobs,
                     incremental: (self.incremental || self.no_incremental)
                         .then_some(self.incremental),
                     script: self.script,

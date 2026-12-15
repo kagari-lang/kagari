@@ -243,7 +243,8 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   cover stable codes, source revisions and recovery. See [CLI output](spec/toolchain-tools.md#output-contracts)
   for progress, error limits, products and deterministic JSON reports.
 - [Incremental builds, target layout and the kgc compiler](incremental-build-and-target-layout-design.md)
-  covers package scheduling (IB05) and reuse of checked bodies and MIR (IB06).
+  covers [project scheduling](spec/toolchain-tools.md#project-check-workers)
+  and the active work on reuse of checked bodies and MIR (IB06).
   The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler)
   accepts library units and Host contracts. See the [shared sequence and acceptance
   scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)

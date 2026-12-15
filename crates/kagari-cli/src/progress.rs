@@ -18,6 +18,7 @@ enum UnitOutcome {
     Built,
     Fresh,
     Failed,
+    Skipped,
     Cancelled,
 }
 
@@ -139,6 +140,12 @@ impl Unit<'_> {
         }
     }
 
+    pub fn skipped(self) {
+        if let Some(request) = self.observer {
+            request.observe(Event::Completed(self.key, UnitOutcome::Skipped));
+        }
+    }
+
     pub fn finish(self, success: bool) {
         if let Some(request) = self.observer {
             let outcome = if request.cancel.check().is_err() {
@@ -232,7 +239,11 @@ impl Display {
         }
         let mut status = format!("{operation} {}/{}", self.finished, self.units.len());
         let mut failed = 0;
+        let mut skipped = 0;
         for unit in &self.units {
+            if matches!(unit, State::Done(UnitOutcome::Skipped)) {
+                skipped += 1;
+            }
             if matches!(unit, State::Done(UnitOutcome::Failed)) {
                 failed += 1;
             }
@@ -254,6 +265,9 @@ impl Display {
         if failed > 0 {
             status.push_str(&format!("  ({failed} failed)"));
         }
+        if skipped > 0 {
+            status.push_str(&format!("  ({skipped} blocked)"));
+        }
         Some(status)
     }
 }
@@ -267,7 +281,7 @@ mod tests {
         for [first, second] in [[UnitKey(0), UnitKey(1)], [UnitKey(1), UnitKey(0)]] {
             let mut display = Display::default();
             let mut notify = |event| display.update("Building", event);
-            notify(Event::Planned(3));
+            notify(Event::Planned(4));
             for key in [first, second] {
                 notify(Event::UnitStarted(key, "same"));
                 notify(Event::CacheBypassed(key));
@@ -275,16 +289,21 @@ mod tests {
             notify(Event::Stage(second, CompileStage::TypeChecking));
             assert_eq!(
                 notify(Event::Completed(first, UnitOutcome::Failed)).unwrap(),
-                "Building 1/3  same (type checking)  (1 failed)"
+                "Building 1/4  same (type checking)  (1 failed)"
             );
             assert!(notify(Event::Stage(first, CompileStage::Linking)).is_none());
             assert!(notify(Event::Completed(first, UnitOutcome::Built)).is_none());
             assert_eq!(
                 notify(Event::Completed(second, UnitOutcome::Built)).unwrap(),
-                "Building 2/3  (1 failed)"
+                "Building 2/4  (1 failed)"
+            );
+            notify(Event::UnitStarted(UnitKey(3), "app"));
+            assert_eq!(
+                notify(Event::Completed(UnitKey(3), UnitOutcome::Skipped)).unwrap(),
+                "Building 3/4  (1 failed)  (1 blocked)"
             );
             notify(Event::Finished);
-            assert_eq!(display.finished, 3);
+            assert_eq!(display.finished, 4);
             assert!(matches!(
                 display.units[2],
                 State::Done(UnitOutcome::Cancelled)

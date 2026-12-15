@@ -13,7 +13,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_hir::imports::ModuleOrderError;
 use kagari_sema::{db::ProjectView, program::ProgramCheckError};
 use kagari_source::{identity::FileId, presentation::DiagnosticReport};
-use std::sync::Arc;
+use std::{num::NonZeroUsize, sync::Arc};
 
 /// A recoverable root analysis under the engine's sealed native declarations.
 /// Retains the same facts for optional tools and strict checking; changing tool
@@ -57,6 +57,14 @@ impl SourceAnalysis {
     /// Requires an error-free closure using the existing HIR checked-program gate.
     /// Uses the project's exact lowering and lazily checks the reachable source bodies.
     pub fn check(&self, cancel: &CancellationToken) -> CompileResult<CheckedModule> {
+        self.check_with_jobs(NonZeroUsize::MIN, cancel)
+    }
+
+    pub(super) fn check_with_jobs(
+        &self,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> CompileResult<CheckedModule> {
         let analysis = self
             .snapshot
             .module(self.root)
@@ -67,7 +75,7 @@ impl SourceAnalysis {
 
         let snapshot = &self.snapshot;
         let program = snapshot
-            .check_program(self.root, cancel)
+            .check_program_with_jobs(self.root, jobs, cancel)
             .map_err(|error| match error {
                 ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
                 ProgramCheckError::Preparation(error) => analysis_error(error),

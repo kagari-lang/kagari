@@ -15,6 +15,8 @@ use kagari_source::{
     source_database::{SourceLayer, SourceSnapshot},
 };
 
+use std::num::NonZeroUsize;
+
 use crate::{CompileResult, engine::packages::PackageBuildInput, error::EmbeddingError};
 
 use super::{
@@ -41,6 +43,7 @@ pub enum Profile {
 pub struct Driver<'a> {
     observer: Option<&'a dyn CompileObserver>,
     discovery_parsed: bool,
+    jobs: Option<NonZeroUsize>,
 }
 
 impl<'a> Driver<'a> {
@@ -48,7 +51,17 @@ impl<'a> Driver<'a> {
         Self {
             observer,
             discovery_parsed: false,
+            jobs: None,
         }
+    }
+
+    /// Bound parallel checking of independent packages in a single root.
+    /// Defaults to one worker. This does not change the capture, semantic
+    /// environment, diagnostics or delivery identity.
+    #[must_use]
+    pub fn with_jobs(mut self, jobs: NonZeroUsize) -> Self {
+        self.jobs = Some(jobs);
+        self
     }
 
     /// Notify the observer at a stage boundary, including caller-owned linking.
@@ -148,7 +161,7 @@ impl<'a> Driver<'a> {
         cancel: &CancellationToken,
     ) -> CompileResult<CheckedModule> {
         self.stage(CompileStage::TypeChecking, cancel)?;
-        analysis.check(cancel)
+        analysis.check_with_jobs(self.jobs.unwrap_or(NonZeroUsize::MIN), cancel)
     }
 
     /// Lower once, retaining the observer only until emission.

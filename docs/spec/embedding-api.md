@@ -450,6 +450,11 @@ The observer can cancel through the request token. Independent drivers may
 call a shared observer concurrently. Checked modules and artifacts retain no
 observer or workspace progress state.
 
+`Driver::with_jobs` bounds simultaneous package checks in one selected
+program. The default SDK driver checks serially. Workers share the frozen
+view and prepared signatures. The caller retains the session. Diagnostics
+follow the checked program's logical order regardless of worker completion.
+
 ### Independent libraries
 
 Use [StandaloneCapture](../../crates/kagari/src/engine/source/standalone.rs)
@@ -724,6 +729,13 @@ publication boundary. Clones coordinate through the same revision.
 | `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
 | `reload_bytes(bytes)`, `reload_file(path)` | Load one binary without external package inputs. |
 | `reload(input)` | Replace the complete graph using the [same inputs as initial loading](#artifact-api). |
+
+The replay context carries a bounded pool of detached semantic results.
+A source edit or package reacquisition binds eligible results to the new
+lowering and checks changed bodies against current declarations. Evicting
+a result cannot change an admitted call, the winning source baseline or a
+retained failure report. Candidates must still satisfy current retained
+demands, provider and reload checks.
 
 An artifact-only installation has no replay state. Successful binary publication
 clears source replay even when source is attached. Subsequent source edits return

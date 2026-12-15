@@ -50,10 +50,13 @@ fn typed_handles_and_retained_callables_follow_their_reload_contracts() {
     let next = source
         .check_file_replacement(&first, URI.into(), SECOND.into(), &cancel)
         .unwrap();
-    let update = source
-        .prepare_update(&shared, &next, &ArtifactOptions::default().lowering)
-        .unwrap();
-    shared.publish(update).unwrap();
+    let publish = |candidate| {
+        let update = source
+            .prepare_update(&shared, candidate, &ArtifactOptions::default().lowering)
+            .unwrap();
+        shared.publish(update).unwrap();
+    };
+    publish(&next);
     let rebound = shared.bind::<(), i32>("selected").unwrap();
     assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 2);
     assert_eq!(actor.call_with_cancel(rebound, (), &cancel).unwrap(), 7);
@@ -62,8 +65,32 @@ fn typed_handles_and_retained_callables_follow_their_reload_contracts() {
     assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 12);
     assert_eq!(actor.call_with_cancel(item, (), &cancel).unwrap(), 3);
     assert_eq!(actor.call_with_cancel(view, (), &cancel).unwrap(), 3);
+
+    // Keep the callback alive through a second edit and a failed candidate.
+    let helper = |value: &str| SECOND.replacen("\n    2\n", &format!("\n    {value}\n"), 1);
+    let third = source
+        .check_file_replacement(&next, URI.into(), helper("3"), &cancel)
+        .unwrap();
+    publish(&third);
+    assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 13);
+    let rejected = source
+        .check_file_replacement(&third, URI.into(), helper("false"), &cancel)
+        .unwrap_err();
+    assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 3);
+    let fourth = source
+        .check_file_replacement(&third, URI.into(), helper("4"), &cancel)
+        .unwrap();
+    publish(&fourth);
+    assert_eq!(actor.call_with_cancel(selected, (), &cancel).unwrap(), 4);
+    assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 14);
     actor.call_with_cancel(save, (), &cancel).unwrap();
-    assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 102);
+    assert_eq!(actor.call_with_cancel(closure, (), &cancel).unwrap(), 104);
+    let report = rejected.diagnostics().unwrap();
+    let [diagnostic] = report.records() else {
+        panic!("{report:?}");
+    };
+    assert_eq!(diagnostic.code, "E0229");
+    assert_eq!(report.excerpt(diagnostic.span.unwrap()), Some("false"));
     let error = foreign.call_with_cancel(selected, (), &cancel).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::InvalidHandle);
     assert!(error.location().is_none());
