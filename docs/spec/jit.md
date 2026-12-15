@@ -217,7 +217,12 @@ If both tail counts fit in u16, use the verified displacement regardless
 of the allocation epoch. Wider layouts stay with Runtime. This proves
 neither a field's contents nor the absence of aliases. A boxed variant
 still needs the live discriminator and shape. An interface receiver
-still needs the selected implementation and checked carrier.
+still needs the selected implementation and checked carrier. For an
+admitted substitution a unique verified constructor or agreement by
+all suppliers establishes the hidden receiver's bank. Read the current
+word of the rooted interface box. A field access additionally requires
+the verified concrete layout of the method parameter. An old image
+cannot reuse this selection after publication.
 
 All guards precede a write. A miss runs the original effect
 with the same fault PC. A direct edge write additionally requires that the

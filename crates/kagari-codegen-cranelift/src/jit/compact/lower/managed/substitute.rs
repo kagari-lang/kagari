@@ -2,11 +2,10 @@
 //! clearing any staged roots and resume at the caller's original call PC.
 use super::{BodyLowering, displacement};
 use crate::internal_error;
-use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::ir::{self, InstBuilder};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    heap,
     jit::{BankArgs, FieldShape, InlineBody, InlineCall, Prefix, Transfer},
 };
 
@@ -42,9 +41,10 @@ impl BodyLowering<'_> {
                     receiver: local,
                     scalar: false,
                 } if receiver == 0 => {
-                    let ptr = self.interface_receiver(local, false, miss)?;
-                    self.require_object(ptr, miss);
-                    ptr
+                    // Every selected method reads parameter zero as a
+                    // concrete Struct with this exact field layout.
+                    let boxed = self.load_root(local)?;
+                    self.prefix_word(boxed, 0)
                 }
                 _ => {
                     let hidden = u32::from(matches!(
@@ -72,7 +72,7 @@ impl BodyLowering<'_> {
                     let index = src
                         .try_into()
                         .map_err(|_| internal_error("invalid store source"))?;
-                    let bits = self.bank_parameter(args, index, miss, ValueType::U64)?;
+                    let bits = self.bank_parameter(args, index, ValueType::U64)?;
                     // Last fallible guard precedes this sole visible effect.
                     self.payload_store(object, offset, bits);
                 }
@@ -88,7 +88,7 @@ impl BodyLowering<'_> {
                     .types
                     .get(usize::from(index))
                     .ok_or_else(|| internal_error("unknown bank argument"))?;
-                Ok((ty, this.bank_parameter(args, index, miss, ty)?))
+                Ok((ty, this.bank_parameter(args, index, ty)?))
             })?;
             let result = site
                 .result()
@@ -104,37 +104,25 @@ impl BodyLowering<'_> {
         &mut self,
         args: &BankArgs,
         index: u16,
-        miss: ir::Block,
         ty: ValueType,
     ) -> Result<ir::Value, BackendCompileError> {
-        let hidden = match args.prefix {
-            Prefix::Closure { receiver, scalars } => {
-                if index < u16::from(scalars) {
-                    // The exact constructor has only scalar captures.
-                    let ptr = self.load_root(receiver)?;
-                    let bits = self.builder.ins().load(
-                        types::I64,
-                        MemFlagsData::trusted(),
-                        ptr,
-                        heap::HEADER + 8 * i32::from(index),
-                    );
-                    return self.unpack_scalar(ty, bits);
-                }
-                u32::from(scalars)
-            }
+        let prefix = match args.prefix {
+            Prefix::Closure { receiver, scalars } => Some((receiver, scalars)),
             Prefix::Interface {
                 receiver,
                 scalar: true,
-            } => {
-                if index == 0 {
-                    let bits = self.interface_receiver(receiver, true, miss)?;
-                    return self.unpack_scalar(ty, bits);
-                }
-                1
-            }
-            _ => 0,
+            } => Some((receiver, 1)),
+            _ => None,
         };
-        let index = u32::from(index) - hidden;
+        let index = match prefix {
+            Some((receiver, count)) if index < u16::from(count) => {
+                let owner = self.load_root(receiver)?;
+                let bits = self.prefix_word(owner, index);
+                return self.unpack_scalar(ty, bits);
+            }
+            Some((_, count)) => u32::from(index) - u32::from(count),
+            None => u32::from(index),
+        };
         let bits = if args.sources.is_empty() {
             self.load_staged(&mut None, args.scalar_base + index)?
         } else {
@@ -149,33 +137,5 @@ impl BodyLowering<'_> {
             self.pack_scalar(actual, value)
         };
         self.unpack_scalar(ty, bits)
-    }
-
-    fn interface_receiver(
-        &mut self,
-        receiver: u32,
-        scalar: bool,
-        miss: ir::Block,
-    ) -> Result<ir::Value, BackendCompileError> {
-        let ptr = self.object(receiver, miss)?;
-        // The verified constructor fixes the application or all applications
-        // give the same plan. The aux word is a lineage-local ID.
-        let header = self
-            .builder
-            .ins()
-            .load(types::I32, MemFlagsData::trusted(), ptr, 0);
-        let shape = self.builder.ins().ushr_imm_u(header, 8);
-        let expected = i64::from(heap::INTERFACE)
-            | if scalar {
-                i64::from(heap::INTERFACE_SCALAR) << 8
-            } else {
-                0
-            };
-        let valid = self.builder.ins().icmp_imm_u(IntCC::Equal, shape, expected);
-        self.require(valid, miss);
-        Ok(self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), ptr, heap::HEADER))
     }
 }

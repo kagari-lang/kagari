@@ -764,6 +764,7 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     let pc = opcode_pc(&product, "selected", Opcode::CallInterface);
     let program = link_jit(product, &cancel).into_shared();
     let selected = program.bind::<(bool,), i32>("selected").unwrap();
+    let reread = program.bind::<(bool,), i32>("reread").unwrap();
     let saved = program.bind::<(), i32>("saved").unwrap();
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
@@ -782,6 +783,18 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     assert_eq!(
         actor.jit_entries() - before,
         if EXECUTION_CANCELLATION { 2 } else { 1 }
+    );
+
+    // The interface box is immutable. Its receiver can change through an alias.
+    assert_eq!(actor.call_with_cancel(reread, (true,), &cancel).unwrap(), 0);
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor.call_with_cancel(reread, (false,), &cancel).unwrap(),
+        24
+    );
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
 
     let mut shallow = program.runtime(RuntimeLimits {
@@ -811,6 +824,10 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     assert_eq!(
         actor.call_with_cancel(selected, (true,), &cancel).unwrap(),
         73
+    );
+    assert_eq!(
+        actor.call_with_cancel(reread, (false,), &cancel).unwrap(),
+        0
     );
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 73);
 }

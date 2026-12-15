@@ -3,7 +3,7 @@ trait Read {
 }
 
 struct First {
-    val left: i32,
+    var left: i32,
     val right: i32
 }
 
@@ -42,4 +42,15 @@ pub fn selected(use_first: bool) -> i32 {
         receiver = RECEIVER;
     }
     receiver.read()
+}
+
+pub fn reread(use_second: bool) -> i32 {
+    val first = First { left: 7, right: 13 };
+    var receiver: Read = first;
+    if use_second {
+        receiver = Second { left: 41, right: 73 };
+    }
+    val before = receiver.read();
+    first.left = 31;
+    receiver.read() - before
 }

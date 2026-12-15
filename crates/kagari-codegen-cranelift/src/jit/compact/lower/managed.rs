@@ -301,12 +301,6 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(next);
     }
 
-    fn object(&mut self, receiver: u32, miss: ir::Block) -> Result<ir::Value, BackendCompileError> {
-        let ptr = self.load_root(receiver)?;
-        self.require_object(ptr, miss);
-        Ok(ptr)
-    }
-
     fn require_object(&mut self, ptr: ir::Value, miss: ir::Block) {
         let live = self.builder.ins().icmp_imm_u(IntCC::NotEqual, ptr, 0);
         let low = self.builder.ins().band_imm_s(ptr, heap::INLINE as i64);
@@ -399,6 +393,17 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    /// A verified interface box and a closure have immutable argument
+    /// words after their header. The owner stays rooted during the read.
+    fn prefix_word(&mut self, owner: ir::Value, index: u16) -> ir::Value {
+        self.builder.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            owner,
+            heap::HEADER + 8 * i32::from(index),
+        )
+    }
+
     /// A unique generated constructor or a successful current-image
     /// dispatch fixes the capture counts. The live object can change
     /// on every backedge, even when the target remains the same.
@@ -412,14 +417,7 @@ impl BodyLowering<'_> {
             return Ok((Vec::new(), Vec::new()));
         }
         let ptr = self.load_root(inputs.receiver)?;
-        let mut load = |i| {
-            self.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                ptr,
-                heap::HEADER + 8 * i32::from(i),
-            )
-        };
+        let mut load = |i| self.prefix_word(ptr, i);
         Ok((
             (0..refs).map(&mut load).collect(),
             (refs..refs + scalars).map(load).collect(),

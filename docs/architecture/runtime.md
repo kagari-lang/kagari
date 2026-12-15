@@ -145,6 +145,13 @@ the original call site and boxed application before using its selected
 Script target. Either route can consume an admitted scalar expression
 after selecting the current target.
 
+The verified interface local names a live box with one immutable word
+after its header. A scalar receiver can have any valid bits, including zero.
+An admitted getter of its reference receiver can use the concrete Struct
+layout verified for parameter zero. Each call reloads the actual receiver
+and reads the current field. The box does not make the field immutable.
+An old caller receives no credit for its earlier target selection.
+
 The weak [generated callable table](../../crates/kagari-runtime/src/heap/callables.rs)
 holds one exact code lease per actor and [live dispatch tag](runtime/calls.md#same-image-machine-calls).
 Untagged receivers use individual weak addresses. Each entry can remember

@@ -378,6 +378,10 @@ pub enum InlineArgs {
     Banks(Box<BankArgs>),
 }
 
+/// Hidden arguments of a verified inline call. For an interface the
+/// caller's exact view names a live one-word box. With active-image
+/// admission, one verified constructor or all possible suppliers prove
+/// the receiver bank and the selected method's argument layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prefix {
     None,

@@ -4278,3 +4278,37 @@ Keep missing-implementation, wrong binding, missing table, reference,
 reflection, reentry and reload checks. The affected SDK cases, five
 Runtime tests, two cancellation cases, fixture formatting and local
 gates passed. Net +33 production lines. No performance claim.
+
+### JV88 Read a proved interface receiver
+
+[JV15](#jv15-common-interface-actions) already selected the same
+getter for all three suppliers in [the rotation](../benchmarks/suites/matched/micro_ops/dynamic.kgr).
+JV85 still tested the box pointer, header and payload pointer on each
+trip. [Verification](../crates/kagari-bytecode/src/verify/structure/interfaces.rs)
+fixes the initialized view. [Catalog checks](../crates/kagari-bytecode/src/catalog/interfaces.rs)
+bind the concrete receiver to parameter zero. At a unique constructor
+or a complete set of agreeing plans, this fixes the bank. Only a getter
+using parameter zero as a concrete Struct needs that field layout.
+Read one word from the actual live box like a closure capture. Preserve
+zero scalar bits, field alias forwarding and the JV15 admission boundary.
+Stale callers, missing targets and disagreement use ordinary selection.
+No pointer crosses a safepoint. See [runtime ownership](architecture/runtime.md).
+
+JV38 on the JV08 machine, serial checked release workers with source,
+stdlib and JIT, identical warm KBC, four alternating pairs vs JV87.
+The full-native loop still had two entries, two dependent reads and
+four root stores on its taken edge. Removed 20 arm64 instructions
+per trip. Time 88.02 → 40.15 µs (paired 0.453–0.456). Closure
+controls 0.994–1.001. Across four inputs 10384 → 10064 code bytes,
+7.27 → 7.17 ms preparation. Wrapping three pairs 74.92 → 34.17.
+The independent pre-JV87 checked screen gave 86.42 → 39.38 over
+five pairs. A known receiver ignoring self stayed at 20.375.
+JV80's scalarized rotation at 23.35 µs still motivates separating
+root writes from payload loads and checked addition.
+
+The same box now faces a reread through an alias. Mutation changes
+the difference from 0 to 24 only for the selected object. Changing its
+method on reload restores 0. Keep old-closure and exact shallow-PC
+checks. Nine SDK cases include stripped Native and Host consumers.
+Three with cancellation, fixture formatting and local gates passed
+after correcting declaration formatting. Net −42 production lines.
