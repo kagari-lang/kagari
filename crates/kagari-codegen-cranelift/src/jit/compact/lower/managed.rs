@@ -164,9 +164,13 @@ impl BodyLowering<'_> {
     pub(super) fn static_root(
         &mut self,
         pc: usize,
-        slot: u32,
+        slot: Option<u32>,
         dst: u32,
     ) -> Result<(), BackendCompileError> {
+        let Some(slot) = slot else {
+            self.prepare_outgoing()?;
+            return self.effect(pc, [None; 2], None);
+        };
         let miss = self.miss_block();
         let base = self.header_word(self.runtime, offset_of!(JitBanks, static_roots));
         let value = bank_word(&mut self.builder, base, slot)?;

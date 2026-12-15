@@ -551,12 +551,12 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         vec![
             StaticRoot {
                 pc: 10,
-                slot: 0,
+                slot: Some(0),
                 dst: 0,
             },
             StaticRoot {
                 pc: 11,
-                slot: 1,
+                slot: Some(1),
                 dst: 1,
             },
             Equal {
@@ -593,7 +593,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     ]);
     let mut dirty = vec![StaticRoot {
         pc: 11,
-        slot: 0,
+        slot: Some(0),
         dst: 0,
     }];
     dirty.extend((1..40).map(|dst| CopyRoot { src: 0, dst }));

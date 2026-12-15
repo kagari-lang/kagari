@@ -17,7 +17,7 @@ use crate::{
     verify::{
         ReferenceFact, SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
-        operands::{Operation, Outgoing, Slot},
+        operands::{Operation, Slot},
     },
     word::{
         DecodedInstruction, Opcode, Operands,
@@ -34,7 +34,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         ArrayBounds, CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction,
-        JitSlot, ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, Selection,
+        JitSlot, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -299,7 +299,7 @@ impl Projection<'_> {
                         .self_tail_calls
                         .binary_search_by_key(&instruction.start_pc, |site| site.call_pc)
                         .is_ok();
-                let (scalars, adjacent) = self.arguments.consume(
+                let (args, adjacent) = self.arguments.consume(
                     self.flow,
                     index,
                     self.slots.len(),
@@ -307,7 +307,7 @@ impl Projection<'_> {
                     &mut instructions,
                     self.cancel,
                 )?;
-                let Some(projected) = self.instruction(index, scalars, self_tail)? else {
+                let Some(projected) = self.instruction(index, args, self_tail)? else {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {
@@ -592,19 +592,13 @@ impl Projection<'_> {
     fn instruction(
         &mut self,
         index: usize,
-        scalars: ScalarSnapshot,
+        args: CallArgs,
         self_tail: bool,
     ) -> Result<Option<JitInstruction>, ProjectionError> {
         let instruction = self.code[index];
         let operation = &self.flow.operands.operations[index];
         let pc = instruction.start_pc;
-        let call = |target, ref_base: u32| {
-            let Outgoing::Consume {
-                counts: [roots, _], ..
-            } = operation.outgoing
-            else {
-                unreachable!("verified call")
-            };
+        let call = |target| {
             let result = match operation.write {
                 None => JitSlot::Empty,
                 Some(Slot::Scalar(slot)) => JitSlot::Scalar(slot.into()),
@@ -614,11 +608,7 @@ impl Projection<'_> {
                 pc: pc as u32,
                 self_tail,
                 target,
-                args: CallArgs {
-                    ref_base: ref_base as u16,
-                    roots,
-                    scalars,
-                },
+                args,
                 result,
             })
         };
@@ -628,6 +618,11 @@ impl Projection<'_> {
                     .ok_or(ProjectionError::Function(self.id))?;
                 JitInstruction::Constant { dst, bits }
             }
+            (Opcode::LoadStaticRef, Operands::Index { reg, .. }) => JitInstruction::StaticRoot {
+                pc,
+                dst: reg,
+                slot: None,
+            },
             (Opcode::MoveScalar, Operands::Ab { a, b }) => JitInstruction::Copy { dst: a, src: b },
             (Opcode::HashValue, Operands::Abc { a: dst, b: src, c }) => {
                 let input = HashInput::decode(c).ok_or(ProjectionError::Function(self.id))?;
@@ -653,38 +648,27 @@ impl Projection<'_> {
             }
             (
                 opcode @ (Opcode::CallDirect | Opcode::CallHelper),
-                Operands::CallDirect {
-                    ref_base, target, ..
-                },
+                Operands::CallDirect { target, .. },
             ) => {
                 let binding = if opcode == Opcode::CallDirect {
                     CallTarget::Current(target)
                 } else {
                     CallTarget::Helper(target)
                 };
-                call(binding, ref_base)
+                call(binding)
             }
-            (
-                Opcode::CallNative,
-                Operands::CallNative {
-                    ref_base, import, ..
-                },
-            ) => call(CallTarget::Native(import), ref_base),
-            (
-                Opcode::CallClosure,
-                Operands::CallClosure {
-                    receiver, ref_base, ..
-                },
-            ) => call(CallTarget::Closure(receiver), ref_base),
+            (Opcode::CallNative, Operands::CallNative { import, .. }) => {
+                call(CallTarget::Native(import))
+            }
+            (Opcode::CallClosure, Operands::CallClosure { receiver, .. }) => {
+                call(CallTarget::Closure(receiver))
+            }
             (
                 Opcode::CallInterface,
                 Operands::CallInterface {
-                    receiver,
-                    contract,
-                    ref_base,
-                    ..
+                    receiver, contract, ..
                 },
-            ) => call(CallTarget::Interface { receiver, contract }, ref_base),
+            ) => call(CallTarget::Interface { receiver, contract }),
             _ => {
                 if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
                     if let JitInstruction::Array { bounds, .. } = &mut access
@@ -693,7 +677,7 @@ impl Projection<'_> {
                         *bounds = self.extents[i].1;
                     }
                     access
-                } else if let Some(constructor) = self.managed.constructor(instruction, scalars) {
+                } else if let Some(constructor) = self.managed.constructor(instruction, args) {
                     constructor
                 } else if frame_effect(instruction.opcode) {
                     effect(pc, operation)
@@ -752,7 +736,6 @@ fn frame_effect(opcode: Opcode) -> bool {
             | Opcode::DisplayString
             | Opcode::LoadString
             | Opcode::LoadStringWide
-            | Opcode::LoadStaticRef
             | Opcode::StoreStaticRef
             | Opcode::HostGetFieldRef
             | Opcode::HostSetFieldRef

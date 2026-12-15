@@ -2,7 +2,7 @@
 use super::*;
 use kagari_exec::{
     heap::ArrayKind,
-    jit::{ArrayBounds, Transfer},
+    jit::{ArrayBounds, Constructor, ConstructorKind, Transfer},
 };
 
 #[test]
@@ -117,15 +117,21 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         [
             JitInstruction::Constant { dst: 3, bits: 0 },
             JitInstruction::CopyRoot { dst: 4, src: 0 },
-            JitInstruction::Construct {
+            JitInstruction::Construct(Constructor {
                 pc: 3,
                 requires_host_check: true,
-                scalars: ScalarSnapshot {
-                    first: 0,
-                    base: 5,
-                    count: 1
+                dst: 2,
+                kind: ConstructorKind::ScalarArray,
+                args: CallArgs {
+                    ref_base: 0,
+                    roots: 0,
+                    scalars: ScalarSnapshot {
+                        first: 0,
+                        base: 5,
+                        count: 1
+                    }
                 },
-            },
+            }),
             JitInstruction::Array {
                 bounds: ArrayBounds::InRange,
                 pc: 5,
@@ -211,15 +217,21 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         base.instructions,
         [
             JitInstruction::CopyRoot { dst: 6, src: 0 },
-            JitInstruction::Construct {
+            JitInstruction::Construct(Constructor {
                 pc: 23,
                 requires_host_check: true,
-                scalars: ScalarSnapshot {
-                    first: 1,
-                    base: 4,
-                    count: 2
+                dst: 5,
+                kind: ConstructorKind::Tuple,
+                args: CallArgs {
+                    ref_base: 6,
+                    roots: 1,
+                    scalars: ScalarSnapshot {
+                        first: 1,
+                        base: 4,
+                        count: 2
+                    }
                 },
-            },
+            }),
         ]
     );
     assert_eq!(

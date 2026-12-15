@@ -10,6 +10,7 @@ use crate::{
     abi::{native::NativeCodeOwner, representation::ValueType},
     decode_limits::MAX_INSTRUCTIONS,
     heap::ArrayKind,
+    ids::FunctionRef,
     inline::ScalarExpr,
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
@@ -146,9 +147,10 @@ pub enum JitInstruction {
     },
     /// Read an actor root by its linked static slot. A null word requires
     /// the original effect at this PC, including first-use initialization.
+    /// Unlinked code always takes that route.
     StaticRoot {
         pc: usize,
-        slot: u32,
+        slot: Option<u32>,
         dst: u32,
     },
     /// A single-writer fixed array has its verified element layout.
@@ -205,11 +207,7 @@ pub enum JitInstruction {
     },
     /// Run the original constructor at this PC unless the linker supplies
     /// a reservation. Only the verifier can rule out a Host storage check.
-    Construct {
-        pc: usize,
-        requires_host_check: bool,
-        scalars: ScalarSnapshot,
-    },
+    Construct(Constructor),
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
     /// Run a verified operation against Runtime-owned roots. Marshal only the
@@ -248,6 +246,31 @@ impl JitInstruction {
         }
         Some(slots)
     }
+}
+
+/// A verified constructor before Runtime supplies its image-specific header.
+/// The destination is a root local. The PC identifies the original operation
+/// on a miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Constructor {
+    pub pc: u32,
+    pub dst: u32,
+    pub kind: ConstructorKind,
+    pub requires_host_check: bool,
+    pub args: CallArgs,
+}
+
+/// The representation of a constructed value after immediate enums
+/// and direct reference variants have been separated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstructorKind {
+    Struct,
+    Variant(u16),
+    /// Function index in this product. Only generated closures pin this exact body.
+    Closure(FunctionRef),
+    RefArray,
+    ScalarArray,
+    Tuple,
 }
 
 /// Runtime-derived allocation plan for fields, captures or a fixed reference

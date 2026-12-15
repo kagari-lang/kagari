@@ -5,9 +5,10 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::opaque_storage_reference,
     heap::ArrayKind,
+    ids::FunctionRef,
     jit::{
-        ArrayBounds, EnumOp, EnumPayload, FieldLayout, FieldShape, JitInstruction, ScalarSnapshot,
-        TagStorage, Transfer,
+        ArrayBounds, CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout,
+        FieldShape, JitInstruction, TagStorage, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -42,19 +43,20 @@ impl<'a> Layouts<'a> {
     pub(super) fn constructor(
         &self,
         op: DecodedInstruction,
-        scalars: ScalarSnapshot,
+        args: CallArgs,
     ) -> Option<JitInstruction> {
-        let requires_host_check = match (op.opcode, op.operands) {
-            (Opcode::MakeStruct, Operands::Construct { layout, .. }) => {
-                !self.module.structures[layout as usize].opaque_inputs
-            }
+        let (dst, kind, requires_host_check) = match (op.opcode, op.operands) {
+            (Opcode::MakeStruct, Operands::Construct { dst, layout, .. }) => (
+                dst,
+                ConstructorKind::Struct,
+                !self.module.structures[layout as usize].opaque_inputs,
+            ),
             (
                 Opcode::MakeEnum,
                 Operands::Construct {
                     dst,
                     layout,
                     variant: Some(tag),
-                    ref_base,
                     ..
                 },
             ) => {
@@ -62,9 +64,9 @@ impl<'a> Layouts<'a> {
                 let variant = &plan.variants[tag as usize];
                 let tag = tag as u16;
                 let payload = match plan.storage.variant(tag, variant.counts) {
-                    EnumStorage::Direct(_) => Some(EnumPayload::Root(ref_base)),
-                    EnumStorage::Scalar if scalars.count == 0 => Some(EnumPayload::Empty),
-                    EnumStorage::Scalar => Some(EnumPayload::Scalar(scalars)),
+                    EnumStorage::Direct(_) => Some(EnumPayload::Root(args.ref_base.into())),
+                    EnumStorage::Scalar if args.scalars.count == 0 => Some(EnumPayload::Empty),
+                    EnumStorage::Scalar => Some(EnumPayload::Scalar(args.scalars)),
                     EnumStorage::Boxed => None,
                 };
                 if let Some(payload) = payload {
@@ -74,28 +76,41 @@ impl<'a> Layouts<'a> {
                         operation: EnumOp::Construct { tag, payload },
                     });
                 }
-                !variant.opaque_inputs
+                (dst, ConstructorKind::Variant(tag), !variant.opaque_inputs)
             }
             (Opcode::MakeArrayRef, Operands::MakeArray { dst, .. }) => {
                 let element = self.function.refs[dst as usize]
                     .array_element()
                     .expect("verified array");
-                !opaque_storage_reference(element)
+                (
+                    dst,
+                    ConstructorKind::RefArray,
+                    !opaque_storage_reference(element),
+                )
             }
-            // A capture requires *transitive* retention checks even if
-            // the outer carrier is opaque to ordinary storage checks.
-            (Opcode::MakeClosure, Operands::MakeClosure { .. }) => true,
-            // Both consume a window and publish only a root. Runtime owns
-            // their full construction, including any storage checks.
-            (Opcode::MakeArrayScalar, Operands::MakeArray { .. })
-            | (Opcode::MakeTuple, Operands::MakeTuple { .. }) => true,
+            // Capture requires transitive retention checks even for an
+            // outer carrier opaque to ordinary storage checks.
+            (Opcode::MakeClosure, Operands::MakeClosure { dst, target, .. }) => (
+                dst,
+                ConstructorKind::Closure(FunctionRef::new(target as usize)),
+                true,
+            ),
+            // Runtime owns the full construction, including storage checks.
+            (Opcode::MakeArrayScalar, Operands::MakeArray { dst, .. }) => {
+                (dst, ConstructorKind::ScalarArray, true)
+            }
+            (Opcode::MakeTuple, Operands::MakeTuple { dst, .. }) => {
+                (dst, ConstructorKind::Tuple, true)
+            }
             _ => return None,
         };
-        Some(JitInstruction::Construct {
-            pc: op.start_pc,
+        Some(JitInstruction::Construct(Constructor {
+            pc: op.start_pc as u32,
+            dst,
+            kind,
             requires_host_check,
-            scalars,
-        })
+            args,
+        }))
     }
 
     pub(super) fn project(

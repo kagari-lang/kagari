@@ -20,11 +20,19 @@ extents. Its [operand records](../../crates/kagari-bytecode/src/verify/operands.
 index decoded instructions before fusion or substitution. They identify
 local reads, temporary and final definitions, and outgoing moves and
 consumers. Call arguments follow declaration order. Projection uses the
-verified scalar base and bank counts for constructor and user arguments,
+verified bases and bank counts for constructor and user arguments,
 excluding capture and receiver prefixes. For mixed outgoing moves, a
 [bank consumer](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
 materializes the evaluated words only on its consuming edge. Replaying
 a removed constructor needs all its fields even if a getter reads one.
+A constructor carries its destination, kind and storage obligation
+before relocation. A closure target indexes the same verified product.
+The installation supplies physical allocation metadata, including the
+tag of a generated closure. A named function value retains ordinary
+selection. An unlinked static root read uses Runtime at its original
+PC until the supplier assigns the actor slot. The original effect also
+handles cold, initializing and failed cells.
+
 A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
