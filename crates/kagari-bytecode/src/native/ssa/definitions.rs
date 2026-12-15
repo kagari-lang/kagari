@@ -3,34 +3,26 @@
 //! Only reads reaching the start of a block need predecessor resolution.
 
 use super::{
-    Demand, Graph, check,
-    joins::{self, Joins, Requests},
+    Bindings, check, joins,
     rename::{self, Rename},
 };
 use crate::{
     native::scalar::ProjectionError,
     verify::{
         flow::VerifiedFlow,
-        operands::{Outgoing, Slot},
+        operands::{Operation, Outgoing, Slot},
     },
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallArgs, Home, JitBlock, JitInstruction, Join, NativeSsa, ScalarSnapshot, ScalarTerminator,
+    CallArgs, Home, JitBlock, JitInstruction, NativeSsa, ScalarSnapshot, ScalarTerminator,
 };
 
 pub(in crate::native) struct Definitions {
-    pub(in crate::native) homes: Vec<Home>,
+    homes: Vec<Home>,
     operands: Vec<u32>,
-    joins: Vec<Join>,
     block: u32,
-    at: usize,
-    scalars: usize,
-    locals: usize,
-    // Block ID and latest definition for each local and outgoing position.
-    current: Vec<(u32, u32)>,
-    writes: Vec<u32>,
-    pending: Requests,
+    bindings: Bindings,
 }
 
 impl Definitions {
@@ -40,38 +32,11 @@ impl Definitions {
             .map(|id| Home::Scalar(id as u16))
             .chain((0..root_inputs).map(|id| Home::Root(id as u16)))
             .collect();
-        let mut current = Vec::new();
-        let backedge = flow.jumps_to_entry();
-        if !backedge {
-            current.extend((0..scalar_inputs).map(|id| (0, id)));
-            if root_inputs > 0 {
-                current.resize(scalars, (u32::MAX, 0));
-                current.extend((0..root_inputs).map(|id| (0, scalar_inputs + id)));
-            }
-        }
         Self {
             homes,
             operands: Vec::new(),
-            joins: Vec::new(),
             block: 0,
-            at: 0,
-            scalars,
-            locals: scalars + roots,
-            current,
-            writes: if flow.len() > 1 || backedge {
-                vec![0; flow.operands.operations.len()]
-            } else {
-                Vec::new()
-            },
-            pending: Requests::default(),
-        }
-    }
-
-    pub(in crate::native) fn into_ssa(self) -> NativeSsa {
-        NativeSsa {
-            homes: self.homes.into_boxed_slice(),
-            operands: self.operands.into_boxed_slice(),
-            joins: self.joins.into_boxed_slice(),
+            bindings: Bindings::new(flow, scalars, roots),
         }
     }
 
@@ -79,56 +44,37 @@ impl Definitions {
         self.block = block as u32;
     }
 
-    pub(in crate::native) fn at(&mut self, ordinal: usize) {
-        self.at = ordinal;
-    }
-
     pub(in crate::native) fn operand(&self, index: usize) -> Option<u32> {
         self.operands.get(index).copied()
     }
 
-    fn set(&mut self, pos: usize, id: u32) {
-        if self.current.len() <= pos {
-            self.current.resize(pos + 1, (u32::MAX, 0));
-        }
-        self.current[pos] = (self.block, id);
-    }
-
-    fn get(&mut self, pos: usize) -> u32 {
-        if let Some(&(block, id)) = self.current.get(pos)
-            && block == self.block
-        {
-            return id;
-        }
-        let id = self.pending.read(pos, self.block, self.locals);
-        self.set(pos, id);
+    fn allocate(&mut self, home: Home) -> u32 {
+        let id = self.homes.len() as u32;
+        self.homes.push(home);
         id
     }
 
-    fn define(&mut self, pos: usize, id: u32) {
-        self.set(pos, id);
-        if !self.writes.is_empty() {
-            self.writes[self.at] = id;
-        }
-    }
-
-    pub(in crate::native) fn stage(&mut self, flow: &VerifiedFlow) {
-        let op = &flow.operands.operations[self.at];
+    pub(in crate::native) fn stage(&mut self, op: &Operation) {
         let (Outgoing::Move(Slot::Scalar(offset)), Some(Slot::Scalar(src))) =
             (&op.outgoing, op.reads[0])
         else {
             unreachable!("verified scalar move")
         };
-        let value = self.get(usize::from(src));
-        self.define(self.locals + usize::from(*offset), value);
+        let value = self.bindings.read(self.block, usize::from(src));
+        self.bindings.define(
+            self.block,
+            self.bindings.locals + usize::from(*offset),
+            value,
+        );
     }
 
     pub(in crate::native) fn consume(
         &mut self,
         flow: &VerifiedFlow,
+        at: usize,
         cancel: &CancellationToken,
     ) -> Result<CallArgs, ProjectionError> {
-        let window = match &flow.operands.operations[self.at].outgoing {
+        let window = match &flow.operands.operations[at].outgoing {
             Outgoing::Consume(id) => flow.operands.window(*id),
             Outgoing::LocalRefs(range) => {
                 return Ok(CallArgs {
@@ -143,14 +89,12 @@ impl Definitions {
         let [roots, count] = window.counts;
         let first = self.operands.len() as u32;
         if count > 0 {
-            for &slot in flow
-                .operands
-                .arguments(self.at)
-                .expect("verified arguments")
-            {
+            for &slot in flow.operands.arguments(at).expect("verified arguments") {
                 check(cancel)?;
                 if let Slot::Scalar(offset) = slot {
-                    let id = self.get(self.locals + usize::from(offset));
+                    let id = self
+                        .bindings
+                        .read(self.block, self.bindings.locals + usize::from(offset));
                     self.operands.push(id);
                 }
             }
@@ -170,76 +114,64 @@ impl Definitions {
         rename::terminator(op, self);
     }
 
-    pub(in crate::native) fn demand(&self, arrays: bool) -> Demand {
-        Demand {
-            locals: arrays || self.pending.has_local,
-            window: self.pending.has_window,
-        }
-    }
-
-    pub(in crate::native) fn resolve(
-        &self,
-        graph: &mut Graph<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<Joins, ProjectionError> {
-        joins::resolve(
-            graph,
-            &self.writes,
-            &self.pending,
-            self.scalars,
-            self.locals,
-            cancel,
-        )
-    }
-
+    /// Seal the native input and release all resolution scratch before
+    /// running analyses on the finished graph.
     pub(in crate::native) fn finish(
-        &mut self,
+        mut self,
         blocks: &mut [JitBlock],
-        mut joins: Joins,
         cancel: &CancellationToken,
-    ) -> Result<(), ProjectionError> {
-        if self.pending.is_empty() {
-            return Ok(());
-        }
-        for block in blocks {
-            check(cancel)?;
-            for op in &mut block.instructions {
+    ) -> Result<NativeSsa, ProjectionError> {
+        let joins = if self.bindings.reads.is_empty() {
+            Box::default()
+        } else {
+            let mut joins = joins::resolve(blocks, &mut self.homes, &self.bindings, cancel)?;
+            for block in blocks {
                 check(cancel)?;
-                rename::instruction(op, &mut joins);
+                for op in &mut block.instructions {
+                    check(cancel)?;
+                    rename::instruction(op, &mut joins);
+                }
+                rename::terminator(&mut block.terminator, &mut joins);
             }
-            rename::terminator(&mut block.terminator, &mut joins);
-        }
-        for id in &mut self.operands {
-            check(cancel)?;
-            joins.read(id);
-        }
-        self.homes.extend(joins.homes);
-        self.joins = joins.pool;
-        Ok(())
+            for id in &mut self.operands {
+                check(cancel)?;
+                joins.read(id);
+            }
+            joins.pool.into_boxed_slice()
+        };
+        Ok(NativeSsa {
+            homes: self.homes.into_boxed_slice(),
+            operands: self.operands.into_boxed_slice(),
+            joins,
+        })
     }
 }
 
 impl Rename for Definitions {
     fn read(&mut self, slot: &mut u32) {
-        *slot = self.get(*slot as usize);
+        *slot = self.bindings.read(self.block, *slot as usize);
     }
 
     fn root(&mut self, slot: &mut u32) {
-        *slot = self.get(self.scalars + *slot as usize);
+        *slot = self
+            .bindings
+            .read(self.block, self.bindings.scalars + *slot as usize);
     }
 
     fn write(&mut self, slot: &mut u32) {
-        let id = self.homes.len() as u32;
-        self.homes.push(Home::Scalar(*slot as u16));
-        self.define(*slot as usize, id);
-        *slot = id;
+        let pos = *slot as usize;
+        *slot = self.allocate(Home::Scalar(*slot as u16));
+        self.bindings.define(self.block, pos, *slot);
     }
 
     fn write_root(&mut self, slot: &mut u32) {
-        let id = self.homes.len() as u32;
-        self.homes.push(Home::Root(*slot as u16));
-        self.define(self.scalars + *slot as usize, id);
-        *slot = id;
+        let pos = self.bindings.scalars + *slot as usize;
+        *slot = self.allocate(Home::Root(*slot as u16));
+        self.bindings.define(self.block, pos, *slot);
+    }
+
+    fn selected(&mut self, slot: &mut u32) {
+        *slot = self.allocate(Home::Scalar(*slot as u16));
     }
 
     fn forwarded(&mut self, _: &mut u32) {}

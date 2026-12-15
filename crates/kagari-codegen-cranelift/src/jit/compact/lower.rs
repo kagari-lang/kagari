@@ -470,12 +470,21 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::Primitive { pc, kind, args } => {
                 self.primitive(pc, kind, args, inputs)?
             }
-            JitInstruction::Construct(site) => {
-                self.prepare_outgoing()?;
-                self.consumer_inputs(site.args.scalars)?;
-                self.effect(site.pc as usize, [None, None], None)?;
+            JitInstruction::Construct(site) => self.window_effect(site.pc as usize, site.args)?,
+            JitInstruction::Concat { pc, args, .. } => self.window_effect(pc, args)?,
+            JitInstruction::ArrayRepeat {
+                pc,
+                dst,
+                value,
+                count,
+            } => self.frame_effect(
+                pc,
+                [value, JitSlot::Scalar(count), JitSlot::Empty],
+                JitSlot::Root(dst),
+            )?,
+            JitInstruction::Effect { pc, inputs, output } => {
+                self.frame_effect(pc as usize, inputs, output)?
             }
-            JitInstruction::Effect(ref effect) => self.frame_effect(effect)?,
         }
         Ok(())
     }

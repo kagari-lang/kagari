@@ -20,10 +20,10 @@ use kagari_exec::{
         },
     },
     jit::{
-        BlockParams, CallArgs, CallTarget, Effect,
+        BlockParams, CallArgs, CallTarget,
         Home::{Root, Scalar},
         JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
-        JitInstruction::{self, Constant, Copy, CopyRoot, Hash, Numeric, StageRoot, StaticRoot},
+        JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StageRoot, StaticRoot},
         JitSlot, JitVmCtx, Join, NativeSsa, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},

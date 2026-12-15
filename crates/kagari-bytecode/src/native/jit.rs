@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::{Graph, definitions::Definitions, extent},
+    ssa::{definitions::Definitions, extent},
 };
 use crate::{
     program::{CompactVTable, SwitchTable, TypedConstant},
@@ -33,8 +33,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, Effect, InlineCall, JitBlock, JitBody, JitInstruction,
-        JitSlot, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
+        NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -159,7 +159,7 @@ fn project_with(
         .ok_or_else(invalid)?
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
-    let mut projection = Projection {
+    let projection = Projection {
         definitions: Definitions::new(flow, slots.len(), function.refs.len()),
         flow,
         targets,
@@ -175,12 +175,12 @@ fn project_with(
         id,
         cancel,
     };
-    let Some(blocks) = projection.blocks()? else {
+    let Some((blocks, ssa)) = projection.blocks()? else {
         return Ok(None);
     };
     check(cancel)?;
     Ok(Some(JitBody {
-        ssa: projection.definitions.into_ssa(),
+        ssa,
         overflow: program.program().overflow,
         slots,
         param_count,
@@ -247,21 +247,13 @@ impl Projection<'_> {
             .ok_or(ProjectionError::Function(self.id))
     }
 
-    fn binding(&self, op: DecodedInstruction) -> Option<JitInstruction> {
-        let (root, length) = match (op.opcode, op.operands) {
-            (_, Operands::MakeArray { dst, count, .. }) => {
-                (dst, ScalarOperand::Immediate(count as i32))
-            }
-            (Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef, Operands::Abc { a, c, .. }) => {
-                (a, ScalarOperand::Slot(c))
-            }
-            _ => return None,
-        };
-        (self.program.reference_fact(self.id, op.start_pc as u32) == Some(ReferenceFact::Array))
+    fn binding(&self, pc: usize, op: &JitInstruction) -> Option<JitInstruction> {
+        let (root, length) = extent::length(op)?;
+        (self.program.reference_fact(self.id, pc as u32) == Some(ReferenceFact::Array))
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
-    fn blocks(&mut self) -> Result<Option<Vec<JitBlock>>, ProjectionError> {
+    fn blocks(mut self) -> Result<Option<(Vec<JitBlock>, NativeSsa)>, ProjectionError> {
         let mut starts = BlockStarts {
             starts: vec![None; self.flow.len()],
             pending: VecDeque::new(),
@@ -269,7 +261,7 @@ impl Projection<'_> {
         };
         starts.include(0);
         let mut blocks = Vec::new();
-        let mut accesses = Vec::new();
+        let mut indexed = false;
         let mut budget = Budget::new();
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
@@ -297,12 +289,12 @@ impl Projection<'_> {
                         .self_tail_calls
                         .binary_search_by_key(&instruction.start_pc, |site| site.call_pc)
                         .is_ok();
-                self.definitions.at(index);
                 if instruction.opcode == Opcode::MoveToOutScalar {
-                    self.definitions.stage(self.flow);
+                    self.definitions
+                        .stage(&self.flow.operands.operations[index]);
                     continue;
                 }
-                let args = self.definitions.consume(self.flow, self.cancel)?;
+                let args = self.definitions.consume(self.flow, index, self.cancel)?;
                 let Some(mut projected) = self.instruction(index, args, self_tail)? else {
                     return Ok(None);
                 };
@@ -311,20 +303,14 @@ impl Projection<'_> {
                     instructions.truncate(instructions.len() - deferred);
                     projected = op;
                 }
-                if matches!(projected, JitInstruction::Array { .. }) && self.flow.creates_arrays {
-                    accesses.push(extent::Access {
-                        at: index,
-                        instruction: instructions.len(),
-                    });
-                }
+                indexed |= matches!(projected, JitInstruction::Array { .. });
                 self.definitions.instruction(&mut projected);
+                let binding = self.binding(instruction.start_pc, &projected);
                 instructions.push(projected);
-                if let Some(mut binding) = self.binding(instruction) {
-                    self.definitions.instruction(&mut binding);
+                if let Some(binding) = binding {
                     instructions.push(binding);
                 }
             }
-            self.definitions.at(end);
             let mut terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
                 target: starts.include(edges[0] as usize),
                 poll: None,
@@ -337,29 +323,11 @@ impl Projection<'_> {
                 terminator,
             });
         }
-        let demand = self.definitions.demand(!accesses.is_empty());
-        if demand.locals || demand.window {
-            let mut graph = Graph::new(
-                self.flow,
-                &mut blocks,
-                &starts.starts,
-                demand,
-                &self.definitions.homes,
-                self.cancel,
-            )?;
-            let facts = extent::derive(&graph, &accesses, self.code, self.constants, self.cancel)?;
-            let joins = self.definitions.resolve(&mut graph, self.cancel)?;
-            self.definitions.finish(&mut blocks, joins, self.cancel)?;
-            for (block, index, fact) in facts {
-                check(self.cancel)?;
-                let JitInstruction::Array { bounds, .. } = &mut blocks[block].instructions[index]
-                else {
-                    unreachable!("projected array access")
-                };
-                *bounds = fact;
-            }
+        let ssa = self.definitions.finish(&mut blocks, self.cancel)?;
+        if indexed && self.flow.creates_arrays {
+            extent::derive(&mut blocks, &ssa, self.flow.work, self.cancel)?;
         }
-        Ok(Some(blocks))
+        Ok(Some((blocks, ssa)))
     }
 
     fn terminator(
@@ -656,7 +624,33 @@ impl Projection<'_> {
                 {
                     JitInstruction::Hash { dst, src, kind }
                 } else {
-                    effect(pc, operation, args)
+                    effect(pc, operation)
+                }
+            }
+            (Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef, _) => {
+                let (Some(Slot::Root(dst)), Some(Slot::Scalar(count))) =
+                    (operation.write, operation.reads[1])
+                else {
+                    unreachable!("verified array repeat")
+                };
+                JitInstruction::ArrayRepeat {
+                    pc,
+                    dst: dst.into(),
+                    value: local(operation.reads[0]),
+                    count: count.into(),
+                }
+            }
+            (Opcode::StrConcatN, _) => {
+                let (Some(Slot::Root(dst)), Some(Slot::Root(temporary))) =
+                    (operation.write, operation.temporary)
+                else {
+                    unreachable!("verified concatenation")
+                };
+                JitInstruction::Concat {
+                    pc,
+                    dst: dst.into(),
+                    temporary: temporary.into(),
+                    args,
                 }
             }
             (Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
@@ -692,7 +686,7 @@ impl Projection<'_> {
                 } else if let Some(constructor) = self.managed.constructor(instruction, args) {
                     constructor
                 } else if frame_effect(instruction.opcode) {
-                    effect(pc, operation, args)
+                    effect(pc, operation)
                 } else {
                     return Ok(project_numeric(instruction));
                 }
@@ -723,10 +717,8 @@ fn frame_effect(opcode: Opcode) -> bool {
             | Opcode::HostSetFieldScalar
             | Opcode::StoreStaticScalar
             | Opcode::MakeInterface
-            | Opcode::ArrayRepeatRef
             | Opcode::ArrayGetRef
             | Opcode::ArraySetRef
-            | Opcode::ArrayRepeatScalar
             | Opcode::ArraySetScalar
             | Opcode::ArrayGetScalar
             | Opcode::ReadCellScalar
@@ -751,7 +743,6 @@ fn frame_effect(opcode: Opcode) -> bool {
             | Opcode::StoreStaticRef
             | Opcode::HostGetFieldRef
             | Opcode::HostSetFieldRef
-            | Opcode::StrConcatN
             | Opcode::StringPartsJoin
             | Opcode::GetTupleFieldRef
             | Opcode::GetStructFieldRef
@@ -768,17 +759,12 @@ fn local(slot: Option<Slot>) -> JitSlot {
     }
 }
 
-fn effect(pc: usize, op: &Operation, args: CallArgs) -> JitInstruction {
-    JitInstruction::Effect(Box::new(Effect {
-        pc,
+fn effect(pc: usize, op: &Operation) -> JitInstruction {
+    JitInstruction::Effect {
+        pc: pc as u32,
         inputs: op.reads.map(local),
-        temporary: op.temporary.map(|slot| match slot {
-            Slot::Root(slot) => slot.into(),
-            Slot::Scalar(_) => unreachable!("verified array temporary"),
-        }),
         output: local(op.write),
-        args,
-    }))
+    }
 }
 
 fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {

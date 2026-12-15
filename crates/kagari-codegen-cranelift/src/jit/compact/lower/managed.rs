@@ -11,8 +11,8 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ArrayBounds, CallArgs, ClosureInputs, Effect, FieldLayout, FieldShape, InstalledOp,
-        JitBanks, JitSlot, JitVmCtx, ScalarOperand, ScalarPrimitive, ScalarSnapshot, Transfer,
+        ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks,
+        JitSlot, JitVmCtx, ScalarOperand, ScalarPrimitive, ScalarSnapshot, Transfer,
     },
     numeric_exec::payload::operation::FloatType,
 };
@@ -47,19 +47,34 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    /// The original operation reads root homes and publishes all root
-    /// writes in Runtime, including any temporary before the final write.
-    pub(super) fn frame_effect(&mut self, effect: &Effect) -> Result<(), BackendCompileError> {
+    /// Runtime consumes the window and publishes the resulting roots,
+    /// including the parts array created by a fused concatenation.
+    pub(super) fn window_effect(
+        &mut self,
+        pc: usize,
+        args: CallArgs,
+    ) -> Result<(), BackendCompileError> {
+        self.prepare_outgoing()?;
+        self.consumer_inputs(args.scalars)?;
+        self.effect(pc, [None; 2], None)
+    }
+
+    /// A local operation leaves partially staged arguments live.
+    pub(super) fn frame_effect(
+        &mut self,
+        pc: usize,
+        inputs: [JitSlot; 3],
+        output: JitSlot,
+    ) -> Result<(), BackendCompileError> {
         self.prepare_outgoing()?;
         let scalar = |slot| match slot {
             JitSlot::Scalar(id) => Some(id),
             JitSlot::Root(_) | JitSlot::Empty => None,
         };
-        let mut reads = effect.inputs.into_iter().filter_map(scalar);
+        let mut reads = inputs.into_iter().filter_map(scalar);
         let inputs = [reads.next(), reads.next()];
         debug_assert!(reads.next().is_none());
-        self.consumer_inputs(effect.args.scalars)?;
-        self.effect(effect.pc, inputs, scalar(effect.output))
+        self.effect(pc, inputs, scalar(output))
     }
 
     /// A helper borrows the existing live frame. Synchronize only the
