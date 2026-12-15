@@ -687,6 +687,7 @@ impl GcHeap {
     #[cfg(test)]
     pub(super) fn set_min_gc_threshold(&mut self, threshold: usize) {
         self.min_threshold = threshold;
+        self.next_threshold = threshold;
         self.update_threshold();
     }
 
@@ -783,11 +784,15 @@ impl GcHeap {
     }
 
     fn update_threshold(&mut self) {
-        self.next_threshold = self.paced_threshold();
-    }
-
-    fn paced_threshold(&self) -> usize {
-        self.live_bytes.saturating_mul(2).max(self.min_threshold)
+        let twice = self.live_bytes.saturating_mul(2);
+        let target = twice.max(self.min_threshold);
+        // On an unlimited heap, avoid shrinking immediately after a modest
+        // fall in live data. Keep at most one extra live set, capped at the
+        // minimum heap target. A larger fall resets the target in one sweep.
+        let upper = twice.saturating_add(self.live_bytes.min(self.min_threshold));
+        if self.max_live_bytes != usize::MAX || !(target..=upper).contains(&self.next_threshold) {
+            self.next_threshold = target;
+        }
     }
 }
 

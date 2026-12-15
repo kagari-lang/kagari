@@ -266,6 +266,17 @@ cancellation check either. Garbage left after the final allocation can persist
 until a later allocating boundary collects or the heap is dropped; pure computation
 promises no prompt Native finalization.
 
+After sweep the [actor heap](../../crates/kagari-runtime/src/heap.rs)
+sets its next pressure threshold from the live charge `L` and floor
+`M` (256 KiB). The ordinary target is `max(M, 2L)`. Only for unlimited
+heaps, keep the prior threshold if it lies between that target and
+`2L + min(L, M)`, inclusive. Arithmetic saturates. For example, after a
+drop from 256 to 192 KiB, an unlimited heap keeps a 512 KiB threshold
+while a finite heap resets to 384 KiB. This avoids chasing small
+fluctuations at the cost of potentially retaining more garbage at idle.
+The threshold governs when to collect. Every allocation still passes
+[quota admission](../spec/runtime.md#collection-pressure-and-failure).
+
 `Opcode::Poll` is permanently retired and its tag is not reused. Bytecode remains
 mode neutral. JIT/AOT write the actual Return PC directly into the fixed-layout
 `JitVmCtx::return_pc: usize`, initialized to `usize::MAX`, without a poll/effect

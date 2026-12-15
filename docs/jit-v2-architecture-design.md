@@ -5153,3 +5153,115 @@ other platform combinations remain with CI. The eight-crate count
 went from 121252 to 129123 production lines and 93179 to 96978
 test lines across this upstream integration. Keep this increase
 separate from optimization changes.
+
+### JV103 Measure collection scheduling and scan cost separately
+
+At JV102 use the freshly compiled workers on each side of the
+upstream merge. Two JV30 1+3 pairs over the full suite, checked.
+Nine of fourteen artifacts changed. Every frame count matched,
+all native, geometric mean ratio 1.008. Two JV38 pairs over all
+51 micro cases, 37 changed artifacts, 0.996. Use the producer
+comparison alone, which selects checked arithmetic. The first
+micro command also requested the mutually exclusive policy flag.
+Use the new products for subsequent pairs.
+
+**Evidence.** JV08 host, Rust 1.100, default workspace release and
+parallelism, source, stdlib, JIT, serial workers and cached full
+inputs. In a separate diagnostic build accumulate Instant intervals
+around root release drain and page commit, mark, weak processing
+with finalization, then sweep. Include gray storage in mark. Measure
+run_current independently, sample charge and attached page count
+before each sweep and at exit. Exclude the observed actor. Use the
+median of four runs after two warmups on the same second actor.
+Maxima cover only those samples. Raw page counts exclude the shared
+pool and directories. They do not establish RSS. The remainder
+includes allocation, callbacks, execution and probe overhead.
+
+**Scan control before integration.** At JV101, compare the original
+stack with a FIFO of page representatives and individual objects,
+detaching each page's pending bitmap before scanning it. Like
+[Go 1.27.3 Green Tea](https://github.com/golang/go/blob/go1.27.3/src/runtime/mgcmark_greenteagc.go#L3-L38),
+this lets nearby discoveries accumulate. Kagari has a stopped
+actor, sparse edges and no parallel scan workers. In two 1+3 pairs
+Storage, DeltaBlue, Havlak, JSON and CD gave 1.013, 1.013, 1.019,
+1.071 and 1.076. At the same cycle counts CD mark 12.42 → 20.21 ms,
+JSON 7.44 → 12.48, Havlak 39.50 → 45.10. Reject the second bitmap
+and changed traversal order.
+
+**Scheduling control.** [OpenJDK 17.0.7 CardGeneration](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/gc/shared/cardGeneration.cpp#L231-L249)
+damps shrinkage of committed capacity between bursts. The
+[Go GC guide](https://go.dev/doc/gc-guide#GOGC) relates allocation
+allowance to live bytes and roots. Kagari changes only the next
+[pressure threshold](architecture/runtime.md#execution-policy-and-allocation-boundaries) of a
+synchronous actor. With floor M, current live charge L and previous
+threshold T, use max(M, 2L). Keep T only on unlimited heaps when the
+ordinary target ≤ T ≤ 2L + min(L, M). At equal L the target can
+increase by at most 50% or M, whichever is smaller. No new state,
+root rule, change to finite quotas, admission or failure recovery.
+Timing of reclamation and Native finalization can change. An
+unlimited actor with T = 524320 and L = 177952 keeps T instead of
+dropping to 355904 and scanning another partial tree.
+
+Three JV30 pairs with one warmup and three samples, checked, full
+input, relative to `40fe9f8ed`. All observations full native with
+identical frame counts. Independent diagnostic intervals in ms.
+
+| Case | Execution ratio | GC | Mark | Max attached pages |
+|---|---:|---:|---:|---:|
+| Storage | 0.878 | 37.17 → 28.57 | 35.09 → 27.03 | 135 → 135 |
+| Havlak | 0.973 | 41.54 → 40.65 | 39.78 → 38.99 | 2955 → 2955 |
+| CD | 1.000 | 13.10 → 12.94 | 12.40 → 12.25 | 142 → 136 |
+| JSON | 0.976 | 10.77 → 8.99 | 7.40 → 5.76 | 288 → 286 |
+| DeltaBlue | 0.997 | 4.61 → 4.73 | 4.46 → 4.58 | 2484 → 2484 |
+
+In Storage, uninstrumented medians 174.76 → 153.39 ms. Separately
+with one warmup count 1500 → 1000 sweeps, 3530000 → 2803000 small
+marks, 66000 → 44999 reservation misses and 232001 → 162496 published
+frames. Remainder in the timed probe 131.76 → 124.45 ms. These counts
+cannot assign all of that time. Reject clamping T between twice live
+and that plus all live small bytes. Similar Storage time at 154.84 ms,
+but Havlak peaks at 3285 pages with 12.70 vs 8.29 MB charged at exit
+(sample maxima).
+
+**Idle cost.** Eight test heaps sharing a pool each hold 16384 leaves
+of 16 bytes. Allocate 16384 more unretained leaves, truncate the roots,
+allocate 13312 unretained, then stop. Query collection_due_for(0)
+before every transient allocation and collect with the retained prefix
+when due. Keeping 12288 of the initial leaves raises aggregate idle
+charge 1.625 → 3.125 MiB and attached pages 432 → 832. Keeping 0,
+2048, 8192, 10240, 14336 or 16384 gives the same page counts on both
+sides. After 32768 further allocations and an explicit collection all
+retained values and exact charges matched. Scheduling bounds do not
+bound RSS or the difference between two idle actors.
+
+Four more JIT pairs (2+4), in the same table order, gave 0.880
+(0.855–0.900), 0.997, 0.994, 0.976 and 1.004. VM 1+3, three pairs,
+Storage, CD, Havlak and Bounce 0.998–1.000. VM Storage GC 36.99 →
+28.59 ms in a separate 2+3 probe, less than 1% of the original 937 ms.
+Do not project a JIT callback saving onto interpreter execution.
+
+**Sensitivity and next targets.** Compile the concatenated SOM Random
+and Storage sources with kg build. Use a standalone main returning
+run(200). Change only the random modulus to m and list literal array
+arms 1 through m, last arm the default. JV101 standalone procedure
+(`awfy jit full 2 5 0 false storage 0 <file.kbc>`, reserved passes
+argument zero). The worker size label still refers to full AWFY.
+Exclude these inputs from all scores. For m = 6, 8, 10, 11, 12, 16
+and 20, four alternating fresh process pairs gave 0.996, 0.904,
+0.902, 0.867, 0.835, 1.000 and 0.995. Separate peak page counts
+matched. Exit pages at 20 rose 207 → 231.
+
+Increasing m from 16 to 20 raises time from 66.02 to 377.91 ms on
+the candidate, 66.02 to 379.63 at JV102. Both observe 1912002 native
+frames. A separate 1+1 census on the candidate shows Runtime entries
+1 → 1911201 and direct entries 1092401 → 401. Check the shared
+outgoing clear limit across projection, installed operations and
+lowering. Keep the per-constructor size decision separate. Also
+compare planning before and after representing dense selections
+directly, including the original eight-way control.
+
+Eight heap, five SDK and two cancellable cases passed. Exercise both
+threshold bounds, finite quota scheduling, weak processing, reservation
+rollback, publication, reentry and cleanup. Only the heap owner and
+its local tests changed. Net +2 production and +16 test lines. Local
+gates passed. Other platforms and full combinations remain CI scope.

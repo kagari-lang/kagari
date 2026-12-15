@@ -1059,6 +1059,26 @@ fn layout_overflow_is_checked_and_pacing_is_not_a_quota() {
 }
 
 #[test]
+fn only_unlimited_heaps_keep_a_nearby_collection_target() {
+    for (limit, after_one_drop) in [(usize::MAX, 224), (256, 192)] {
+        let mut heap = GcHeap::with_limit(limit);
+        heap.set_min_gc_threshold(32);
+        let roots = [(); 7].map(|()| heap.alloc_leaf(1, &[7]).unwrap());
+
+        // One lost leaf fits the 32-byte margin. Two exceed that cap.
+        // After 2 -> 1 even a 32-byte margin exceeds the live set.
+        for (count, target) in [(7, 224), (6, after_one_drop), (5, 160), (2, 64), (1, 32)] {
+            // SAFETY: each retained prefix is a subset of the last live roots.
+            unsafe { heap.collect(&roots[..count]).unwrap() };
+            assert_eq!(heap.live_bytes(), 16 * count);
+            let room = target - heap.live_bytes();
+            assert!(!heap.collection_due_for(room - 1));
+            assert!(heap.collection_due_for(room));
+        }
+    }
+}
+
+#[test]
 fn heap_quota_does_not_trigger_collection_without_reclaimable_pressure() {
     let mut zero = GcHeap::with_limit(0);
     assert!(!zero.collection_due());
