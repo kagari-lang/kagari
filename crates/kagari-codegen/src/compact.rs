@@ -14,8 +14,9 @@ use kagari_exec::jit::{JitBody, JitImage};
 /// projected fields and admitted bank windows. Release interior pointers and
 /// publish roots before each potentially collecting callback, then reload
 /// bank bases and current roots before further use. Only the immutable
-/// array length can survive through `BindArrayLength`. Reload the base
-/// and read mutable contents at each use.
+/// array length can survive through `BindArrayLength`. A constant extent
+/// on an indexed operation applies only to that use. Reload the base and
+/// read mutable contents at each use.
 /// The reservation leaf never touches either
 /// bank or pending frames. Pass only the linked allocation class. On a
 /// non-null result, initialize its complete header and tails and publish

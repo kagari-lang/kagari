@@ -392,7 +392,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
 }
 
 #[test]
-fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
+fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     let text = Ty::builtin(String);
     let array = Ty::array(Box::new(text.clone()));
     let mut fixture = Fixture::new();
@@ -407,7 +407,7 @@ fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
         ],
         text.clone(),
     );
-    body.refs = vec![SlotType::Value(array); 7];
+    body.refs = vec![SlotType::Value(array); 8];
     body.refs[1] = SlotType::Value(text);
     body.scalars = [I32, Bool]
         .map(|ty| SlotType::Value(Ty::builtin(ty)))
@@ -423,6 +423,14 @@ fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
             },
         );
     }
+    body.emit(
+        Opcode::MakeArrayRef,
+        Operands::MakeArray {
+            dst: 7,
+            base: 0,
+            count: 0,
+        },
+    );
     body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 4 });
     // The fused operation overwrites r6 before it produces the string.
     body.emit(
@@ -434,18 +442,19 @@ fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
             count: 1,
         },
     );
-    for a in [0, 2, 5, 6, 3] {
+    for a in [0, 2, 5, 6, 3, 0] {
         body.emit(Opcode::ArrayGetRef, Operands::Abc { a, b: 0, c: 1 });
     }
     body.emit(
         Opcode::JumpIfTrue,
         Operands::Branch {
             condition: 1,
-            offset: 3,
+            offset: 4,
         },
     );
     body.emit(Opcode::MoveRef, Operands::Ab { a: 3, b: 2 });
-    body.emit(Opcode::JumpBack, Operands::Jump { offset: -3 });
+    body.emit(Opcode::MoveRef, Operands::Ab { a: 0, b: 7 });
+    body.emit(Opcode::JumpBack, Operands::Jump { offset: -5 });
     body.emit(Opcode::ReturnRef, Operands::A { a: 1 });
     // A dead write must not disqualify r2.
     body.emit(Opcode::MoveRef, Operands::Ab { a: 2, b: 4 });
@@ -473,6 +482,33 @@ fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
         })
         .collect::<Vec<_>>();
     assert_eq!(bindings, [(2, ScalarOperand::Immediate(1))]);
+    // r0 is overwritten before its first read. At its second use the
+    // back edge can supply an empty array. Both inputs of r3 have one
+    // element. r5 keeps the copy, r6 loses its old value to StrConcatN.
+    if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
+        let uses = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(|op| match op {
+                JitInstruction::Array {
+                    receiver, length, ..
+                } => Some((*receiver, *length)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            uses,
+            [
+                (0, Some(1)),
+                (2, None),
+                (5, Some(1)),
+                (6, None),
+                (3, Some(1)),
+                (0, None)
+            ]
+        );
+    }
     let canonical = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();

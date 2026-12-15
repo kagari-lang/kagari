@@ -44,6 +44,15 @@ mod records {
         }
         seen - a[0]
     }
+    pub fn accumulate(counter: Counter) {
+        var values = [3, 5, 7, 11];
+        var i = 0;
+        while i < 2 {
+            counter.value += values[3];
+            values = [0, 2, 3];
+            i += 1;
+        }
+    }
     pub fn walk(counter: Counter, depth: i32) {
         counter.value += 1;
         if depth != 0 {
@@ -109,6 +118,10 @@ pub fn indexed(alias: bool, put: u64, pick: u64) -> i32 {
     val sign = [0i8];
     val result = records::overlap(a, b, sign, records::SAVED, put, pick);
     result * 100 + a[0]
+}
+
+pub fn shorten() {
+    records::accumulate(records::SAVED);
 }
 
 pub fn staged(index: u64, extra: bool) -> i32 {

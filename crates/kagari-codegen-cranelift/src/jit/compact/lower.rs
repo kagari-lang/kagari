@@ -426,11 +426,12 @@ impl<'a> BodyLowering<'a> {
             }
             JitInstruction::Array {
                 pc,
+                length,
                 receiver,
                 index,
                 kind,
                 transfer,
-            } => self.array(pc, receiver, index, kind, transfer)?,
+            } => self.array(pc, receiver, index, kind, transfer, length)?,
             JitInstruction::Equal {
                 pc,
                 dst,

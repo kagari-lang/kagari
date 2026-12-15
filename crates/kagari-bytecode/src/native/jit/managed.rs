@@ -248,6 +248,7 @@ impl<'a> Layouts<'a> {
                 };
                 Some(JitInstruction::Array {
                     pc,
+                    length: None,
                     receiver,
                     index,
                     kind,

@@ -104,6 +104,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             effect(3, [None, None], None),
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
+                    length: Some(1),
                     pc: 5,
                     kind: ArrayKind::I32,
                     receiver: 2,
@@ -115,6 +116,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
+                    length: Some(1),
                     pc: 6,
                     kind: ArrayKind::I32,
                     receiver: 2,
@@ -133,6 +135,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
+                    length: None,
                     pc: 9,
                     kind: ArrayKind::Ref,
                     receiver: 3,
@@ -144,6 +147,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             },
             if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
                 JitInstruction::Array {
+                    length: None,
                     pc: 10,
                     kind: ArrayKind::Ref,
                     receiver: 3,

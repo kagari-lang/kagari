@@ -446,6 +446,7 @@ impl BodyLowering<'_> {
         index: u32,
         kind: ArrayKind,
         transfer: Transfer,
+        extent: Option<u16>,
     ) -> Result<(), BackendCompileError> {
         if kind == ArrayKind::Never
             || (kind == ArrayKind::Ref)
@@ -456,7 +457,9 @@ impl BodyLowering<'_> {
         let miss = self.miss_block();
         let position = self.read_bits(index)?;
         let ptr = self.load_root(receiver)?;
-        let length = if let Some(&count) = self.array_lengths.get(&receiver) {
+        let length = if let Some(n) = extent {
+            self.builder.ins().iconst(types::I64, i64::from(n))
+        } else if let Some(&count) = self.array_lengths.get(&receiver) {
             self.builder.use_var(count)
         } else {
             self.physical_length(ptr)

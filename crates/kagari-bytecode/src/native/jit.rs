@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::scalar::ProjectionError;
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
-    verify::{ClosureEntry, ConstructorUse, SelfTailCall, VerifiedCompactProgram},
+    verify::{ClosureEntry, ReferenceFact, SelfTailCall, VerifiedCompactProgram},
     word::{
         DecodedInstruction, Opcode, Operands, ResultSlot,
         hashing::HashInput,
@@ -317,7 +317,7 @@ impl Projection<'_> {
             }
             _ => return None,
         };
-        (self.program.constructor_use(self.id, op.start_pc as u32) == Some(ConstructorUse::Array))
+        (self.program.reference_fact(self.id, op.start_pc as u32) == Some(ReferenceFact::Array))
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
@@ -747,7 +747,13 @@ impl Projection<'_> {
                 result,
             ),
             _ => {
-                if let Some(access) = self.managed.project(instruction, self.cancel)? {
+                if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
+                    if let JitInstruction::Array { length, .. } = &mut access
+                        && let Some(ReferenceFact::Extent(n)) =
+                            self.program.reference_fact(self.id, pc as u32)
+                    {
+                        *length = Some(n);
+                    }
                     access
                 } else if let Some(constructor) = self.managed.constructor(instruction) {
                     constructor

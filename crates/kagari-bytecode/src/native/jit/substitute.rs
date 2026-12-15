@@ -3,7 +3,7 @@
 use super::{DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
 use crate::{
     program::{CompactTarget, CompactVTable, SlotBank},
-    verify::{ConstructorUse, inline::terminal_store},
+    verify::{ReferenceFact, inline::terminal_store},
     word::{Opcode, Operands},
 };
 use kagari_exec::{
@@ -337,7 +337,7 @@ impl Projection<'_> {
             || op.start_pc != *pc
             || dst != root
             || *stage != scalar_base + u32::from(layout.ordinal)
-            || self.program.constructor_use(self.id, *pc as u32) != Some(ConstructorUse::Outgoing)
+            || self.program.reference_fact(self.id, *pc as u32) != Some(ReferenceFact::Outgoing)
         {
             return None;
         }

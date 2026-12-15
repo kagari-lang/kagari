@@ -1215,6 +1215,86 @@ oracles passed, as did structure, workspace fmt and all-target Clippy.
 The Windows object test is target-gated. Windows and Linux execution
 and full feature matrices remain CI responsibilities.
 
+### NA01 array use facts
+
+For `k = i & 7`, choosing between two different eight-element arrays
+used to lose both lengths at the join. All three indexed operations
+loaded the header and branched on every iteration. The verifier already
+knows the complete write set, including hidden writes, and the reachable
+success edges. [Use those facts](../crates/kagari-bytecode/src/verify/receiver/length.rs)
+while the flow graph exists. Propagate literal extents through copies and
+block parameters. A backedge replacing four elements with three invalidates
+the first iteration's proof. A later unrelated overwrite cannot invalidate
+an earlier use. The seal keeps only exact body/PC results. Dynamic repeat
+counts still use the existing binding. Neither fact identifies an object,
+freezes elements or shortens a full-width index.
+
+[Cranelift frontend 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/ssa.rs)
+resolves uses through predecessor definitions without recursive Rust
+calls. Here predecessors are already closed. Only unresolved uses in
+bodies with literal arrays need the temporary graph. A parameter joins
+pending, equal and unknown inputs to a fixed point. Limit optional
+predecessor visits to the work already spent checking this body's flow.
+An unfinished lookup becomes unknown without changing artifact admission.
+The 16-bit literal count fits the verified word form. A wider optional
+field grew every projected instruction from 40 to 48 bytes on arm64, so
+keep the literal width and leave dynamic counts intact.
+
+Replayed the [array experiment](jit-v2-architecture-design.md#entry-experiment-results-on-arm64)
+against 9b9903c80 on the NA00 Mac with the same Release settings. Use
+checked stripped inputs, fresh arrays A = [3,5,7,11,13,17,19,23],
+B = [2,4,6,8,10,12,14,16] and C = B with 1 appended. Run two loops
+of 250,003 iterations from zero with `a[k] = (a[k] + i) & 255` then
+`sum += a[k]`. Check 61,996,624 for A twice and 61,809,017 otherwise.
+Use the full AWFY Storage worker with that result mapped to 1, two warmups,
+five 10 ms samples, four fresh alternating process pairs, separate route
+observation and diagnostic builds. Times are medians in microseconds,
+ratios are paired candidate/control. Bytes cover generated image text.
+
+| Input | Before | After | Ratio (range) | Bytes before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Single writer A twice | 391.924 | 390.488 | 0.996 (0.992–1.018) | 1168 → 1168 |
+| Join A/B | 637.757 | 412.944 | 0.648 (0.641–0.650) | 1732 → 1444 |
+| Join A/C | 636.862 | 637.887 | 1.003 (0.996–1.005) | 1764 → 1764 |
+| Reuse one slot, A then C | 636.246 | 387.500 | 0.609 (0.608–0.610) | 1780 → 1236 |
+
+For A/B the optimized CLIF loses all three bounds branches. The arm64
+kernel shrinks from 936 to 648 bytes and the successful iteration from
+29 to 19 instructions. Two checked additions and the element store remain.
+A hand-CLIF header loop taking a data pointer and count for A then B
+checked the same sum with both explicit reload and store forwarding.
+Four fresh runs per optimization level and variant, two warmups and five
+samples of 32 invocations gave a fastest median of 385.915 µs
+(SpeedAndSize with reload, 92 bytes). The backend forwards that store.
+Kagari still emits three base adjustments and a reload. The raw control
+has no managed allocation and traps directly on overflow. The 1.070×
+comparison is diagnostic only.
+
+Separate warm single-thread Release probes timed decode/verification
+and inline projection including drop, four alternating process pairs,
+two warmups and eleven samples of 150 operations. A/B changed from
+100.94 to 101.79 µs and 2.73 to 2.88 µs respectively. Storage changed
+from 383.59 to 387.76 µs and 7.84 to 7.94 µs. Counting live requested
+allocator bytes after each step, A/B retained 48 more seal bytes and
+reuse retained 72 more. Across 14 rebuilt AWFY inputs only Storage gained
+one use. Total retained seal bytes rose from 15,500,653 to 15,500,701,
+with projection unchanged at 954,853. This gives no suite speedup claim.
+
+Both projection policies passed the two focused verifier/projection
+tests. Stripped interpreter and full JIT agreed, including a late short
+array trapping at word 16. Eight SDK field tests passed including two
+observed JIT entries, the exact failed read and one committed increment
+on actor reuse. Three further managed SDK cases, fixture formatting,
+structure, workspace fmt and all-target Clippy passed. CI owns the
+remaining feature and platform matrix.
+
+**From scratch** keep the verified use facts and consume the closed flow
+once. Fold the temporary parameter builder into shared definition
+construction as the remaining consumers migrate. A separate persistent
+array graph or backend pattern matcher would duplicate value identity.
+Executable scalar and reference SSA and effects on surviving calls are
+still open in NA01.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
