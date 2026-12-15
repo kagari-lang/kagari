@@ -2,8 +2,8 @@ use super::*;
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{
-        CallArgs, CallSite, CallTarget, EdgeArgument, JitBlock, JitEntry, JitSlot, JitVmCtx,
-        ScalarSnapshot, ScalarSsa, Selection,
+        CallArgs, CallSite, CallTarget, JitBlock, JitEntry, JitSlot, JitVmCtx, ScalarSnapshot,
+        ScalarSsa, Selection,
     },
 };
 use std::sync::atomic::AtomicUsize;
@@ -58,6 +58,7 @@ fn empty() -> JitBody {
         outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![JitBlock {
+            parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![],
             terminator: ScalarTerminator::Return {
@@ -118,6 +119,7 @@ fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
     body.blocks.insert(
         0,
         JitBlock {
+            parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![],
             terminator: ScalarTerminator::Switch {
@@ -135,6 +137,7 @@ fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
     body.blocks.insert(
         1,
         JitBlock {
+            parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![],
             terminator: ScalarTerminator::Jump {
@@ -157,20 +160,11 @@ fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
 
     // Two edges supply a single parameter to one call with one operand.
     body.scalars.homes = Box::new([0; 4]);
-    body.scalars.transfers = Box::new([
-        EdgeArgument {
-            from: 0,
-            to: 2,
-            parameter: 3,
-            value: 0,
-        },
-        EdgeArgument {
-            from: 1,
-            to: 2,
-            parameter: 3,
-            value: 2,
-        },
-    ]);
+    let mut joins = Vec::new();
+    body.blocks[2]
+        .parameters
+        .push(&mut joins, &[0, 1], 3, [0, 2]);
+    body.scalars.joins = joins.into_boxed_slice();
     body.scalars.operands = Box::new([3]);
     body.outgoing_scalars = 1;
     body.blocks[2]

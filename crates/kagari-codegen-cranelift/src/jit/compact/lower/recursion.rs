@@ -55,13 +55,12 @@ struct Admission {
 // A shared return can name a parameter rather than the value supplied
 // by either arm. Follow just the edge traversed by this straight-line arm.
 fn incoming(body: &JitBody, from: usize, to: usize, id: u32) -> u32 {
-    let edges = &body.scalars.transfers;
-    match edges.binary_search_by_key(&(from as u32, to as u32, id), |edge| {
-        (edge.from, edge.to, edge.parameter)
-    }) {
-        Ok(i) => edges[i].value,
-        Err(_) => id,
-    }
+    body.blocks[to]
+        .parameters
+        .get(&body.scalars.joins)
+        .and_then(|join| join.inputs(from as u32))
+        .and_then(|mut inputs| inputs.find(|&(parameter, _)| parameter == id))
+        .map_or(id, |(_, value)| value)
 }
 
 fn arm(body: &JitBody, index: usize) -> Option<(&[Op], u32, usize)> {

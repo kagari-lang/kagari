@@ -13,7 +13,7 @@ use crate::verify::{
     operands::{Outgoing, Slot},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{JitBlock, ScalarTerminator};
+use kagari_exec::jit::{BlockParams, JitBlock, ScalarTerminator};
 use std::ops::Range;
 
 /// Window positions are independent of locals. A move binds the
@@ -60,6 +60,7 @@ fn predecessors(
     nodes: &mut [Node],
     cancel: &CancellationToken,
 ) -> Result<Vec<u32>, ProjectionError> {
+    nodes[0].incoming.end = 1;
     for block in blocks {
         for to in block.terminator.successors() {
             check(cancel)?;
@@ -73,6 +74,9 @@ fn predecessors(
         node.incoming = end..end;
     }
     let mut incoming = vec![0; end as usize];
+    // The implicit entry sorts after real block IDs.
+    nodes[0].incoming.start -= 1;
+    incoming[nodes[0].incoming.start as usize] = BlockParams::ENTRY;
     for (from, block) in blocks.iter().enumerate().rev() {
         for to in block.terminator.successors() {
             check(cancel)?;
@@ -97,7 +101,7 @@ pub(super) struct Demand {
 /// in the index. A pass-through block has no slot table to copy.
 pub(super) struct Graph<'a> {
     flow: &'a VerifiedFlow,
-    blocks: &'a [JitBlock],
+    blocks: &'a mut [JitBlock],
     starts: &'a [Option<usize>],
     homes: &'a [u16],
     nodes: Vec<Node>,
@@ -108,7 +112,7 @@ pub(super) struct Graph<'a> {
 impl<'a> Graph<'a> {
     pub(super) fn new(
         flow: &'a VerifiedFlow,
-        blocks: &'a [JitBlock],
+        blocks: &'a mut [JitBlock],
         starts: &'a [Option<usize>],
         demand: Demand,
         homes: &'a [u16],
@@ -213,17 +217,16 @@ impl<'a> Graph<'a> {
     /// ABI ingress is an extra predecessor of block zero. Polling a
     /// taken backedge does not reload captures or parameters.
     fn inputs(&self, block: usize, slot: Place) -> impl Iterator<Item = Value> + '_ {
-        (block == 0)
-            .then_some(Value::Ingress(slot))
-            .into_iter()
-            .chain(
-                self.predecessors(block)
-                    .iter()
-                    .map(move |&pred| self.input(pred as usize, block, slot)),
-            )
+        self.predecessors(block)
+            .iter()
+            .map(move |&pred| self.input(pred, block, slot))
     }
 
-    fn input(&self, pred: usize, block: usize, slot: Place) -> Value {
+    fn input(&self, pred: u32, block: usize, slot: Place) -> Value {
+        if pred == BlockParams::ENTRY {
+            return Value::Ingress(slot);
+        }
+        let pred = pred as usize;
         if let Place::Local(Slot::Scalar(local)) = slot
             && let ScalarTerminator::Select(table) = &self.blocks[pred].terminator
             && table.target == block

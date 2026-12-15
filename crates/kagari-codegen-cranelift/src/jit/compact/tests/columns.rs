@@ -17,6 +17,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
                 outgoing_scalars: 0,
                 blocks: vec![
                     JitBlock {
+                        parameters: Default::default(),
                         staged_entry: 0,
                         instructions: vec![],
                         terminator: Select(Box::new(Selection {
@@ -30,6 +31,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
                         })),
                     },
                     JitBlock {
+                        parameters: Default::default(),
                         staged_entry: 0,
                         instructions: vec![Numeric {
                             pc: 14,
@@ -47,6 +49,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
                         },
                     },
                     JitBlock {
+                        parameters: Default::default(),
                         staged_entry: 0,
                         instructions: vec![],
                         terminator: Return {

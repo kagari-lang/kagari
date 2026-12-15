@@ -17,10 +17,10 @@ use kagari_exec::{
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        CallArgs, CallTarget, EdgeArgument, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody,
+        BlockParams, CallArgs, CallTarget, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody,
         JitCapacity, JitEntryFn,
         JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StaticRoot},
-        JitSlot, JitVmCtx, PollSite,
+        JitSlot, JitVmCtx, Join, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
         ScalarSnapshot, ScalarSsa,
@@ -43,18 +43,11 @@ fn scalars(homes: &[u16]) -> ScalarSsa {
     }
 }
 
-fn edge(from: u32, to: u32, parameter: u32, value: u32) -> EdgeArgument {
-    EdgeArgument {
-        from,
-        to,
-        parameter,
-        value,
-    }
-}
-
-// Two inputs, then the index parameter and updated index in home zero.
-fn loop_inputs(back: u32) -> Box<[EdgeArgument]> {
-    Box::new([edge(back, 0, 2, 3), edge(EdgeArgument::ENTRY, 0, 2, 0)])
+fn loop_inputs(back: u32, parameter: u32, inputs: [u32; 2]) -> (BlockParams, Box<[Join]>) {
+    let mut joins = Vec::new();
+    let mut parameters = BlockParams::default();
+    parameters.push(&mut joins, &[back, BlockParams::ENTRY], parameter, inputs);
+    (parameters, joins.into_boxed_slice())
 }
 
 struct PollTrace {
@@ -254,6 +247,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
@@ -271,6 +265,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
@@ -288,6 +283,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
@@ -341,6 +337,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Numeric {
                         pc: 9,
@@ -367,6 +364,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![
                         Copy { dst: 2, src: 0 },
@@ -418,6 +416,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 outgoing_refs: 0,
                 outgoing_scalars: 0,
                 blocks: vec![JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Hash {
                         dst: 1,
@@ -492,6 +491,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions,
                 terminator: Return {
@@ -520,12 +520,14 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
 #[test]
 fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() {
     let mut owner = host_module();
+    let (counted_params, counted_joins) = loop_inputs(0, 2, [3, 0]);
+    let (aliased_params, aliased_joins) = loop_inputs(0, 1, [2, 0]);
     let [counted, aliased] = compile(
         &mut owner,
         [
             JitBody {
                 scalars: ScalarSsa {
-                    transfers: loop_inputs(0),
+                    joins: counted_joins,
                     ..scalars(&[0, 1, 0, 0])
                 },
                 overflow: Default::default(),
@@ -536,6 +538,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 outgoing_scalars: 0,
                 blocks: vec![
                     JitBlock {
+                        parameters: counted_params,
                         staged_entry: 0,
                         instructions: vec![],
                         terminator: ForLoop {
@@ -550,6 +553,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         },
                     },
                     JitBlock {
+                        parameters: Default::default(),
                         staged_entry: 0,
                         instructions: vec![],
                         terminator: Return {
@@ -561,7 +565,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
             },
             JitBody {
                 scalars: ScalarSsa {
-                    transfers: Box::new([edge(0, 0, 1, 2), edge(EdgeArgument::ENTRY, 0, 1, 0)]),
+                    joins: aliased_joins,
                     ..scalars(&[0; 3])
                 },
                 overflow: Default::default(),
@@ -572,6 +576,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 outgoing_scalars: 0,
                 blocks: vec![
                     JitBlock {
+                        parameters: aliased_params,
                         staged_entry: 0,
                         instructions: vec![],
                         terminator: ForLoop {
@@ -586,6 +591,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                         },
                     },
                     JitBlock {
+                        parameters: Default::default(),
                         staged_entry: 0,
                         instructions: vec![],
                         terminator: Return {
@@ -640,11 +646,12 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
 #[test]
 fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let mut owner = host_module();
+    let (parameters, joins) = loop_inputs(2, 2, [3, 0]);
     let [entry] = compile(
         &mut owner,
         [JitBody {
             scalars: ScalarSsa {
-                transfers: loop_inputs(2),
+                joins,
                 ..scalars(&[0, 1, 0, 0])
             },
             overflow: Default::default(),
@@ -655,6 +662,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
             outgoing_scalars: 0,
             blocks: vec![
                 JitBlock {
+                    parameters,
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
@@ -667,6 +675,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
@@ -676,6 +685,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Numeric {
                         pc: 30,
@@ -693,6 +703,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
@@ -701,6 +712,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Jump {
@@ -755,6 +767,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
             outgoing_scalars: 0,
             blocks: vec![
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Switch {
@@ -764,6 +777,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
@@ -772,6 +786,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {
@@ -780,6 +795,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Trap { pc: 22 },

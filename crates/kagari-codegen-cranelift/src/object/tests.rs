@@ -32,7 +32,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             scalars: ScalarSsa {
                 homes: Box::new([0, 1, 0]),
                 operands: Box::new([2]),
-                transfers: Box::new([]),
+                joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![F64, F64],
@@ -41,6 +41,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             outgoing_refs: 0,
             outgoing_scalars: 1024,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![
                     Numeric {
@@ -83,6 +84,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: Vec::new(),
                 terminator: Return {

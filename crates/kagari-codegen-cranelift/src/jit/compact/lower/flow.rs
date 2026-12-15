@@ -8,7 +8,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{EdgeArgument, JitBody},
+    jit::{BlockParams, JitBody, Join},
 };
 use std::collections::BTreeMap;
 
@@ -16,8 +16,6 @@ pub(super) struct Flow<'a> {
     pub(super) blocks: Vec<ir::Block>,
     pub(super) body: &'a JitBody,
     values: Vec<(ValueType, Variable)>,
-    // Borrow the first incoming edge's ordered parameter list at each join.
-    parameters: BTreeMap<usize, &'a [EdgeArgument]>,
 }
 
 impl<'a> Flow<'a> {
@@ -35,24 +33,10 @@ impl<'a> Flow<'a> {
                 .ok_or_else(|| internal_error("unknown scalar home"))?;
             values.push((ty, builder.declare_var(scalar_type(ty)?)));
         }
-        let mut parameters = BTreeMap::new();
-        for edge in body
-            .scalars
-            .transfers
-            .chunk_by(|a, b| a.from == b.from && a.to == b.to)
-        {
-            check_cancel(cancel)?;
-            let to = edge[0].to as usize;
-            if to >= body.blocks.len() {
-                return Err(internal_error("unknown parameter block"));
-            }
-            parameters.entry(to).or_insert(edge);
-        }
         let mut flow = Self {
             blocks: Vec::with_capacity(body.blocks.len()),
             body,
             values,
-            parameters,
         };
         for index in 0..body.blocks.len() {
             check_cancel(cancel)?;
@@ -62,6 +46,12 @@ impl<'a> Flow<'a> {
         Ok(flow)
     }
 
+    fn join(&self, index: usize) -> Option<&'a Join> {
+        self.body.blocks[index]
+            .parameters
+            .get(&self.body.scalars.joins)
+    }
+
     pub(super) fn create_block(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -69,10 +59,10 @@ impl<'a> Flow<'a> {
         cancel: &CancellationToken,
     ) -> Result<ir::Block, BackendCompileError> {
         let block = builder.create_block();
-        if let Some(&inputs) = self.parameters.get(&index) {
-            for input in inputs {
+        if let Some(join) = self.join(index) {
+            for id in join.parameters() {
                 check_cancel(cancel)?;
-                let (ty, _) = self.value(input.parameter)?;
+                let (ty, _) = self.value(id)?;
                 builder.append_block_param(block, scalar_type(ty)?);
             }
         }
@@ -90,10 +80,10 @@ impl<'a> Flow<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         builder.switch_to_block(block);
-        if let Some(&inputs) = self.parameters.get(&index) {
-            for (i, input) in inputs.iter().enumerate() {
+        if let Some(join) = self.join(index) {
+            for (i, id) in join.parameters().enumerate() {
                 check_cancel(cancel)?;
-                let (_, var) = self.value(input.parameter)?;
+                let (_, var) = self.value(id)?;
                 builder.def_var(var, builder.block_params(block)[i]);
             }
         }
@@ -155,22 +145,22 @@ impl Edge {
 
 impl BodyLowering<'_> {
     pub(super) fn entry(&mut self) -> Result<(), BackendCompileError> {
-        self.edge(EdgeArgument::ENTRY as usize, 0)?
+        self.edge(BlockParams::ENTRY as usize, 0)?
             .jump(&mut self.builder);
         Ok(())
     }
 
     pub(super) fn edge(&mut self, from: usize, to: usize) -> Result<Edge, BackendCompileError> {
         let mut edge = Edge::plain(self.flow.block(to)?);
-        let key = (from as u32, to as u32);
-        let inputs = &self.flow.body.scalars.transfers;
-        let start = inputs.partition_point(|input| (input.from, input.to) < key);
-        for input in &inputs[start..] {
-            if (input.from, input.to) != key {
-                break;
+        if let Some(join) = self.flow.join(to) {
+            let inputs = join
+                .inputs(from as u32)
+                .ok_or_else(|| internal_error("missing scalar edge inputs"))?;
+            edge.args.reserve(inputs.len());
+            for (_, value) in inputs {
+                check_cancel(self.cancel)?;
+                edge.args.push(self.read(value)?.1.into());
             }
-            check_cancel(self.cancel)?;
-            edge.args.push(self.read(input.value)?.1.into());
         }
         Ok(edge)
     }

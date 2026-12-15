@@ -328,8 +328,12 @@ fn charge(body: &JitBody, budget: usize) -> Option<usize> {
     let left = budget
         .checked_sub(body.slots.len())?
         .checked_sub(body.scalars.homes.len())?
-        .checked_sub(body.scalars.transfers.len())?
         .checked_sub(body.scalars.operands.len())?;
+    let left = body
+        .scalars
+        .joins
+        .iter()
+        .try_fold(left, |rest, join| rest.checked_sub(join.input_count()))?;
     body.blocks.iter().try_fold(left, |rest, b| {
         let left = rest.checked_sub(1)?.checked_sub(b.instructions.len())?;
         let left = b.instructions.iter().try_fold(left, |rest, op| match op {

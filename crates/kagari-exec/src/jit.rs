@@ -61,29 +61,90 @@ pub struct ScalarSsa {
     pub homes: Box<[u16]>,
     /// Value IDs in declaration order for each snapshot.
     pub operands: Box<[u32]>,
-    /// Incoming arguments in edge and parameter order.
-    pub transfers: Box<[EdgeArgument]>,
+    /// Only destinations with nontrivial parameters need an entry.
+    pub joins: Box<[Join]>,
 }
 
-/// One simultaneous input to a typed block parameter. Block and value
-/// IDs belong to the same body. All edges into a block supply the same
-/// ordered parameter IDs. Multiple switch keys can share one edge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct EdgeArgument {
-    pub from: u32,
-    pub to: u32,
-    pub parameter: u32,
-    pub value: u32,
-}
+/// A body-local index into `ScalarSsa::joins`. The default is empty.
+/// Each projected block owns its handle, including block zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockParams(u32);
 
-impl EdgeArgument {
-    /// The implicit ABI predecessor of block zero. Self-tail restarts
-    /// supply the same arguments from the new parallel assignment.
+impl BlockParams {
+    /// The implicit ABI predecessor of block zero. A self-tail restart
+    /// supplies these inputs from the new parallel assignment.
     pub const ENTRY: u32 = u32::MAX;
+
+    /// Look up this block in the defining body's pool.
+    pub fn get(self, joins: &[Join]) -> Option<&Join> {
+        self.0.checked_sub(1).map(|index| &joins[index as usize])
+    }
+
+    /// Add one definition with its incoming values. Predecessors are
+    /// unique, sorted block IDs, with ENTRY last when present. Supply
+    /// the same predecessor order for all parameters of this block.
+    pub fn push(
+        &mut self,
+        joins: &mut Vec<Join>,
+        predecessors: &[u32],
+        parameter: u32,
+        values: impl IntoIterator<Item = u32, IntoIter: ExactSizeIterator>,
+    ) {
+        let values = values.into_iter();
+        assert_eq!(values.len(), predecessors.len());
+        if self.0 == 0 {
+            let width = predecessors.len();
+            let mut words = Vec::with_capacity(width * 2 + 1);
+            words.extend_from_slice(predecessors);
+            joins.push(Join { width, words });
+            self.0 = joins.len() as u32;
+        }
+        let join = &mut joins[self.0 as usize - 1];
+        debug_assert_eq!(join.predecessors(), predecessors);
+        join.words.push(parameter);
+        join.words.extend(values);
+    }
+}
+
+/// The predecessor list followed by columns in declaration order.
+/// Each column holds its parameter and one input per predecessor.
+/// A repeated switch key contributes no extra row.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Join {
+    width: usize,
+    words: Vec<u32>,
+}
+
+impl Join {
+    /// Sorted source blocks. A self-tail restart uses the ABI source.
+    pub fn predecessors(&self) -> &[u32] {
+        &self.words[..self.width]
+    }
+
+    fn columns(&self) -> impl ExactSizeIterator<Item = &[u32]> {
+        self.words[self.width..].chunks_exact(self.width + 1)
+    }
+
+    /// Definitions visible at the start of the block.
+    pub fn parameters(&self) -> impl ExactSizeIterator<Item = u32> {
+        self.columns().map(|column| column[0])
+    }
+
+    /// Simultaneous (parameter, value) pairs on the edge from `from`.
+    pub fn inputs(&self, from: u32) -> Option<impl ExactSizeIterator<Item = (u32, u32)>> {
+        let row = self.predecessors().binary_search(&from).ok()? + 1;
+        Some(self.columns().map(move |column| (column[0], column[row])))
+    }
+
+    /// Count the incoming operands across every edge.
+    pub fn input_count(&self) -> usize {
+        self.width * self.columns().len()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBlock {
+    pub parameters: BlockParams,
     /// One past the highest outgoing reference index any predecessor
     /// may leave staged, relative to the outgoing base. Entering paths
     /// provide an initialized prefix this long, including holes.

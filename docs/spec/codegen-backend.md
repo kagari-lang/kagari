@@ -62,7 +62,10 @@ shared by expansion, private calls, installed primitives and recovery.
 A scalar move into the window aliases its evaluated input. A later
 write creates a new definition. It cannot change the earlier operand.
 Each incoming edge supplies all typed parameters of its destination
-simultaneously in parameter ID order. The ABI and a self-tail restart
+simultaneously in declaration order. Store the sorted, unique predecessor
+IDs once at the destination, with the ABI predecessor last if present.
+Each parameter has one input per predecessor in that order.
+The ABI and a self-tail restart
 supply block zero's entry arguments. Ordinary backedges supply their
 own values. A successful fused step defines a new index on both exits.
 Use the actual projected predecessor after branch folding, including

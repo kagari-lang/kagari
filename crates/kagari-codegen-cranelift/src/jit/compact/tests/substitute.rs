@@ -56,7 +56,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             scalars: ScalarSsa {
                 homes: Box::new([0, 1, 2, 0, 1, 0, 0]),
                 operands: Box::new([0, 1, 2, 0, 4, 2]),
-                transfers: Box::new([]),
+                joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![I32; 3],
@@ -66,6 +66,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             outgoing_scalars: 4,
             blocks: vec![
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
@@ -78,6 +79,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Inline(Box::new(larger))],
                     terminator: Return {
@@ -86,6 +88,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![
                         Constant { dst: 4, bits: 4 },
@@ -168,6 +171,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         outgoing_scalars: 0,
         blocks: vec![
             JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![],
                 terminator: Branch {
@@ -177,6 +181,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 },
             },
             JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![Literal {
                     pc: 18,
@@ -190,6 +195,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 },
             },
             JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![],
                 terminator: Trap { pc: 23 },
@@ -230,7 +236,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             scalars: ScalarSsa {
                 homes: Box::new([0]),
                 operands: Box::new([0]),
-                transfers: Box::new([]),
+                joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![Bool],
@@ -239,6 +245,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             outgoing_refs: 0,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions,
                 terminator: Trap { pc: 5 },
@@ -371,7 +378,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
                 } else {
                     Box::new([0])
                 },
-                transfers: Box::new([]),
+                joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![I32],
@@ -380,6 +387,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             outgoing_refs: 0,
             outgoing_scalars,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions,
                 terminator: Return {
@@ -530,6 +538,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             outgoing_refs,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions,
                 terminator,
@@ -578,6 +587,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     trapping.scalars = scalars(&[0]);
     trapping.blocks.extend([
         JitBlock {
+            parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![CopyRoot { src: 0, dst: 34 }],
             terminator: Jump {
@@ -586,6 +596,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             },
         },
         JitBlock {
+            parameters: Default::default(),
             staged_entry: 33,
             instructions: vec![],
             terminator: Trap { pc: 17 },
@@ -599,14 +610,16 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     dirty.extend((1..40).map(|dst| CopyRoot { src: 0, dst }));
     let mut outer = body(33, 1, vec![call(3, 1, [33, 2], 1, 2)], done()).unwrap();
     outer.slots = vec![I32; 2];
+    let (parameters, joins) = loop_inputs(0, 2, [3, 0]);
     outer.scalars = ScalarSsa {
-        transfers: loop_inputs(0),
+        joins,
         ..scalars(&[0, 1, 0, 0])
     };
     outer.param_count = 2;
     outer.blocks.insert(
         0,
         JitBlock {
+            parameters,
             staged_entry: 0,
             instructions: vec![CopyRoot { src: 0, dst: 32 }, CopyRoot { src: 32, dst: 1 }],
             terminator: ForLoop {
@@ -767,7 +780,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             scalars: ScalarSsa {
                 homes: Box::new([0, 1]),
                 operands: Box::new([0]),
-                transfers: Box::new([]),
+                joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![U64, I32],
@@ -776,6 +789,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             outgoing_refs: 33,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![
                     // Use a wide local bank with an unstaged last slot. Stage a
@@ -850,7 +864,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             scalars: ScalarSsa {
                 homes: Box::new([0]),
                 operands: Box::new([0]),
-                transfers: Box::new([]),
+                joins: Box::new([]),
             },
             overflow: Default::default(),
             slots: vec![U64],
@@ -859,6 +873,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             outgoing_refs: 2,
             outgoing_scalars: 1,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![
                     CopyRoot { src: 0, dst: 2 },
@@ -942,6 +957,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             outgoing_refs: 0,
             outgoing_scalars: 0,
             blocks: vec![JitBlock {
+                parameters: Default::default(),
                 staged_entry: 0,
                 instructions: vec![Enum {
                     pc: 2,

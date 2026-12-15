@@ -72,7 +72,16 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let mut owner = host_module();
     let call_pc = 37;
     let pair_pc = 46;
-    let consume = |pc: usize, target, first, base, dst: u32| JitBlock {
+    let mut joins = Vec::new();
+    // Block 5 consumes the last three words of [i, j, f, b].
+    let mut single = BlockParams::default();
+    single.push(&mut joins, &[1, 2, 4], 7, [0, 3, 0]);
+    // Block 6 needs both integers, staged in opposite orders.
+    let mut pair = BlockParams::default();
+    pair.push(&mut joins, &[2, 3], 8, [0, 3]);
+    pair.push(&mut joins, &[2, 3], 9, [3, 0]);
+    let consume = |parameters, pc: usize, target, first, base, dst: u32| JitBlock {
+        parameters,
         staged_entry: 0,
         instructions: vec![
             // Neither integer can be reconstructed from the current locals.
@@ -107,17 +116,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
         [JitBody {
             scalars: ScalarSsa {
                 homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1]),
-                // Block 5 consumes the last three words of [i, j, f, b].
-                // Block 6 needs both integers, staged in opposite orders.
-                transfers: Box::new([
-                    edge(1, 5, 7, 0),
-                    edge(2, 5, 7, 3),
-                    edge(2, 6, 8, 0),
-                    edge(2, 6, 9, 3),
-                    edge(3, 6, 8, 3),
-                    edge(3, 6, 9, 0),
-                    edge(4, 5, 7, 0),
-                ]),
+                joins: joins.into_boxed_slice(),
                 operands: Box::new([7, 1, 2, 8, 9, 1]),
             },
             overflow: Default::default(),
@@ -128,6 +127,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
             outgoing_scalars: 4,
             blocks: vec![
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Constant { dst: 3, bits: 23 }],
                     terminator: Branch {
@@ -137,6 +137,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     // A hit overwrites the selector after staging it.
@@ -151,6 +152,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                     })),
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
@@ -163,6 +165,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     // Both residual keys use the same projected edge.
@@ -173,6 +176,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Constant { dst: 6, bits: 13 }],
                     terminator: Jump {
@@ -180,8 +184,8 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                         poll: None,
                     },
                 },
-                consume(call_pc, 0, 0, 5, 10),
-                consume(pair_pc, 1, 3, 4, 13),
+                consume(single, call_pc, 0, 0, 5, 10),
+                consume(pair, pair_pc, 1, 3, 4, 13),
             ],
         }],
     );
@@ -235,6 +239,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
         outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![JitBlock {
+            parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![
                 // Increasing definition IDs name descending physical homes.
@@ -342,6 +347,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
         outgoing_refs: 0,
         outgoing_scalars: 2,
         blocks: vec![JitBlock {
+            parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![Direct(Box::new(DirectCall {
                 captures: None,
@@ -438,78 +444,83 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         trace.trace.polls.record(instruction(pc))
     }
 
-    let body = |mut call: Vec<_>| JitBody {
-        scalars: ScalarSsa {
-            homes: Box::new([0, 1, 0, 0, 2, 2]),
-            operands: Box::new([4, 5]),
-            transfers: loop_inputs(0),
-        },
-        overflow: Default::default(),
-        slots: vec![I32, I32, F64],
-        param_count: 2,
-        local_refs: 3,
-        outgoing_refs: 2,
-        outgoing_scalars: 1,
-        blocks: vec![
-            JitBlock {
-                staged_entry: 0,
-                instructions: vec![
-                    StaticRoot {
-                        pc: 9,
-                        slot: Some(1),
-                        dst: 1,
-                    },
-                    CopyRoot { src: 1, dst: 2 },
-                ],
-                terminator: ForLoop {
-                    predicate: LoopPredicate::Less,
-                    pc: 10,
-                    index: 2,
-                    next: 3,
-                    limit: 1,
-                    step: 1,
-                    back: 0,
-                    exit: 1,
-                },
+    let body = |mut call: Vec<_>| {
+        let (parameters, joins) = loop_inputs(0, 2, [3, 0]);
+        JitBody {
+            scalars: ScalarSsa {
+                homes: Box::new([0, 1, 0, 0, 2, 2]),
+                operands: Box::new([4, 5]),
+                joins,
             },
-            JitBlock {
-                staged_entry: 0,
-                instructions: {
-                    call.extend([
+            overflow: Default::default(),
+            slots: vec![I32, I32, F64],
+            param_count: 2,
+            local_refs: 3,
+            outgoing_refs: 2,
+            outgoing_scalars: 1,
+            blocks: vec![
+                JitBlock {
+                    parameters,
+                    staged_entry: 0,
+                    instructions: vec![
                         StaticRoot {
-                            pc: 13,
+                            pc: 9,
                             slot: Some(1),
                             dst: 1,
                         },
-                        // Snapshot the renewed loop destination before replacing it.
-                        CopyRoot { src: 2, dst: 4 },
                         CopyRoot { src: 1, dst: 2 },
-                        CopyRoot { src: 0, dst: 3 },
-                        // Only an actual consumer exposes this word to Runtime.
-                        Construct(Constructor {
-                            pc: 14,
-                            dst: 0,
-                            kind: ConstructorKind::Tuple,
-                            args: CallArgs {
-                                ref_base: 3,
-                                roots: 2,
-                                scalars: ScalarSnapshot {
-                                    first: 1,
-                                    base: 3,
-                                    count: 1,
-                                },
+                    ],
+                    terminator: ForLoop {
+                        predicate: LoopPredicate::Less,
+                        pc: 10,
+                        index: 2,
+                        next: 3,
+                        limit: 1,
+                        step: 1,
+                        back: 0,
+                        exit: 1,
+                    },
+                },
+                JitBlock {
+                    parameters: Default::default(),
+                    staged_entry: 0,
+                    instructions: {
+                        call.extend([
+                            StaticRoot {
+                                pc: 13,
+                                slot: Some(1),
+                                dst: 1,
                             },
-                            requires_host_check: true,
-                        }),
-                    ]);
-                    call
+                            // Snapshot the renewed loop destination before replacing it.
+                            CopyRoot { src: 2, dst: 4 },
+                            CopyRoot { src: 1, dst: 2 },
+                            CopyRoot { src: 0, dst: 3 },
+                            // Only an actual consumer exposes this word to Runtime.
+                            Construct(Constructor {
+                                pc: 14,
+                                dst: 0,
+                                kind: ConstructorKind::Tuple,
+                                args: CallArgs {
+                                    ref_base: 3,
+                                    roots: 2,
+                                    scalars: ScalarSnapshot {
+                                        first: 1,
+                                        base: 3,
+                                        count: 1,
+                                    },
+                                },
+                                requires_host_check: true,
+                            }),
+                        ]);
+                        call
+                    },
+                    terminator: Return {
+                        pc: 15,
+                        value: JitSlot::Scalar(5),
+                    },
                 },
-                terminator: Return {
-                    pc: 15,
-                    value: JitSlot::Scalar(5),
-                },
-            },
-        ],
+            ],
+        }
     };
     let args = CallArgs {
         ref_base: 3,
@@ -641,14 +652,15 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let fallback_pc = 50;
     let back_pc = 53;
     let base_pc = 54;
+    // Both the prologue and each restart must feed the new
+    // counter into the same parameter as the ordinary back edge.
+    let (parameters, joins) = loop_inputs(3, 3, [6, 2]);
     let [entry] = compile(
         &mut owner,
         [JitBody {
             scalars: ScalarSsa {
                 homes: Box::new([0, 1, 2, 2, 2, 0, 2]),
-                // Both the prologue and each restart must feed the new
-                // counter into the same parameter as the ordinary back edge.
-                transfers: Box::new([edge(3, 0, 3, 6), edge(EdgeArgument::ENTRY, 0, 3, 2)]),
+                joins,
                 operands: Box::new([1, 0, 4]),
             },
             overflow: Default::default(),
@@ -659,6 +671,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
             outgoing_scalars: 3,
             blocks: vec![
                 JitBlock {
+                    parameters,
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
@@ -671,6 +684,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![
                         Numeric {
@@ -705,6 +719,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Branch {
@@ -717,6 +732,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![Constant { dst: 6, bits: 1 }],
                     terminator: Jump {
@@ -725,6 +741,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     },
                 },
                 JitBlock {
+                    parameters: Default::default(),
                     staged_entry: 0,
                     instructions: vec![],
                     terminator: Return {

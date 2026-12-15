@@ -333,6 +333,7 @@ impl Projection<'_> {
             });
             self.scalars.terminator(&mut terminator);
             blocks.push(JitBlock {
+                parameters: Default::default(),
                 staged_entry,
                 instructions,
                 terminator,
@@ -340,16 +341,16 @@ impl Projection<'_> {
         }
         let demand = self.scalars.demand(!accesses.is_empty());
         if demand.locals || demand.window {
-            let graph = Graph::new(
+            let mut graph = Graph::new(
                 self.flow,
-                &blocks,
+                &mut blocks,
                 &starts.starts,
                 demand,
                 &self.scalars.homes,
                 self.cancel,
             )?;
             let facts = extent::derive(&graph, &accesses, self.code, self.constants, self.cancel)?;
-            let joins = self.scalars.resolve(&graph, self.cancel)?;
+            let joins = self.scalars.resolve(&mut graph, self.cancel)?;
             self.scalars.finish(&mut blocks, joins, self.cancel)?;
             for (block, index, fact) in facts {
                 check(self.cancel)?;
@@ -601,6 +602,7 @@ impl Projection<'_> {
         };
         let default = residual.map_or(default, |terminator| {
             starts.schedule(Pending::Residual(Box::new(JitBlock {
+                parameters: Default::default(),
                 staged_entry,
                 instructions: Vec::new(),
                 terminator,
