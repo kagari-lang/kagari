@@ -776,7 +776,7 @@ Reproduce with
 `cargo test -p kagari-compiler --lib tests::lower::aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions -- --exact`.
 
 The SDK's `provider_callback_retains_captures_partial_output_and_heap_results` fails during
-parsing with `KG_PARSE_EXPECTED_USE_ALIAS`. The fixture uses the reserved `native` keyword as an
+parsing with `E0008`. The fixture uses the reserved `native` keyword as an
 import alias. The first diagnostic reproduces in a pre-SO00 SDK test binary. The SDK embedding
 fixture owns that follow-up. Reproduce with
 `cargo test -p kagari --lib provider_callback_retains_captures_partial_output_and_heap_results`.
@@ -1935,7 +1935,7 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-Active rollout. NI01 passed focused local acceptance. DX01 is active. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
+Active rollout. NI01 and DX01 passed focused local acceptance. DX02 is active. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
 [diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan) and
 [incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
 designs own their individual phases. The sequence below coordinates their

@@ -145,11 +145,21 @@ retain script objects or execution leases.
 ## Source-tool diagnostics
 
 `kagari-source::presentation::DiagnosticRecord` owns detached source diagnostics:
-severity, stable code, message, optional revision-qualified `FileSpan`, secondary
+severity, stable code, optional slug, message, revision-qualified `FileSpan` when available, secondary
 labels and notes. HIR and the SDK convert their errors at this boundary. The CLI
 renderer only needs these records and retained source text, never an analysis
 object or runtime. It validates file identity, revision, bounds and UTF-8 positions
 before rendering an excerpt; unavailable locations remain explicit.
+
+Each language diagnostic selects a registered rule from its typed cause.
+The [registry](../../crates/kagari-source/src/error_codes.rs) supplies the
+short code, slug, category and title. For example, a function argument of
+the wrong type has code `E0204` and slug `argument-type-mismatch`. Tools
+use the registered category directly. The digits do not encode a policy.
+A Rust Host registration error stays with the SDK. A forbidden assignment
+in the script is a language error. A conflict on a live Host loan remains
+an execution error. Lints keep their rule names when promoted to errors.
+Only compiler rules supply a slug.
 
 The [source-tool output contract](toolchain-tools.md#output-contracts) defines human
 and JSON positions, ordering, envelopes and summaries. Source-tool JSON uses

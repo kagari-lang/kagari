@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_RESOLVE_UNKNOWN_NAME",
+    "code": "E0101",
     "labels": [
       {
         "message": "primary",

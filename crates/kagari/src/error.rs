@@ -10,6 +10,8 @@ use kagari_compiler::source::lower::MirLoweringError;
 #[cfg(feature = "source")]
 use kagari_package::error::PackageError;
 use kagari_runtime::error::RuntimeError;
+#[cfg(feature = "diagnostic-help")]
+use kagari_source::error_codes;
 #[cfg(feature = "source")]
 use kagari_source::{
     diagnostic::Diagnostic,
@@ -19,6 +21,13 @@ use kagari_source::{
 };
 #[cfg(feature = "source")]
 use smallvec::SmallVec;
+
+/// Look up the compiler handbook by code or exact slug without starting an engine.
+/// Returns `None` for unknown codes, operational errors and lint names.
+#[cfg(feature = "diagnostic-help")]
+pub fn explain(query: &str) -> Option<&'static str> {
+    error_codes::lookup(query).map(|spec| spec.explanation())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompilationPhase {

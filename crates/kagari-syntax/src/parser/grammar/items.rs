@@ -385,7 +385,7 @@ impl Parser<'_> {
 
     fn parse_fields(&mut self) -> FieldList {
         let fields_mark = self.begin();
-        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedTraitBodyStart);
+        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
         let (fields, _) = self.list(
             TokenKind::RBrace,
             Self::field_starts,
@@ -487,7 +487,7 @@ impl Parser<'_> {
         let generics = self.parse_generic_params();
         let where_clause = self.parse_where_clause();
         let variants_mark = self.begin();
-        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedImplBodyStart);
+        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedEnumBodyStart);
         let (variants, _) = self.list(
             TokenKind::RBrace,
             Self::variant_starts,

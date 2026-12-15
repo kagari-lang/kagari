@@ -42,10 +42,7 @@ fn signatures_and_imported_calls_survive_dependency_body_errors() {
             .iter()
             .map(|d| d.kind.code())
             .collect::<Vec<_>>(),
-        [
-            "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
-            "KG_TYPE_CALL_ARITY_MISMATCH"
-        ]
+        ["E0204", "E0215"]
     );
     assert!(
         file.analyze(&Default::default())

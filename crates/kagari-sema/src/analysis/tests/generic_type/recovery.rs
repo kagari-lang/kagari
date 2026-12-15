@@ -350,7 +350,7 @@ fn aggregate_bounds_are_checked_for_annotations_constructors_and_forwarded_param
             analysis
                 .diagnostics()
                 .iter()
-                .any(|d| d.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED"),
+                .any(|d| d.kind.code() == "E0225"),
             "{text}: {:?}",
             analysis.diagnostics()
         );

@@ -407,7 +407,12 @@ functions retain a declaration and a binding domain rather than freezing its bod
 
 ## Error and diagnostic model
 
-SDK source preparation reports stable diagnostic codes and source revisions.
+SDK source preparation reports [compiler codes, slugs and source revisions](error-reporting.md#source-tool-diagnostics).
+Enable the optional `diagnostic-help` feature to call
+`kagari::error::explain("E0204")` or
+`kagari::error::explain("argument-type-mismatch")`. The result borrows
+static Markdown and is `None` for unknown queries, lint names and runtime
+codes. This feature can be selected independently of `source`.
 Verification and linking report structured executable/admission failures.
 `ExecutionError` has a `RuntimeErrorKind`, the available origin, and optional
 bounded async provenance. Debug or attached source text can augment locations

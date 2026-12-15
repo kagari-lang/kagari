@@ -14,11 +14,7 @@ use kagari::{
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_lint::{
-    LintError, lint,
-    policy::Policy,
-    registry::{LintId, RULES},
-};
+use kagari_lint::{LintError, lint, policy::Policy};
 use kagari_package::{
     error::PackageError,
     lock::ResolutionOptions,
@@ -96,24 +92,6 @@ pub(crate) fn lint_project(
     let result = project_into(args, cwd, &mut report, Some(policy));
     request_error(&mut report, result);
     report.finish(args.message_format)
-}
-
-pub(crate) fn rule_help(rule: Option<LintId>) {
-    for entry in RULES
-        .iter()
-        .filter(|entry| rule.is_none_or(|id| entry.id == id))
-    {
-        println!(
-            "{} (default: {:?}, stage: {:?})",
-            entry.name, entry.default_level, entry.stage
-        );
-        if rule.is_some() {
-            println!(
-                "{}\nScope: {}\n{}\nLimitations: {}",
-                entry.rationale, entry.scope, entry.example, entry.limitation
-            );
-        }
-    }
 }
 
 /// Mandatory checking and optional rules consume the very same analysis handle.

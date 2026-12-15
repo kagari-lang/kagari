@@ -333,7 +333,7 @@ fn method_catalog_preserves_checked_bounds_beside_an_invalid_constraint() {
         file.analyze(&Default::default()).unwrap().diagnostics()[0]
             .kind
             .code(),
-        "KG_TYPE_UNKNOWN_TRAIT"
+        "E0114"
     );
     let authoring_facts = file.analyze(&Default::default()).unwrap().clone();
     let facts = authoring_facts.facts();
@@ -386,7 +386,7 @@ fn duplicate_trait_and_impl_methods_are_diagnosed_before_codegen() {
                 .unwrap()
                 .diagnostics()
                 .iter()
-                .any(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_METHOD")
+                .any(|d| d.kind.code() == "E0111")
         );
         assert!(
             file.analyze(&Default::default())
@@ -501,7 +501,7 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
         invalidated
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_TYPE_RETURN_TYPE_MISMATCH")
+            .any(|d| d.kind.code() == "E0229")
     );
     let mut fresh_db = SemanticDb::default();
     let fresh_declarations = fresh_db

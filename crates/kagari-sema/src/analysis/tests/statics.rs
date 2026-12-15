@@ -158,40 +158,22 @@ fn static_cycles_and_runtime_traps_are_checked_without_const_evaluation() {
 #[test]
 fn static_annotations_initializers_and_rebinding_are_fully_checked() {
     for (text, expected) in [
-        (
-            "static val x: i32 = true;",
-            "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
-        ),
-        ("static var x: Missing = 1;", "KG_TYPE_UNKNOWN_ANNOTATION"),
-        ("static val x: _ = 1;", "KG_TYPE_UNKNOWN_ANNOTATION"),
+        ("static val x: i32 = true;", "E0218"),
+        ("static var x: Missing = 1;", "E0107"),
+        ("static val x: _ = 1;", "E0107"),
         (
             "struct Box<T> { val x: T } static val x: Box = Box { x: 1 };",
-            "KG_TYPE_UNKNOWN_ANNOTATION",
+            "E0107",
         ),
-        (
-            "static val x: i32 = 1; fn bad() { x = 2; }",
-            "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
-        ),
-        (
-            "static var x: i32 = 1; fn bad() { x = true; }",
-            "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
-        ),
-        ("static val x: i32 = missing();", "KG_RESOLVE_UNKNOWN_NAME"),
-        (
-            "fn f(x: i32) { static val s: i32 = x; }",
-            "KG_RESOLVE_UNKNOWN_NAME",
-        ),
-        (
-            "fn f<T>() { static val s: T = 1; }",
-            "KG_TYPE_UNKNOWN_ANNOTATION",
-        ),
-        (
-            "fn f() -> i32 { { static var x: i32 = 1; } x }",
-            "KG_RESOLVE_UNKNOWN_NAME",
-        ),
+        ("static val x: i32 = 1; fn bad() { x = 2; }", "E0217"),
+        ("static var x: i32 = 1; fn bad() { x = true; }", "E0218"),
+        ("static val x: i32 = missing();", "E0101"),
+        ("fn f(x: i32) { static val s: i32 = x; }", "E0101"),
+        ("fn f<T>() { static val s: T = 1; }", "E0107"),
+        ("fn f() -> i32 { { static var x: i32 = 1; } x }", "E0101"),
         (
             "fn f() { static val s: i32 = 1; { static var s: i32 = 2; } }",
-            "KG_RESOLVE_DUPLICATE_DECLARATION",
+            "E0108",
         ),
     ] {
         let result = analyze(text);

@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_RETURN_TYPE_MISMATCH",
+    "code": "E0229",
     "labels": [
       {
         "message": "primary",

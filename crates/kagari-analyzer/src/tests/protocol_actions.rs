@@ -118,7 +118,7 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
     );
     let unresolved = COMPLETION.replace("hel()", "helper()");
     client.open(&file, 1, &unresolved);
-    let unknown = diagnostic(&mut client, &file, 1, "KG_RESOLVE_UNKNOWN_NAME");
+    let unknown = diagnostic(&mut client, &file, 1, "E0101");
     let action = quickfix(&mut client, &file, unknown, "Import crate::api::helper");
     assert!(action.edit.is_none() && action.data.is_some());
     let imported = resolve_and_apply(&mut client, &file, &unresolved, action.clone());
@@ -141,7 +141,7 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
 
     let hidden = COMPLETION.replace("hel()", "hidden()");
     client.change(&file, 3, &hidden);
-    let missing = diagnostic(&mut client, &file, 3, "KG_RESOLVE_UNKNOWN_NAME");
+    let missing = diagnostic(&mut client, &file, 3, "E0101");
     assert!(
         actions(
             &mut client,
@@ -154,7 +154,7 @@ fn code_actions_apply_import_trait_lint_and_organization_edits() {
     );
 
     client.change(&file, 4, TRAIT);
-    let missing = diagnostic(&mut client, &file, 4, "KG_TYPE_TRAIT_METHOD_MISMATCH");
+    let missing = diagnostic(&mut client, &file, 4, "E0228");
     let action = quickfix(
         &mut client,
         &file,

@@ -1,6 +1,6 @@
 # Compiler diagnostics, error codes and build progress
 
-> **Status** — DX01 is active in the joint rollout. DX02–DX04 are queued.
+> **Status** — DX01 passed focused local acceptance. DX02 is active. DX03–DX04 follow IB01.
 > The [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > coordinates the interop and incremental build phases.
 > Examples show the target behavior. The current contracts live in
@@ -109,10 +109,9 @@ flow continues to use typed errors.
 
 ### 3.1 Diagnostic identity and explanations
 
-At this baseline [DiagnosticKind::code](../crates/kagari-source/src/diagnostic.rs#L328)
-contains 123 distinct codes, including 58 parser codes and 47 type codes.
-Replace the language mappings directly. Do not keep a legacy-code field,
-lookup aliases or parallel language registries.
+The [compiler registry](../crates/kagari-source/src/error_codes.rs)
+owns the language mappings. The typed cause selects its entry before message
+formatting. There are no lookup aliases or parallel language registries.
 
 | Finding | Identity | Policy owner |
 | --- | --- | --- |
@@ -160,7 +159,7 @@ only. Consumers use the explicit category, never a numeric range test.
 | E0400–E0499 | Statically checked Host and Native contracts | E0405 compound assignment to Host field |
 | E0500–E0599 | Lowering and compiler limits | E0503 compile limit exceeded |
 
-The proposed `kagari-source/src/error_codes.rs` owns `ErrorCode`, `ErrorCategory`
+The registry in `kagari-source/src/error_codes.rs` owns `ErrorCode`, `ErrorCategory`
 and `ErrorSpec`. An exhaustive `DiagnosticKind::spec()` with no fallback
 returns the registered code, stable slug, category, title and explanation key.
 Generate lookup and enumeration from the same entries. Validate uniqueness,
@@ -173,8 +172,8 @@ a multi-file error, document the required setup. The CLI and optional SDK help
 feature embed these files with `include_str!`. A compiler-free host need not
 link the handbook. The website can enumerate the same registered entries.
 
-Replace the existing [kg lint --explain RULE](../crates/kagari-cli/src/args.rs#L330)
-option with one top-level command. Keep `kg lint --list-rules`.
+The [explanation command](../crates/kagari-cli/src/explain.rs) serves both
+registries. `kg lint --list-rules` lists lint names.
 
 ```text
 kg explain E0204
@@ -567,6 +566,32 @@ assertions independently of rendered snapshots.
 
 ### DX01 — Registry and explanation lookup
 
+**Implemented and checked locally.** The 123 earlier mappings included
+seven keyword variants with no parser producer and an unused reference
+error. Retire those variants and leave their numbers unassigned. Enum body
+recovery now has its own rule. Seven recovery sites now select the actual
+construct at the offending token. For example, `struct A }` reports the
+missing opening brace of a struct, with the same lossless source and span.
+
+The resulting 116 rules share one exhaustive mapping, short codes, exact
+slugs and an opt-in handbook. The CLI enables it. The SDK also builds with
+only `diagnostic-help` enabled. The [source diagnostic contract](spec/error-reporting.md#source-tool-diagnostics)
+and [tool output](spec/toolchain-tools.md#output-contracts) define the
+identities and nullable slug. No persistent compiler products exist at this
+stage. The registry does not affect runtime codes or executable layouts.
+
+Local checks exercised short codes and slugs, lint identity under promotion,
+CLI process and JSON fixtures, analyzer queries and LSP publication, SDK
+reports, NI01 registration and field access, and a runtime trap. The
+new CLI checked 110 pairs of examples from the handbook. Failing syntax
+examples used syntax-only checking, other errors used full checking and
+corrected examples passed full checking. The nesting example used 1,200
+pairs of parentheses. Import tests cover the four module setups and the
+Core provider test covers the language-role example. E0502 illustrates
+an internal lowering request, which cannot be submitted as source.
+Structure, formatting, workspace Clippy and whitespace checks passed.
+Full workspace tests and feature and platform matrices remain CI work.
+
 - Add the registry and exhaustive mapping. Migrate compiler producers,
   SDK, CLI, analyzer, examples and diagnostic expectations together. Add
   nullable JSON slugs. Replace the lint-only explanation option with
@@ -579,6 +604,11 @@ assertions independently of rendered snapshots.
   static violation receives a compiler code.
 
 ### DX02 — Evidence, SDK reports and consumers
+
+The E0211 handbook example exposed a secondary E0212 claiming an unresolved
+constant type is heap-backed. Check the recovery path in
+[constant checking](../crates/kagari-sema/src/typeck/check/constants.rs)
+when suppressing unsupported secondary claims. Preserve independent errors.
 
 1. Extend the detached record and bind primary, related and edit locations at
    the producer handoff. Implement the first-wave cases in §3.2.

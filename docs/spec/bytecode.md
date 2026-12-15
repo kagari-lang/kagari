@@ -251,7 +251,7 @@ analysis cancellation, including public-template indexing and each layout/member
 comparison, and caps its block/value dataflow matrix at 64 MiB. Failures
 carry `KG_IR_*` codes, function/block/instruction positions and available source
 spans. During source compilation, encoding or verification-state limits become
-`KG_COMPILE_LIMIT_EXCEEDED` diagnostics.
+`E0503` diagnostics.
 
 This boundary validates declared layouts but does not yet prove the exact nominal
 type of every heap-valued operand. Runtime host calls validate nominal object types

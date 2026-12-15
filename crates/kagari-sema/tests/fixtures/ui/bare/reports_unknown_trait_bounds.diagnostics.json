@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_UNKNOWN_TRAIT",
+    "code": "E0114",
     "labels": [
       {
         "message": "primary",

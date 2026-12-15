@@ -154,6 +154,7 @@ fn projection_rejects_uncaptured_stale_and_invalid_primary_and_label_spans() {
     let span = source.span(Span::new(0, 2)).unwrap();
     let record = DiagnosticRecord {
         code: "ONE".into(),
+        slug: None,
         severity: Severity::Error,
         span: Some(span),
         message: "first".into(),
@@ -207,6 +208,7 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
     let records = vec![
         DiagnosticRecord {
             code: "ONE".into(),
+            slug: None,
             severity: Severity::Error,
             span: Some(left),
             message: "first".into(),
@@ -224,6 +226,7 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
         },
         DiagnosticRecord {
             code: "TWO".into(),
+            slug: None,
             severity: Severity::Warning,
             span: None,
             message: "second".into(),

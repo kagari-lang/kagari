@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_RESOLVE_DUPLICATE_DECLARATION",
+    "code": "E0108",
     "labels": [
       {
         "message": "primary",

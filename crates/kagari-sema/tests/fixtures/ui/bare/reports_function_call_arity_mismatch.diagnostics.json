@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_CALL_ARITY_MISMATCH",
+    "code": "E0215",
     "labels": [
       {
         "message": "primary",

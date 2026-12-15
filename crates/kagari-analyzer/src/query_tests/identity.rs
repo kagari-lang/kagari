@@ -765,7 +765,7 @@ fn bound_navigation_retains_valid_references_beside_unknown_constraints() {
         analysis.analyze(&Default::default()).unwrap().diagnostics()
     );
     let diagnostic = &analysis.analyze(&Default::default()).unwrap().diagnostics()[0];
-    assert_eq!(diagnostic.kind.code(), "KG_TYPE_UNKNOWN_TRAIT");
+    assert_eq!(diagnostic.kind.code(), "E0114");
     assert_eq!(
         diagnostic.span,
         Some(Span::new(

@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_TRAIT_METHOD_MISMATCH",
+    "code": "E0228",
     "labels": [
       {
         "message": "primary",

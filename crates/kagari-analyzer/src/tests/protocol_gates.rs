@@ -93,7 +93,7 @@ fn superseded_definition_cannot_resolve_a_different_symbol_at_the_same_utf16_pos
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(
         diagnostics[0].code,
-        Some(NumberOrString::String("KG_RESOLVE_UNKNOWN_NAME".into()))
+        Some(NumberOrString::String("E0101".into()))
     );
     assert!(diagnostics[0].message.contains("missing_after"));
     let transcript = client.shutdown();

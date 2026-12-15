@@ -24,7 +24,7 @@ impl Parser<'_> {
             bounds: self.parse_trait_bound_list().node,
         });
         let where_clause = self.parse_where_clause();
-        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
+        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedTraitBodyStart);
         let members = self.parse_members(TraitDef::MEMBERS_FIELD, false);
         let close = self.expect(TokenKind::RBrace, DiagnosticKind::ExpectedBlockEnd);
         let site = self.end(mark);
@@ -58,7 +58,7 @@ impl Parser<'_> {
         });
         let target = self.parse_type_ref().node;
         let where_clause = self.parse_where_clause();
-        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedStructBodyStart);
+        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedImplBodyStart);
         let members = self.parse_members(ImplBlock::MEMBERS_FIELD, true);
         let close = self.expect(TokenKind::RBrace, DiagnosticKind::ExpectedBlockEnd);
         let site = self.end(mark);

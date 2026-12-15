@@ -102,7 +102,7 @@ fn impl_headers_keep_trait_targets_arguments_and_exact_source_positions() {
         .unwrap()
         .diagnostics()
         .iter()
-        .find(|d| d.kind.code() == "KG_TYPE_INVALID_TRAIT_REFERENCE")
+        .find(|d| d.kind.code() == "E0206")
         .unwrap();
     assert_eq!(error.span, Some(span));
     assert_eq!(
@@ -275,7 +275,7 @@ fn imported_trait_headers_keep_distinct_executable_identities() {
             .unwrap()
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_TYPE_UNKNOWN_TRAIT")
+            .any(|d| d.kind.code() == "E0114")
     );
     assert!(
         analysis

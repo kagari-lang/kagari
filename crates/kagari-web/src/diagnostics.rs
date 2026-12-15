@@ -36,6 +36,7 @@ pub(crate) struct Label {
 #[derive(Serialize)]
 pub(crate) struct Diagnostic {
     code: String,
+    slug: Option<&'static str>,
     severity: &'static str,
     message: String,
     location: Option<Location>,
@@ -123,6 +124,7 @@ fn convert(record: &DiagnosticRecord, snapshot: &SourceSnapshot) -> Diagnostic {
         .collect();
     Diagnostic {
         code: prefix(&record.code, 128).to_owned(),
+        slug: record.slug,
         severity: match record.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",

@@ -343,7 +343,7 @@ def expect_missing_number(diagnostics, text):
 
     require(any(
         item.get("severity") == 1
-        and item.get("code") == "KG_RESOLVE_UNKNOWN_NAME"
+        and item.get("code") == "E0101"
         and NUMBER in item["message"]
         and coordinates(item["range"]["start"]) <= coordinates(token_start)
         and coordinates(item["range"]["end"]) >= coordinates(token_end)
@@ -545,7 +545,7 @@ def check_standard_prelude(exporter, analyzer_exe, project, timeout):
         prelude.unlink()
         client.watched(prelude, DELETED)
         [diagnostics] = client.diagnostics((root, 2))
-        require(any(item.get("code") == "KG_RESOLVE_UNKNOWN_NAME" and "Some" in item["message"]
+        require(any(item.get("code") == "E0101" and "Some" in item["message"]
                     for item in diagnostics), f"expected missing prelude names, got {diagnostics}")
         require(client.definition(root, draft, "len") is None,
                 "the removed prelude still supplies method imports")

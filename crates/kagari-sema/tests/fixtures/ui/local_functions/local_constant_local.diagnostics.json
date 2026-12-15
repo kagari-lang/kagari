@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_SYNTAX_UNSUPPORTED",
+    "code": "E0061",
     "labels": [
       {
         "message": "primary",
@@ -21,7 +21,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_CONST_INITIALIZER",
+    "code": "E0212",
     "labels": [
       {
         "message": "primary",

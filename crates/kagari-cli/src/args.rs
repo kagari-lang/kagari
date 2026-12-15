@@ -5,7 +5,7 @@ mod tests;
 
 use crate::report::MessageFormat;
 use clap::{
-    ArgGroup, ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
+    ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
     error::{ContextKind, ContextValue, ErrorKind},
 };
@@ -39,7 +39,7 @@ pub(crate) enum Command {
     },
     ListRules,
     Explain {
-        rule: LintId,
+        query: String,
     },
     FormatProject {
         project: ProjectArgs,
@@ -148,6 +148,7 @@ Core:
 Code Quality:
   fmt      Format source files
   lint     Report source diagnostics
+  explain  Explain a compiler diagnostic or lint rule
 
 Inspection:
   inspect  Validate and disassemble a bytecode artifact offline
@@ -176,6 +177,12 @@ enum Operation {
     Fmt(FmtArgs),
     /// Check required language rules and report optional lint findings.
     Lint(LintArgs),
+    /// Explain a compiler diagnostic or lint rule without loading a project.
+    Explain {
+        /// Compiler code (E0204), exact slug (argument-type-mismatch) or lint name (unused_binding).
+        #[arg(value_name = "CODE_OR_NAME", value_parser = NonEmptyStringValueParser::new())]
+        query: String,
+    },
     /// Verify and disassemble bytecode without executing it.
     Inspect(InspectArgs),
 }
@@ -357,19 +364,14 @@ struct FmtArgs {
 }
 
 #[derive(Args)]
-#[command(group(ArgGroup::new("rule_help").args(["list_rules", "explain"]).conflicts_with_all(["target", "selection", "resolution", "message_format", "allow", "warn", "deny"])))]
 struct LintArgs {
     /// A standalone source file. Omit to lint the selected project.
     #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
     target: Option<PathBuf>,
 
-    /// List the available lint rules.
-    #[arg(long)]
+    /// List available lint rules. Use `kg explain <RULE>` for details.
+    #[arg(long, conflicts_with_all = ["target", "selection", "resolution", "message_format", "allow", "warn", "deny"])]
     list_rules: bool,
-
-    /// Explain one lint rule.
-    #[arg(long, value_name = "RULE", value_parser = lint_id)]
-    explain: Option<LintId>,
 
     /// Allow a rule (repeatable).
     #[arg(short = 'A', value_name = "RULE", value_parser = lint_id)]
@@ -440,6 +442,7 @@ impl Cli {
                     .subcommand_matches("lint")
                     .expect("parsed lint command"),
             ),
+            Operation::Explain { query } => Command::Explain { query },
             Operation::Inspect(args) => args.into_command(),
         };
         Ok(Self {
@@ -594,9 +597,6 @@ impl FmtArgs {
 
 impl LintArgs {
     fn into_command(self, matches: &ArgMatches) -> Command {
-        if let Some(rule) = self.explain {
-            return Command::Explain { rule };
-        }
         if self.list_rules {
             return Command::ListRules;
         }

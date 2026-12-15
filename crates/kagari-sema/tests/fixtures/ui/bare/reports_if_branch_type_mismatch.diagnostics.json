@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_IF_BRANCH_TYPE_MISMATCH",
+    "code": "E0309",
     "labels": [
       {
         "message": "primary",

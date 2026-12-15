@@ -997,9 +997,9 @@ checking, Self substitution, and definition queries. Invalid parameter types ret
 Error facts without discarding later parameters or unrelated declarations.
 
 Two distinct bounds offering the same method name make an unqualified call
-ambiguous (`KG_TYPE_AMBIGUOUS_METHOD`); bound order never selects a winner.
+ambiguous (`E0112`); bound order never selects a winner.
 Repeating the same bound does not create another candidate. Duplicate method
-declarations within a trait or impl produce `KG_RESOLVE_DUPLICATE_METHOD`.
+declarations within a trait or impl produce `E0111`.
 Ambiguous calls have no selected method target and cannot enter code generation.
 
 The runtime represents script-backed interface values as generation-checked

@@ -62,7 +62,7 @@ fn oversized_inline_module_returns_recovery_diagnostics_without_stranding_defini
     let diagnostics = client.wait_diagnostics(&wide, 2).diagnostics;
     let limit = diagnostics
         .iter()
-        .find(|d| d.code == Some(NumberOrString::String("KG_COMPILE_LIMIT_EXCEEDED".into())))
+        .find(|d| d.code == Some(NumberOrString::String("E0503".into())))
         .expect("module identity recovery diagnostic");
     assert_eq!(limit.range, range);
     assert_eq!(limit.severity, Some(DiagnosticSeverity::ERROR));
@@ -172,7 +172,7 @@ fn manifest_only_alias_edit_replaces_resolution_and_diagnostics_at_the_same_docu
         let diagnostic = &publication.diagnostics[0];
         assert_eq!(
             diagnostic.code,
-            Some(NumberOrString::String("KG_RESOLVE_UNKNOWN_NAME".into()))
+            Some(NumberOrString::String("E0101".into()))
         );
         assert_eq!(
             diagnostic.range,
@@ -417,12 +417,7 @@ fn library_signature_edit_rechecks_app_and_retains_independent_tool_view() {
     let [error] = publication.diagnostics.as_slice() else {
         panic!("expected the return type error in the untouched app: {publication:?}");
     };
-    assert_eq!(
-        error.code,
-        Some(NumberOrString::String(
-            "KG_TYPE_RETURN_TYPE_MISMATCH".into()
-        ))
-    );
+    assert_eq!(error.code, Some(NumberOrString::String("E0229".into())));
     assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
     assert_eq!(
         error.range,
@@ -524,10 +519,7 @@ fn shared_rules_publication(error_first: bool) -> Vec<Diagnostic> {
     let [error] = errors.as_slice() else {
         panic!("expected the unresolved backend declaration: {errors:?}");
     };
-    assert_eq!(
-        error.code,
-        Some(NumberOrString::String("KG_RESOLVE_UNKNOWN_NAME".into()))
-    );
+    assert_eq!(error.code, Some(NumberOrString::String("E0101".into())));
     assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
     assert_eq!(
         error.range,

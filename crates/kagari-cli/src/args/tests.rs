@@ -101,8 +101,8 @@ fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Comma
 #[case::fmt_rejects_resolution(&["fmt", "--workspace", "--frozen"])]
 #[case::zero_max_width(&["fmt", "file.kgr", "--max-width", "0"])]
 #[case::lint_help_with_resolution(&["lint", "--list-rules", "--locked"])]
-#[case::lint_help_with_json(&["lint", "--explain", "unused_binding", "--message-format", "json"])]
-#[case::lint_help_with_override(&["lint", "--explain", "unused_binding", "-D", "warnings"])]
+#[case::lint_help_with_json(&["lint", "--list-rules", "--message-format", "json"])]
+#[case::lint_help_with_override(&["lint", "--list-rules", "-D", "warnings"])]
 fn project_options_reject_invalid_combinations(#[case] args: &[&str]) {
     assert_eq!(parse(args).unwrap_err().exit_code(), 2, "{args:?}");
 }

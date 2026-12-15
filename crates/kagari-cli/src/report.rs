@@ -1,6 +1,6 @@
 //! Terminal and JSON rendering use only presentation records and retained text.
 
-use crate::CliError;
+use crate::{CliError, explain};
 use clap::ValueEnum;
 use kagari_source::{
     diagnostic::Severity, identity::FileSpan, line_index::PositionEncoding,
@@ -50,6 +50,7 @@ pub(crate) struct Record {
     kind: &'static str,
     context: String,
     code: String,
+    slug: Option<&'static str>,
     severity: &'static str,
     message: String,
     location: Option<Location>,
@@ -135,6 +136,7 @@ impl Report {
             kind: "diagnostic",
             context: context.into(),
             code: diagnostic.code,
+            slug: diagnostic.slug,
             severity: match diagnostic.severity {
                 Severity::Error => "error",
                 Severity::Warning => "warning",
@@ -151,6 +153,7 @@ impl Report {
             kind: "diagnostic",
             context: context.into(),
             code: code.into(),
+            slug: None,
             severity: "error",
             message: message.into(),
             location: None,
@@ -164,6 +167,12 @@ impl Report {
             self.summary.exit_code = 1;
         }
         self.records.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+        let hint = match format {
+            MessageFormat::Human => {
+                explain::hint(self.records.iter().map(|record| record.code.as_str()))
+            }
+            MessageFormat::Json => String::new(),
+        };
         let write = || -> io::Result<()> {
             match format {
                 MessageFormat::Json => {
@@ -182,9 +191,14 @@ impl Report {
                     for record in &self.records {
                         writeln!(output, "{}", human(record))?;
                     }
+                    let suffix = if self.summary.exit_code == 0 {
+                        hint.as_str()
+                    } else {
+                        ""
+                    };
                     writeln!(
                         output,
-                        "{}: {} succeeded, {} failed, {} incomplete",
+                        "{}: {} succeeded, {} failed, {} incomplete{suffix}",
                         self.summary.command,
                         self.summary.succeeded,
                         self.summary.failed,
@@ -197,13 +211,13 @@ impl Report {
         if self.summary.exit_code == 0 {
             Ok(())
         } else {
-            Err(CliError::message(
-                self.summary.exit_code,
-                self.records
-                    .first()
-                    .map(|record| format!("diagnostics emitted: {}", record.message))
-                    .unwrap_or_else(|| "diagnostics emitted".into()),
-            ))
+            let mut message = self
+                .records
+                .first()
+                .map(|record| format!("diagnostics emitted: {}", record.message))
+                .unwrap_or_else(|| "diagnostics emitted".into());
+            message.push_str(&hint);
+            Err(CliError::message(self.summary.exit_code, message))
         }
     }
 }

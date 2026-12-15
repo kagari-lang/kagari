@@ -35,7 +35,7 @@ fn unused_generic_storage_declarations_are_rejected_at_their_binders() {
     );
     assert_eq!(native.span.unwrap().start, text.find('T').unwrap());
     assert!(matches!(&error.kind, DiagnosticKind::GenericHostType { name } if name == "Handle"));
-    assert_eq!(error.kind.code(), "KG_TYPE_GENERIC_HOST_TYPE");
+    assert_eq!(error.kind.code(), "E0401");
     assert_eq!(
         error.kind.to_string(),
         "host struct `Handle` cannot declare generic parameters"
@@ -67,7 +67,7 @@ fn compound_assignment_rejects_only_the_selected_host_field() {
         assert_eq!((span.start, span.end), (start, start + target.len()));
     }
     let kind = &diagnostics[0].kind;
-    assert_eq!(kind.code(), "KG_TYPE_COMPOUND_ASSIGNMENT_TO_HOST_FIELD");
+    assert_eq!(kind.code(), "E0405");
     let message = kind.to_string();
     assert!(message.contains("`world.tick = world.tick + 1`"));
     assert!(message.contains("two independent accesses"));

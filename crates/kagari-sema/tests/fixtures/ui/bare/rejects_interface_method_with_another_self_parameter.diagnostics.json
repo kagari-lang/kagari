@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_INVALID_INTERFACE_TYPE",
+    "code": "E0227",
     "labels": [
       {
         "message": "primary",

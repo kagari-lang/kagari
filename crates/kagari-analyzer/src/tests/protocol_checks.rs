@@ -109,12 +109,10 @@ impl Workspace {
 
 fn app_return_error(update: &DiagnosticUpdate) -> bool {
     matches!(&update.context, ContextKey::Package(_, selection) if selection.family.name() == "app")
-        && update.items.iter().any(|item| {
-            item.code
-                == Some(NumberOrString::String(
-                    "KG_TYPE_RETURN_TYPE_MISMATCH".into(),
-                ))
-        })
+        && update
+            .items
+            .iter()
+            .any(|item| item.code == Some(NumberOrString::String("E0229".into())))
 }
 
 fn begin(client: &mut TestLspClient, run: u64) -> ProgressToken {
@@ -190,9 +188,7 @@ fn same_revision_save_preempts_check_without_blocking_hover() {
     assert_eq!(published[0].diagnostics.len(), 1);
     assert_eq!(
         published[0].diagnostics[0].code,
-        Some(NumberOrString::String(
-            "KG_TYPE_RETURN_TYPE_MISMATCH".into()
-        ))
+        Some(NumberOrString::String("E0229".into()))
     );
 }
 

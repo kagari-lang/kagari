@@ -693,7 +693,7 @@ impl Parser<'_> {
             } else if self.at(TokenKind::LBrace) {
                 self.parse_atom()
             } else {
-                self.error_here(DiagnosticKind::ExpectedExpression);
+                self.error_here(DiagnosticKind::ExpectedElseBranch);
                 Built::missing(self.anchor())
             };
             ElseClause {
@@ -719,10 +719,7 @@ impl Parser<'_> {
         let keyword = self.take();
         let scrutinee = self.parse_condition_expr();
         let arms_mark = self.begin();
-        let open = self.expect(
-            TokenKind::LBrace,
-            DiagnosticKind::ExpectedStructLiteralBodyStart,
-        );
+        let open = self.expect(TokenKind::LBrace, DiagnosticKind::ExpectedMatchBodyStart);
         let allow_struct_literals = open.as_ref().is_some() || self.allow_struct_literals;
         let (arms, _) = self.with_struct_literals(allow_struct_literals, |parser| {
             parser.list(
@@ -763,7 +760,7 @@ impl Parser<'_> {
                 expression: expression.node,
             }
         });
-        let arrow = self.expect(TokenKind::FatArrow, DiagnosticKind::UnexpectedToken);
+        let arrow = self.expect(TokenKind::FatArrow, DiagnosticKind::ExpectedMatchArmArrow);
         let expression = self.parse_expr();
         let site = self.end(mark);
         Built::present(

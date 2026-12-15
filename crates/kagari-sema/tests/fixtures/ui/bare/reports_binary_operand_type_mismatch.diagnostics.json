@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_BINARY_OPERAND_TYPE_MISMATCH",
+    "code": "E0219",
     "labels": [
       {
         "message": "primary",

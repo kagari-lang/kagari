@@ -12,7 +12,7 @@ enum Fault {
     Orphan,
     UnknownField,
     DuplicateField,
-    MissingField,
+    MissingField(&'static str),
     MissingLabelLocation,
     WrongType,
     InvalidRange,
@@ -36,7 +36,8 @@ enum Fault {
 #[case::orphan(Fault::Orphan)]
 #[case::unknown_field(Fault::UnknownField)]
 #[case::duplicate_field(Fault::DuplicateField)]
-#[case::missing_nullable_field(Fault::MissingField)]
+#[case::missing_nullable_location(Fault::MissingField("location"))]
+#[case::missing_nullable_slug(Fault::MissingField("slug"))]
 #[case::missing_label_location(Fault::MissingLabelLocation)]
 #[case::wrong_field_type(Fault::WrongType)]
 #[case::invalid_source_range(Fault::InvalidRange)]
@@ -57,7 +58,7 @@ enum Fault {
 #[case::unknown_summary_field(Fault::UnknownSummaryField)]
 #[case::positional_diagnostic_record(Fault::PositionalRecord(
     0,
-    &["type", "context", "code", "severity", "message", "location", "labels", "notes"]
+    &["type", "context", "code", "slug", "severity", "message", "location", "labels", "notes"]
 ))]
 #[case::positional_summary_record(Fault::PositionalRecord(
     1,
@@ -169,8 +170,8 @@ fn rejects_invalid_expectations(#[case] fault: Fault) {
             match other {
                 Fault::UnknownField => records[0]["unexpected"] = json!(true),
                 Fault::UnknownSummaryField => records[1]["unexpected"] = json!(true),
-                Fault::MissingField => {
-                    records[0].as_object_mut().unwrap().remove("location");
+                Fault::MissingField(name) => {
+                    records[0].as_object_mut().unwrap().remove(name);
                 }
                 Fault::WrongType => records[0]["location"]["revision"] = json!("1"),
                 Fault::InvalidRange => records[0]["location"]["byte_start"] = json!(100),

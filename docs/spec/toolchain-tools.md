@@ -112,7 +112,9 @@ kg check --syntax-only script.kgr
 kg lint -p app -D warnings
 kg lint script.kgr -A unused_binding
 kg lint --list-rules
-kg lint --explain unnecessary_var
+kg explain E0204
+kg explain argument-type-mismatch
+kg explain unnecessary_var
 ```
 
 Without a file, discovery starts at the nearest `Kagari.toml`, or the manifest
@@ -208,7 +210,14 @@ resolution, typing, declaration and boundary diagnostics never enter lint policy
 
 All six default to **warn**. Findings include source locations and explanatory
 notes, with no executable edits. The static [registry](../../crates/kagari-lint/src/registry.rs)
-is also exposed by `--list-rules` and `--explain RULE`.
+is also exposed by `kg lint --list-rules` and `kg explain RULE`.
+
+`kg explain` works outside a project. It accepts a compiler code such as
+`E0204` or `e0204`, an exact slug such as `argument-type-mismatch`, or a
+lint name. Compiler entries include an example and a correction. An unknown
+query is a usage error (exit 2) and may include one nearby spelling.
+Human check and lint output can end with one explanation hint for a
+reported compiler rule or lint.
 
 | Rule | Scope and rationale | Warn / accepted example | Limits and exemptions |
 | --- | --- | --- | --- |
@@ -306,7 +315,8 @@ four-column stops and Unicode text is preserved. The presentation record and
 renderer require neither HIR objects nor a runtime. See [diagnostic ownership](error-reporting.md#source-tool-diagnostics).
 
 JSON output is newline-delimited objects on stdout, ending with one summary.
-Diagnostics have `type`, `context` (selected root), `code`, `severity`, `message`,
+Every diagnostic includes `slug`, which is null for lints and operational
+errors. Diagnostics also have `type`, `context` (selected root), `code`, `severity`, `message`,
 nullable `location`, `labels` and `notes`. Labels contain nullable `location` and
 `message`. Locations contain slash-normalized display `path`, `revision`,
 `byte_start`, `byte_end`, and `start`/`end` objects with `line` and `column`.

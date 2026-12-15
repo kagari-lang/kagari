@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_UNKNOWN_ANNOTATION",
+    "code": "E0107",
     "labels": [
       {
         "message": "primary",
@@ -21,7 +21,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_VALUE_TARGET",
+    "code": "E0205",
     "labels": [
       {
         "message": "primary",

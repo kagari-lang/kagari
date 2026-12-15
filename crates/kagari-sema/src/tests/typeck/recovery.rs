@@ -189,11 +189,8 @@ fn wide_const_dependencies_keep_values_and_error_owners_by_declaration_slot() {
 #[test]
 fn forward_const_annotations_preserve_cycle_and_initializer_errors() {
     for (text, expected) in [
-        ("const A: i32 = B; const B: i32 = A;", "KG_TYPE_CONST_CYCLE"),
-        (
-            "const A: i32 = B; const B: i32 = true;",
-            "KG_TYPE_INVALID_CONST_INITIALIZER",
-        ),
+        ("const A: i32 = B; const B: i32 = A;", "E0214"),
+        ("const A: i32 = B; const B: i32 = true;", "E0212"),
     ] {
         let result = analyze_with_standard(&SourceFile::new("const-errors.kgr", text))
             .expect("installed declaration analysis");

@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_CONDITION_TYPE_MISMATCH",
+    "code": "E0308",
     "labels": [
       {
         "message": "primary",

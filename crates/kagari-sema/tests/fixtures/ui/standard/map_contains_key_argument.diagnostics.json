@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
+    "code": "E0204",
     "labels": [
       {
         "message": "primary",

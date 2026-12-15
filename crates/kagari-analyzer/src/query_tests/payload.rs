@@ -32,7 +32,7 @@ fn payload_errors_preserve_later_types_and_neighbor_queries() {
             .signature_diagnostics(&Default::default())
             .unwrap()
             .iter()
-            .any(|d| d.kind.code() == "KG_TYPE_UNKNOWN_ANNOTATION")
+            .any(|d| d.kind.code() == "E0107")
     );
     assert!(
         !signature

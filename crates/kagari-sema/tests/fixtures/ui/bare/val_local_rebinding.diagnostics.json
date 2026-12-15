@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
+    "code": "E0217",
     "labels": [
       {
         "message": "primary",

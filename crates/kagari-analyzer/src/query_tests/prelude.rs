@@ -196,11 +196,7 @@ fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targe
             })
             .unwrap();
         let type_only = matches!(name, "Point" | "Mode" | "View" | "bindings");
-        let expected_code = if type_only {
-            "KG_RESOLVE_UNKNOWN_NAME"
-        } else {
-            "KG_TYPE_INVALID_VALUE_TARGET"
-        };
+        let expected_code = if type_only { "E0101" } else { "E0205" };
         assert_eq!(
             facts.names.expr_resolution(value).is_none(),
             type_only,
@@ -221,7 +217,7 @@ fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targe
                 .unwrap()
                 .diagnostics()
                 .iter()
-                .any(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME"),
+                .any(|d| d.kind.code() == "E0101"),
             type_only
         );
         assert!(
@@ -247,6 +243,6 @@ fn invalid_values_and_type_only_names_are_rejected_without_losing_neighbor_targe
             .unwrap()
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME")
+            .any(|d| d.kind.code() == "E0101")
     );
 }

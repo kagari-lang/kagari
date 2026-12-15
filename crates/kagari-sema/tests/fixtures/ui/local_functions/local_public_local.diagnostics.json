@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_SYNTAX_UNSUPPORTED",
+    "code": "E0061",
     "labels": [
       {
         "message": "primary",

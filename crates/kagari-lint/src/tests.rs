@@ -1,10 +1,11 @@
 use super::*;
-use crate::{policy::Level, usage::binding_usage};
+use crate::{policy::Level, registry::RULES, usage::binding_usage};
 
 use kagari_base::identity::{MAX_IDENTITY_PATH_BYTES, ModuleIdentity};
 use kagari_sema::db::{ProjectView, SemanticDb};
 use kagari_source::{
     diagnostic::Severity,
+    error_codes,
     source::SourceFile,
     source_database::{SourceDatabase, SourceLayer, SourceSnapshot},
 };
@@ -218,15 +219,20 @@ fn changing_lint_levels_does_not_suppress_language_errors() {
         &[("root", "fn broken()->i32{true} fn healthy(){val unused=1;}")],
         100,
     );
+    for rule in RULES {
+        assert!(error_codes::lookup(rule.name).is_none(), "{}", rule.name);
+    }
     let mut policy = Policy::default();
     let warn = lint(&snapshot, root, &policy, &Default::default()).unwrap();
     assert_eq!(warn.len(), 1);
     assert_eq!(warn[0].severity, Severity::Warning);
     policy.deny_warnings = true;
-    assert_eq!(
-        lint(&snapshot, root, &policy, &Default::default()).unwrap()[0].severity,
-        Severity::Error
-    );
+    let denied = lint(&snapshot, root, &policy, &Default::default()).unwrap();
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0].severity, Severity::Error);
+    assert_eq!(denied[0].code, "unused_binding");
+    assert_eq!(warn[0].code, denied[0].code);
+    assert_eq!(denied[0].slug, None);
     policy.overrides.insert(LintId::UnusedBinding, Level::Allow);
     assert!(
         lint(&snapshot, root, &policy, &Default::default())

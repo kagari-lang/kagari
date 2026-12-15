@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_BREAK_OUTSIDE_LOOP",
+    "code": "E0312",
     "labels": [
       {
         "message": "primary",
@@ -21,7 +21,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_CONTINUE_OUTSIDE_LOOP",
+    "code": "E0313",
     "labels": [
       {
         "message": "primary",

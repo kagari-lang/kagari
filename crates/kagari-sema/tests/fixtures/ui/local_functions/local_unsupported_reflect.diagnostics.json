@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_ATTRIBUTE_UNSUPPORTED",
+    "code": "E0060",
     "labels": [
       {
         "message": "primary",
@@ -11,7 +11,7 @@
         }
       }
     ],
-    "message": "attribute `@reflect` has no compiler behavior yet",
+    "message": "attribute `#[reflect]` has no compiler behavior yet",
     "notes": [],
     "primary": {
       "end": 23,

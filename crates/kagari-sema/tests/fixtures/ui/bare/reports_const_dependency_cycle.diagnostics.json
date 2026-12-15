@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_CONST_CYCLE",
+    "code": "E0214",
     "labels": [
       {
         "message": "primary",

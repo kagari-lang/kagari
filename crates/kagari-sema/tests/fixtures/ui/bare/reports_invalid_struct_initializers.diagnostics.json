@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
+    "code": "E0218",
     "labels": [
       {
         "message": "primary",
@@ -21,7 +21,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_STRUCT_INITIALIZER",
+    "code": "E0222",
     "labels": [
       {
         "message": "primary",
@@ -42,7 +42,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_STRUCT_INITIALIZER",
+    "code": "E0222",
     "labels": [
       {
         "message": "primary",
@@ -63,7 +63,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_STRUCT_INITIALIZER",
+    "code": "E0222",
     "labels": [
       {
         "message": "primary",

@@ -588,7 +588,7 @@ fn output_requires_explicit_io_installation() {
         };
         assert!(
             diagnostics.iter().any(|diagnostic| {
-                diagnostic.code == "KG_RESOLVE_UNKNOWN_NAME"
+                diagnostic.code == "E0101"
                     && diagnostic.message == format!("unknown name `{missing}`")
             }),
             "{diagnostics:?}"
@@ -666,7 +666,8 @@ fn compile_failures_return_structured_diagnostics() {
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.code.starts_with("KG_PARSE_"))
+            .any(|diagnostic| diagnostic.code == "E0039"
+                && diagnostic.slug == Some("expected-function-parameter-list-end"))
     );
 }
 
@@ -686,7 +687,7 @@ fn analysis_failures_return_structured_diagnostics() {
     assert!(
         diagnostics
             .iter()
-            .any(|diagnostic| diagnostic.code == "KG_TYPE_UNKNOWN_TYPE")
+            .any(|diagnostic| diagnostic.code == "E0113")
     );
 }
 

@@ -658,6 +658,7 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "strsim",
  "thiserror",
  "toml",
  "windows-sys 0.61.2",

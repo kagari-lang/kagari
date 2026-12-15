@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_ARRAY_ELEMENT_TYPE_MISMATCH",
+    "code": "E0221",
     "labels": [
       {
         "message": "primary",

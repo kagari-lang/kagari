@@ -213,48 +213,36 @@ fn async_callable_typing_contract() {
     for (text, code) in [
         (
             "fn bad() { loop { val pending = async { break; }; } }",
-            "KG_TYPE_BREAK_OUTSIDE_LOOP",
+            "E0312",
         ),
         (
             "fn bad() { loop { val pending = async { continue; }; } }",
-            "KG_TYPE_CONTINUE_OUTSIDE_LOOP",
+            "E0313",
         ),
         (
             "fn bad() { val pending = async { val inner = || async { 1 }.await; }; }",
-            "KG_AWAIT_OUTSIDE_ASYNC",
+            "E0302",
         ),
-        (
-            "fn bad() -> i32 { async { 42 }.await }",
-            "KG_AWAIT_OUTSIDE_ASYNC",
-        ),
+        ("fn bad() -> i32 { async { 42 }.await }", "E0302"),
         (
             "fn bad() -> Future<i32> { async { return true; } }",
-            "KG_TYPE_RETURN_TYPE_MISMATCH",
+            "E0229",
         ),
         (
             "async fn value() -> i32 { 1 } fn bad() -> i32 { value().await }",
-            "KG_AWAIT_OUTSIDE_ASYNC",
+            "E0302",
         ),
         (
             "async fn value() -> i32 { 1 } async fn bad(items: Vec<i32>) { items.retain(|x| value().await == x); }",
-            "KG_AWAIT_OUTSIDE_ASYNC",
+            "E0302",
         ),
-        (
-            "async fn bad() -> i32 { 1.await }",
-            "KG_TYPE_INVALID_AWAIT_OPERAND",
-        ),
+        ("async fn bad() -> i32 { 1.await }", "E0303"),
         (
             "fn value() -> i32 { 1 } fn bad(scope: TaskScope) { scope.spawn(value()); }",
-            "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
+            "E0204",
         ),
-        (
-            "fn bad(scope: TaskScope) { scope.spawn(|| {}); }",
-            "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
-        ),
-        (
-            "trait Bad { async fn value() -> i32; }",
-            "KG_SYNTAX_UNSUPPORTED",
-        ),
+        ("fn bad(scope: TaskScope) { scope.spawn(|| {}); }", "E0204"),
+        ("trait Bad { async fn value() -> i32; }", "E0061"),
     ] {
         sources
             .set("async-types.kgr", text.into(), SourceLayer::Base)

@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED",
+    "code": "E0225",
     "labels": [
       {
         "message": "primary",

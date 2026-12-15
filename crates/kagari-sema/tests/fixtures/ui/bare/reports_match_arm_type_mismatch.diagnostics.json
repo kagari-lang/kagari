@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_MATCH_ARM_TYPE_MISMATCH",
+    "code": "E0310",
     "labels": [
       {
         "message": "primary",

@@ -3,6 +3,7 @@ mod args;
 mod checking;
 mod compact;
 mod disassembly;
+mod explain;
 mod formatting;
 mod project;
 mod report;
@@ -64,14 +65,8 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             &env::current_dir().map_err(|error| CliError::message(1, error.to_string()))?,
             &policy,
         ),
-        Command::ListRules => {
-            checking::rule_help(None);
-            Ok(())
-        }
-        Command::Explain { rule } => {
-            checking::rule_help(Some(rule));
-            Ok(())
-        }
+        Command::ListRules => explain::list_rules(),
+        Command::Explain { query } => explain::run(&query),
         Command::BuildSource {
             source,
             output,
@@ -143,7 +138,10 @@ fn output_bindings() -> script_io::OutputBindings {
     })
 }
 
-fn print_embedding_diagnostics(diagnostics: &[DiagnosticRecord], sources: Option<&SourceSnapshot>) {
+fn print_embedding_diagnostics(
+    diagnostics: &[DiagnosticRecord],
+    sources: Option<&SourceSnapshot>,
+) -> CliError {
     for diagnostic in diagnostics {
         let origin = diagnostic
             .span
@@ -162,12 +160,13 @@ fn print_embedding_diagnostics(diagnostics: &[DiagnosticRecord], sources: Option
             None => eprintln!("{}: {}", diagnostic.code, diagnostic.message),
         }
     }
+    let hint = explain::hint(diagnostics.iter().map(|d| d.code.as_str()));
+    CliError::message(1, format!("diagnostics emitted{hint}"))
 }
 
 fn print_source_error(source: &SourceSession, error: EmbeddingError) -> CliError {
     if let EmbeddingError::Diagnostics { diagnostics } = error {
-        print_embedding_diagnostics(&diagnostics, Some(&source.source_snapshot()));
-        CliError::message(1, "diagnostics emitted")
+        print_embedding_diagnostics(&diagnostics, Some(&source.source_snapshot()))
     } else {
         print_embedding_error(error)
     }
@@ -176,8 +175,7 @@ fn print_source_error(source: &SourceSession, error: EmbeddingError) -> CliError
 fn print_embedding_error(error: impl Into<EmbeddingError>) -> CliError {
     match error.into() {
         EmbeddingError::Diagnostics { diagnostics } => {
-            print_embedding_diagnostics(&diagnostics, None);
-            CliError::message(1, "diagnostics emitted")
+            print_embedding_diagnostics(&diagnostics, None)
         }
         other => CliError::message(1, format!("{}: {other:?}", other.code())),
     }

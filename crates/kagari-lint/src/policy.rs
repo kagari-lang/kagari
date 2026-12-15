@@ -73,7 +73,7 @@ pub(crate) fn scopes(
             Ok(rules) => rules,
             Err(message) => {
                 if let Some(errors) = errors.as_deref_mut() {
-                    errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
+                    errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), slug: None, span: file.source().span(span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
                 }
                 continue;
             }
@@ -169,6 +169,7 @@ pub(crate) fn apply(
         records.push(DiagnosticRecord {
             severity,
             code: finding.id.rule().name.into(),
+            slug: None,
             span: Some(finding.span),
             message: finding.message,
             notes: finding.notes,

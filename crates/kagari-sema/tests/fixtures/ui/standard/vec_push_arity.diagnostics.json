@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_CANNOT_INFER_GENERIC_ARGUMENT",
+    "code": "E0224",
     "labels": [
       {
         "message": "primary",
@@ -21,7 +21,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_CALL_ARITY_MISMATCH",
+    "code": "E0215",
     "labels": [
       {
         "message": "primary",
@@ -42,7 +42,7 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
+    "code": "E0204",
     "labels": [
       {
         "message": "primary",

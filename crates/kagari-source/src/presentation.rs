@@ -13,6 +13,8 @@ use crate::{
 pub struct DiagnosticRecord {
     pub severity: Severity,
     pub code: String,
+    /// Compiler rule slug. Lints and operational reports use their own codes.
+    pub slug: Option<&'static str>,
     pub span: Option<FileSpan>,
     pub message: String,
     pub notes: Vec<String>,
@@ -24,10 +26,12 @@ impl DiagnosticRecord {
     /// Invalid ranges become spanless; consumers must still validate identity and
     /// revision before looking up excerpts in another retained source collection.
     pub fn from_diagnostic(diagnostic: Diagnostic, source: &SourceFile) -> Self {
+        let spec = diagnostic.kind.spec();
         let span = diagnostic.span.and_then(|span| source.span(span));
         Self {
             severity: diagnostic.severity,
-            code: diagnostic.kind.code().to_owned(),
+            code: spec.code.as_str().to_owned(),
+            slug: Some(spec.slug),
             span,
             message: diagnostic.kind.to_string(),
             notes: Vec::new(),

@@ -1,6 +1,6 @@
 [
   {
-    "code": "KG_TYPE_INVALID_CALL_TARGET",
+    "code": "E0203",
     "labels": [
       {
         "message": "primary",

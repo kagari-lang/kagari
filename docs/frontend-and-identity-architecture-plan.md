@@ -1510,7 +1510,7 @@ same results on an archived FA04 `9f79426a5` checkout. The unchanged failures ar
 root impl diagnostic absent), `dependency_generic_implementation_checks_specialized_bounds`
 (expected successful compilation), `source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layouts`
 (expected `kagari-core` artifact membership), and
-`wildcard_import_follows_a_public_standard_module_alias` (`KG_RESOLVE_UNKNOWN_NAME`
+`wildcard_import_follows_a_public_standard_module_alias` (`E0101`
 for `pkg::facade::cmp`). These belong to SDK source-module contract coverage,
 not the FA05 migration. No assertions were weakened. Full-workspace tests and
 exhaustive feature/backend/platform matrices remain CI-only.

@@ -77,6 +77,8 @@ enum Record {
     Diagnostic {
         context: String,
         code: String,
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        slug: Option<String>,
         severity: String,
         message: String,
         #[serde(deserialize_with = "nullable")]

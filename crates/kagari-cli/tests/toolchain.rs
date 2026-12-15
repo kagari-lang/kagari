@@ -178,10 +178,12 @@ fn project_build_freezes_the_script_overflow_policy() {
 
     let trap = project.run(&["run", &checked]);
     assert_eq!(trap.status.code(), Some(1), "{trap:?}");
+    let message = String::from_utf8_lossy(&trap.stderr);
     assert!(
-        String::from_utf8_lossy(&trap.stderr).contains("integer overflow"),
+        message.starts_with("KG_RUNTIME_SCRIPT_TRAP: integer overflow"),
         "{trap:?}"
     );
+    assert!(!message.contains("kg explain"), "{message}");
     let run = project.run(&["run", &wrapping]);
     assert!(run.status.success(), "{run:?}");
 }
@@ -380,7 +382,8 @@ fn help_is_discoverable_and_does_not_require_a_target() {
     for heading in ["Core:", "Code Quality:", "Inspection:"] {
         assert!(top.contains(heading), "{top}");
     }
-    for command in ["run", "build", "check", "fmt", "lint", "inspect"] {
+    assert!(top.contains("explain"), "{top}");
+    for command in ["run", "build", "check", "fmt", "lint", "explain", "inspect"] {
         let command_help = help(&["help", command]);
         assert_eq!(help(&[command, "--help"]), command_help);
         assert_eq!(help(&[command, "-h"]), command_help);
@@ -390,6 +393,10 @@ fn help_is_discoverable_and_does_not_require_a_target() {
         );
         match command {
             "build" => assert!(command_help.contains("--app"), "{command_help}"),
+            "explain" => assert!(
+                command_help.contains("argument-type-mismatch"),
+                "{command_help}"
+            ),
             "run" | "inspect" => assert!(command_help.contains("--dep"), "{command_help}"),
             _ => {}
         }
@@ -474,9 +481,17 @@ fn syntax_only_reports_parse_errors_without_semantic_checking() {
 
     let semantic = project.run(&["check", "ill-typed.kgr", "--message-format", "json"]);
     assert_eq!(semantic.status.code(), Some(1), "{semantic:?}");
-    assert_eq!(
-        records(&semantic)[0]["code"],
-        "KG_TYPE_RETURN_TYPE_MISMATCH"
+    let json = records(&semantic);
+    assert_eq!(json[0]["code"], "E0229");
+    assert_eq!(json[0]["slug"], "return-type-mismatch");
+
+    let build = project.run(&["build", "ill-typed.kgr"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let message = String::from_utf8(build.stderr).unwrap();
+    assert!(message.contains("E0229: return type mismatch"), "{message}");
+    assert!(
+        message.ends_with("For more information, try `kg explain E0229`.\n"),
+        "{message}"
     );
 
     let malformed = project.run(&[
@@ -488,33 +503,69 @@ fn syntax_only_reports_parse_errors_without_semantic_checking() {
     ]);
     assert_eq!(malformed.status.code(), Some(1), "{malformed:?}");
     let json = records(&malformed);
-    assert!(json.iter().any(|record| {
-        record["code"]
-            .as_str()
-            .is_some_and(|code| code.starts_with("KG_PARSE_"))
-    }));
+    assert!(
+        json.iter().any(|record| {
+            record["code"] == "E0027" && record["slug"] == "expected-function-name"
+        }),
+        "{json:?}"
+    );
     assert_eq!(json.last().unwrap()["failed"], 1);
+}
+
+#[test]
+fn explain_resolves_codes_slugs_and_lints_without_a_project() {
+    let project = Project::new();
+    let explain = |query| {
+        let output = project.run(&["explain", query]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let compiler = explain("E0204");
+    assert!(
+        compiler.starts_with("E0204 (argument-type-mismatch) — "),
+        "{compiler}"
+    );
+    assert!(compiler.contains("```"), "{compiler}");
+    assert_eq!(explain("e0204"), compiler);
+    assert_eq!(explain("argument-type-mismatch"), compiler);
+    let lint = explain("unused_binding");
+    assert!(
+        lint.starts_with("unused_binding (default: Warn, stage: Semantic)"),
+        "{lint}"
+    );
+    assert!(lint.contains("effects"), "{lint}");
+
+    for (query, suggestion) in [
+        ("argument-type-mismach", Some("argument-type-mismatch")),
+        ("Argument-type-mismatch", Some("argument-type-mismatch")),
+        ("Unused_binding", Some("unused_binding")),
+        ("E9999", None),
+    ] {
+        let output = project.run(&["explain", query]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains(query), "{message}");
+        if let Some(name) = suggestion {
+            assert!(
+                message.contains(&format!("`kg explain {name}`")),
+                "{message}"
+            );
+        } else {
+            assert!(!message.contains("kg explain"), "{message}");
+        }
+    }
+    assert!(!project.0.join("target").exists());
 }
 
 #[test]
 fn lint_cli_policy_required_errors_and_rule_help() {
     let project = Project::new();
-    // Help needs neither a manifest nor provider/declaration-cache preparation.
     let list = project.run(&["lint", "--list-rules"]);
     assert!(list.status.success());
     assert_eq!(String::from_utf8(list.stdout).unwrap().lines().count(), 6);
-    let explain = project.run(&["lint", "--explain", "unused_binding"]);
-    assert!(explain.status.success());
-    assert!(
-        String::from_utf8(explain.stdout)
-            .unwrap()
-            .contains("effects")
-    );
     assert!(!project.0.join("target").exists());
-    assert_eq!(
-        project.run(&["lint", "--explain", "missing"]).status.code(),
-        Some(2)
-    );
     assert_eq!(
         project
             .run(&["check", "-A", "unused_binding"])
@@ -554,6 +605,7 @@ fn lint_identity_overflow_is_reported_as_a_source_error() {
     let diagnostics = records(&output);
     assert!(diagnostics.iter().any(|record| {
         record["code"] == "KG_SOURCE_INPUT"
+            && record.get("slug") == Some(&JsonValue::Null)
             && record["message"]
                 .as_str()
                 .unwrap()
@@ -592,7 +644,10 @@ fn lint_project_scope_and_configuration_precedence() {
     let override_level =
         project.run(&["lint", "-D", "unused_parameter", "--message-format", "json"]);
     assert_eq!(override_level.status.code(), Some(1));
-    assert_eq!(records(&override_level)[0]["severity"], "error");
+    let promoted = records(&override_level);
+    assert_eq!(promoted[0]["severity"], "error");
+    assert_eq!(promoted[0]["code"], "unused_parameter");
+    assert_eq!(promoted[0].get("slug"), Some(&JsonValue::Null));
     // Required dependency errors remain visible even when every optional rule is allowed.
     project.write("dep/src/lib.kgr", "pub fn answer()->i32{true}");
     assert_eq!(
@@ -683,11 +738,8 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         assert_eq!(result.is_ok(), errors.is_empty());
         if let Err(EmbeddingError::Diagnostics { diagnostics }) = result {
             for diagnostic in diagnostics {
-                assert!(
-                    errors
-                        .iter()
-                        .any(|record| record["code"] == diagnostic.code)
-                );
+                assert!(errors.iter().any(|record| record["code"] == diagnostic.code
+                    && record["slug"].as_str() == diagnostic.slug));
             }
         }
     }

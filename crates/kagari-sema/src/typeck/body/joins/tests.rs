@@ -33,7 +33,7 @@ fn enum_match_coverage_uses_checked_patterns_and_entire_payload_rows() {
             panic!("unexpected diagnostic: {diagnostic}");
         };
         let span = diagnostic.span.unwrap();
-        assert_eq!(diagnostic.kind.code(), "KG_TYPE_NON_EXHAUSTIVE_ENUM_MATCH");
+        assert_eq!(diagnostic.kind.code(), "E0301");
         uncovered.push((
             &source[span.start..span.end],
             enum_name.as_str(),

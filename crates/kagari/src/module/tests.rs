@@ -253,7 +253,7 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
     assert!(
         matches!(*error, EmbeddingError::Diagnostics { ref diagnostics }
             if diagnostics.iter().any(|d|
-                d.code == "KG_TYPE_INVALID_ASSIGNMENT_TARGET" && d.message.contains("`level` cannot be assigned")
+                d.code == "E0217" && d.slug == Some("invalid-assignment-target") && d.message.contains("`level` cannot be assigned")
             )
         ),
         "{error:?}"
