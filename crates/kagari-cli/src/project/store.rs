@@ -2,22 +2,19 @@
 //! the store coordinate through the same stable lock, including cleanup.
 
 mod clean;
-mod fs;
 mod manifest;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use self::{
-    fs::{Store, directory, file},
-    manifest::{Generation, Owner},
-};
+use self::manifest::{Generation, Owner};
 use crate::{
     CliError,
     args::{ProjectArgs, ScriptBuild},
     project::{locate, output::Delivery, package_error},
     publication::Staged,
     report::product::Product,
+    storage::{Store, directory, file},
 };
 use blake3::hash;
 use kagari::engine::source::driver::Profile;
@@ -111,6 +108,21 @@ impl Target {
 }
 
 impl Ticket<'_> {
+    pub fn build(
+        self,
+        input: String,
+        output: Option<&Path>,
+        reuse: bool,
+        cancel: &CancellationToken,
+        compile: impl FnOnce() -> Result<Delivery, CliError>,
+    ) -> Result<Published, CliError> {
+        if reuse && let Some(product) = self.restore(&input, output, cancel)? {
+            return Ok(product);
+        }
+        let delivery = compile()?;
+        self.commit(input, delivery, output, cancel)
+    }
+
     /// The complete encoded set is admitted before the publication lock. A
     /// stale writer may reuse an identical winner but may not replace it.
     pub fn commit(
@@ -148,11 +160,28 @@ impl Ticket<'_> {
         for (entry, data) in generation.entries().zip(products) {
             check(cancel)?;
             let name = entry.file();
-            install(
-                &claims.join(name),
-                claim(&generation.scope, name).as_bytes(),
-            )?;
-            install(&profile.join("deps").join(name), data)?;
+            let receipt = claims.join(name);
+            let token = claim(&generation.scope, name);
+            let object = profile.join("deps").join(name);
+            let owned = file(&receipt)? && read(&receipt, 64)? == token.as_bytes();
+            if owned && file(&object)? {
+                // A matching claim permits repairing damaged managed bytes.
+                // Never replace a foreign file or change an inode in place.
+                if !identical(&object, data)? {
+                    let staged = Staged::write(&object, data)?;
+                    check(cancel)?;
+                    staged.replace(&object)?;
+                }
+            } else {
+                if file(&object)? && !identical(&object, data)? {
+                    return Err(failure(format!(
+                        "conflicting unowned product {}",
+                        object.display()
+                    )));
+                }
+                install(&receipt, token.as_bytes())?;
+                install(&object, data)?;
+            }
         }
         if !same {
             let path = self.dir.join(MANIFEST);
@@ -225,6 +254,16 @@ fn revision(dir: &Path) -> Result<Option<String>, CliError> {
     if !file(&path)? {
         return Ok(None);
     }
+    // An oversized record can never be a committed candidate. Distinguish
+    // it from absence and every valid revision without reading its payload.
+    let length = File::open(&path)
+        .map_err(failure)?
+        .metadata()
+        .map_err(failure)?
+        .len();
+    if length > MAX_RECORD as u64 {
+        return Ok(Some(format!("invalid-{length}")));
+    }
     Ok(Some(digest(&read(&path, MAX_RECORD)?)))
 }
 
@@ -295,6 +334,19 @@ fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
         )));
     }
     Ok(bytes)
+}
+
+fn identical(path: &Path, bytes: &[u8]) -> Result<bool, CliError> {
+    if File::open(path)
+        .map_err(failure)?
+        .metadata()
+        .map_err(failure)?
+        .len()
+        != bytes.len() as u64
+    {
+        return Ok(false);
+    }
+    Ok(read(path, bytes.len())? == bytes)
 }
 
 fn install(path: &Path, bytes: &[u8]) -> Result<(), CliError> {

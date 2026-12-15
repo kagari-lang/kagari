@@ -4,7 +4,7 @@ use crate::{support::Project, ui::wire};
 use kagari_bytecode::artifact::ArtifactKind;
 use std::{
     collections::BTreeMap,
-    fs,
+    fs::{self, File, FileTimes},
     path::{Path, PathBuf},
 };
 
@@ -48,14 +48,10 @@ fn retry_export(source: &Project, profile: &Path, args: &[&str]) -> wire::Artifa
     assert_eq!(server.kind, "kbc");
     assert_eq!(server.dependencies.len(), 3);
     let bytes = immutable(profile, &server.path, "kbc");
-    let mut run = vec!["run", server.path.as_str()];
-    for path in server.dependencies.iter().rev() {
+    for path in &server.dependencies {
         immutable(profile, path, "kbc");
-        run.extend(["--dep", path.as_str()]);
     }
-    let result = source.run(&run);
-    assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"score=42\n");
+    assert_score(source, server, b"score=42\n");
 
     let copy = export(profile, "server.kbc");
     assert!(fs::read(&copy).unwrap() == bytes);
@@ -69,6 +65,87 @@ fn retry_export(source: &Project, profile: &Path, args: &[&str]) -> wire::Artifa
     assert!(fs::read(&copy).unwrap() == bytes);
     assert!(fs::read(&blocked).unwrap() == bytes);
     retried.artifacts.pop().unwrap()
+}
+
+fn assert_score(source: &Project, server: &wire::Artifact, expected: &[u8]) {
+    let mut run = vec!["run", server.path.as_str()];
+    for path in server.dependencies.iter().rev() {
+        run.extend(["--dep", path.as_str()]);
+    }
+    let result = source.run(&run);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, expected);
+}
+
+fn build_server(source: &Project, profile: &Path) -> wire::Artifact {
+    let built = source.run(&["build", "--message-format", "json"]);
+    assert!(built.status.success(), "{built:?}");
+    let mut report = wire::report(&built, "build", [1, 0, 0]);
+    assert_eq!(report.artifacts.len(), 1, "{report:?}");
+    let server = report.artifacts.pop().unwrap();
+    assert_eq!(server.dependencies.len(), 3);
+    immutable(profile, &server.path, "kbc");
+    for path in &server.dependencies {
+        immutable(profile, path, "kbc");
+    }
+    server
+}
+
+fn repair_generation(source: &Project, profile: &Path, server: &wire::Artifact) {
+    // Damage one input at a time so a miss on one cannot hide a stale hit on another.
+    let companion = &server.dependencies[0];
+    let mut bytes = fs::read(companion).unwrap();
+    bytes[0] ^= 1;
+    fs::write(companion, bytes).unwrap();
+    assert_eq!(&build_server(source, profile), server);
+
+    fs::remove_file(&server.path).unwrap();
+    assert_eq!(&build_server(source, profile), server);
+
+    let manifest = export(profile, "server.kbc").with_file_name("current.build.json");
+    let before = fs::read(&manifest).unwrap();
+    fs::write(&manifest, b"{").unwrap();
+    assert_eq!(&build_server(source, profile), server);
+    assert!(fs::read(&manifest).unwrap() == before);
+}
+
+fn edit_dependency(source: &Project, profile: &Path, original: &wire::Artifact) {
+    // Restore a valid baseline before changing only the dependency bytes.
+    source.write("src/lib.kgr", include_str!("fixtures/diamond-entry.kgr"));
+    assert_eq!(&build_server(source, profile), original);
+    let path = source.0.join("combat/src/lib.kgr");
+    let before = fs::metadata(&path).unwrap();
+    let modified = before.modified().unwrap();
+    let text = fs::read_to_string(&path).unwrap();
+    let edited = text.replacen("19 +", "20 +", 1);
+    assert_ne!(edited, text);
+    fs::write(&path, edited).unwrap();
+    File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(modified))
+        .unwrap();
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after.modified().unwrap(), modified);
+
+    let changed = build_server(source, profile);
+    assert_ne!(changed.dependencies, original.dependencies);
+    assert_ne!(changed.path, original.path);
+    assert_eq!(build_server(source, profile), changed);
+    assert_score(source, &changed, b"score=43\n");
+    assert_score(source, original, b"score=42\n");
+    let clean = source.run(&["clean", "-p", "server"]);
+    assert!(clean.status.success(), "{clean:?}");
+    assert!(!Path::new(&changed.path).exists());
+    assert!(
+        changed
+            .dependencies
+            .iter()
+            .all(|path| !Path::new(path).exists())
+    );
+    assert_eq!(build_server(source, profile), changed);
 }
 
 #[test]
@@ -94,6 +171,7 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
         "json",
     ];
     let server = retry_export(&source, &profile, &json_args);
+    repair_generation(&source, &profile, &server);
     let built = source.run(&["build", "-o", "server.kbc"]);
     assert!(built.status.success(), "{built:?}");
     let report = String::from_utf8(built.stdout).unwrap();
@@ -190,6 +268,7 @@ fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
         fs::read(root).unwrap() == package,
         "failed build replaced the previous package"
     );
+    edit_dependency(&source, &profile, &server);
     drop(source);
     let app = clean.run(&["run", "server.kapp"]);
     assert!(app.status.success(), "{app:?}");
@@ -262,10 +341,18 @@ fn project_build_freezes_the_script_overflow_policy() {
     assert!(run.status.success(), "{run:?}");
 
     let build = |options: &[&str]| build_app(&project, &target, options);
-    let checked = build(&[]);
-    let wrapping = build(&["--release"]);
-    let release_first = build(&["--release", "--overflow-checks", "on", "-o", "first.kbc"]);
+    let checked = build(&["--no-incremental"]);
+    let wrapping = build(&["--release", "--incremental"]);
+    let release_first = build(&[
+        "--release",
+        "--incremental",
+        "--overflow-checks",
+        "on",
+        "-o",
+        "first.kbc",
+    ]);
     let release_last = build(&["--overflow-checks", "on", "--release", "-o", "last.kbc"]);
+    assert_eq!(release_first, release_last);
     fs::remove_file(project.0.join("src/lib.kgr")).unwrap();
 
     for artifact in [&checked, &release_first, &release_last] {

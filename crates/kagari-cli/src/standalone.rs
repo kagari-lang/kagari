@@ -1,6 +1,8 @@
 //! Explicit compilation requests shared by kgc and the kg build FILE shortcut.
+mod cache;
 mod dep_info;
 
+use self::cache::Cache;
 use std::{
     collections::BTreeMap,
     env,
@@ -27,7 +29,7 @@ use crate::{
     CliError,
     args::{OutputOptions, ScriptBuild, file_path},
     embedding_error,
-    progress::Request,
+    progress::{Request, Unit},
     publication::Staged,
     report::{MessageFormat, Report, product::Product},
 };
@@ -69,6 +71,14 @@ struct Compiler {
     /// Create outputs in this directory. Defaults to the source directory.
     #[arg(long)]
     out_dir: Option<PathBuf>,
+
+    /// Reuse exact standalone products under DIR/kagari/standalone.
+    #[arg(long, value_name = "DIR", conflicts_with = "no_incremental")]
+    incremental: Option<PathBuf>,
+
+    /// Bypass standalone caching (the default).
+    #[arg(long)]
+    no_incremental: bool,
 
     /// Omit optional source text. Single-file builds already omit it.
     #[arg(long)]
@@ -150,6 +160,8 @@ pub(super) fn single_file(
         output: Some(output),
         out_dir: None,
         strip_debug: true,
+        incremental: None,
+        no_incremental: true,
         script,
         diagnostics,
     }
@@ -224,12 +236,16 @@ impl Compiler {
         request.plan(1);
         let unit = request.unit(0, &context);
         let mut report = Report::new("build");
-        let result = self
-            .compile(unit.driver(), &paths, &request.cancel)
-            .and_then(|products| {
-                self.publish(&paths, products, &request.cancel, &context, &mut report)
-            });
-        unit.finish(result.is_ok());
+        let result = self.compile(&unit, &paths, &request.cancel);
+        let reused = result.as_ref().is_ok_and(|(_, hit)| *hit);
+        let result = result.and_then(|(products, _)| {
+            self.publish(&paths, products, &request.cancel, &context, &mut report)
+        });
+        if reused {
+            unit.fresh();
+        } else {
+            unit.finish(result.is_ok());
+        }
         let diagnostic_context =
             if self.name.is_some() || self.diagnostics.message_format == MessageFormat::Json {
                 context.as_str()
@@ -242,13 +258,10 @@ impl Compiler {
 
     fn compile(
         &self,
-        driver: Driver<'_>,
+        unit: &Unit<'_>,
         paths: &BTreeMap<Emit, PathBuf>,
         cancel: &CancellationToken,
-    ) -> Result<BTreeMap<Emit, Vec<u8>>, CliError> {
-        cancel
-            .check()
-            .map_err(|_| embedding_error(EmbeddingError::Cancelled))?;
+    ) -> Result<(BTreeMap<Emit, Vec<u8>>, bool), CliError> {
         let mode = if self.single_file {
             SourceMode::SingleFile
         } else {
@@ -256,10 +269,43 @@ impl Compiler {
         };
         let session = SourceSession::with_std_modules(None, self.providers.iter(), cancel)
             .map_err(embedding_error)?;
+        let driver = unit.capture_driver();
         let capture = driver
-            .compile_standalone(&session, &self.source, mode, self.name.as_deref(), cancel)
+            .capture_standalone(&session, &self.source, mode, self.name.as_deref(), cancel)
             .map_err(embedding_error)?;
-        self.encode(driver, &capture, paths, cancel)
+        let cache = if let Some(dir) = &self.incremental {
+            let fingerprint = capture.fingerprint(cancel).map_err(embedding_error)?;
+            Some(Cache::open(dir, self, &fingerprint, paths, cancel)?)
+        } else {
+            None
+        };
+        let dep_info = if paths.contains_key(&Emit::DepInfo) {
+            let targets = paths.values().cloned().collect::<Vec<_>>();
+            Some(dep_info::render(&targets, capture.inputs(), cancel)?)
+        } else {
+            None
+        };
+        let cached = cache
+            .as_ref()
+            .map(|cache| cache.load(cancel))
+            .transpose()?
+            .flatten();
+        let reused = cached.is_some();
+        let mut products = if let Some(products) = cached {
+            products
+        } else {
+            let driver = unit.driver();
+            let checked = capture.compile(cancel).map_err(embedding_error)?;
+            let products = self.encode(driver, &checked, paths, cancel)?;
+            if let Some(cache) = cache {
+                cache.publish(&products, cancel)?;
+            }
+            products
+        };
+        if let Some(bytes) = dep_info {
+            products.insert(Emit::DepInfo, bytes);
+        }
+        Ok((products, reused))
     }
 
     fn encode(
@@ -270,13 +316,6 @@ impl Compiler {
         cancel: &CancellationToken,
     ) -> Result<BTreeMap<Emit, Vec<u8>>, CliError> {
         let mut products = BTreeMap::new();
-        if paths.contains_key(&Emit::DepInfo) {
-            let targets = paths.values().cloned().collect::<Vec<_>>();
-            products.insert(
-                Emit::DepInfo,
-                dep_info::render(&targets, &capture.inputs, cancel)?,
-            );
-        }
         if paths.keys().any(|output| *output != Emit::DepInfo) {
             let options = self.script.options(cancel);
             let lowered = driver

@@ -168,6 +168,7 @@ pub(crate) struct ProjectArgs {
     pub offline: bool,
     pub output: Option<PathBuf>,
     pub target_dir: Option<PathBuf>,
+    pub incremental: Option<bool>,
     pub script: ScriptBuild,
 }
 
@@ -414,6 +415,14 @@ struct BuildArgs {
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
 
+    /// Reuse verified project generations (default in dev).
+    #[arg(long, conflicts_with_all=["no_incremental","target"])]
+    incremental: bool,
+
+    /// Recompile even if a matching generation exists.
+    #[arg(long, conflicts_with = "target")]
+    no_incremental: bool,
+
     /// Store project outputs under DIR/kagari/<profile>.
     #[arg(long, value_name = "DIR", conflicts_with = "target")]
     target_dir: Option<PathBuf>,
@@ -652,6 +661,8 @@ impl BuildArgs {
                 options: ProjectArgs {
                     output: self.output,
                     target_dir: self.target_dir,
+                    incremental: (self.incremental || self.no_incremental)
+                        .then_some(self.incremental),
                     script: self.script,
                     ..self.selection.project(self.resolution)
                 },

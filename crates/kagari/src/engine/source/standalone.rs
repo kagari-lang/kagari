@@ -3,18 +3,27 @@
 use super::{
     CheckedModule, SourceSession,
     analysis::SourceAnalysis,
+    analysis_error,
     discovery::{self, Sources, display_name},
     driver::Driver,
     inputs::{copy_source_text, source_error},
 };
-use crate::{CompileResult, engine::input::read_bounded, error::EmbeddingError};
+use crate::{
+    CompileResult,
+    engine::{input::read_bounded, source_providers::ProviderSelection},
+    error::EmbeddingError,
+};
 use blake3::Hasher;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_exec::source::MAX_SOURCE_BYTES;
 use kagari_package::{
     error::PackageError, filesystem::FilesystemSources, modules::ModuleDiscovery,
 };
-use kagari_source::source_database::{CapturedSource, normalize_source_name};
+use kagari_source::{
+    identity::FileId,
+    source_database::{CapturedSource, SourceSnapshot, normalize_source_name},
+};
 use std::path::{Path, PathBuf};
 
 /// Which files an explicit source request may read.
@@ -33,6 +42,20 @@ pub struct Standalone {
     /// Absolute paths in ascending path order. These exclude absent candidates
     /// and embedded providers and cannot alone certify discovery freshness.
     pub inputs: Vec<PathBuf>,
+}
+
+/// One explicit root with its authored files, provider selection and analysis
+/// limits fixed at capture. Holds the session and observer until consumed.
+pub struct StandaloneCapture<'a> {
+    session: &'a SourceSession,
+    driver: Driver<'a>,
+    mode: SourceMode,
+    inputs: Vec<PathBuf>,
+    authored: SourceSnapshot,
+    prepared: SourceSnapshot,
+    providers: ProviderSelection,
+    root: FileId,
+    environment: String,
 }
 
 impl SourceSession {
@@ -70,7 +93,7 @@ impl SourceSession {
     }
 }
 
-impl Driver<'_> {
+impl<'a> Driver<'a> {
     /// Capture and check the same explicit root as [SourceSession::compile_standalone].
     pub fn compile_standalone(
         self,
@@ -80,42 +103,162 @@ impl Driver<'_> {
         name: Option<&str>,
         cancel: &CancellationToken,
     ) -> CompileResult<Standalone> {
-        let (analysis, inputs) = self.analyze_standalone(session, path, mode, name, cancel)?;
-        Ok(Standalone {
-            checked: self.check(&analysis, cancel)?,
-            inputs,
-        })
+        self.capture_standalone(session, path, mode, name, cancel)?
+            .compile(cancel)
     }
 
     /// Capture a root for [Self::check] or linting with the same selection rules
     /// as [SourceSession::analyze_standalone].
     pub fn analyze_standalone(
-        mut self,
+        self,
         session: &SourceSession,
         path: &Path,
         mode: SourceMode,
         name: Option<&str>,
         cancel: &CancellationToken,
     ) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
+        self.capture_standalone(session, path, mode, name, cancel)?
+            .analyze(cancel)
+    }
+
+    /// Acquire and validate an explicit root without starting semantic analysis.
+    /// Discovery follows [SourceSession::analyze_standalone]. A complete set of
+    /// authored documents replaces the session's sources atomically here, before
+    /// provider assembly, even if the caller later reuses an existing product.
+    /// Acquisition errors and cancellation before that replacement leave the
+    /// previous documents intact.
+    pub fn capture_standalone<'input>(
+        mut self,
+        session: &'input SourceSession,
+        path: &Path,
+        mode: SourceMode,
+        name: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> CompileResult<StandaloneCapture<'input>>
+    where
+        'a: 'input,
+    {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         let path = Path::new(session.sources.borrow().root()).join(path);
         let capture = match mode {
             SourceMode::SingleFile => single(&path, name, cancel)?,
             SourceMode::ModuleTree => modules(&path, name, &mut self, cancel)?,
         };
-        let source = session.sources.borrow_mut().replace_captured(
+        let authored = session.sources.borrow_mut().replace_captured(
             capture.documents,
             Default::default(),
             cancel,
         )?;
-        let file = source
+        let root = authored
             .module(&capture.root)
             .ok_or_else(|| source_error("missing standalone root"))?
             .id();
-        let source = session.prepare_snapshot(source, [capture.root.package()], cancel)?;
-        let analysis = session.analyze_snapshot(source, file, self, cancel)?;
-        Ok((analysis, capture.inputs))
+        let source =
+            session.prepare_snapshot(authored.clone(), [capture.root.package()], cancel)?;
+        let (prepared, providers) = session.assemble_source(source, false, cancel)?;
+        let environment = environment(session, cancel)?;
+        Ok(StandaloneCapture {
+            session,
+            driver: self,
+            mode,
+            inputs: capture.inputs,
+            authored,
+            prepared,
+            providers,
+            root,
+            environment,
+        })
     }
+}
+
+impl StandaloneCapture<'_> {
+    /// The captured physical paths, in the order of [Standalone::inputs].
+    pub fn inputs(&self) -> &[PathBuf] {
+        &self.inputs
+    }
+
+    /// Identify the acquired source graph, provider contracts, compiler contract
+    /// and analysis settings. Includes physical origins, independent of session
+    /// file IDs and revisions. Product options and artifact integrity remain the
+    /// caller's responsibility. Returns an error on cancellation or changed limits.
+    pub fn fingerprint(&self, cancel: &CancellationToken) -> CompileResult<String> {
+        self.validate(cancel)?;
+        let mut hash = Hasher::new_derive_key("kagari standalone compiler input v1");
+        hash.update(self.session.source_providers.fingerprint());
+        field(&mut hash, COMPILER_FINGERPRINT);
+        field(&mut hash, &self.environment);
+        hash.update(&[match self.mode {
+            SourceMode::SingleFile => 0,
+            SourceMode::ModuleTree => 1,
+        }]);
+        // A loose root can have a logical name different from its physical path.
+        hash.update(&(self.inputs.len() as u64).to_le_bytes());
+        for path in &self.inputs {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            field(&mut hash, utf8(path)?);
+        }
+        // SourceSnapshot iteration follows session-local FileId allocation.
+        let mut documents = self.authored.files().collect::<Vec<_>>();
+        documents.sort_unstable_by(|a, b| a.module_identity().cmp(b.module_identity()));
+        hash.update(&(documents.len() as u64).to_le_bytes());
+        for document in documents {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            let module = document.module_identity();
+            field(&mut hash, module.package().as_str());
+            hash.update(&(module.path_len() as u64).to_le_bytes());
+            for segment in module.segments() {
+                field(&mut hash, segment);
+            }
+            field(&mut hash, document.name());
+            hash.update(&(document.text().len() as u64).to_le_bytes());
+            for chunk in document.text().as_bytes().chunks(64 * 1024) {
+                cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+                hash.update(chunk);
+            }
+        }
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        Ok(hash.finalize().to_hex().to_string())
+    }
+
+    /// Check the frozen sources without reopening files or replacing newer
+    /// session documents. Fails on changed limits, cancellation or source errors.
+    pub fn compile(self, cancel: &CancellationToken) -> CompileResult<Standalone> {
+        let driver = self.driver;
+        let (analysis, inputs) = self.analyze(cancel)?;
+        Ok(Standalone {
+            checked: driver.check(&analysis, cancel)?,
+            inputs,
+        })
+    }
+
+    fn analyze(self, cancel: &CancellationToken) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
+        self.validate(cancel)?;
+        let snapshot = self.driver.snapshot(self.session, self.prepared, cancel)?;
+        let analysis = SourceAnalysis::capture(snapshot, self.root, None, self.providers)?;
+        Ok((analysis, self.inputs))
+    }
+
+    fn validate(&self, cancel: &CancellationToken) -> CompileResult<()> {
+        if self.environment != environment(self.session, cancel)? {
+            return Err(source_error(
+                "analysis limits changed; capture the standalone source again",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn environment(session: &SourceSession, cancel: &CancellationToken) -> CompileResult<String> {
+    session
+        .analysis
+        .borrow()
+        .environment_fingerprint(cancel)
+        .map_err(analysis_error)
+}
+
+fn field(hash: &mut Hasher, text: &str) {
+    hash.update(&(text.len() as u64).to_le_bytes());
+    hash.update(text.as_bytes());
 }
 
 struct Capture {
@@ -223,10 +366,8 @@ fn named_root(origin: &str, name: &str) -> CompileResult<ModuleIdentity> {
     }
     let origin = normalize_source_name(origin)?;
     let mut hash = Hasher::new_derive_key("kagari standalone root v1");
-    for field in [origin.as_str(), name] {
-        hash.update(&(field.len() as u64).to_le_bytes());
-        hash.update(field.as_bytes());
-    }
+    field(&mut hash, &origin);
+    field(&mut hash, name);
     Ok(ModuleIdentity::root(format!(
         "source-standalone:{}",
         hash.finalize().to_hex()
@@ -236,7 +377,93 @@ fn named_root(origin: &str, name: &str) -> CompileResult<ModuleIdentity> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::source::ArtifactOptions;
+    use crate::{Engine, Result, engine::source::ArtifactOptions};
+    use kagari_source::source_database::SourceLayer;
+    use std::{fs, process};
+
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn standalone_capture_freezes_documents_and_rejects_changed_limits() -> Result<()> {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .join("target")
+            .join(format!("standalone-capture-{}", process::id()));
+        fs::create_dir(&directory)?;
+        let fixture = Fixture(directory);
+        let original = include_str!("../../../tests/fixtures/sdk/v1/src/a.kgr");
+        let edited = include_str!("../../../tests/fixtures/sdk/v1/src/b.kgr");
+        let entry = include_str!("../../../tests/fixtures/sdk/v1/src/lib.kgr");
+        fs::write(fixture.0.join("lib.kgr"), entry)?;
+        fs::write(fixture.0.join("a.kgr"), original)?;
+        fs::write(fixture.0.join("b.kgr"), edited)?;
+
+        let cancel = CancellationToken::default();
+        let session = SourceSession::core(Some(utf8(&fixture.0)?), &cancel)?;
+        let driver = Driver::default();
+        let root = Path::new("lib.kgr");
+        let capture =
+            || driver.capture_standalone(&session, root, SourceMode::ModuleTree, None, &cancel);
+        let first = capture()?;
+        let fingerprint = first.fingerprint(&cancel)?;
+        let paths = first.inputs().to_owned();
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(matches!(
+            first.fingerprint(&cancelled),
+            Err(EmbeddingError::Cancelled)
+        ));
+
+        // A different file allocation order must not change the identity.
+        let peer = session.new_session();
+        peer.set_source("b.kgr", edited.to_owned(), SourceLayer::Base)?;
+        let equivalent =
+            driver.capture_standalone(&peer, root, SourceMode::ModuleTree, None, &cancel)?;
+        assert_eq!(equivalent.fingerprint(&cancel)?, fingerprint);
+        assert!(matches!(
+            equivalent.compile(&cancelled),
+            Err(EmbeddingError::Cancelled)
+        ));
+
+        let installed = Engine::builder()
+            .module("game", |module| module.func("score", || 42i32))?
+            .build()?
+            .source_session(Some(utf8(&fixture.0)?))?;
+        let extended =
+            driver.capture_standalone(&installed, root, SourceMode::ModuleTree, None, &cancel)?;
+        assert_ne!(extended.fingerprint(&cancel)?, fingerprint);
+
+        fs::write(fixture.0.join("a.kgr"), edited)?;
+        let next = capture()?;
+        let updated = next.fingerprint(&cancel)?;
+        assert_ne!(fingerprint, updated);
+        assert_eq!(first.fingerprint(&cancel)?, fingerprint);
+        let compiled = first.compile(&cancel)?;
+        assert_eq!(compiled.inputs, paths);
+        let child = compiled.checked.module_identity().child("a").unwrap();
+        let checked = compiled.checked.inputs().sources().module(&child).unwrap();
+        assert_eq!(checked.text(), original);
+        assert_eq!(
+            session.source_snapshot().module(&child).unwrap().text(),
+            edited
+        );
+
+        session.set_max_semantic_diagnostics(17);
+        assert!(
+            matches!(next.compile(&cancel), Err(EmbeddingError::Source { message })
+            if message.contains("analysis limits changed"))
+        );
+        assert_ne!(capture()?.fingerprint(&cancel)?, updated);
+        Ok(())
+    }
 
     #[test]
     fn standalone_requests_isolate_roots_and_preserve_cancelled_inputs() -> CompileResult<()> {

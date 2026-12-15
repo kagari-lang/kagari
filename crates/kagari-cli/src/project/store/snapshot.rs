@@ -2,16 +2,15 @@
 //! lock, then compare the predecessor again before refreshing exports.
 use super::{
     MANIFEST, Published, Ticket, check, claim, decode, digest, epoch, failure,
-    fs::directory,
     manifest::{Entry, Generation},
     read, revision_checked,
 };
-use crate::{CliError, project::output::Delivery};
+use crate::{CliError, project::output::Delivery, storage::directory};
 use kagari_base::cancellation::CancellationToken;
 use std::path::Path;
 
 impl Ticket<'_> {
-    pub(in crate::project) fn restore(
+    pub(super) fn restore(
         &self,
         input: &str,
         output: Option<&Path>,

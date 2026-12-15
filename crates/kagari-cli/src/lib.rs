@@ -10,7 +10,9 @@ mod project;
 mod publication;
 mod report;
 mod standalone;
+mod storage;
 mod tool_config;
+mod toolchain;
 
 use crate::{
     args::{Cli, Command, OutputOptions},

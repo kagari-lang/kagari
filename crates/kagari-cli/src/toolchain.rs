@@ -1,4 +1,4 @@
-//! Exact CLI build inputs beyond the SDK package fingerprint.
+//! Bind captured SDK inputs to the running compiler and effective output options.
 
 use crate::{CliError, args::ScriptBuild, embedding_error};
 use blake3::{Hash, Hasher};
@@ -72,16 +72,16 @@ impl Toolchain {
         Ok(Self(hash.finalize()))
     }
 
-    pub(super) fn fingerprint(
+    pub(super) fn key(
         &self,
-        inputs: &ProgramInputs,
+        domain: &'static str,
         package: &str,
         script: ScriptBuild,
         kind: ArtifactKind,
+        retain_source: bool,
         cancel: &CancellationToken,
-    ) -> Result<String, CliError> {
-        check(cancel)?;
-        let mut hash = Hasher::new_derive_key("kagari CLI project build input v1");
+    ) -> Hasher {
+        let mut hash = Hasher::new_derive_key(domain);
         hash.update(self.0.as_bytes());
         let profile = match script.profile() {
             Profile::Dev => "dev",
@@ -93,8 +93,29 @@ impl Toolchain {
         let options = script.options(cancel);
         hash.update(&[
             u8::from(options.lowering.overflow.is_checked()),
-            u8::from(options.retain_source),
+            u8::from(retain_source),
         ]);
+
+        hash
+    }
+
+    pub(super) fn fingerprint(
+        &self,
+        inputs: &ProgramInputs,
+        package: &str,
+        script: ScriptBuild,
+        kind: ArtifactKind,
+        cancel: &CancellationToken,
+    ) -> Result<String, CliError> {
+        check(cancel)?;
+        let mut hash = self.key(
+            "kagari CLI project build input v1",
+            package,
+            script,
+            kind,
+            script.options(cancel).retain_source,
+            cancel,
+        );
 
         // Mirror ProgramInputs::source_snapshot. Origins can change without
         // changing package bytes, but belong to debug and diagnostic evidence.
@@ -177,11 +198,11 @@ mod tests {
                 ),
                 (
                     "src/lib.kgr".into(),
-                    include_str!("../../tests/fixtures/standalone/main.kgr").into(),
+                    include_str!("../tests/fixtures/standalone/main.kgr").into(),
                 ),
                 (
                     "src/bonus.kgr".into(),
-                    include_str!("../../tests/fixtures/standalone/bonus.kgr").into(),
+                    include_str!("../tests/fixtures/standalone/bonus.kgr").into(),
                 ),
             ],
             &cancel,

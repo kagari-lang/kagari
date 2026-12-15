@@ -2,11 +2,14 @@
 //! enumerated as deletion candidates merely because they share a directory.
 use super::{
     MANIFEST, OWNER, TAG, check, claim, decode, digest, epoch, failure,
-    fs::{Store, directory, file},
     manifest::{Generation, Owner},
     read, valid_digest,
 };
-use crate::{CliError, publication::Staged};
+use crate::{
+    CliError,
+    publication::Staged,
+    storage::{Store, directory, file},
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::wire::MAX_FILE_BYTES;
 use std::{

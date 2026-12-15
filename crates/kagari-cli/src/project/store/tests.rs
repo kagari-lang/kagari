@@ -75,14 +75,34 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     assert!(!output.exists());
     let latest = begin();
     assert!(latest.restore(&id, None, cancel).unwrap().is_none());
+    let fresh = latest
+        .build(next.clone(), Some(&output), true, cancel, || {
+            panic!("unchanged build called the compiler")
+        })
+        .unwrap();
+    assert!(fresh.reused);
+    let forced = begin()
+        .build(next.clone(), None, false, cancel, || Ok(encode()))
+        .unwrap();
+    assert!(!forced.reused);
+    assert_eq!(fs::read(&output).unwrap(), before.root);
+    fs::File::options()
+        .write(true)
+        .open(&manifest)
+        .unwrap()
+        .set_len(super::MAX_RECORD as u64 + 1)
+        .unwrap();
+    let repaired = begin()
+        .build(next.clone(), None, true, cancel, || Ok(encode()))
+        .unwrap();
+    assert!(!repaired.reused);
     assert!(
-        latest
-            .restore(&next, Some(&output), cancel)
+        begin()
+            .restore(&next, None, cancel)
             .unwrap()
             .unwrap()
             .reused
     );
-    assert_eq!(fs::read(&output).unwrap(), before.root);
 
     // A second workspace still claims the same delivery in the shared target.
     let peer = Target::open(

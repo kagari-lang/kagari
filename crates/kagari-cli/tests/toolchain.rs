@@ -32,25 +32,30 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
     project.write("main.kgr", include_str!("fixtures/standalone/main.kgr"));
     project.write("bonus.kgr", include_str!("fixtures/standalone/bonus.kgr"));
 
-    let built = project.kgc(&[
-        "main.kgr",
-        "--name",
-        "rules",
-        "--kind",
-        "app",
-        "--profile",
-        "release",
-        "--std",
-        "io",
-        "--emit",
-        "kapp,mir,dep-info",
-        "--out-dir",
-        "out",
-        "--message-format",
-        "json",
-        "--progress",
-        "always",
-    ]);
+    let compile = |providers: &str, dir: &str, format: &str| {
+        project.kgc(&[
+            "main.kgr",
+            "--name",
+            "rules",
+            "--kind",
+            "app",
+            "--profile",
+            "release",
+            "--std",
+            providers,
+            "--incremental",
+            "cache",
+            "--emit",
+            "kapp,mir,dep-info",
+            "--out-dir",
+            dir,
+            "--message-format",
+            format,
+            "--progress",
+            "always",
+        ])
+    };
+    let built = compile("io", "out", "json");
     assert!(built.status.success(), "{built:?}");
     let json = wire::report(&built, "build", [1, 0, 0]);
     let expected = [
@@ -86,6 +91,40 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
     for excluded in ["unused.kgr", "Kagari.toml", "Kagari.lock"] {
         assert!(!inputs.contains(excluded), "{inputs}");
     }
+    let cache_entries = || {
+        fs::read_dir(project.0.join("cache/kagari/standalone"))
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "cache"))
+            .collect::<Vec<_>>()
+    };
+    let initial = cache_entries();
+    assert_eq!(initial.len(), 1);
+    let replay = compile("io", "copy", "json");
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(cache_entries(), initial);
+    let copied = wire::report(&replay, "build", [1, 0, 0]);
+    assert_eq!(copied.artifacts.len(), expected.len());
+    for (artifact, (_, file)) in copied.artifacts.iter().zip(expected) {
+        assert_eq!(
+            project.0.join(&artifact.path).canonicalize().unwrap(),
+            project.0.join("copy").join(file)
+        );
+    }
+    for file in ["rules.kapp", "rules.mir"] {
+        let bytes = |dir: &str| fs::read(project.0.join(dir).join(file)).unwrap();
+        assert!(
+            bytes("out") == bytes("copy"),
+            "{file} changed during replay"
+        );
+    }
+    let updated = fs::read_to_string(project.0.join("copy/rules.d")).unwrap();
+    let (new_targets, new_inputs) = updated.split_once(": ").unwrap();
+    assert!(
+        new_targets.contains("copy/rules.kapp") && !new_targets.contains("out/rules.kapp"),
+        "{updated}"
+    );
+    assert_eq!(new_inputs, inputs);
 
     let cancel = CancellationToken::default();
     let load = |file: &str| {
@@ -102,6 +141,7 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
         "--std",
         "io",
         "--release",
+        "--no-incremental",
         "--strip-debug",
         "-o",
         "stripped.kapp",
@@ -114,24 +154,27 @@ fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
         original.executable_fingerprint()
     );
 
-    let missing = project.kgc(&[
-        "main.kgr",
-        "--release",
-        "--std",
-        "none",
-        "--message-format",
-        "short",
-    ]);
+    let missing = compile("none", "unavailable", "short");
     assert_eq!(missing.status.code(), Some(1), "{missing:?}");
     assert!(
         String::from_utf8_lossy(&missing.stderr).contains("std::io::println"),
         "{missing:?}"
     );
-    assert!(!project.0.join("main.kbc").exists());
+    assert!(!project.0.join("unavailable/rules.kapp").exists());
 
-    for source in ["main.kgr", "bonus.kgr"] {
-        fs::remove_file(project.0.join(source)).unwrap();
-    }
+    fs::remove_file(project.0.join("bonus.kgr")).unwrap();
+    let missing = compile("io", "out", "json");
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    let reported = wire::report(&missing, "build", [0, 1, 0]);
+    assert!(reported.artifacts.is_empty());
+    assert!(
+        reported
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("bonus")),
+        "{reported:?}"
+    );
+    fs::remove_file(project.0.join("main.kgr")).unwrap();
     let output = project.run(&["run", "out/rules.kapp"]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"score=-2147483648\n");
@@ -938,6 +981,22 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     let managed = project.0.join(&app.path);
     let bytes = fs::read(&managed).unwrap();
     assert!(fs::read(project.0.join("app.kbc")).unwrap() == bytes);
+    // A previously absent candidate is also part of discovery.
+    let child = fs::read_to_string(project.0.join("app/src/child.kgr")).unwrap();
+    project.write("app/src/child/mod.kgr", &child);
+    let ambiguous = project.run(&["build", "-p", "app", "--message-format", "json"]);
+    assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous:?}");
+    let report = wire::report(&ambiguous, "build", [0, 0, 1]);
+    assert!(report.artifacts.is_empty());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.context == "app" && d.message.contains("ambiguous module child")),
+        "{report:?}"
+    );
+    assert!(fs::read(&managed).unwrap() == bytes);
+    fs::remove_file(project.0.join("app/src/child/mod.kgr")).unwrap();
     let clean = project.run(&["clean", "-p", "app"]);
     assert!(clean.status.success(), "{clean:?}");
     assert!(!managed.exists());

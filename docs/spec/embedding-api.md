@@ -382,6 +382,11 @@ Choose a [SourceSession](../../crates/kagari/src/engine/source.rs) with Core,
 selected Std groups via `with_std_modules`, or the installed providers of an
 Engine. Use [analyze_standalone and compile_standalone](../../crates/kagari/src/engine/source/standalone.rs)
 for one file or one bounded module tree. Both return the actual source paths.
+For a freshness decision use `Driver::capture_standalone`, inspect `inputs()`
+and `fingerprint(cancel)`, then call `compile(cancel)` on that same capture.
+This fixes the documents and prepared providers across a disk edit. Changes
+to the session limits require a fresh capture. Include the requested delivery,
+toolchain and build options separately when keying a compiled product.
 Acquisition precedes replacement of the session's documents. A capture
 that succeeds can still produce diagnostics. Previous snapshots keep their
 own inputs. Package requests continue to use the complete `ProgramInputs`.

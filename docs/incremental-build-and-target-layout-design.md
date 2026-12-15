@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Active in the joint rollout.** IB01 and IB02 passed focused local acceptance. IB03 is active. The
+> **Active in the joint rollout.** IB01–IB03 passed focused local acceptance. IB04 is active. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
@@ -602,6 +602,31 @@ outputs and diagnostic replay. Verify that an artifact-only hit cannot
 replace an SDK source result. Compare lint reports after a policy-only change
 where lint reuse is enabled. Removing managed caches and building from
 scratch must reproduce the same products.
+
+**Local acceptance.** [Exact build reuse](spec/toolchain-tools.md#exact-build-reuse)
+runs after acquisition. The [store test](../crates/kagari-cli/src/project/store/tests.rs)
+supplies a compiler closure that fails if invoked on a valid hit. Independent
+processes exercised the score edit with restored mtime, coherent old and new
+outputs, a damaged companion, missing root, malformed manifest, clean
+recomputation, profile overrides, dep-info relocation and discovery ambiguity.
+Successful builds have no lint or warning stream to cache. Check, lint and
+failed requests still run analysis. SDK checks covered changed providers,
+frozen captures and retained demands. In the [skill scenario](../crates/kagari/tests/sdk_values/shared.rs)
+a table swap preserved input identity and yielded 22 and 34 from the two
+owners. A formula edit changed the fingerprint and yielded 33 and 51. The
+standalone binary lacked a retained method even with source attached. Source
+reload carried the demand, and a separate binary install had no replay context.
+
+Windows 11, i9-12900K (24 logical CPUs), Rust 1.100.0 MSVC, default features,
+Cargo test build (opt-level 1, default parallelism). Copy the SDK graph with
+the CLI diamond entry as `src/lib.kgr`. Prime with `kg build --message-format json`,
+then time seven alternating pairs of fresh `--locked` processes with and
+without `--no-incremental`. One dev root, four packages, one process at a
+time, warm filesystem. Min / median / max were 725 / 782 / 857 ms bypassed
+and 345 / 380 / 387 ms reused. All reports matched. Managed files totaled
+31,654 bytes. This includes startup, hashing, verification and publication,
+excludes execution and gives no per-stage attribution. Section 8 covers the
+remaining measurements. Local gates passed. CI owns the full matrix.
 
 ### IB04 — Library units and explicit dependencies
 

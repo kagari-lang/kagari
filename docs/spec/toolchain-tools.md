@@ -136,6 +136,23 @@ alone. Managed paths reject symbolic links and Windows reparse points.
 The host must control the target tree and prevent outside processes from
 replacing directories while commands run.
 
+### Exact build reuse
+
+For a project, `kg build` reuses a verified generation by default in dev.
+Use `--incremental` to opt in for release or `--no-incremental` to force
+compilation. Both paths publish managed outputs. For explicit files use
+`kgc --incremental DIR` to cache successful products under
+`DIR/kagari/standalone/`. The default `--no-incremental` bypasses that store.
+Dep-info is regenerated for the requested destinations. Oversized products
+can still be written without entering the standalone cache.
+
+Every request repeats discovery and matches captured content, provider
+identity, effective options, toolchain and requested products. A hit checks
+the complete delivery before recreating exports. Missing or damaged cache
+data triggers recomputation. Unsafe paths or invalid ownership can still
+fail the request. Failed builds supply no hits. Check and lint perform their
+own analysis. An executable hit supplies no SDK source replay state.
+
 ## Native execution options
 
 With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact

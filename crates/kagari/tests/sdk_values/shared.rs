@@ -2,7 +2,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ptr,
+    fs,
+    path::Path,
+    process, ptr,
     sync::{Arc, RwLock, mpsc},
     thread,
 };
@@ -10,12 +12,16 @@ use std::{
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{
-        BindError, CancellationToken, ConversionLimits, ConversionStage, FutureRoot, InstallError,
-        NativeRoot,
+        ArtifactOptions, BindError, CancellationToken, ConversionLimits, ConversionStage,
+        FutureRoot, InstallError, LinkError, NativeRoot, PackageBuildSet, ProjectInputs,
+        SourceSession,
     },
+    engine::source::export,
     prelude::*,
 };
 use kagari_bytecode::artifact::CompactArtifact;
+use kagari_exec::updates::limits::UpdateError;
+use kagari_package::filesystem::FilesystemSources;
 use kagari_runtime::compact::NativeLinkFault;
 
 const V1: &str = include_str!("../fixtures/sdk/values/shared-v1.kgr");
@@ -35,13 +41,8 @@ fn collect(actor: &mut Runtime) -> kagari::Result<()> {
     Ok(())
 }
 
-#[test]
-fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result<()> {
-    let original = Arc::new(BTreeMap::from([(7, Skill { damage: 11 })]));
-    let previous = Arc::downgrade(&original);
-    let table = Arc::new(RwLock::new(SharedMap::from(Shared::from_arc(original))));
-    let lookup = table.clone();
-    let engine = Engine::builder()
+fn skill_engine(lookup: Arc<RwLock<SharedMap<i32, Skill>>>) -> kagari::Result<Engine> {
+    Engine::builder()
         .module("game", |m| {
             m.shared_type::<Skill>()?;
             m.method("Skill", "damage_at", |s: &Skill, level: i32| {
@@ -52,8 +53,32 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
             })
         })?
         .module("data", |m| m.value_type::<Skill>())?
-        .build()?;
-    let program = engine.compile(V1)?.into_shared();
+        .build()
+}
+
+#[test]
+fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result<()> {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("skills-{}", process::id()));
+    let manifest = root.join("Kagari.toml");
+    let formula = root.join("src/lib.kgr");
+    fs::create_dir_all(root.join("src"))?;
+    fs::write(&manifest, "[package]\nname='skills'\nversion='1.0.0'\n")?;
+    fs::write(&formula, V1)?;
+    let files = FilesystemSources::new(&root).unwrap();
+    let cancel = CancellationToken::default();
+    let capture = |session: &SourceSession| {
+        let inputs = ProjectInputs::load(&files, "", &Default::default(), &cancel).unwrap();
+        PackageBuildSet::capture(session, &inputs, &cancel)
+    };
+
+    let original = Arc::new(BTreeMap::from([(7, Skill { damage: 11 })]));
+    let previous = Arc::downgrade(&original);
+    let table = Arc::new(RwLock::new(SharedMap::from(Shared::from_arc(original))));
+    let engine = skill_engine(table.clone())?;
+    let contract = engine.registered_modules_fingerprint().unwrap();
+    let installed = capture(&engine.source_session(Some("/"))?)?;
+    let (family, initial) = installed.programs().first_key_value().unwrap();
+    let program = engine.compile_package(&manifest)?.into_shared();
     let remember = program.bind::<(i32,), ()>("remember")?;
     let damage = program.bind::<(Skill,), i32>("damage")?;
     let mut actor = program.actor_with_limits(RuntimeLimits {
@@ -62,10 +87,73 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
     });
     actor.call(remember, (7,))?;
     assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 22);
-    program.reload_source(V2)?;
-    assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 33);
 
-    let rejected = program.reload_source(MISSING).unwrap_err();
+    // Rebuild the provider independently after replacing just the table.
+    *table.write().unwrap() =
+        SharedMap::from(Shared::new(BTreeMap::from([(7, Skill { damage: 17 })])));
+    let producer = skill_engine(table)?;
+    assert_eq!(producer.registered_modules_fingerprint(), Some(contract));
+    let session = producer.source_session(Some("/"))?;
+    let replaced = capture(&session)?;
+    assert_eq!(
+        replaced.programs()[family].fingerprint(),
+        initial.fingerprint()
+    );
+    let changes = replaced.changes_since(&installed);
+    assert!(changes.rebuild.is_empty() && changes.removed.is_empty());
+    let mut current = program.actor();
+    current.call(remember, (7,))?;
+    assert_eq!(current.call(damage, (Skill { damage: 5 },))?, 34);
+    assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 22);
+
+    fs::write(&formula, V2)?;
+    let edited = capture(&session)?;
+    let changes = edited.changes_since(&replaced);
+    assert_eq!(changes.rebuild, BTreeSet::from([family.clone()]));
+    assert!(changes.removed.is_empty());
+    let next = &edited.programs()[family];
+    let checked = session.compile_package(next.sources(), &cancel)?;
+    assert_eq!(checked.package_fingerprint(), Some(next.fingerprint()));
+    assert_ne!(
+        next.sources().fingerprint(),
+        initial.sources().fingerprint()
+    );
+    let artifact = export(
+        &checked,
+        ArtifactOptions {
+            retain_source: true,
+            ..Default::default()
+        },
+    )?;
+    let attached = artifact.to_bytes(&cancel)?;
+    assert!(
+        CompactArtifact::from_bytes(&attached, &cancel)?
+            .source_package()
+            .unwrap()
+            .documents
+            .iter()
+            .any(|document| document.text == V2)
+    );
+    // An independent V2 export lacks the V1 method still required here.
+    // Source reload lowers V2 against this installation's retained demands.
+    let Err(Error::Link(error)) = program.reload_bytes(&attached) else {
+        panic!("the fresh export cannot cover V1's native method");
+    };
+    assert!(
+        matches!(&*error,
+            LinkError::RetainedDemand(UpdateError::MissingNative(method))
+            if method.declaration.name() == Some("damage_at")
+        ),
+        "{error:?}"
+    );
+    assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 22);
+    program.reload_package()?;
+    assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 33);
+    assert_eq!(current.call(damage, (Skill { damage: 5 },))?, 51);
+
+    let rejected = program
+        .reload_files([("src/lib.kgr", MISSING)])
+        .unwrap_err();
     let report = rejected.diagnostics().expect("missing Native field");
     assert!(
         report.records().iter().any(|record| {
@@ -75,16 +163,14 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
         "{report:?}"
     );
 
-    *table.write().unwrap() =
-        SharedMap::from(Shared::new(BTreeMap::from([(7, Skill { damage: 17 })])));
     collect(&mut actor)?;
     assert!(previous.upgrade().is_some());
     assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 33);
 
     // A different actor running stripped code looks up the replacement.
-    let bytes = engine.export_bytes(V2)?;
+    let bytes = artifact.without_source_package().to_bytes(&cancel)?;
     assert!(
-        CompactArtifact::from_bytes(&bytes, &CancellationToken::default())?
+        CompactArtifact::from_bytes(&bytes, &cancel)?
             .source_package()
             .is_none()
     );
@@ -103,6 +189,15 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
     collect(&mut actor)?;
     assert_eq!(previous.strong_count(), 0);
     assert_eq!(actor.call(damage, (Skill { damage: 5 },))?, 5);
+
+    // A fresh V2 installation accepts the same artifact. Attached source
+    // supports diagnostics but cannot preserve the package replay context.
+    let compatible = engine.compile_package(&manifest)?.into_shared();
+    compatible.reload_bytes(&attached)?;
+    assert!(matches!(
+        compatible.reload_package(),
+        Err(Error::MissingCompilationContext)
+    ));
     Ok(())
 }
 

@@ -1,13 +1,11 @@
 //! Project commands reuse package acquisition and the SDK compilation pipeline.
 
-mod input;
 mod output;
 mod store;
 #[cfg(test)]
 mod tests;
 
 use self::{
-    input::Toolchain,
     output::Delivery,
     store::{Published, Target},
 };
@@ -17,7 +15,9 @@ use crate::{
     compact, embedding_error,
     progress::{Request, Unit},
     report::Report,
+    toolchain::Toolchain,
 };
+use kagari::engine::source::driver::Profile;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
@@ -143,30 +143,29 @@ fn run_from(
         args.script,
     )?;
     let toolchain = Toolchain::capture(cancel)?;
+    let reuse = args
+        .incremental
+        .unwrap_or(args.script.profile() == Profile::Dev);
     build_roots(roots, request, report, |unit, inputs| {
         let ticket = target.begin(inputs.root(), kind, cancel)?;
         let package = session
             .package_fingerprint(inputs, cancel)
             .map_err(embedding_error)?;
         let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
-        if output.as_ref().is_some_and(|path| !path.is_file())
-            && let Some(product) = ticket.restore(&input, output.as_deref(), cancel)?
-        {
-            return Ok(product);
-        }
-        let driver = unit.driver();
-        let checked = driver
-            .compile_package(&session, inputs, cancel)
-            .map_err(embedding_error)?;
-        if checked.package_fingerprint() != Some(&package) {
-            return Err(CliError::message(
-                1,
-                "compiler inputs changed during project build",
-            ));
-        }
-        let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
-        let delivery = Delivery::encode(inputs, &artifact, kind, cancel)?;
-        ticket.commit(input, delivery, output.as_deref(), cancel)
+        ticket.build(input, output.as_deref(), reuse, cancel, || {
+            let driver = unit.driver();
+            let checked = driver
+                .compile_package(&session, inputs, cancel)
+                .map_err(embedding_error)?;
+            if checked.package_fingerprint() != Some(&package) {
+                return Err(CliError::message(
+                    1,
+                    "compiler inputs changed during project build",
+                ));
+            }
+            let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
+            Delivery::encode(inputs, &artifact, kind, cancel)
+        })
     });
     Ok(())
 }

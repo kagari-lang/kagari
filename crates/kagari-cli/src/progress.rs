@@ -125,6 +125,10 @@ impl Unit<'_> {
         if let Some(request) = self.observer {
             request.observe(Event::CacheBypassed(self.key));
         }
+        self.capture_driver()
+    }
+
+    pub fn capture_driver(&self) -> Driver<'_> {
         Driver::new(self.observer.map(|_| self as &dyn CompileObserver))
     }
 
