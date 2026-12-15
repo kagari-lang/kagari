@@ -367,8 +367,8 @@ pub(crate) struct VerifiedFlow {
     /// Incoming reference and scalar prefixes, including captures.
     pub(crate) inputs: [u32; 2],
     pub(crate) operands: Operands,
-    /// Original ordinals requiring a per-use array proof during projection.
-    pub(crate) indexed: Box<[usize]>,
+    /// A reachable operation constructs an array, including fused temporaries.
+    pub(crate) creates_arrays: bool,
     /// Existing flow work available to bound optional predecessor walks.
     pub(crate) work: usize,
     blocks: Box<[Block]>,
@@ -392,7 +392,7 @@ impl Cfg {
         captures: usize,
         inputs: [usize; 2],
         roots: [u32; 2],
-        indexed: Vec<usize>,
+        creates_arrays: bool,
         budget: &Budget<'_>,
     ) -> Result<VerifiedFlow, VerifyError> {
         let mut blocks = Vec::new();
@@ -422,7 +422,7 @@ impl Cfg {
         }
         Ok(VerifiedFlow {
             inputs: inputs.map(|n| n as u32),
-            indexed: indexed.into_boxed_slice(),
+            creates_arrays,
             work: self.work,
             operands: Operands::seal(steps, roots[0], roots[1], budget)?,
             blocks: blocks.into_boxed_slice(),

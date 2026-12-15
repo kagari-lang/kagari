@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::{arguments::Sites as ArgumentSites, extent},
+    ssa::{Demand, Graph, arguments::Sites as ArgumentSites, extent},
 };
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
@@ -33,8 +33,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        ArrayBounds, CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction,
-        JitSlot, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
+        ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -167,7 +167,6 @@ fn project_with(
         flow,
         targets,
         calls,
-        extents: extent::derive(flow, code, constants, cancel)?,
         managed: Layouts::new(owner.index() as u32, program.layout(owner), function),
         program,
         code,
@@ -229,7 +228,6 @@ impl BlockStarts {
 struct Projection<'a> {
     arguments: ArgumentSites,
     flow: &'a VerifiedFlow,
-    extents: Vec<(usize, ArrayBounds)>,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
     calls: CallPolicy,
@@ -273,6 +271,7 @@ impl Projection<'_> {
         };
         starts.include(0);
         let mut blocks = Vec::new();
+        let mut accesses = Vec::new();
         let mut budget = Budget::new();
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
@@ -288,7 +287,7 @@ impl Projection<'_> {
             let range = self.flow.operations(block);
             let edges = self.flow.successors(block);
             let end = range.end - 1;
-            self.arguments.enter(block);
+            self.arguments.enter();
             let explicit = self.terminator(self.code[end], edges, &mut starts)?;
             let limit = if explicit.is_some() { end } else { range.end };
             for index in range.start..limit {
@@ -316,8 +315,15 @@ impl Projection<'_> {
                     instructions.truncate(instructions.len() - deferred);
                     instructions.push(op);
                 } else {
-                    if matches!(projected, JitInstruction::Stage { .. }) {
-                        self.arguments.stages += 1;
+                    match projected {
+                        JitInstruction::Stage { .. } => self.arguments.stages += 1,
+                        JitInstruction::Array { .. } if self.flow.creates_arrays => {
+                            accesses.push(extent::Access {
+                                at: index,
+                                instruction: instructions.len(),
+                            });
+                        }
+                        _ => {}
                     }
                     instructions.push(projected);
                     if let Some(binding) = self.binding(instruction) {
@@ -337,13 +343,29 @@ impl Projection<'_> {
                 terminator,
             });
         }
-        self.arguments.resolve(
-            self.flow,
-            &mut blocks,
-            self.slots,
-            &starts.starts,
-            self.cancel,
-        )?;
+        // Both consumers use the final edges and the original verified
+        // operations. Apply bounds before discarding any unused stages.
+        let demand = Demand {
+            locals: !accesses.is_empty(),
+            window: self.arguments.needs_graph(),
+        };
+        let captures = if demand.locals || demand.window {
+            let graph = Graph::new(self.flow, &blocks, &starts.starts, demand, self.cancel)?;
+            let captures = self.arguments.resolve(&graph, self.slots, self.cancel)?;
+            let facts = extent::derive(&graph, &accesses, self.code, self.constants, self.cancel)?;
+            for (block, index, fact) in facts {
+                check(self.cancel)?;
+                let JitInstruction::Array { bounds, .. } = &mut blocks[block].instructions[index]
+                else {
+                    unreachable!("projected array access")
+                };
+                *bounds = fact;
+            }
+            captures
+        } else {
+            HashMap::new()
+        };
+        self.arguments.assign(&mut blocks, &captures, self.cancel)?;
         Ok(Some(blocks))
     }
 
@@ -560,35 +582,41 @@ impl Projection<'_> {
         // The residual switch observes the same window as the original
         // default. Other paths into that default can only widen this fact.
         let staged_entry = self.flow.staged_entry(default);
-        let mut misses = Vec::with_capacity(other.len() + 2);
-        misses.push(default as u32);
+        // A hit writes the selected locals and a miss keeps their
+        // incoming values. Give parallel edges distinct predecessors.
+        let parallel = default == join;
         let default = starts.include(default);
-        let residual = if other.is_empty() {
-            None
-        } else {
+        let residual = if !other.is_empty() {
             for (_, start) in &mut other {
                 check(self.cancel)?;
-                misses.push(*start as u32);
                 *start = starts.include(*start);
             }
-            let terminator = ScalarTerminator::Switch {
+            Some(ScalarTerminator::Switch {
                 slot,
                 cases: other,
                 default,
-            };
-            Some(starts.schedule(Pending::Residual(Box::new(JitBlock {
+            })
+        } else if parallel {
+            Some(ScalarTerminator::Jump {
+                target: default,
+                poll: None,
+            })
+        } else {
+            None
+        };
+        let default = residual.map_or(default, |terminator| {
+            starts.schedule(Pending::Residual(Box::new(JitBlock {
                 staged_entry,
                 instructions: Vec::new(),
                 terminator,
-            }))))
-        };
-        self.arguments.select(join, misses, residual);
+            })))
+        });
         Ok(Some(ScalarTerminator::Select(Box::new(Selection {
             slot,
             low,
             dst,
             target: starts.include(join),
-            default: residual.unwrap_or(default),
+            default,
             site: (self.id.index(), pc),
             values: values.into_boxed_slice(),
         }))))
@@ -675,12 +703,7 @@ impl Projection<'_> {
                 },
             ) => call(CallTarget::Interface { receiver, contract }),
             _ => {
-                if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
-                    if let JitInstruction::Array { bounds, .. } = &mut access
-                        && let Ok(i) = self.extents.binary_search_by_key(&index, |&(at, _)| at)
-                    {
-                        *bounds = self.extents[i].1;
-                    }
+                if let Some(access) = self.managed.project(instruction, self.cancel)? {
                     access
                 } else if let Some(constructor) = self.managed.constructor(instruction, args) {
                     constructor

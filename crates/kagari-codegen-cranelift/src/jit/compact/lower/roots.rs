@@ -30,30 +30,18 @@ impl BodyLowering<'_> {
         if !self.private_outgoing {
             return Ok(self.outgoing_refs.start);
         }
-        let count = |target: usize| {
-            body.blocks
-                .get(target)
-                .map(|b| b.staged_entry)
-                .ok_or_else(|| internal_error("unknown staged root successor"))
-        };
-        let n = match *end {
-            ScalarTerminator::Jump { target, .. } => count(target)?,
-            ScalarTerminator::Branch { yes, no, .. } => count(yes)?.max(count(no)?),
-            ScalarTerminator::ForLoop { back, exit, .. } => count(back)?.max(count(exit)?),
-            ScalarTerminator::Switch {
-                ref cases, default, ..
-            } => {
-                let mut n = count(default)?;
-                for &(_, target) in cases {
-                    check_cancel(cancel)?;
-                    n = n.max(count(target)?);
-                }
-                n
+        let mut count = 0;
+        for (edge, target) in end.successors().enumerate() {
+            if edge != 0 && matches!(end, ScalarTerminator::Switch { .. }) {
+                check_cancel(cancel)?;
             }
-            ScalarTerminator::Select(ref table) => count(table.target)?.max(count(table.default)?),
-            ScalarTerminator::Return { .. } | ScalarTerminator::Trap { .. } => 0,
-        };
-        self.staged_limit(n)
+            let block = body
+                .blocks
+                .get(target)
+                .ok_or_else(|| internal_error("unknown staged root successor"))?;
+            count = count.max(block.staged_entry);
+        }
+        self.staged_limit(count)
     }
 
     pub(super) fn stage_root(&mut self, dst: u32) -> Result<(), BackendCompileError> {

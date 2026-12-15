@@ -36,9 +36,12 @@ handles cold, initializing and failed cells.
 A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
-Before call expansion or branch folding, [local definitions](../../crates/kagari-bytecode/src/native/ssa.rs)
-resolve indexed receivers, scalar counts and indices on the original
-edges. An indexed access carries either a dynamic extent, an exact
+After folding, the [definition graph](../../crates/kagari-bytecode/src/native/ssa.rs)
+uses the projected successors and retains the original decoded ranges
+for local and outgoing definitions. A synthetic control block has no
+original writes. The selected value is defined only on the lookup's
+hit edge. A miss preserves both incoming locals, even if both arms
+immediately join. An indexed access carries either a dynamic extent, an exact
 length for comparison or a proof that the full index is in range.
 Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers

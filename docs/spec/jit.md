@@ -314,7 +314,9 @@ An indexed operation can also carry an exact extent when every
 reachable input to that use has the same length. A reference copy
 preserves the value at the copy site. A later reassignment affects
 only subsequent reads of its destination. Loop backedges and hidden
-writes participate in this proof. For a repeated element, the count
+writes participate in this proof. When a switch folds into a table,
+include every possible selected index and every incoming value that
+can reach the access through the default. For a repeated element, the count
 is the full U64 value at construction. A count that cannot fit the
 projected extent must never be truncated.
 

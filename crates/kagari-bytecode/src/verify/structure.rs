@@ -150,7 +150,7 @@ pub(super) fn verify_function<'a>(
     let Receivers {
         calls,
         reference_facts,
-        indexed,
+        creates_arrays,
     } = if inspect_receivers {
         receiver::collect(
             index,
@@ -171,7 +171,7 @@ pub(super) fn verify_function<'a>(
             refs + scalars,
             params,
             [ref_count as u32, function.max_out_refs.into()],
-            indexed,
+            creates_arrays,
             budget,
         )?,
         calls,
