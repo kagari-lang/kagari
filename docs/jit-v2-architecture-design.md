@@ -4666,3 +4666,68 @@ Restored and reran, fixture format and local gates passed. Independent
 review found no blocking issue here or in JV94. A JV94 limitation is
 that verification currently marks only arrays indexed in the constructor's
 own body. Check calls that use the receiver solely through a parameter.
+
+### JV96 Commit page occupancy a word at a time
+
+JV95 execution-thread profiles on the JV08 host. Repeat the
+[JV74](#jv74-attribute-samples-to-finalized-definitions) full checked
+release diagnostic with three warmups, macOS sample 5 s at 1 ms,
+subtract immediate children and count inclusive sites once per stack.
+These are wall-clock samples. Neither counts nor leaves establish a
+speedup. Optimized inlining limits attribution.
+
+| Input | Thread | Generated self | Publish self / inclusive | Mark closure self | Slot self |
+|---|---:|---:|---:|---:|---:|
+| Havlak | 3485 | 1527 | 45 / 76 | 670 | 203 |
+| Storage | 3671 | 2160 | 74 / 105 | 613 | 116 |
+| CD | 3667 | 2323 | 37 / 54 | 450 | 211 |
+| DeltaBlue | 3653 | 1597 | 37 / 61 | 384 | 118 |
+| Bounce | 3657 | 3523 | 3 / 3 | 0 | 29 |
+
+List has 3665 / 3693 generated samples. Two tests of the low bit at
+offsets 140 and 152 in wire 12 account for 1789. The spill precedes
+the loop. Towers has 3730 / 3736 generated, 2267 in wire 12, 1462
+in wire 10. Four stores of the child root base before BL account for
+541 in wire 12. Revisit loop layout and ingress separately. In Havlak
+the JV95 dfs frame count does not make publication the primary cost.
+
+Go 1.27.3 [nextFreeFast](https://github.com/golang/go/blob/go1.27.3/src/runtime/malloc.go)
+and [refillAllocCache](https://github.com/golang/go/blob/go1.27.3/src/runtime/mbitmap.go)
+consume a local free bitmap. Our [single paused actor](architecture/runtime.md#values-and-roots)
+already owns an exact free word. Let V be the mask of real slots.
+Start with F = V & ~occupied. Each successful allocation clears
+one free bit. Write V & ~F once per exhausted word and before every
+reader or cursor change, including rollback. Publication is idempotent
+on failed marking. No new field, JIT cursor, page layout or pressure
+change. Padding stays clear.
+
+JV30 paired checked full release against JV95, Rust 1.100 on the same
+M1 Max, source + stdlib + JIT, default build parallelism and sequential
+workers using cached KBC. Four 1+3 pairs combining delayed writes with
+class-sourced strides give Storage / CD / Havlak 0.992 / 0.984 / 0.988
+but Bounce 1.020. Three pairs with strides alone 1.011 / 0.999 / 0.997,
+Bounce 0.997. Keep the header stride. Merging each word into old
+occupancy gives 0.978 / 0.985 / 0.990, Bounce 1.009. A short 2 × 1+2
+VM and JIT repeat had mixed results with VM 0.992–1.006.
+
+Direct complementary assignment, four 2+5 pairs. Storage 174.11 →
+168.02 ms (0.958–0.984), CD 89.82 → 89.28 (0.972–0.998), Havlak
+160.82 → 157.98 (0.963–0.989), DeltaBlue 1.001, Bounce 0.982.
+Storage / CD / Havlak / Bounce short 2 × 1+2 pair controls. VM
+1.009 / 1.001 / 0.994 / 1.005, JIT 0.976 / 0.981 / 0.944 / 1.023.
+A separate three-pair 1+3 VM repeat gave Storage 0.984 and Bounce 1.000.
+AArch64 take_slot retains the stride load but no longer loads, ORs
+and writes back occupancy for each claim. Keep Bounce variability visible.
+
+Repeat JV81's diagnostic over Storage, Havlak, CD, DeltaBlue, Bounce
+and JSON including the oracle and both active invocations. Normalize
+only the class directory address. Both merge and replacement match
+JV95 on all 7138 before/after sweep pairs, per-stride pages, live
+and marked entries, charges, reserve misses, helpers, entries and
+publications. Latest probe needed the new valid-bit accessor after
+a diagnostic build error. Thirteen targeted heap cases passed,
+including mark failure, weak callback panic, finalization, page-pool
+reuse and protected strings. Skipping the rollback handoff failed
+the added same-class peer case with either a fresh page or a switch
+to another one. Restored and reran. Local gates passed. Other
+platforms and the broader semantic regression set remain with CI.

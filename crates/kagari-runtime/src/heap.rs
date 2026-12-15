@@ -740,6 +740,7 @@ impl GcHeap {
     ) -> Result<(), GcError> {
         self.check_quarantine()?;
         self.roots.drain_releases();
+        self.classes.commit_allocations();
         let mut cycle = MarkCycle {
             heap: self,
             finished: false,

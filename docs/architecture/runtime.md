@@ -298,6 +298,16 @@ and, on 64-bit targets only, odd words without provenance for inline enums.
 Only object slots can yield a `GcPtr`. Marking skips immediates in managed
 array slots, object tails and external roots. Root leases still check heap and generation.
 
+Only the last available page of a class accepts new slots. Its current
+free word records all holes, including those left by the preceding sweep.
+Each allocation clears one bit. Publish the complementary occupied bits
+within the valid slots when advancing to the next word, before marking
+and before a string rollback can change the active page. No other reader
+can inspect that word in the meantime. For example, if a string takes the
+last slot of page A, filling it may allocate a peer on page B. Abandoning
+the string must publish B's occupancy before making A active again.
+Byte charges, initialization and root publication keep their own timing.
+
 At [sweep](../../crates/kagari-runtime/src/heap/page.rs), each class
 partitions its pages into vacant, partially occupied and full pages.
 Allocate from the end of the available prefix so existing holes come

@@ -52,14 +52,13 @@ impl PageHeader {
         }
     }
 
-    fn free(&self, word: usize) -> u64 {
+    fn valid_bits(&self, word: usize) -> u64 {
         let remaining = usize::from(self.slot_count).saturating_sub(word * MASK_BITS);
-        let valid = match remaining {
+        match remaining {
             0 => 0,
             1..64 => (1 << remaining) - 1,
             _ => u64::MAX,
-        };
-        valid & !self.occupied[word]
+        }
     }
 
     fn slot_bit(&self, addr_offset: usize) -> (usize, u64) {
@@ -117,7 +116,8 @@ impl PagePool {
 
 struct Page {
     block: Block,
-    // Current nonempty free word, or WORDS when all slots are occupied.
+    // The current free word owns occupancy until it fills, the class
+    // changes active page or marking starts. WORDS means a full page.
     word: usize,
     free: u64,
 }
@@ -155,11 +155,10 @@ impl Page {
         debug_assert!(word < WORDS && self.free != 0);
         let bit = self.free.trailing_zeros() as usize;
         self.free &= self.free - 1;
-        let header = self.header_mut();
-        header.occupied[word] |= 1 << bit;
         let index = word * MASK_BITS + bit;
-        let offset = DATA_OFFSET + index * usize::from(header.slot_size);
+        let offset = DATA_OFFSET + index * usize::from(self.header().slot_size);
         if self.free == 0 {
+            self.commit_word();
             self.word += 1;
             self.seek_free_word();
         }
@@ -167,9 +166,19 @@ impl Page {
         unsafe { self.block.slot_ptr(offset) }
     }
 
+    fn commit_word(&mut self) {
+        let (word, free) = (self.word, self.free);
+        let header = self.header_mut();
+        // The active word is exact, including holes from the last sweep.
+        let occupied = header.valid_bits(word) & !free;
+        debug_assert_eq!(header.occupied[word] & !occupied, 0);
+        header.occupied[word] = occupied;
+    }
+
     fn seek_free_word(&mut self) {
         while self.word < WORDS {
-            self.free = self.header().free(self.word);
+            let header = self.header();
+            self.free = header.valid_bits(self.word) & !header.occupied[self.word];
             if self.free != 0 {
                 return;
             }
@@ -283,7 +292,16 @@ impl Class {
         bytes
     }
 
+    // Only the last available page can have an uncommitted word.
+    fn commit_active(&mut self) {
+        if self.available != 0 {
+            self.pages[self.available - 1].commit_word();
+        }
+    }
+
     fn release(&mut self, ptr: GcPtr) {
+        // A string rollback can make a previously full page active.
+        self.commit_active();
         let (base, offset) = ptr.page();
         let index = self
             .pages
@@ -320,6 +338,12 @@ impl Classes {
         pool: Option<&PagePool>,
     ) -> Result<GcPtr, GcError> {
         self.0[class].allocate(class, pool)
+    }
+
+    pub(super) fn commit_allocations(&mut self) {
+        for class in &mut self.0 {
+            class.commit_active();
+        }
     }
 
     pub(super) fn sweep(&mut self, pool: Option<&PagePool>) -> usize {

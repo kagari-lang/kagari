@@ -136,6 +136,43 @@ fn page_string_reservation_survives_collection_and_rolls_back() {
 }
 
 #[test]
+fn string_rollback_keeps_later_same_class_allocations_live() {
+    // Leave room for another slot, then reserve the final slot of a
+    // page so that a nested allocation switches to the next one.
+    for filled in [6, 0] {
+        let mut heap = GcHeap::new();
+        let class = heap.page_string_class(400).unwrap();
+        assert_eq!(class.bytes, 512);
+        for _ in 0..filled {
+            heap.alloc_leaf(0, &[11; 32]).unwrap();
+        }
+        let mut reserved = 0;
+        let mut peer = None;
+        // SAFETY: the nested allocation leaves the heap in place and
+        // cannot observe or claim the reserved string's private slot.
+        let result = unsafe {
+            heap.build_page_string(class, |heap, _| {
+                reserved = heap.reserved_string.unwrap().0.addr();
+                peer = Some(heap.alloc_leaf(0, &[71; 32])?);
+                Err(GcError::InvalidSlot)
+            })
+        };
+        assert_eq!(result, Err(GcError::InvalidSlot));
+        assert_eq!(heap.live_bytes, (filled + 1) * class.bytes);
+        let peer = peer.unwrap();
+        assert_eq!(page_of(address(peer)) == page_of(reserved), filled == 0);
+        let reused = heap.alloc_leaf(0, &[23; 32]).unwrap();
+        assert_eq!(address(reused), reserved);
+        // SAFETY: both successful leaves are still live and explicitly
+        // rooted for this collection. The earlier filler slots are dead.
+        unsafe { heap.collect(&[peer, reused]) }.unwrap();
+        assert_eq!(heap.live_bytes, 2 * class.bytes);
+        // SAFETY: the peer survived in the same heap.
+        assert_eq!(unsafe { heap.scalars(peer) }.unwrap(), &[71; 32]);
+    }
+}
+
+#[test]
 fn interface_boxes_trace_only_reference_receivers() {
     let mut heap = GcHeap::new();
     let receiver = heap.alloc_leaf(0, &[42]).unwrap();
