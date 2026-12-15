@@ -46,6 +46,7 @@ use crate::{
         },
         managed::NativeIdentity,
         payload::NativeData,
+        shared::collections::ViewPayload,
         task::PreparedTaskOperation,
     },
     scalar::Scalar,
@@ -385,6 +386,21 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let (ty, tag) = self.execution.image.native_storage().allocation::<T>()?;
         let root = self.execution.alloc_payload_root(tag, payload)?;
         Ok(ManagedOutput::new(TypedRoot { ty, root }))
+    }
+
+    /// A view's carrier can occur in several modules. Allocate under the exact
+    /// result declaration selected for this projection during installation.
+    pub(crate) fn alloc_view<V: ViewPayload>(
+        &mut self,
+        ty: &Ty,
+        value: V,
+    ) -> Result<TypedRoot, NativeFault> {
+        let tag = self.execution.image.native_storage().tag::<V>(ty)?;
+        let root = self.execution.alloc_payload_root(tag, value)?;
+        Ok(TypedRoot {
+            ty: ty.clone(),
+            root,
+        })
     }
 
     /// Lend a managed argument with its exact registered Rust type. The loan

@@ -82,6 +82,13 @@ pub(super) fn render(
         .map_err(EmbeddingError::from)?)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FunctionKind {
+    Free,
+    Method,
+    Index,
+}
+
 struct Writer<'a> {
     demands: &'a Demands,
     owner: &'a ModuleIdentity,
@@ -122,7 +129,7 @@ impl Writer<'_> {
         for function in &module.native_declarations {
             cancel.check()?;
             if function.declaration.depth() == 1 {
-                self.function(function, false)?;
+                self.function(function, FunctionKind::Free)?;
             } else {
                 let id = function
                     .declaration
@@ -134,13 +141,29 @@ impl Writer<'_> {
                 methods.entry(id).or_default().push(function);
             }
         }
-        for group in methods.values() {
+        for (occurrence, group) in methods {
+            let index = spec.index_impls.contains(&occurrence);
             let receiver = &group[0].function.signature.params[0].ty;
             self.body.push_str("impl ");
+            if index {
+                self.body.push_str("core::ops::Index<u64> for ");
+            }
             self.ty(receiver)?;
             self.body.push_str(" {\n");
+            if index {
+                self.body.push_str("    type Output = ");
+                self.ty(&group[0].function.signature.return_type)?;
+                self.body.push_str(";\n");
+            }
             for function in group {
-                self.function(function, true)?;
+                self.function(
+                    function,
+                    if index {
+                        FunctionKind::Index
+                    } else {
+                        FunctionKind::Method
+                    },
+                )?;
             }
             self.body.push_str("}\n");
         }
@@ -203,12 +226,16 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn function(&mut self, function: &NativeDeclaration, method: bool) -> Result<()> {
+    fn function(&mut self, function: &NativeDeclaration, kind: FunctionKind) -> Result<()> {
+        let method = kind != FunctionKind::Free;
         let signature = &function.function.signature;
         if method {
             self.body.push_str("    ")
         }
-        write!(self.body, "pub native fn {}(", signature.name).unwrap();
+        if kind != FunctionKind::Index {
+            self.body.push_str("pub ");
+        }
+        write!(self.body, "native fn {}(", signature.name).unwrap();
         for (i, param) in signature.params.iter().enumerate() {
             if i > 0 {
                 self.body.push_str(", ")

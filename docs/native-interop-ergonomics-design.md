@@ -1,6 +1,6 @@
 # Native Interop Ergonomics Design
 
-> **Status** — NI01 and NI02 passed focused local acceptance. NI03 is active. Examples sketch the target API.
+> **Status** — NI01 through NI03 passed focused local acceptance. NI04 is active. Examples sketch the target API.
 > The [embedding API](spec/embedding-api.md) and [Host interop specification](spec/host-interop.md)
 > describe the current workspace interfaces.
 > See [async execution](async-execution-design.md), [module activation](spec/module-activation.md)
@@ -1019,7 +1019,24 @@ The compiler rejects missing adapters and a same-named script method.
 SDK tests exercise direct field reads after reload, nested projection
 identity, hidden and readonly fields and the output conversion limit at
 `entry.title` in stripped bytecode. Local gates and a source-free SDK
-build passed. Readonly collection operations remain open.
+build passed.
+
+**Readonly collections.** The [SDK](../crates/kagari/src/module/views.rs)
+assigns closed Native types in sorted record and field order, visiting
+outer collections first. It uses Rust carrier identity only to deduplicate
+views within one module. Nested results resolve after indexing every view.
+The provider fingerprint records the separate Core Index implementation.
+Linking two modules that use the same carrier keeps distinct storage tags.
+Views cannot become detached DTO leaves.
+
+The [collection scenario](../crates/kagari/tests/fixtures/sdk/values/shared-collections.kgr)
+reads one skill from two threads through a stripped program. Both handles
+point at the original element after lookup or indexing. The test distinguishes
+empty and absent groups, membership, input and output string budgets, and
+a missing optional result from an index trap at `skills[index]`. Focused
+Runtime and SDK tests, fixture formatting, a source-free SDK build and all
+local gates passed. Exhaustive source, platform and backend coverage stays
+with CI.
 
 - Add `SharedType`, `m.shared_type::<T>()`, `Shared<T>` and typed projection.
   Reuse `m.method`, Native teardown and the NI02 conversion path. Document the

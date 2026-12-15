@@ -39,6 +39,7 @@ use crate::{
         },
         bundled::CompactProviders,
         provider::{Callback, DtoContract},
+        shared::collections::ViewStorage,
     },
     vm::dto::{derive::DtoDefinition, named::DtoSchema},
 };
@@ -341,6 +342,17 @@ impl<'a> HostPackage<'a> {
         let declaration = self.storage.get(id).ok_or_else(|| undeclared(id))?;
         self.native
             .bind_storage::<T>(declaration)
+            .map_err(|source| storage_error(id, source))
+    }
+
+    pub(crate) fn bind_view_storage(
+        &mut self,
+        view: ViewStorage,
+        id: &DefinitionId,
+    ) -> Result<(), InstallError> {
+        let declaration = self.storage.get(id).ok_or_else(|| undeclared(id))?;
+        self.native
+            .bind_view(declaration, view)
             .map_err(|source| storage_error(id, source))
     }
 

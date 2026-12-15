@@ -34,8 +34,25 @@ pub(super) struct Callable {
     pub implementation: Implementation,
 }
 
+impl Callable {
+    fn is_index(&self) -> bool {
+        matches!(
+            self.implementation,
+            Implementation::Closure {
+                mode: CallbackMode::Index,
+                ..
+            }
+        )
+    }
+
+    fn sort_key(&self) -> (Option<&str>, bool, &str) {
+        (self.receiver.as_deref(), self.is_index(), &self.name)
+    }
+}
+
 pub(super) enum CallbackMode {
     Direct,
+    Index,
     Projection(&'static str),
     Async,
     Pending,
@@ -44,7 +61,7 @@ pub(super) enum CallbackMode {
 impl CallbackMode {
     fn prepare(&self, providers: &ProviderIndex, name: &str, prepare: Prepare) -> Result<Callback> {
         let kind = match self {
-            Self::Direct => {
+            Self::Direct | Self::Index => {
                 return prepare(providers).ok_or_else(|| {
                     Error::Configuration(format!("missing DTO registration or receiver in {name}"))
                 });
@@ -108,6 +125,7 @@ impl TypeIndex {
         let mut declarations = BTreeSet::new();
         for module in modules {
             cancel.check()?;
+            module.resolve_views(&mut providers, cancel)?;
             module.resolve_values(&mut providers, &mut demands, cancel)?;
             if owners
                 .insert(module.root.module(), &module.builder.names)
@@ -333,13 +351,19 @@ impl NativeModule {
         // before deriving method IDs so each binder keeps the same target.
         builder
             .callbacks
-            .sort_unstable_by(|a, b| (&a.receiver, &a.name).cmp(&(&b.receiver, &b.name)));
+            .sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         let mut impls = BTreeMap::new();
         for function in builder.callbacks {
             cancel.check()?;
             let id = if let Some(receiver) = &function.receiver {
                 let number = impls.len() as u32;
-                let occurrence = *impls.entry(receiver.clone()).or_insert(number);
+                let occurrence = *impls
+                    .entry((receiver.clone(), function.is_index()))
+                    .or_insert(number);
+                #[cfg(feature = "source")]
+                if function.is_index() {
+                    spec.index_impls.insert(occurrence);
+                }
                 let owner = self
                     .root
                     .child(DefinitionKind::Impl, "", occurrence)
@@ -366,9 +390,9 @@ impl NativeModule {
                     // A Future is legal only as the outer result of an async
                     // callback. Validate its payload like any other return type.
                     let output = match mode {
-                        CallbackMode::Direct | CallbackMode::Projection(_) => {
-                            &operation.signature().result
-                        }
+                        CallbackMode::Direct
+                        | CallbackMode::Projection(_)
+                        | CallbackMode::Index => &operation.signature().result,
                         CallbackMode::Async | CallbackMode::Pending => {
                             operation.future_output().ok_or_else(|| {
                                 Error::Configuration(format!(
@@ -489,6 +513,8 @@ impl ProviderSpec {
             dtos: Vec::new(),
             #[cfg(feature = "source")]
             snapshots: BTreeMap::new(),
+            #[cfg(feature = "source")]
+            index_impls: BTreeSet::new(),
         }
     }
 }

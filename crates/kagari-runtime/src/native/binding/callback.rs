@@ -11,6 +11,7 @@ use kagari_exec::declarations::{host::HostPassingStyle, reference::ReferenceAcce
 use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
 
 use crate::{
+    heap::storage::native::NativePayload,
     host::HostType,
     native::{
         managed::NativeIdentity,
@@ -68,11 +69,21 @@ fn callback(
     storage: Vec<StorageUse>,
     thunk: Arc<BoundThunk>,
 ) -> Callback {
+    encoded_callback(signature, receiver, storage, ResultEncoding::Direct, thunk)
+}
+
+fn encoded_callback(
+    signature: Signature,
+    receiver: Option<ReferenceAccess>,
+    storage: Vec<StorageUse>,
+    encoding: ResultEncoding,
+    thunk: Arc<BoundThunk>,
+) -> Callback {
     let operation = Operation(Adapter::Exact {
         signature: signature.clone(),
         receiver_access: receiver,
         invoker: NativeInvoker::Bound(thunk),
-        encoding: ResultEncoding::Direct,
+        encoding,
         storage: storage.into_boxed_slice(),
     });
     Callback {
@@ -174,11 +185,11 @@ impl Cursor {
         value
     }
 
-    fn snapshot<T: SharedType>(
+    fn retain<T: NativePayload + Clone>(
         &mut self,
         cx: &mut NativeCtx<'_, '_>,
-    ) -> Result<shared::Shared<T>, NativeFault> {
-        let receiver = self.reference::<shared::Shared<T>>(cx);
+    ) -> Result<T, NativeFault> {
+        let receiver = self.reference::<T>(cx);
         // End the tagged heap loan before argument conversion can collect
         // or reenter. The cloned handle retains the Rust snapshot independently.
         Ok(cx.borrow(&receiver)?.clone())
@@ -456,7 +467,7 @@ macro_rules! snapshot_method {
                 };
                 let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
                     let mut cursor = Cursor { bases, next: bases };
-                    let receiver = cursor.snapshot::<T>(&mut cx)?;
+                    let receiver = cursor.retain::<shared::Shared<T>>(&mut cx)?;
                     $(let $arg = $param::decode(&mut cx, &mut cursor)?;)*
                     $(let $cancel = cx.cancel();)?
                     let output = self($($cancel,)? receiver.as_ref(), $($param::view(cx.string_inputs(), $arg)?),*);

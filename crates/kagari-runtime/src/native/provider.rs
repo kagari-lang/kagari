@@ -1,7 +1,7 @@
 //! Runtime-checked contracts used to compose independent SDK providers.
 use std::{any::TypeId, collections::BTreeMap, future::Future, iter, pin::Pin, sync::Arc};
 
-use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::declarations::{
     TypeDef,
     collection::CollectionDemand,
@@ -21,9 +21,10 @@ use crate::{
             Operation,
             carrier::{Output, Parameters},
             host::HostFn,
-            storage::{NativeStorageFault, StorageType},
+            storage::{Carrier, NativeStorageFault, StorageType},
         },
         managed::{NativeIdentity, native_type},
+        shared::collections::{ViewPayload, ViewStorage},
     },
     vm::{
         driver,
@@ -180,7 +181,8 @@ pub struct ProviderIndex {
     values: BTreeMap<TypeId, DefinitionId>,
     detached: BTreeMap<DefinitionId, bool>,
     natives: BTreeMap<TypeId, Ty>,
-    storage: BTreeMap<DefinitionId, (TypeId, bool)>,
+    views: BTreeMap<ModuleIdentity, BTreeMap<TypeId, Ty>>,
+    storage: BTreeMap<DefinitionId, Carrier>,
     hosts: BTreeMap<TypeId, Ty>,
     collection_targets: BTreeMap<&'static str, DefinitionId>,
 }
@@ -236,25 +238,41 @@ impl ProviderIndex {
         reason = "only Runtime defines eligible Native storage"
     )]
     pub fn insert_native<T: StorageType>(&mut self, id: &DefinitionId) -> Result<(), InstallError> {
+        self.insert_storage(id, Carrier::of::<T>(), native_type::<T>(id))
+    }
+
+    pub(in crate::native) fn insert_view(
+        &mut self,
+        view: ViewStorage,
+        id: &DefinitionId,
+    ) -> Result<(), InstallError> {
+        self.insert_storage(id, Carrier::View(view.carrier()), view.ty(id))
+    }
+
+    fn insert_storage(
+        &mut self,
+        id: &DefinitionId,
+        carrier: Carrier,
+        ty: Option<Ty>,
+    ) -> Result<(), InstallError> {
         let mismatch = || InstallError::NativeStorage {
             declaration: id.clone(),
             source: NativeStorageFault::Mismatch,
         };
-        let ty = native_type::<T>(id).ok_or_else(mismatch)?;
-        let key = TypeId::of::<T>();
-        if self
-            .natives
-            .get(&key)
-            .is_some_and(|previous| previous != &ty)
-            || self
-                .storage
-                .get(id)
-                .is_some_and(|(carrier, _)| *carrier != key)
-        {
+        let ty = ty.ok_or_else(mismatch)?;
+        if self.storage.get(id).is_some_and(|prior| *prior != carrier) {
             return Err(mismatch());
         }
-        self.storage.insert(id.clone(), (key, T::SNAPSHOT));
-        self.natives.insert(key, ty);
+        let reverse = match carrier {
+            Carrier::Native(_) | Carrier::Snapshot(_) => &mut self.natives,
+            Carrier::View(_) => self.views.entry(id.module().clone()).or_default(),
+        };
+        let key = carrier.rust_type();
+        if reverse.get(&key).is_some_and(|previous| previous != &ty) {
+            return Err(mismatch());
+        }
+        self.storage.insert(id.clone(), carrier);
+        reverse.insert(key, ty);
         Ok(())
     }
 
@@ -285,7 +303,11 @@ impl ProviderIndex {
 
     /// Whether the exact installed declaration retains an immutable snapshot.
     pub fn is_snapshot(&self, id: &DefinitionId) -> bool {
-        self.storage.get(id).is_some_and(|(_, snapshot)| *snapshot)
+        matches!(self.storage.get(id), Some(Carrier::Snapshot(_)))
+    }
+
+    pub(crate) fn view<V: ViewPayload>(&self, owner: &ModuleIdentity) -> Option<Ty> {
+        self.views.get(owner)?.get(&TypeId::of::<V>()).cloned()
     }
 
     pub(crate) fn detached(&self, id: &DefinitionId) -> bool {

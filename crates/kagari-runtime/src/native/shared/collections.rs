@@ -3,9 +3,19 @@
 //! snapshot independently of the view, including when the collection is a field.
 
 use std::{
+    any::TypeId,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     hash::Hash,
     sync::Arc,
+};
+
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_types::ty::{NominalTy, Ty};
+
+use crate::{
+    api::engine::registration::{HostPackage, InstallError},
+    heap::storage::native::{NativeEdges, NativePayload},
+    native::provider::ProviderIndex,
 };
 
 use super::{Shared, Snapshot};
@@ -37,9 +47,84 @@ pub struct SharedMap<K: SharedKey, V: Snapshot>(Arc<dyn Map<K, V>>);
 /// A snapshot of a standard hash set or ordered set.
 pub struct SharedSet<T: SharedKey>(Arc<dyn Set<T>>);
 
+/// Only audited collection views may be installed through a generated declaration.
+pub(crate) trait ViewPayload: NativePayload + Clone {
+    const PREFIX: &'static str;
+}
+
+/// An installation descriptor issued by a typed collection projection.
+/// Its Rust carrier identifies equivalent views only inside a single module.
+#[derive(Clone, Copy)]
+pub struct ViewStorage {
+    carrier: TypeId,
+    prefix: &'static str,
+}
+
+impl ViewStorage {
+    pub(crate) fn of<V: ViewPayload>() -> Self {
+        Self {
+            carrier: TypeId::of::<V>(),
+            prefix: V::PREFIX,
+        }
+    }
+
+    /// For local deduplication only. Never include this identity in a script contract.
+    pub fn carrier(self) -> TypeId {
+        self.carrier
+    }
+
+    /// Generate the declaration name from the module's deterministic view order.
+    pub fn name(self, ordinal: usize) -> String {
+        format!("{}{ordinal}", self.prefix)
+    }
+
+    /// Resolve the exact closed declaration used by a projection's callbacks.
+    pub fn index(self, index: &mut ProviderIndex, id: &DefinitionId) -> Result<(), InstallError> {
+        index.insert_view(self, id)
+    }
+
+    /// Install this carrier under a declaration authorized by the Host package.
+    pub fn bind(
+        self,
+        package: &mut HostPackage<'_>,
+        id: &DefinitionId,
+    ) -> Result<(), InstallError> {
+        package.bind_view_storage(self, id)
+    }
+
+    pub(in crate::native) fn ty(self, id: &DefinitionId) -> Option<Ty> {
+        let suffix = id.name()?.strip_prefix(self.prefix)?;
+        if id.depth() != 1
+            || id.kind() != Some(DefinitionKind::NativeType)
+            || id.occurrence() != Some(0)
+            || suffix.is_empty()
+            || (suffix.len() > 1 && suffix.starts_with('0'))
+            || !suffix.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        Some(Ty::native_object(NominalTy {
+            declaration: id.clone(),
+            arguments: Vec::new(),
+            associated_types: Default::default(),
+        }))
+    }
+}
+
 // Cloning a view never requires the elements themselves to implement Clone.
 macro_rules! view {
     ($name:ident<$($ty:ident: $bound:ident),+>) => {
+        // SAFETY: The private trait objects only wrap Shared projections of
+        // audited standard collections. Releasing the Arc drops no actor
+        // edges and cannot run user code or reenter the heap.
+        unsafe impl<$($ty: $bound),+> NativePayload for $name<$($ty),+> {
+            const EDGES: Option<NativeEdges<Self>> = None;
+        }
+
+        impl<$($ty: $bound),+> ViewPayload for $name<$($ty),+> {
+            const PREFIX: &'static str = stringify!($name);
+        }
+
         impl<$($ty: $bound),+> Clone for $name<$($ty),+> {
             fn clone(&self) -> Self {
                 Self(self.0.clone())

@@ -6,6 +6,7 @@ mod resolve;
 mod source;
 #[cfg(all(test, feature = "source", feature = "derive"))]
 mod tests;
+mod views;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,7 +37,7 @@ use kagari_runtime::{
             self, Async, Callback, Context, DtoContract, IntoCallback, Method, Pending, Plain,
             ProviderIndex,
         },
-        shared::{Shared, SharedType},
+        shared::{Shared, SharedType, projection::ViewRegistration},
     },
 };
 #[cfg(feature = "source")]
@@ -66,6 +67,7 @@ impl NativeModule {
             declarations: Vec::new(),
             callbacks: Vec::new(),
             values: BTreeMap::new(),
+            views: BTreeMap::new(),
             receivers: Vec::new(),
             bindings: Vec::new(),
         }
@@ -92,6 +94,7 @@ pub struct ModuleBuilder {
     declarations: Vec<TypeDeclaration>,
     callbacks: Vec<Callable>,
     values: BTreeMap<&'static str, PrepareValue>,
+    views: BTreeMap<(&'static str, &'static str), Vec<ViewRegistration>>,
     receivers: Vec<ReceiverRegistration>,
     bindings: Vec<Binding>,
 }
@@ -258,7 +261,11 @@ impl ModuleBuilder {
         T::fields(&mut fields);
         let mut names = BTreeSet::new();
         let mut getters = Vec::new();
-        for (field, prepare) in fields.into_fields() {
+        let mut views = BTreeMap::new();
+        for (field, prepare, nested) in fields.into_fields() {
+            if !nested.is_empty() {
+                views.insert((T::NAME, field), nested);
+            }
             check_name(field)?;
             let name = snapshot_getter(field);
             let key = (T::NAME.to_owned(), name.clone());
@@ -280,6 +287,7 @@ impl ModuleBuilder {
         self.payload::<Shared<T>>(ProviderIndex::insert_native::<Shared<T>>, |package, id| {
             package.bind_native_storage::<Shared<T>>(id)
         })?;
+        self.views.extend(views);
         self.methods.extend(names);
         self.callbacks.extend(getters);
         Ok(())
@@ -430,6 +438,9 @@ struct ProviderSpec {
     /// ownership policy for the provider contract even without methods.
     #[cfg(feature = "source")]
     snapshots: BTreeMap<String, BTreeMap<String, usize>>,
+    /// These impl occurrences implement the language Index protocol.
+    #[cfg(feature = "source")]
+    index_impls: BTreeSet<u32>,
 }
 
 pub(crate) struct Installation {

@@ -1,7 +1,7 @@
 //! A retained Native snapshot follows script updates independently of table updates.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ptr,
     sync::{Arc, RwLock, mpsc},
     thread,
@@ -230,5 +230,102 @@ fn snapshot_fields_materialize_only_the_requested_member() -> kagari::Result<()>
         "entry.title"
     );
     assert_eq!(program.actor().call(title, (entry,))?, "Rune");
+    Ok(())
+}
+
+#[derive(SharedType)]
+struct Table {
+    labels: BTreeMap<String, String>,
+    skills: BTreeMap<i32, Vec<Skill>>,
+    unlocked: BTreeSet<i32>,
+}
+
+#[test]
+fn actors_read_the_same_nested_skill_by_lookup_and_index() -> kagari::Result<()> {
+    type Inventory = (u64, u64, bool, Option<(u64, bool)>);
+    let engine = Engine::builder()
+        .module("game", |m| {
+            m.shared_type::<Table>()?;
+            m.shared_type::<Skill>()
+        })?
+        .build()?;
+    let source = include_str!("../fixtures/sdk/values/shared-collections.kgr");
+    let program = engine
+        .load_bytes(&engine.export_bytes(source)?)?
+        .into_shared();
+    let inventory = program.bind::<(Shared<Table>, i32), Inventory>("inventory")?;
+    let select =
+        program.bind::<(Shared<Table>, i32, u64, bool), Option<Shared<Skill>>>("select")?;
+    let label = program.bind::<(Shared<Table>, bool), Option<String>>("label")?;
+    let table = Shared::new(Table {
+        labels: BTreeMap::from([("en".into(), "Fire".into())]),
+        skills: BTreeMap::from([
+            (7, vec![Skill { damage: 5 }, Skill { damage: 22 }]),
+            (8, vec![]),
+        ]),
+        unlocked: BTreeSet::from([7, 9, 10]),
+    });
+    let mut limited = program.actor().with_conversion_limits(ConversionLimits {
+        max_string_bytes: 3,
+        ..ConversionLimits::default()
+    });
+    for (long_key, stage) in [
+        (true, ConversionStage::Input { index: 1 }),
+        (false, ConversionStage::Output),
+    ] {
+        let error = limited.call(label, (table.clone(), long_key)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        assert_eq!(error.conversion_stage(), Some(stage));
+        let span = error.location().unwrap().source().unwrap().span();
+        assert_eq!(
+            &source[span.start as usize..span.end as usize],
+            "table.labels.get(key)"
+        );
+    }
+    assert_eq!(
+        program
+            .actor()
+            .call(label, (table.clone(), false))?
+            .as_deref(),
+        Some("Fire")
+    );
+    let retained = thread::scope(|scope| -> kagari::Result<_> {
+        let preview = scope.spawn(|| {
+            let mut actor = program.actor();
+            let lookup = |group, index| (table.clone(), group, index, false);
+            assert!(actor.call(select, lookup(9, 0)).unwrap().is_none());
+            assert!(actor.call(select, lookup(7, u64::MAX)).unwrap().is_none());
+            actor.call(select, lookup(7, 1)).unwrap().unwrap()
+        });
+
+        let mut actor = program.actor();
+        // Distinguish a locked empty group from an unlocked group absent from the table.
+        for (group, enabled, slots) in [
+            (7, true, Some((2, false))),
+            (8, false, Some((0, true))),
+            (9, false, None),
+        ] {
+            assert_eq!(
+                actor.call(inventory, (table.clone(), group))?,
+                (2, 3, enabled, slots)
+            );
+        }
+        let error = actor
+            .call(select, (table.clone(), 7, u64::MAX, true))
+            .err()
+            .expect("strict indexing traps outside the list");
+        assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+        let span = error.location().unwrap().source().unwrap().span();
+        assert_eq!(
+            &source[span.start as usize..span.end as usize],
+            "skills[index]"
+        );
+        let selected = actor.call(select, (table.clone(), 7, 1, true))?.unwrap();
+        assert!(ptr::eq(selected.as_ref(), preview.join().unwrap().as_ref()));
+        Ok(selected)
+    })?;
+    assert!(ptr::eq(retained.as_ref(), &table.as_ref().skills[&7][1]));
+    drop(table);
+    assert_eq!(retained.as_ref().damage, 22);
     Ok(())
 }

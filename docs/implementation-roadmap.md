@@ -1935,7 +1935,7 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-Active rollout. NI01, DX01, DX02 and NI02 passed focused local acceptance. NI03 is active. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
+Active rollout. NI01, DX01, DX02, NI02 and NI03 passed focused local acceptance. NI04 is active. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
 [diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan) and
 [incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
 designs own their individual phases. The sequence below coordinates their

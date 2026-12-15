@@ -282,6 +282,20 @@ queues. Maps and sets accept standard tree or default hash storage with
 built-in ordered keys. List and map `get` return a projected handle or
 `None`. See the [nested selection example](../../crates/kagari-runtime/src/native/shared/tests.rs).
 
+A [script](../../crates/kagari/tests/fixtures/sdk/values/shared-collections.kgr)
+can read `table.skills.get(group)` and use the returned list directly.
+Every view offers `len() -> u64` and `is_empty() -> bool`. Maps have
+`contains_key`, sets have `contains` and lists support `get(index: u64)`
+and `list[index]`. Missing lookups return `None`. Only strict indexing
+traps on bounds failure. Scalar elements copy, strings obey conversion
+limits and projected records retain the original allocation.
+
+Let the compiler infer the view type. Each module generates names such as
+`SharedMap0` and `SharedList1` from its projected fields. A collision with
+an explicit declaration fails installation. A script view belongs to its
+actor. Pass a registered `Shared<T>` to a worker to share the underlying
+data across actors.
+
 ## Source packages
 
 With `source`, `SourceSession::core` selects Core and Alloc. With `stdlib`,

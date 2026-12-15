@@ -1,12 +1,18 @@
-//! A field getter is a checked shared-receiver call with no user arguments.
+//! Snapshot fields and collection elements use the same checked result types.
+//! A scalar or string field can be read directly from the retained receiver.
+//! Only returning a nested object requires retaining that particular field.
 
-use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
-    sync::Arc,
-};
+mod views;
 
+use std::sync::Arc;
+
+use kagari_base::identity::ModuleIdentity;
 use kagari_exec::declarations::reference::ReferenceAccess;
-use kagari_types::{callable::Signature, scalar::BuiltinType, ty::Ty};
+use kagari_types::{
+    callable::Signature,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+};
 
 use crate::{
     api::runtime::diagnostics::ConversionStage,
@@ -14,54 +20,118 @@ use crate::{
         binding::{NativeFault, NativeOutput, NativeValue, storage::StorageUse},
         provider::{Callback, ProviderIndex},
         shared::{
-            Shared, SharedField, SharedType, Snapshot, collections::SharedKey,
-            projection::Projection,
+            Shared, SharedField, SharedType, Snapshot,
+            projection::{Projection, ViewRegistration},
         },
     },
     scalar::Scalar,
-    vm::{Fault, dto::types::reference, native::NativeCtx},
+    vm::{
+        Fault,
+        dto::types::{Encode, reference},
+        native::NativeCtx,
+    },
 };
 
-use super::{Cursor, Return, callback, payload_type};
+use super::{Cursor, callback, payload_type};
 
-fn getter<P: SharedType>(
-    index: &ProviderIndex,
-    result: impl FnOnce(&mut Vec<StorageUse>) -> Option<Ty>,
-    read: impl Fn(&Shared<P>, &mut NativeCtx<'_, '_>) -> Result<NativeOutput, NativeFault>
-    + Send
-    + Sync
-    + 'static,
-) -> Option<Callback> {
-    let mut storage = Vec::new();
-    let signature = Signature {
-        params: vec![payload_type::<Shared<P>>(index, &mut storage)?],
-        result: result(&mut storage)?,
-    };
-    Some(callback(
-        signature,
-        Some(ReferenceAccess::Shared),
-        storage,
-        Arc::new(move |mut cx, bases| {
-            let mut cursor = Cursor { bases, next: bases };
-            let owner = cursor.snapshot::<P>(&mut cx)?;
-            read(&owner, &mut cx).map_err(|error| match error.into_fault() {
-                Fault::Cancelled => NativeFault::from(Fault::Cancelled),
-                cause => NativeFault::from(ConversionStage::Output.failure(cause)),
-            })
-        }),
-    ))
+/// A field is borrowed from the receiver. A collection lookup already
+/// retained the element, so it can move its handle directly into the actor.
+trait Selection<T: Snapshot> {
+    fn value(&self) -> &T;
+
+    fn retain(self) -> Shared<T>;
+}
+
+impl<T: Snapshot> Selection<T> for Shared<T> {
+    fn value(&self) -> &T {
+        self.as_ref()
+    }
+
+    fn retain(self) -> Shared<T> {
+        self
+    }
+}
+
+impl<P: SharedType, T: Snapshot> Selection<T> for (&Shared<P>, &SharedField<P, T>) {
+    fn value(&self) -> &T {
+        self.1.select(self.0)
+    }
+
+    fn retain(self) -> Shared<T> {
+        self.1.project(self.0)
+    }
+}
+
+trait Element: Snapshot + Sized {
+    fn register(_: &mut Vec<ViewRegistration>) {}
+
+    fn result(
+        index: &ProviderIndex,
+        module: &ModuleIdentity,
+        storage: &mut Vec<StorageUse>,
+    ) -> Option<Ty>;
+
+    fn emit(
+        value: impl Selection<Self>,
+        target: &Ty,
+        cx: &mut NativeCtx<'_, '_>,
+    ) -> Result<NativeValue, NativeFault>;
+}
+
+fn conversion_error(stage: ConversionStage, error: NativeFault) -> NativeFault {
+    match error.into_fault() {
+        Fault::Cancelled => NativeFault::from(Fault::Cancelled),
+        cause => NativeFault::from(stage.failure(cause)),
+    }
+}
+
+impl<T: Element> Projection for T {
+    fn views(views: &mut Vec<ViewRegistration>) {
+        Self::register(views);
+    }
+
+    fn prepare<P: SharedType>(
+        index: &ProviderIndex,
+        field: SharedField<P, Self>,
+    ) -> Option<Callback> {
+        let mut storage = Vec::new();
+        let parent = payload_type::<Shared<P>>(index, &mut storage)?;
+        let TyKind::NativeObject(owner) = parent.kind() else {
+            return None;
+        };
+        let target = Self::result(index, owner.declaration.module(), &mut storage)?;
+        let signature = Signature {
+            params: vec![parent],
+            result: target.clone(),
+        };
+        Some(callback(
+            signature,
+            Some(ReferenceAccess::Shared),
+            storage,
+            Arc::new(move |mut cx, bases| {
+                let mut cursor = Cursor { bases, next: bases };
+                let owner = cursor.retain::<Shared<P>>(&mut cx)?;
+                Self::emit((&owner, &field), &target, &mut cx)
+                    .map(NativeOutput::Value)
+                    .map_err(|error| conversion_error(ConversionStage::Output, error))
+            }),
+        ))
+    }
 }
 
 macro_rules! scalars {
     ($($ty:ty),+ $(,)?) => {$(
-        impl Projection for $ty {
-            fn prepare<P: SharedType>(
-                index: &ProviderIndex,
-                field: SharedField<P, Self>,
-            ) -> Option<Callback> {
-                getter(index, |_| Some(Ty::builtin(Self::TYPE)), move |owner, cx| {
-                    (*field.select(owner)).finish(cx)
-                })
+        impl Element for $ty {
+            fn result(_: &ProviderIndex, _: &ModuleIdentity, _: &mut Vec<StorageUse>) -> Option<Ty> {
+                Some(Ty::builtin(Self::TYPE))
+            }
+
+            fn emit(
+                value: impl Selection<Self>,
+                _: &Ty,
+                _: &mut NativeCtx<'_, '_>,
+            ) -> Result<NativeValue, NativeFault> {
+                Ok(NativeValue::Scalar(Scalar::encode(*value.value())))
             }
         }
     )+};
@@ -83,49 +153,36 @@ scalars!(
     f64
 );
 
-impl Projection for String {
-    fn prepare<P: SharedType>(
-        index: &ProviderIndex,
-        field: SharedField<P, Self>,
-    ) -> Option<Callback> {
-        getter(
-            index,
-            |_| Some(Ty::builtin(BuiltinType::String)),
-            move |owner, cx| {
-                let root = reference(cx.conversion().encode_str(field.select(owner), 0)?)?;
-                Ok(NativeOutput::Value(NativeValue::Managed(root)))
-            },
-        )
+impl Element for String {
+    fn result(_: &ProviderIndex, _: &ModuleIdentity, _: &mut Vec<StorageUse>) -> Option<Ty> {
+        Some(Ty::builtin(BuiltinType::String))
+    }
+
+    fn emit(
+        value: impl Selection<Self>,
+        _: &Ty,
+        cx: &mut NativeCtx<'_, '_>,
+    ) -> Result<NativeValue, NativeFault> {
+        let root = reference(cx.conversion().encode_str(value.value(), 0)?)?;
+        Ok(NativeValue::Managed(root))
     }
 }
 
-impl<T: SharedType> Projection for T {
-    fn prepare<P: SharedType>(
+impl<T: SharedType> Element for T {
+    fn result(
         index: &ProviderIndex,
-        field: SharedField<P, Self>,
-    ) -> Option<Callback> {
-        getter(
-            index,
-            |storage| payload_type::<Shared<T>>(index, storage),
-            move |owner, cx| field.project(owner).finish(cx),
-        )
+        _: &ModuleIdentity,
+        storage: &mut Vec<StorageUse>,
+    ) -> Option<Ty> {
+        payload_type::<Shared<T>>(index, storage)
+    }
+
+    fn emit(
+        value: impl Selection<Self>,
+        _: &Ty,
+        cx: &mut NativeCtx<'_, '_>,
+    ) -> Result<NativeValue, NativeFault> {
+        let root = reference(value.retain().encode(&mut cx.conversion(), 0)?)?;
+        Ok(NativeValue::Managed(root))
     }
 }
-
-// Collection selectors already work for Rust callers. Keep them visible so
-// installation reports an unsupported getter until script operations exist.
-impl<T: Snapshot> Projection for Vec<T> {}
-
-impl<T: Snapshot> Projection for Box<[T]> {}
-
-impl<T: Snapshot> Projection for VecDeque<T> {}
-
-impl<T: Snapshot, const N: usize> Projection for [T; N] {}
-
-impl<K: SharedKey, V: Snapshot> Projection for HashMap<K, V> {}
-
-impl<K: SharedKey, V: Snapshot> Projection for BTreeMap<K, V> {}
-
-impl<K: SharedKey> Projection for HashSet<K> {}
-
-impl<K: SharedKey> Projection for BTreeSet<K> {}

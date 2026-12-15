@@ -1,0 +1,42 @@
+use alloc::string::String;
+
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
+use game::{Skill, Table};
+
+pub fn inventory(table: Table, group: i32) ->(u64, u64, bool, Option<(u64, bool)>) {
+    val groups = table.skills;
+    val unlocked = table.unlocked;
+    val enabled = groups.contains_key(group) && unlocked.contains(group);
+    val slots = match groups.get(group) {
+        Some(skills) => Some((skills.len(), skills.is_empty())),
+        None => None,
+    };
+    (groups.len(), unlocked.len(), enabled, slots)
+}
+
+pub fn select(table: Table, group: i32, index: u64, strict: bool) -> Option<Skill> {
+    val unlocked = table.unlocked;
+    if unlocked.is_empty() || !unlocked.contains(group) || table.skills.is_empty() {
+        return None;
+    }
+    match table.skills.get(group) {
+        Some(skills) => if strict {
+            Some(skills[index])
+        } else {
+            skills.get(index)
+        },
+        None => None,
+    }
+}
+
+pub fn label(table: Table, long_key: bool) -> Option<String> {
+    val key = if long_key {
+        "english"
+    } else {
+        "en"
+    };
+    table.labels.get(key)
+}
