@@ -18,7 +18,7 @@ use kagari_bytecode::{
     word::{ResultSlot, read::PreparedInstruction},
 };
 use kagari_exec::{jit::ScalarPrimitive, numeric_exec::payload::operation::FloatType};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::ty::Ty;
 
 #[cfg(test)]
 use crate::{
@@ -28,8 +28,8 @@ use crate::{
 
 use crate::{
     api::{
-        runtime::{ScalarCompletion, StringCompletion},
-        value::{NativeRoot, StringRoot},
+        runtime::completion::{Completion, PendingValue},
+        value::{NativeRoot, Parameter},
     },
     code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
@@ -48,7 +48,7 @@ use crate::{
         task::PreparedTaskOperation,
     },
     scalar::Scalar,
-    task::{Completion, PendingFuture},
+    task::PendingFuture,
 };
 
 use super::{
@@ -204,41 +204,22 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.execution.check_cancel().map_err(Into::into)
     }
 
-    /// Create a cold `Future<String>`. Its first drive invokes `start` once
-    /// with a detached producer, which can complete inline or on another thread.
-    /// Dropping an unstarted Future drops the callback without invoking it.
-    pub fn pending_string(
+    /// Create a cold Future. Its first drive invokes `start` once with a
+    /// detached producer and its cancellation token. Retiring an exclusive
+    /// wait cancels the producer. String producers can serve independent inputs.
+    pub fn pending<T: PendingValue>(
         &mut self,
-        start: impl FnOnce(StringCompletion) + Send + 'static,
-    ) -> Result<PendingNative<StringRoot>, NativeFault> {
-        self.pending(Ty::builtin(BuiltinType::String), None, move |endpoint| {
-            start(StringCompletion::new(endpoint))
-        })
-    }
-
-    /// Create a cold scalar Future. The first drive starts its producer once.
-    /// The producer's token is cancelled if its unresolved wait is retired.
-    pub fn pending_scalar<T: Scalar>(
-        &mut self,
-        start: impl FnOnce(ScalarCompletion<T>, CancellationToken) + Send + 'static,
-    ) -> Result<PendingNative<T>, NativeFault> {
-        let cancellation = CancellationToken::default();
-        let producer = cancellation.clone();
-        self.pending(Ty::builtin(T::TYPE), Some(cancellation), move |endpoint| {
-            start(ScalarCompletion::new(endpoint), producer)
-        })
-    }
-
-    fn pending<T>(
-        &mut self,
-        result: Ty,
-        cancellation: Option<CancellationToken>,
-        start: impl FnOnce(Completion) + Send + 'static,
-    ) -> Result<PendingNative<T>, NativeFault> {
+        start: impl FnOnce(Completion<T>, CancellationToken) + Send + 'static,
+    ) -> Result<PendingNative<T::Carrier>, NativeFault> {
         let upcoming = self.execution.heap.upcoming_future_bytes(0, 0)?;
         // SAFETY: the Native input banks and registered roots remain live.
         unsafe { poll_heap(self.execution.heap, &self.execution.scratch.refs, upcoming) }?;
-        let pending = PendingFuture::cold(result, cancellation, start);
+        let producer = CancellationToken::default();
+        let pending = PendingFuture::cold(
+            <T::Carrier as Parameter>::ty(),
+            producer.clone(),
+            move |endpoint| start(Completion::new(endpoint), producer),
+        );
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
         // SAFETY: the Future is fresh and no safepoint precedes rooting it.

@@ -588,8 +588,22 @@ enabled, token cancellation and an armed watchdog provide cooperative interrupti
 not scheduling slices or hard deadlines. Default-off active execution has no
 interruption guarantee; ingress/lifecycle and queued/waiting retirement still
 check cancellation independently. GC is allocation-driven, not a fairness poll.
-`pending_scalar` and `pending_string` supply detached producer handles whose
-completion wakes the actor's installed waker. Host code observes task outcomes or
-drains bounded task failure events. Shared wait cancellation does not cancel its
+
+`actor.pending::<T>()` returns an actor-local Future input and a detached
+[`Completion<T>`](../../crates/kagari-runtime/src/api/runtime/completion.rs).
+A scalar input uses `FutureRoot<T>`. An owned Rust `String` uses
+`FutureRoot<StringRoot>`. A Native provider can instead return
+`cx.pending::<T>(start)`. Its first drive calls `start` once with the
+completion and a producer cancellation token. No script runs on the sending
+thread. The actor materializes an accepted value when driven.
+
+`complete(value)` returns `Ok(true)` if publication won. A duplicate or
+retired endpoint returns `Ok(false)`. `fail(HostError)` competes for the same
+slot and reports whether it won. Dropping an unfinished endpoint cancels
+its waits. The winning publication wakes the registered driver. A string
+producer supports separate inputs via `actor.pending_string_waiter(&completion)`
+even after success. Cancelling one input leaves the producer available for
+cold or later waiters. Host code observes task outcomes or drains bounded
+task failure events. Shared wait cancellation does not cancel its
 producer. Task scopes and their parked work clean up at their documented
 termination boundaries. See [owned execution](execution.md#owned-interpreter-driving).

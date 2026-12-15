@@ -1,3 +1,4 @@
+pub(crate) mod completion;
 pub(crate) mod conversion;
 mod debug;
 pub(crate) mod diagnostics;
@@ -11,16 +12,12 @@ use std::{any::Any, marker::PhantomData, sync::Arc, task::Waker};
 
 use kagari_base::cancellation::CancellationToken;
 
-use crate::host::HostError;
 use crate::{
     code::ProgramImage,
     compact::jit::BackendCounts,
     heap::{page::PagePool, storage::StringBuilder},
-    scalar::Scalar,
-    task::Completion,
     vm::{
-        ExecutionError, Fault, Location, RuntimeLimits, TypedRoot, Value, Vm,
-        check_execution_cancel,
+        ExecutionError, Fault, Location, RuntimeLimits, TypedRoot, Vm, check_execution_cancel,
         driver::{DriveStatus, TaskHandle, TaskOrigin, TaskOutcome, TaskScope, events::TaskEvent},
         dto::types::{ConversionLimits, DtoDecode, DtoEncode, DtoReference},
         poll_heap,
@@ -252,36 +249,6 @@ impl Runtime {
         self.vm.set_task_waker(waker);
     }
 
-    /// Create a same-actor pending input and a detached Rust completion endpoint.
-    pub fn pending_scalar<T: Scalar>(
-        &mut self,
-    ) -> Result<(FutureRoot<T>, ScalarCompletion<T>), ExecutionError> {
-        let (root, endpoint) = self.vm.pending_future(T::ty())?;
-        Ok((FutureRoot::new(root), ScalarCompletion::new(endpoint)))
-    }
-
-    /// Create an actor-local, one-shot `Future<String>` and its detached producer.
-    /// Pass the input to a typed script entry; the actor materializes the
-    /// managed string when it drives the wait.
-    pub fn pending_string(
-        &mut self,
-    ) -> Result<(FutureRoot<StringRoot>, StringCompletion), ExecutionError> {
-        let (root, endpoint) = self.vm.pending_future(StringRoot::ty())?;
-        Ok((FutureRoot::new(root), StringCompletion::new(endpoint)))
-    }
-
-    /// Create a separate one-shot input in this actor for an existing producer.
-    /// Cancelling a wait does not cancel the producer or its other inputs.
-    /// An input created after completion observes the original Rust string.
-    pub fn pending_string_waiter(
-        &mut self,
-        producer: &StringCompletion,
-    ) -> Result<FutureRoot<StringRoot>, ExecutionError> {
-        Ok(FutureRoot::new(
-            self.vm.pending_string_waiter(&producer.endpoint)?,
-        ))
-    }
-
     /// Convert a Rust structural value into an independently rooted script value.
     pub fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
@@ -374,63 +341,6 @@ impl TaskScope {
     /// Close this scope and retire its active tasks on the owning actor.
     pub fn close(&self, actor: &mut Runtime) -> Result<(), ExecutionError> {
         actor.vm.close_task_scope(self).map_err(Into::into)
-    }
-}
-
-/// A producer that can complete from another thread without touching the actor.
-/// Dropping an unfinished endpoint cancels the pending value.
-pub struct ScalarCompletion<T> {
-    endpoint: Completion,
-    output: PhantomData<fn(T)>,
-}
-
-impl<T: Scalar> ScalarCompletion<T> {
-    pub(crate) fn new(endpoint: Completion) -> Self {
-        Self {
-            endpoint,
-            output: PhantomData,
-        }
-    }
-
-    /// Returns false when completion or retirement already won.
-    pub fn complete(&self, value: T) -> Result<bool, ExecutionError> {
-        let value = if T::TYPE == <() as Scalar>::TYPE {
-            Value::Unit
-        } else {
-            Value::Scalar(value.encode())
-        };
-        self.endpoint.complete(value).map_err(Into::into)
-    }
-
-    /// Publish a host failure. Returns false after completion or retirement.
-    pub fn fail(&self, error: HostError) -> bool {
-        self.endpoint.fail(error)
-    }
-}
-
-/// A detached producer for `Future<String>` inputs. It holds only Rust
-/// completion state, never an actor or managed root. Dropping it unfinished
-/// cancels outstanding inputs; dropping it after completion changes nothing.
-pub struct StringCompletion {
-    endpoint: Completion,
-}
-
-impl StringCompletion {
-    pub(crate) fn new(endpoint: Completion) -> Self {
-        Self { endpoint }
-    }
-
-    /// Publish an owned Rust string from any thread without driving an actor.
-    /// `Ok(true)` means the Rust value was accepted, not that any actor is
-    /// still waiting or has materialized it. A second call returns `Ok(false)`
-    /// without replacing the first value.
-    pub fn complete(&self, value: String) -> Result<bool, ExecutionError> {
-        self.endpoint.complete_string(value).map_err(Into::into)
-    }
-
-    /// Publish a host failure to every outstanding input for this producer.
-    pub fn fail(&self, error: HostError) -> bool {
-        self.endpoint.fail(error)
     }
 }
 

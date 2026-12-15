@@ -230,8 +230,8 @@ fn compact_task_natives_spawn_from_a_running_task_and_cancel_only_the_selected_t
     let mut actor = program.runtime(RuntimeLimits::default());
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
-    let (gate, complete) = actor.pending_scalar::<i32>().unwrap();
-    let (other_gate, other_complete) = actor.pending_scalar::<i32>().unwrap();
+    let (gate, complete) = actor.pending::<i32>().unwrap();
+    let (other_gate, other_complete) = actor.pending::<i32>().unwrap();
     let observer = actor
         .submit_with_cancel(wait, (&handle, &gate), &cancel)
         .unwrap();
@@ -274,8 +274,8 @@ fn compact_spawn_transfers_an_external_future_and_cancel_retires_its_wait() {
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
     for stop in [false, true] {
-        let (gate, complete) = actor.pending_scalar::<i32>().unwrap();
-        let (trigger, release) = actor.pending_scalar::<bool>().unwrap();
+        let (gate, complete) = actor.pending::<i32>().unwrap();
+        let (trigger, release) = actor.pending::<bool>().unwrap();
         let waiter = actor
             .submit_with_cancel(endpoint, (&handle, &gate, &trigger), &cancel)
             .unwrap();

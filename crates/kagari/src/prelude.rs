@@ -1,8 +1,8 @@
 //! Common embedding names. Use `kagari::Result` explicitly for SDK errors.
 pub use crate::{
-    ArtifactInput, AsyncFunc, DriveStatus, Engine, EngineBuilder, Executable, Func, ModuleBuilder,
-    NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root, Runtime,
-    RuntimeLimits, ScopedFunc, SharedProgram, Task, TypedFunc, ValType, Value,
+    ArtifactInput, AsyncFunc, Completion, DriveStatus, Engine, EngineBuilder, Executable, Func,
+    ModuleBuilder, NativeBundle, NativeCtx, NativeFault, NativeModule, NativeRef, Program, Root,
+    Runtime, RuntimeLimits, ScopedFunc, SharedProgram, Task, TypedFunc, ValType, Value,
 };
 
 #[cfg(feature = "derive")]

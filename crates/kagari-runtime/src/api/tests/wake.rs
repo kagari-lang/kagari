@@ -42,7 +42,7 @@ fn detached_completion_wakes_waiting_host_without_running_script() {
         .bind_async::<(FutureRoot<i32>, bool), i32>("delayed")
         .unwrap();
     let mut runtime = program.runtime(RuntimeLimits::default());
-    let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
+    let (pending, complete) = runtime.pending::<i32>().unwrap();
     let cold = runtime
         .create_future(delayed, (&pending, false), &cancel)
         .unwrap();

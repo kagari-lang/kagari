@@ -13,8 +13,8 @@ use kagari_exec::{
     native_import::binding_id,
 };
 use kagari_runtime::compact::{
-    Engine, FutureRoot, HostPackage, NativeCtx, NativeFault, NativeFn, Parameter, PendingNative,
-    ScalarCompletion, typed,
+    Completion, Engine, FutureRoot, HostPackage, NativeCtx, NativeFault, NativeFn, Parameter,
+    PendingNative, typed,
 };
 use kagari_stdlib::portable;
 use kagari_types::declaration::{FnSignatureCore, Param};
@@ -24,7 +24,7 @@ use super::HostResult;
 pub struct Request {
     pub service: &'static str,
     pub input: i32,
-    pub completion: ScalarCompletion<i32>,
+    pub completion: Completion<i32>,
     pub cancellation: CancellationToken,
 }
 
@@ -63,7 +63,7 @@ fn request(
     input: i32,
 ) -> Result<PendingNative<i32>, NativeFault> {
     let io = ACTIVE.with_borrow(|slot| slot.as_ref().expect("active fake I/O host").clone());
-    cx.pending_scalar(move |completion, cancellation| {
+    cx.pending::<i32>(move |completion, cancellation| {
         io.0.lock().unwrap().push_back(Request {
             service,
             input,

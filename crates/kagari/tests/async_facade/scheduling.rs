@@ -57,7 +57,7 @@ fn join_claims_both_branches_together_and_retains_input_order() {
         .bind_async::<(FutureRoot<i32>,), i32>("take")
         .unwrap();
     let mut actor = program.runtime(Default::default());
-    let (input, done) = actor.pending_scalar::<i32>().unwrap();
+    let (input, done) = actor.pending::<i32>().unwrap();
     let duplicate = actor
         .submit_with_cancel(ordered, (&input, &input), &cancel)
         .unwrap();
@@ -74,8 +74,8 @@ fn join_claims_both_branches_together_and_retains_input_order() {
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(unchanged.outcome().unwrap().result().unwrap(), 42);
 
-    let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
-    let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
+    let (left, left_done) = actor.pending::<i32>().unwrap();
+    let (right, right_done) = actor.pending::<i32>().unwrap();
     let task = actor
         .submit_with_cancel(ordered, (&left, &right), &cancel)
         .unwrap();
@@ -99,8 +99,8 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
         .bind_async::<(FutureRoot<i32>, FutureRoot<i32>), i32>("ordered")
         .unwrap();
     let mut actor = program.runtime(Default::default());
-    let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
-    let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
+    let (left, left_done) = actor.pending::<i32>().unwrap();
+    let (right, right_done) = actor.pending::<i32>().unwrap();
     let failed = actor
         .submit_with_cancel(failed_pair, (&left, &right), &cancel)
         .unwrap();
@@ -123,8 +123,8 @@ fn try_join_failure_and_parent_cancellation_retire_parked_siblings() {
     assert_eq!(immediate.outcome().unwrap().result().unwrap(), -1);
     assert_eq!(actor.jit_entries() - before, HELPER_ENTRIES);
 
-    let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
-    let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
+    let (left, left_done) = actor.pending::<i32>().unwrap();
+    let (right, right_done) = actor.pending::<i32>().unwrap();
     let cancelled = actor
         .submit_with_cancel(ordered, (&left, &right), &cancel)
         .unwrap();
@@ -168,7 +168,7 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
         0
     );
 
-    let (input, done) = first_actor.pending_scalar::<i32>().unwrap();
+    let (input, done) = first_actor.pending::<i32>().unwrap();
     let before = first_actor.jit_entries();
     let parked = first_actor
         .submit_with_cancel(work, (&input, 11), &cancel)
@@ -180,7 +180,7 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
     assert!(parked.outcome().is_none());
     assert_eq!(first_actor.call_with_cancel(calls, (), &cancel).unwrap(), 1);
 
-    let (cold_input, cold_done) = first_actor.pending_scalar::<i32>().unwrap();
+    let (cold_input, cold_done) = first_actor.pending::<i32>().unwrap();
     let before = first_actor.jit_entries();
     let queued = first_actor
         .submit_with_cancel(work, (&cold_input, 33), &cancel)
@@ -206,7 +206,7 @@ fn queued_factory_keeps_its_selected_body_and_same_handles_follow_publication() 
                 .unwrap(),
         )
         .unwrap();
-    let (input, fresh_done) = second_actor.pending_scalar::<i32>().unwrap();
+    let (input, fresh_done) = second_actor.pending::<i32>().unwrap();
     let before = second_actor.jit_entries();
     let fresh = second_actor
         .submit_with_cancel(work, (&input, 22), &cancel)
@@ -280,7 +280,7 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         .unwrap();
     let mut actor = shared.runtime(Default::default());
     let [(left, left_done), (right, right_done)] = [11, 22].map(|tag| {
-        let (input, done) = actor.pending_scalar::<i32>().unwrap();
+        let (input, done) = actor.pending::<i32>().unwrap();
         (
             actor
                 .submit_with_cancel(work, (&input, tag), &cancel)

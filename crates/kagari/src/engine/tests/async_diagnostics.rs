@@ -59,7 +59,7 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
     let other = program.bind_async::<(), i32>("other").unwrap();
     let scope = actor.task_scope();
     let capability = scope.handle(&mut actor).unwrap();
-    let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+    let (input, complete) = actor.pending::<i32>().unwrap();
     assert!(
         actor
             .call_with_cancel(submit, (&capability, &input), &cancel)
@@ -126,7 +126,7 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
     assert_eq!(reported.async_boundaries().len(), 1);
     assert!(actor.take_task_event().is_none());
 
-    let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+    let (input, complete) = actor.pending::<i32>().unwrap();
     assert!(
         actor
             .call_with_cancel(submit, (&capability, &input), &cancel)
@@ -178,7 +178,7 @@ fn compact_task_dependents_keep_the_cached_producer_failure(#[case] retain_sourc
         let capability = scope.handle(&mut actor).unwrap();
         let peer_scope = actor.task_scope();
         let peer = peer_scope.handle(&mut actor).unwrap();
-        let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+        let (input, complete) = actor.pending::<i32>().unwrap();
         assert!(
             actor
                 .call_with_cancel(submit, (&capability, &input), &cancel)
@@ -233,7 +233,7 @@ fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_on
     );
 
     for _ in 0..258 {
-        let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+        let (input, complete) = actor.pending::<i32>().unwrap();
         assert!(
             actor
                 .call_with_cancel(submit, (&capability, &input), &cancel)
@@ -268,7 +268,7 @@ fn compact_task_event_overflow_releases_capacity_and_scope_teardown_publishes_on
     let peer = actor.task_scope();
     let peer_id = peer.id();
     let handle = peer.handle(&mut actor).unwrap();
-    let (input, complete) = actor.pending_scalar::<i32>().unwrap();
+    let (input, complete) = actor.pending::<i32>().unwrap();
     assert!(
         actor
             .call_with_cancel(submit, (&handle, &input), &cancel)

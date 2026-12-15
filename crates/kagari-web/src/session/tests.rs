@@ -193,7 +193,7 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
         .bind_async::<(FutureRoot<i32>,), i32>("wait")
         .unwrap();
     let mut runtime = program.runtime(Default::default());
-    let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
+    let (pending, complete) = runtime.pending::<i32>().unwrap();
     let waiter = runtime
         .submit_with_cancel(wait, (&pending,), &cancel)
         .unwrap();
@@ -228,7 +228,7 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
     );
     assert!(!complete.complete(7).unwrap());
 
-    let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
+    let (pending, complete) = runtime.pending::<i32>().unwrap();
     let retired = runtime
         .submit_with_cancel(wait, (&pending,), &cancel)
         .unwrap();

@@ -128,10 +128,10 @@ impl PendingFuture {
 
     pub(super) fn cold(
         result: Ty,
-        cancellation: Option<CancellationToken>,
+        cancellation: CancellationToken,
         start: impl FnOnce(Completion) + Send + 'static,
     ) -> Self {
-        Self::allocate(result, Some(Box::new(start)), cancellation)
+        Self::allocate(result, Some(Box::new(start)), Some(cancellation))
     }
 
     fn allocate(result: Ty, start: Option<Start>, cancellation: Option<CancellationToken>) -> Self {
@@ -351,7 +351,7 @@ mod tests {
         let (send, receive) = mpsc::channel();
         let pending = PendingFuture::cold(
             Ty::builtin(BuiltinType::I32),
-            Some(producer.clone()),
+            producer.clone(),
             move |completion| {
                 assert!(send.send(completion).is_ok());
                 cancel_consumer.cancel();

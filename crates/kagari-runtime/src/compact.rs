@@ -10,7 +10,8 @@ pub use crate::{
         },
         program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update},
         runtime::{
-            Outcome, Runtime, ScalarCompletion, StringCompletion, Task,
+            Outcome, Runtime, Task,
+            completion::Completion,
             conversion::{CallParameters, CallResult, Root},
             diagnostics::ConversionStage,
             dynamic::{Func, ValType, Value},

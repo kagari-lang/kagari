@@ -2,7 +2,7 @@
 use kagari::engine::source::{SourceSession, prepare};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{AsyncFunc, DriveStatus, FutureRoot, Runtime, ScalarCompletion, Task},
+    compact::{AsyncFunc, Completion, DriveStatus, FutureRoot, Runtime, Task},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -43,8 +43,8 @@ impl Route {
 }
 
 struct Parked {
-    input: ScalarCompletion<i32>,
-    finish: ScalarCompletion<()>,
+    input: Completion<i32>,
+    finish: Completion<()>,
     task: Task<i32>,
 }
 
@@ -76,8 +76,8 @@ impl Fixture {
     fn park(&mut self, roots: &mut Vec<Parked>) {
         assert!(roots.is_empty());
         for _ in 0..POPULATION {
-            let (input_root, input) = self.runtime.pending_scalar().unwrap();
-            let (finish_root, finish) = self.runtime.pending_scalar().unwrap();
+            let (input_root, input) = self.runtime.pending().unwrap();
+            let (finish_root, finish) = self.runtime.pending().unwrap();
             let task = self
                 .runtime
                 .submit_with_cancel(self.hold, (&input_root, &finish_root), &self.cancel)

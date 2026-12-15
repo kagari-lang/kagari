@@ -13,18 +13,19 @@ use std::{
     thread,
 };
 
-use kagari::engine::core_engine;
+use kagari::{Completion, engine::core_engine};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_runtime::{
     compact::{
         CompactProviders, DriveStatus, FutureRoot, HostError, HostPackage, LinkError, NativeCtx,
-        NativeFault, NativeFn, NativeLinkFault, PendingNative, Program, StringCompletion,
-        StringRoot, TaskScopeRoot, typed,
+        NativeFault, NativeFn, NativeLinkFault, PendingNative, Program, StringRoot, TaskScopeRoot,
+        typed,
     },
     error::RuntimeErrorKind,
 };
-type Requests = Sender<(i32, StringCompletion)>;
+
+type Requests = Sender<(i32, Completion<String>, CancellationToken)>;
 
 thread_local! {
     static REQUESTS: RefCell<Option<Requests>> = const { RefCell::new(None) };
@@ -38,8 +39,8 @@ impl NativeFn for Request {
 
     fn call(cx: &mut NativeCtx<'_, '_>, (value,): (i32,)) -> Result<Self::Output, NativeFault> {
         let sender = REQUESTS.with_borrow(|slot| slot.as_ref().unwrap().clone());
-        cx.pending_string(move |completion| {
-            assert!(sender.send((value, completion)).is_ok());
+        cx.pending::<String>(move |completion, producer| {
+            assert!(sender.send((value, completion, producer)).is_ok());
         })
     }
 }
@@ -130,7 +131,7 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
     drop(input);
     assert!(requests.try_recv().is_err(), "admission performs no drive");
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
-    let (value, complete) = requests.try_recv().unwrap();
+    let (value, complete, producer) = requests.try_recv().unwrap();
     assert_eq!(value, 21);
     assert!(
         requests.try_recv().is_err(),
@@ -151,6 +152,7 @@ fn native_string_completes_source_free_and_shared_waiters_cancel_independently()
         first.outcome().unwrap().result().err().unwrap().kind(),
         RuntimeErrorKind::Cancelled
     );
+    producer.check().expect("the peer still owns a wait");
     assert!(peer.outcome().is_none());
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 0);
 
@@ -196,7 +198,7 @@ fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
         .submit_with_cancel(receive, (&input,), &cancel)
         .unwrap();
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
-    let (_, complete) = requests.try_recv().unwrap();
+    let (_, complete, _) = requests.try_recv().unwrap();
     assert!(complete.fail(HostError::new("request failed")));
     assert!(!complete.fail(HostError::new("late failure")));
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
@@ -204,7 +206,14 @@ fn native_string_failure_crosses_await_and_the_actor_remains_usable() {
     let error = outcome.result().err().unwrap();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(error.to_string().contains("request failed"));
-    assert!(error.location().is_some());
+    let site = error.location().unwrap().source().unwrap();
+    assert!(site.uri().ends_with("client.kgr"));
+    let span = site.span();
+    let source = include_str!("fixtures/embedding/async/compact-string-consumer.kgr");
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "input.await"
+    );
     assert_eq!(actor.call_with_cancel(resumes, (), &cancel).unwrap(), 0);
     drop(REQUESTS.take());
 }

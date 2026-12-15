@@ -830,6 +830,34 @@ became eligible for structural `Result`. The callback now identifies its
 
 ### NI02 — Typed asynchronous RPC and long-running actors
 
+**In progress.** [Completion transport](spec/embedding-api.md#typed-async-calls-scheduling-and-native-waits)
+now uses one typed endpoint for the existing scalar and string paths. Both
+entry points use the same sealed mapping. A Rust `String` crosses the thread
+boundary while its `StringRoot` belongs to the receiving actor. The existing
+single-publication state, retirement and readiness checks remain in
+[the task owner](../crates/kagari-runtime/src/task.rs).
+
+Like [Rust 1.100 Sender::send](https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sync/mpsc.rs#L585-L619),
+accepting an owned value does not establish that a consumer received it.
+Kagari has one terminal slot and permits independent replay for strings.
+A host can cancel the first wait before attaching another. Counting current
+waiters alone would then discard a valid result. Exclusive scalar waits
+still retire their producer and reject late replies.
+
+Focused Runtime and SDK tests passed (11 Runtime and 5 SDK cases). They
+cover duplicate publication, retirement, detached wakeup, late string replay,
+join and scope cancellation, and retained selection after reload. The stripped
+Native consumer also checks an uncancelled producer token after one waiter
+leaves and pins a transport failure to `input.await`. Structure, formatting,
+workspace Clippy and whitespace checks passed. Full workspace tests and
+platform coverage remain with CI.
+
+The next step extends typed admission and actor-side outcome conversion.
+The current static `ValueType` path cannot resolve registered DTOs against
+an installed image. The transport must reject actor-local roots recursively,
+including those reachable through an owned DTO. Generic conversion, both
+registration routes, driving and the actor workload remain open.
+
 - Replace `ScalarCompletion` and `StringCompletion` with `Completion<T>`.
   Replace `pending_scalar` and `pending_string` with `pending::<T>` on both
   Runtime and NativeCtx. Preserve shared string waiter behavior.

@@ -158,8 +158,8 @@ never turns a borrowed payload into an unrestricted reference.
 
 ### Completion transport foundation
 
-A detached completion handle can transfer an owned scalar or string result or a
-failure into the actor's producer slot. Completion wakes the driver, and the
+The [detached completion](embedding-api.md#typed-async-calls-scheduling-and-native-waits)
+transfers an owned scalar, string or Host failure into the actor's producer slot. Completion wakes the driver, and the
 actor validates and adopts the value before exposing the result. A Rust borrow
 cannot cross suspension.
 
