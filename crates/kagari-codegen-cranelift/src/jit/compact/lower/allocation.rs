@@ -1,8 +1,6 @@
 //! Initialize verified small tails only after a non-collecting reservation.
-use super::{BodyLowering, Inputs};
-use cranelift_codegen::ir::{
-    AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types,
-};
+use super::{BodyLowering, Inputs, import_callback};
+use cranelift_codegen::ir::{InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap,
@@ -18,12 +16,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
-        let reserve = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.vmctx,
-            offset_of!(JitVmCtx, reserve) as i32,
-        );
+        let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
         let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, reserve, 0);
         self.require(enabled, miss);
         for i in 0..plan.counts[0] {
@@ -31,19 +24,12 @@ impl BodyLowering<'_> {
             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
             self.require(valid, miss);
         }
-        let mut signature = Signature::new(self.builder.func.signature.call_conv);
-        signature.params.extend([AbiParam::new(self.pointer); 2]);
-        signature.returns.push(AbiParam::new(self.pointer));
-        let sig = self.builder.import_signature(signature);
+        let sig = import_callback(&mut self.builder, [self.pointer; 2], self.pointer);
         let request = self
             .builder
             .ins()
             .iconst(self.pointer, i64::from(plan.request));
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(sig, reserve, &[self.runtime, request]);
-        let slot = self.builder.inst_results(call)[0];
+        let slot = self.invoke(sig, reserve, &[self.runtime, request]);
         let success = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
         self.require(success, miss);
         // Reservation never moves either bank. No further failure edge

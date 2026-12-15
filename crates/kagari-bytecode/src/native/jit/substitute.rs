@@ -11,8 +11,8 @@ use kagari_exec::{
     ids::FunctionRef,
     inline::ScalarExpr,
     jit::{
-        BankArgs, ClosureInputs, DirectCall, FieldShape, InlineArgs, InlineBody, InlineCall,
-        JitBody, JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
+        BankArgs, ClosureInputs, DirectCall, FieldLayout, FieldShape, InlineArgs, InlineBody,
+        InlineCall, JitBody, JitCapacity, JitInstruction, JitSlot, Prefix, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
@@ -142,12 +142,13 @@ impl Projection<'_> {
         if snapshot.is_some_and(|(_, count)| refs != 0 || scalars != count) {
             return None;
         }
-        let placed = |n: usize, wire: u32, start: u32, extent: usize| {
-            let base = if n == 0 { start } else { wire };
-            Some((base, base.checked_sub(start)?.checked_add(extent as u32)?))
-        };
-        let (r, rend) = placed(refs, ref_base, first_out, ref_count)?;
-        let (s, send) = placed(scalars, scalar_base, self.scalar_locals, scalar_count)?;
+        let (r, rend) = placement(refs, ref_base, first_out, ref_count as u32)?;
+        let (s, send) = placement(
+            scalars,
+            scalar_base,
+            self.scalar_locals,
+            scalar_count as u32,
+        )?;
         JitCapacity::demand(1, 1, [rend, send])?;
         let bases = [r, s];
         let sources = defer(
@@ -223,8 +224,8 @@ impl Projection<'_> {
                 }
                 _ => self.bank_args(index, target, ends, block)?,
             };
-            let body = forward(&body, &args, block)
-                .or_else(|| self.fresh(index, &body, &args, block))
+            let body = self
+                .forward_getter(index, &body, &args, block)
                 .unwrap_or(body);
             Some(InlineCall {
                 pc: pc.try_into().ok()?,
@@ -245,10 +246,9 @@ impl Projection<'_> {
         Some(site)
     }
 
-    /// The sealed direct call proves exact receiver identity and
-    /// layout. Restrict to scalar tails so skipping construction never
-    /// drops a storage check or hides an escaping edge.
-    fn fresh(
+    /// A scalar getter can reuse the previous producer only through an
+    /// uninterrupted, reconstructible copy of this exact receiver.
+    fn forward_getter(
         &self,
         index: usize,
         body: &InlineBody,
@@ -256,7 +256,7 @@ impl Projection<'_> {
         block: &[JitInstruction],
     ) -> Option<InlineBody> {
         let InlineBody::Field {
-            receiver: 0,
+            receiver,
             layout,
             transfer: Transfer::ReadScalar(result),
         } = *body
@@ -264,10 +264,17 @@ impl Projection<'_> {
             return None;
         };
         let args = direct_sources(args)?;
-        let [root] = *args.sources else {
-            return None;
-        };
-        if layout.shape != FieldShape::Struct
+        let root = *args.sources.get(receiver as usize)?;
+        let before = &block[..block.len().checked_sub(args.sources.len())?];
+        if let Some(src) = stored_scalar(before.last()?, root, layout) {
+            return Some(InlineBody::Forward { src, result });
+        }
+
+        // A one-word direct root map proves the removed suffix is exactly
+        // CopyRoot. Only a scalar-only constructor can skip storage checks.
+        if receiver != 0
+            || args.sources.len() != 1
+            || layout.shape != FieldShape::Struct
             || layout.refs != 0
             || self.code[index].opcode != Opcode::CallDirect
         {
@@ -277,8 +284,7 @@ impl Projection<'_> {
             ..,
             JitInstruction::StageBank { dst: stage, src },
             JitInstruction::Effect { pc, .. },
-            JitInstruction::CopyRoot { .. },
-        ] = block
+        ] = before
         else {
             return None;
         };
@@ -506,16 +512,8 @@ impl Projection<'_> {
             }
         };
         let first_out = caller.refs.len() as u32;
-        let demand = |users: usize, base: u32, locals: u32, extent: u32| {
-            let offset = if users == 0 {
-                0
-            } else {
-                base.checked_sub(locals)?
-            };
-            offset.checked_add(extent)
-        };
-        let ref_end = demand(refs, ref_base, first_out, ends[0])?;
-        let slots = demand(scalars, scalar_base, self.scalar_locals, ends[1])?;
+        let (_, ref_end) = placement(refs, ref_base, first_out, ends[0])?;
+        let (_, slots) = placement(scalars, scalar_base, self.scalar_locals, ends[1])?;
         if scalars + captured > InlineCall::MAX_ARGS {
             return None;
         }
@@ -538,6 +536,15 @@ impl Projection<'_> {
         };
         Some((InlineArgs::Banks(Box::new(args)), slots))
     }
+}
+
+/// A user window with no arguments starts at the first outgoing word,
+/// even when the callee has a hidden prefix. The end is relative to that
+/// same caller boundary. Keep the original bases for replay of banked calls.
+fn placement(users: usize, wire: u32, locals: u32, extent: u32) -> Option<(u32, u32)> {
+    let base = if users == 0 { locals } else { wire };
+    let end = base.checked_sub(locals)?.checked_add(extent)?;
+    Some((base, end))
 }
 
 /// A branch into a later stage would have split this block.
@@ -576,18 +583,7 @@ fn defer(
 /// Admission still covers both calls and their resource demands. On a fast getter
 /// the adopted image is current, so even a slow setter has performed the
 /// very same write. No instruction can intervene or change either local.
-fn forward(body: &InlineBody, args: &InlineArgs, block: &[JitInstruction]) -> Option<InlineBody> {
-    let InlineBody::Field {
-        receiver,
-        layout,
-        transfer: Transfer::ReadScalar(result),
-    } = *body
-    else {
-        return None;
-    };
-    let args = direct_sources(args)?;
-    let root = *args.sources.get(receiver as usize)?;
-    let previous = block.get(block.len().checked_sub(args.sources.len() + 1)?)?;
+fn stored_scalar(previous: &JitInstruction, root: u32, layout: FieldLayout) -> Option<u32> {
     let src = match previous {
         JitInstruction::Field {
             receiver,
@@ -614,7 +610,7 @@ fn forward(body: &InlineBody, args: &InlineArgs, block: &[JitInstruction]) -> Op
         }
         _ => return None,
     };
-    Some(InlineBody::Forward { src, result })
+    Some(src)
 }
 
 fn direct_sources(args: &InlineArgs) -> Option<&BankArgs> {

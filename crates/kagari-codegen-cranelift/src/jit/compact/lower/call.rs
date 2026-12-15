@@ -1,7 +1,7 @@
 //! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
 use super::{
-    BodyLowering, Ingress,
+    BodyLowering, Ingress, import_callback,
     numeric::{Exit, Operand},
 };
 use crate::{
@@ -9,12 +9,10 @@ use crate::{
     jit::compact::{check_cancel, plan::inline_ends},
 };
 use cranelift_codegen::ir::{
-    self, AbiParam, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC,
-    types,
+    self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC, types,
 };
 use cranelift_frontend::{FunctionBuilder, Variable};
 
-use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
@@ -43,7 +41,7 @@ pub(super) struct CallLowering {
 impl CallLowering {
     pub(super) fn new(
         builder: &mut FunctionBuilder<'_>,
-        module: &impl Module,
+        pointer: ir::Type,
         credit: ir::Value,
         body: &JitBody,
         cancel: &CancellationToken,
@@ -53,11 +51,6 @@ impl CallLowering {
                 "Compact JIT call area exceeds CLIF stack slot range",
             ));
         }
-        let pointer = module.target_config().pointer_type();
-        let mut signature = module.make_signature();
-        // Runtime pointer, Compact word PC, staged scalar pointer, result pointer.
-        signature.params.extend([AbiParam::new(pointer); 4]);
-        signature.returns.push(AbiParam::new(types::I32));
         // Initialize once at ABI entry. Ordinary back edges carry this fact unchanged.
         let restarted = builder.declare_var(types::I8);
         let initial = builder.ins().iconst(types::I8, 0);
@@ -66,7 +59,8 @@ impl CallLowering {
             restarted,
             credit,
             admitted: admission(builder, credit, body, cancel)?,
-            signature: builder.import_signature(signature),
+            // Runtime, Compact word PC, staged scalars and output.
+            signature: import_callback(builder, [pointer; 4], types::I32),
             param_count: body.param_count,
             outgoing_scalars: body.outgoing_scalars,
             stack: None,
@@ -385,21 +379,15 @@ impl BodyLowering<'_> {
     fn invoke_call(&mut self, pc: usize, args: ir::Value, out: ir::Value) -> ir::Value {
         // Materialize the callback only on the route that invokes it.
         // Otherwise an indirect target stays live across successful loops.
-        let function = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, call) as i32,
-        );
+        let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, call));
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
         // The callback owns call safepoints and can grow Scratch. Non-null
         // scalar pointers address this native frame, not the ABI ingress window.
-        let call = self.builder.ins().call_indirect(
+        self.invoke(
             self.calls.signature,
             function,
             &[self.runtime, pc, args, out],
-        );
-        self.builder.inst_results(call)[0]
+        )
     }
 
     // The first restart selects the current body, publishes pending callers

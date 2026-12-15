@@ -5,9 +5,7 @@ mod substitute;
 
 use std::{mem::offset_of, ops::Range};
 
-use cranelift_codegen::ir::{
-    self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types,
-};
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
@@ -19,7 +17,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Inputs};
+use super::{BodyLowering, Inputs, import_callback};
 use crate::internal_error;
 
 fn offset(slot: u32, width: u32) -> Result<i32, BackendCompileError> {
@@ -76,23 +74,11 @@ impl BodyLowering<'_> {
             self.stage_bank(slot, slot)?;
         }
         let signature = *self.effects.get_or_insert_with(|| {
-            let mut sig = Signature::new(self.builder.func.signature.call_conv);
-            sig.params.extend([AbiParam::new(self.pointer); 2]);
-            sig.returns.push(AbiParam::new(types::I32));
-            self.builder.import_signature(sig)
+            import_callback(&mut self.builder, [self.pointer; 2], types::I32)
         });
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
-        let callback = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, effect) as i32,
-        );
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, callback, &[self.runtime, pc]);
-        let status = self.builder.inst_results(call)[0];
+        let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, effect));
+        let status = self.invoke(signature, callback, &[self.runtime, pc]);
         self.resume(status)?;
         if let Some(dst) = output {
             // A successful stateful helper has published every pending frame.
@@ -113,12 +99,7 @@ impl BodyLowering<'_> {
     }
 
     fn physical_scalars(&mut self) -> ir::Value {
-        self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.runtime,
-            offset_of!(JitBanks, scalars) as i32,
-        )
+        self.header_word(self.runtime, offset_of!(JitBanks, scalars))
     }
 
     pub(super) fn scalar_bank(&mut self) -> ir::Value {
@@ -129,23 +110,13 @@ impl BodyLowering<'_> {
         }
         // A private body may have entered from its external C adapter,
         // or published its chain during an earlier stateful transfer.
-        let pending = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.runtime,
-            offset_of!(JitBanks, pending) as i32,
-        );
+        let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
         let staged = self.scalar_stage();
         self.builder.ins().select(pending, staged, physical)
     }
 
     fn physical_roots(&mut self) -> ir::Value {
-        self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.runtime,
-            offset_of!(JitBanks, roots) as i32,
-        )
+        self.header_word(self.runtime, offset_of!(JitBanks, roots))
     }
 
     pub(super) fn refresh_roots(&mut self) -> Result<(), BackendCompileError> {
@@ -283,12 +254,7 @@ impl BodyLowering<'_> {
         dst: u32,
     ) -> Result<(), BackendCompileError> {
         let miss = self.miss_block();
-        let base = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.runtime,
-            offset_of!(JitBanks, static_roots) as i32,
-        );
+        let base = self.header_word(self.runtime, offset_of!(JitBanks, static_roots));
         let value = self.bank_word(base, slot)?;
         // A ready value may be an immediate enum. Cold, initializing and
         // failed cells all retain null and need the original effect.
@@ -299,12 +265,7 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn literal(&mut self, dst: u32, index: u32) -> Result<(), BackendCompileError> {
-        let base = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, constants) as i32,
-        );
+        let base = self.header_word(self.vmctx, offset_of!(JitVmCtx, constants));
         let value = self.builder.ins().load(
             self.pointer,
             MemFlagsData::trusted(),
@@ -626,27 +587,17 @@ impl BodyLowering<'_> {
                 // Inputs already occupy the ordinary call windows. A miss
                 // retains both, including the receiver and full-width offsets.
                 debug_assert!(self.region.is_none());
-                let leaf = self.builder.ins().load(
-                    self.pointer,
-                    MemFlagsData::trusted(),
-                    self.vmctx,
-                    offset_of!(JitVmCtx, native_leaf) as i32,
-                );
+                let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
                 let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
                 self.require(enabled, miss);
-                let mut sig = Signature::new(self.builder.func.signature.call_conv);
-                sig.params.push(AbiParam::new(self.pointer));
-                sig.params.extend([AbiParam::new(types::I32); 3]);
-                sig.returns.push(AbiParam::new(self.pointer));
-                let sig = self.builder.import_signature(sig);
+                let sig = import_callback(
+                    &mut self.builder,
+                    [self.pointer, types::I32, types::I32, types::I32],
+                    self.pointer,
+                );
                 let [target, refs, scalars] = [slot, receiver, index]
                     .map(|n| self.builder.ins().iconst(types::I32, i64::from(n)));
-                let call = self.builder.ins().call_indirect(
-                    sig,
-                    leaf,
-                    &[self.runtime, target, refs, scalars],
-                );
-                let slot = self.builder.inst_results(call)[0];
+                let slot = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars]);
                 let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
                 self.require(valid, miss);
                 if let Some(dst) = dst {
@@ -844,23 +795,11 @@ impl BodyLowering<'_> {
             heap::TEXT_BATCH_BYTES as i64,
         );
         self.require(short, miss);
-        let mut sig = Signature::new(self.builder.func.signature.call_conv);
-        sig.params.extend([AbiParam::new(self.pointer); 3]);
-        sig.returns.push(AbiParam::new(types::I32));
-        let sig = self.builder.import_signature(sig);
-        let function = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, equal_bytes) as i32,
-        );
+        let sig = import_callback(&mut self.builder, [self.pointer; 3], types::I32);
+        let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, equal_bytes));
         let [left, right] =
             [a, b].map(|ptr| self.builder.ins().iadd_imm_u(ptr, i64::from(heap::HEADER)));
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(sig, function, &[left, right, alen]);
-        let result = self.builder.inst_results(call)[0];
+        let result = self.invoke(sig, function, &[left, right, alen]);
         let value = self.builder.ins().ireduce(types::I8, result);
         self.builder.ins().jump(done, &[value.into()]);
         self.builder.switch_to_block(done);

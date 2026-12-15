@@ -2918,7 +2918,7 @@ retaining the partial-input and late-miss witnesses.
 A recursive list walk passed four roots, filled nine more with nulls
 and cleared another four on return. Four of the nine were the child's
 own outgoing arguments. A pending child can replace them before any
-observation. [HotSpot 17.0.7+7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp#L232-L246)
+observation. [HotSpot 17.0.7+7](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/buildOopMap.cpp#L254-L269)
 assigns argument-root responsibility to the callee. Kagari keeps
 initialized locals in Scratch and only collects at explicit transfers.
 There is no register map or implicit safepoint.
@@ -2939,8 +2939,8 @@ reuses a wider child's dirty slots for two locals and two outgoing
 slots, then inspects them at the next child's exact failure PC.
 
 The private scalar entry also admits three words plus context and
-credit on [AArch64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/abi.rs#L180-L185)
-and System V x64. Keep two on [Windows x64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/abi.rs#L947-L966)
+credit on [AArch64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/aarch64/abi.rs#L195-L200)
+and System V x64. Keep two on [Windows x64](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/x64/abi.rs#L1022-L1040)
 and the original bank for loops and wider calls. Adapter and child use
 the same input builder. No change to C ingress, statuses or wire layout.
 
@@ -2977,3 +2977,37 @@ Frontend-free JIT with and without cancellation, diagnostic Clippy and
 local acceptance checks passed. Public C and Win64 AOT execution on
 other platforms remain CI scope. Next share the repeated callback
 signatures and inspect surviving loop back edges.
+
+### JV62 Share physical call preparation
+
+The bytecode projector now calculates empty-window placement and the
+relative end once for both kinds of call. A getter can reuse a setter
+or single-use constructor through the same uninterrupted receiver proof.
+Only the latter may skip construction, with the original direct-call
+and storage restrictions. A partial or interleaved argument remains
+physical. Do not remove the independent canonical path for source-free
+products or the different scalar snapshot rule.
+
+[Cranelift 0.137.1 signatures](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/module/src/module.rs#L879-L884)
+use the platform convention for both kinds of body. Share signature
+import, pointer-sized context loads and single-result indirect calls
+across eight callbacks. The [result handle](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/frontend.rs#L783-L785)
+does not itself issue a load. Keep each operand type explicit, read
+the target at its original point, and leave commitment, unwind and
+bank renewal with their current owners. Do not cache a bank address.
+
+Compare JV61 with this change using the JV60 diagnostic worker. For
+Storage, Towers, List, CD, Havlak and Richards plus twelve checked
+kernel images the projected bodies, both CLIF graphs, VCode and
+relocated text matched exactly (515 + 952 definitions, 600872 bytes).
+JV38, four pairs over eight checked cases, execution 0.973–1.001
+across case medians, 286464 B on both builds, sum of per-image native
+preparation 175.37 → 173.17 ms. No speed attribution.
+
+Production Rust 120177 → 120053 effective lines (−114 backend, −10
+projector). Two projection, nine backend, eleven SDK and five
+cancellation tests, both compiler-free builds and local checks passed.
+Preparing the next controls exposed a pre-existing inventory assertion
+in `test_benchmark_cli` that omits the leading switch call. Reproduce
+with `uv run python -m unittest benchmarks.tests.test_benchmark_cli.BenchmarkCliTests.test_inventory_does_not_load_awfy_or_platform_drivers`.
+Update that inventory with the ordinary-call controls in JV63.

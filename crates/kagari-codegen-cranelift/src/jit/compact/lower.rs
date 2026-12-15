@@ -110,7 +110,7 @@ pub(super) fn define_linked(
         offset_of!(JitVmCtx, runtime) as i32,
     );
 
-    let calls = CallLowering::new(&mut builder, module, credit, body, cancel)?;
+    let calls = CallLowering::new(&mut builder, pointer, credit, body, cancel)?;
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
@@ -241,6 +241,19 @@ struct BodyLowering<'a> {
     bodies: &'a [Option<JitBody>],
     out: Option<ir::Value>,
     error: ir::Block,
+}
+
+// Both C entries and private bodies use the module's platform convention.
+// Keep callback parameters explicit so the CLIF verifier checks each call.
+fn import_callback<const N: usize>(
+    builder: &mut FunctionBuilder<'_>,
+    params: [ir::Type; N],
+    result: ir::Type,
+) -> ir::SigRef {
+    let mut sig = Signature::new(builder.func.signature.call_conv);
+    sig.params.extend(params.map(AbiParam::new));
+    sig.returns.push(AbiParam::new(result));
+    builder.import_signature(sig)
 }
 
 impl BodyLowering<'_> {
@@ -603,26 +616,32 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    // Only pointer-sized fields in JitVmCtx and the JitBanks prefix.
+    // Reload at the point of use. Stateful calls can relocate the banks.
+    fn header_word(&mut self, base: ir::Value, offset: usize) -> ir::Value {
+        self.builder
+            .ins()
+            .load(self.pointer, MemFlagsData::trusted(), base, offset as i32)
+    }
+
+    fn invoke(
+        &mut self,
+        signature: ir::SigRef,
+        target: ir::Value,
+        args: &[ir::Value],
+    ) -> ir::Value {
+        let call = self.builder.ins().call_indirect(signature, target, args);
+        self.builder.inst_results(call)[0]
+    }
+
     fn poll(&mut self, site: PollSite) {
-        let mut signature = Signature::new(self.builder.func.signature.call_conv);
-        signature.params.extend([AbiParam::new(self.pointer); 2]);
-        signature.returns.push(AbiParam::new(types::I32));
-        let signature = self.builder.import_signature(signature);
-        let callback = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, poll) as i32,
-        );
+        let signature = import_callback(&mut self.builder, [self.pointer; 2], types::I32);
+        let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, poll));
         let site = self
             .builder
             .ins()
             .iconst(self.pointer, site.encode() as i64);
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, callback, &[self.runtime, site]);
-        let status = self.builder.inst_results(call)[0];
+        let status = self.invoke(signature, callback, &[self.runtime, site]);
         self.check_status(status);
     }
 

@@ -1,6 +1,6 @@
 //! Same-image direct calls overlap the caller's outgoing area with the
 //! child's Scratch frame. The result stays in registers until publication.
-use super::{BodyLowering, call::capacity, check_cancel};
+use super::{BodyLowering, call::capacity, check_cancel, import_callback};
 use crate::{
     internal_error,
     jit::compact::{
@@ -8,9 +8,7 @@ use crate::{
         plan::{Call, Plan},
     },
 };
-use cranelift_codegen::ir::{
-    self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types,
-};
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -274,12 +272,7 @@ impl BodyLowering<'_> {
             .load(types::I64, flags, self.vmctx, offset);
         let count = self.builder.ins().iadd_imm_u(count, 1);
         self.builder.ins().store(flags, count, self.vmctx, offset);
-        let pending = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.runtime,
-            offset_of!(JitBanks, pending) as i32,
-        );
+        let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
         // A stateful transfer consumes the entire pending chain. A
         // later nested call restores zero before returning here.
         let published = self.builder.ins().icmp_imm_u(IntCC::Equal, pending, 0);
@@ -373,18 +366,8 @@ impl BodyLowering<'_> {
             [top, args],
             [&captured_refs, &captured_scalars],
         )?;
-        let previous = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.runtime,
-            offset_of!(JitBanks, pending) as i32,
-        );
-        let sites = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.runtime,
-            offset_of!(JitBanks, sites) as i32,
-        );
+        let previous = self.header_word(self.runtime, offset_of!(JitBanks, pending));
+        let sites = self.header_word(self.runtime, offset_of!(JitBanks, sites));
         // Depth admission guarantees a free PC word. A verified word
         // start fits u32, independently of the host pointer width.
         let offset = self.builder.ins().ishl_imm_u(previous, 2);
@@ -486,24 +469,14 @@ impl BodyLowering<'_> {
         scalar: ir::Value,
     ) -> Result<(), BackendCompileError> {
         let signature = *self.direct_calls.finish.get_or_insert_with(|| {
-            let mut sig = Signature::new(self.builder.func.signature.call_conv);
-            sig.params
-                .extend([self.pointer, types::I64, types::I64].map(AbiParam::new));
-            sig.returns.push(AbiParam::new(types::I32));
-            self.builder.import_signature(sig)
+            import_callback(
+                &mut self.builder,
+                [self.pointer, types::I64, types::I64],
+                types::I32,
+            )
         });
-        let function = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, finish) as i32,
-        );
-        let call = self.builder.ins().call_indirect(
-            signature,
-            function,
-            &[self.runtime, terminal, scalar],
-        );
-        let status = self.builder.inst_results(call)[0];
+        let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, finish));
+        let status = self.invoke(signature, function, &[self.runtime, terminal, scalar]);
         self.resume(status)
     }
 }

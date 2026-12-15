@@ -1,8 +1,8 @@
 //! Lower admitted Compact scalar operations without reselecting their semantics.
-use super::{BodyLowering, scalar_type};
+use super::{BodyLowering, import_callback, scalar_type};
 use crate::internal_error;
 use cranelift_codegen::ir::{
-    self, AbiParam, InstBuilder, MemFlagsData, Signature, Type,
+    self, InstBuilder, Type,
     condcodes::{FloatCC, IntCC},
     types,
 };
@@ -397,21 +397,9 @@ impl BodyLowering<'_> {
         lhs: ir::Value,
         rhs: ir::Value,
     ) -> ir::Value {
-        let callee = self.builder.ins().load(
-            self.pointer,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset as i32,
-        );
-        let mut signature = Signature::new(self.builder.func.signature.call_conv);
-        signature.params.extend([AbiParam::new(ty); 2]);
-        signature.returns.push(AbiParam::new(ty));
-        let signature = self.builder.import_signature(signature);
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, callee, &[lhs, rhs]);
-        self.builder.inst_results(call)[0]
+        let callee = self.header_word(self.vmctx, offset);
+        let signature = import_callback(&mut self.builder, [ty; 2], ty);
+        self.invoke(signature, callee, &[lhs, rhs])
     }
 
     fn numeric_float_to_int(
