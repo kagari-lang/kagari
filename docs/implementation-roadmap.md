@@ -410,9 +410,12 @@ deoptimization remain outside `J01`–`J06`. NC remains an independent migration
 
 The [native compilation and managed execution plan](jit-v2-architecture-design.md)
 owns the [A–G review and migration](jit-v2-architecture-design.md#acceptance-and-working-order).
-The baseline at `911b55711` reproduces a whole-body loss of calls and allocations
-from one cold reference-array arm. Work starts with the shared executable facts,
-call ABI, outgoing roots and code lifetime. Keep full checked controls and local
+The [reference window](jit-v2-architecture-design.md#outgoing-capacity-and-site-admission)
+and [Host retention](jit-v2-architecture-design.md#host-history-and-typed-storage-checks)
+changes are in place. The [scalar discontinuity](jit-v2-architecture-design.md#scalar-staging-remains-open)
+remains open after an interpreter regression. The [shared JIT and AOT design](jit-v2-architecture-design.md#shared-jit-and-aot-design)
+proposes preserving ordinary call facts through planning, first for a scalar
+edge and then across a collecting handoff. Keep full checked controls and local
 shape tests separate. Preserve [OC09](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility)
 and the reusable historical evidence in that plan. Keep J07 and current AOT
 acceptance with the existing native plan. Linux, Windows native

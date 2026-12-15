@@ -73,7 +73,9 @@ publication. A required entry does not guarantee native callees.
 ```
 
 Both source and source-free builds pass through the same verification
-boundary. Start with the [existing projection](../crates/kagari-bytecode/src/native/jit.rs)
+boundary. The [shared JIT and AOT design](jit-v2-architecture-design.md#shared-jit-and-aot-design)
+proposes how to separate verified operations, binding lifetimes and
+backend choices. Start with the [existing projection](../crates/kagari-bytecode/src/native/jit.rs)
 and its canonical call sites. Keep body slots, closure entry PCs, scalar
 widths, reference banks, call windows, exact fault origins and actual Return
 word PCs. A missing native body retains its bytecode implementation.

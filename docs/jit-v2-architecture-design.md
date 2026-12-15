@@ -50,6 +50,165 @@ control or measurement (H). Use a single change with matched inputs to
 establish causality. Code size, counters and samples alone do not establish
 a time saving. Do not extrapolate a kernel result to a whole program.
 
+## Shared JIT and AOT design
+
+**Proposal after `1e9a79d0f`.** The [backend contract](spec/codegen-backend.md)
+and [current boundaries](#current-design-boundaries) still govern shipped
+code. The next migration should separate what a verified operation means,
+which implementation an activation can use and how a particular target
+will execute it. JIT versus AOT decides when code can be prepared and which
+bindings are available. Static versus reloadable decides how long the
+bindings hold. A deployment may independently require a native entry or
+allow mixed execution.
+
+### Where the current paths diverge
+
+The [JIT linker](../crates/kagari-runtime/src/code/compiled.rs) asks for
+`CallPolicy::Inline`, then specializes linked operations. During
+[projection](../crates/kagari-bytecode/src/native/jit.rs), a 128-unit
+budget in block discovery order already decides whether a call can even
+reach [Cranelift planning](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+as a direct candidate. That planner has its own growth budget. By contrast,
+the [AOT build](../crates/kagari/src/program/aot.rs) and the
+[manifest verifier](../crates/kagari-bytecode/src/native/bundle.rs)
+both use canonical calls. The [current Windows DLL](spec/aot.md) can
+execute both bodies via Runtime without emitting a direct call between
+them. The [invocation gate](../crates/kagari-runtime/src/vm/jit.rs) also
+requires a current unobserved JIT frame for private calls. Changing one
+projection flag cannot safely grant this ability to a DLL.
+
+For eager and [background JIT](spec/jit.md#optional-background-compilation),
+keep compilation local to the available body set. A target absent from
+the current batch retains its ordinary binding. AOT can spend more build
+time on whole-program analysis, but the object may depend only on
+declared symbols and validated layout assumptions. Bind metadata to the
+exact artifact, target and native image. Verify it before loading and
+check providers before publication. Ship neither the build process's
+addresses nor its assumption that a particular actor has no Host handles.
+Keep [bundle trust](spec/aot.md) explicit. Metadata validation cannot
+prove the behavior of arbitrary machine code.
+
+Use a zero marker, N−1 distinct `if marker == -k` arms and then 15,000
+loop iterations. Each arm and the loop body apply `value = op(value, delta)`
+with initial value zero, delta three and `op(a,b) = a + b`.
+At N = 128 and 129 the result must be 45,000. Inspect the last edge,
+not just the number of native entries. On the checked arm64 baseline
+the 129th site lost the substitution even though its target and inputs
+were unchanged. Reverse the placement too, with a required first call
+and the other calls in an untaken loop. Giving every loop priority
+merely moves the loss. Removing all limits can multiply cold recovery
+code and preparation time. Keep a compact ordinary edge available when
+an expansion loses on cost. Charge duplicated work, including the
+argument moves needed only on a miss, separately from resolving a target.
+
+### Information and authority
+
+```text
+Source -> checked MIR and SSA -> Compact
+                                   |
+Source-free Compact ---------------+-> independent verification
+                                            |
+                                 verified operations and use facts
+                                   /                         \
+                      interpreter preparation         native planning
+                                                      /             \
+                                 JIT with linked targets       AOT with symbols
+                                           |                          |
+                                    owned code pages        object + manifest + KBC
+                                           |                          |
+                                           +---- Runtime admission ---+
+```
+
+| Owner | Keep or derive here | Lifetime and failure rule |
+|---|---|---|
+| Checked compiler | Specialization, typed control flow, semantic simplification and precise origins | Emit a portable program. A proposed MIR hint must bind to the exact verified operations and be independently checkable. |
+| Bytecode verifier and projection | Typed operands, slot definitions at a use, declared access, call identity and placement, effects, exits and original PCs | Attach reusable sparse proofs to the verified product. Losing an optional proof keeps the checked operation. Invalid input still fails verification. |
+| Shared executable contract in `kagari-exec` | The ordinary operation and what a legal replacement must preserve, including recovery inputs and outstanding ownership | Extend the current [projection](../crates/kagari-exec/src/jit.rs) where a consumer needs a fact. No serialized SSA graph, target addresses or frontend dependencies. |
+| Runtime linker and loader | Installed layout, provider, type environment, literal owner, code identity, entry policy and resource bounds | Resolve symbols and validate dependencies before publication. A failed installation leaves the old one usable. A missing optional native target keeps its checked route. |
+| Backend | Inline choices, private calling convention, physical liveness after transformations, register allocation, final stack bounds and PC locations | Tie code and maps to the same owner. Recompute physical locations after any transformation that changes them. |
+| Actor | Adopted image, actual receiver, loans, roots, remaining resources, cancellation and observation | Check an activation invariant once where valid. Check changing inputs at use. A failed guard may fall back only before commitment. |
+
+For example, the [length experiment](#entry-experiment-results-on-arm64)
+recovered the same three uses through either MIR or reconstructed definitions
+when both arms had length eight. A third length broke the proof. Prefer the
+verified use fact for this case. Local reconstruction after inlining can
+add new facts. Reconsider a second input only when a measured loss survives
+that reconstruction and a source-free equivalent remains available.
+
+### A call through both backends
+
+Keep the existing public C adapter for Runtime entry, mixed execution and
+external returns. Inside an owned compilation, let the backend choose its
+private ABI. [Cranelift already passes short acyclic scalar inputs in
+registers](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs).
+A private call within one LLVM object can use a different convention.
+Both must implement the same argument order, result protection, fault
+origin and admission rules. Crossing a code owner needs a verified adapter
+or an explicitly compatible ABI and a pinned callee.
+
+For `compute(x) = add(x, 10)`, preserve the checked declaration, argument
+sources, result destination and call PC even if the planner declines to
+inline. In a current JIT image the linked target can justify a private
+call. A future [Static AOT](llvm-aot-design.md#call-selection-and-live-updates)
+producer can bind a fixed symbol. A reloadable producer must prove the
+binding for the actor's adopted image or select the current target.
+A retained closure keeps its old captured environment. Its ordinary
+`add` can acquire a new implementation that allocates or calls a Host.
+An old proof of arithmetic-only behavior expires with that target.
+A receiver or alternative selected at run time still needs a guard.
+
+Derive independent effects at each operation. Summarize callees across
+recursive groups conservatively, including every possible target of
+unguarded indirect calls. Distinguish successful and exceptional edges.
+A checked add can trap without collecting. A reservation miss leaves
+storage and accounting unchanged. A successful poll need not publish
+roots. Avoid an entry variant for every combination of effects.
+
+| Event | Required state |
+|---|---|
+| Ordinary private call | Admit the actual frame, storage and machine demand. Keep a recoverable call position. A successful non-collecting path can keep scalar values private. |
+| Guard or reservation miss | Use the original operation with already evaluated inputs and its exact PC. No prior write or Host call may repeat. |
+| Collection or reentry | Publish the complete required chain and live roots, including suspended callers and partially staged arguments. Renew bank addresses on return. |
+| Checked trap or cancellation | Preserve the exact failing operation, completed effects and cleanup obligations. Unwind the correct scopes and leases once. |
+| Suspension | Keep the scheduler's owned continuation and type environment. Synchronous native bodies currently cannot suspend. |
+
+In the [handoff fixture](../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr),
+`make(17)` must survive `make(3)` and then `consume`, even though it is
+absent from `consume`'s arguments. With divisor zero, `consume` has
+already added 3 to `spare[0]` when division traps. Replaying the call
+would add 3 twice. A root list alone cannot identify that continuation.
+Keep today's scanner and publication protocol until a replacement
+demonstrates both live roots and recovery on this example. If using
+[physical maps](#cranelift-and-wasmtime), keep the logical obligations
+shared. [LLVM stack maps](https://llvm.org/docs/StackMaps.html) describe
+locations and [statepoints](https://llvm.org/docs/Statepoints.html) support
+relocation. Neither defines Kagari's scope cleanup or selected code lease.
+
+### First migration decision
+
+In phases C–E, start with the same ordinary scalar call in the existing
+JIT and offline Cranelift paths. Keep canonical verification and the
+current AOT dispatch policy. Preserve the site until planning, then
+compare guarded expansion, a surviving private call where authorized and
+the original Runtime route. Inspect real calls and cold recovery bytes,
+time preparation separately and repeat the two cold placements above.
+Prove checked overflow at the callee PC, low-limit failure at the caller,
+a changed ordinary target from a retained closure, and clean actor reuse.
+Then apply the same obligations to the rooted fixture before permitting
+additional managed substitutions. Do not introduce another backend or a
+general deoptimizer to run this test. Actual DLL execution remains a
+Windows acceptance gate.
+
+Keep [logical limits](spec/execution.md#optimized-synchronous-calls)
+throughout this comparison. [RuntimeLimits](../crates/kagari-runtime/src/vm.rs)
+exposes a frame count independently of committed bytes and native stack
+safety. The [packed check](../crates/kagari-exec/src/jit.rs) already
+combines four demands. Removing one lane cannot by itself remove the
+other checks. A region can preflight a proven bound only if insufficient
+credit takes the original ordered path. Removing the public limit would
+change which programs fail and where. Evaluate that separately with a
+host requirement and a measured control before changing the specification.
+
 ## Baseline and active findings
 
 The starting point on 2026-12-15 is `911b55711`, two commits after the
@@ -1431,6 +1590,43 @@ Host inputs at their original array and struct PCs, retained caller
 values, vacancy, post-commit recovery, reentry, pending roots and
 cancellation. These selected tests, structure, formatting, workspace
 Clippy and diff checks passed. Full CI and platform matrices remain open.
+
+### What the isolated trials rule out
+
+These are design constraints from discarded prototypes. Use the
+[checked arm64 setup](#full-checked-controls), warmed artifact caches,
+fresh alternating workers and the unmodified inputs. The ratios below
+are medians within pairs. The trials have different baselines and their
+savings cannot be added.
+
+* **Call state.** Against `f7ddc26a2`, a trial on `a4247bae6` passed
+  pending depth and root displacement in a private argument and kept
+  the exact PCs in admitted storage. The child reported whether it had
+  published. Four pairs with two warmups and seven samples gave Towers
+  0.920, List 0.932 and Permute 1.010. Subtracting one-sample from
+  seven-sample process totals under `/usr/bin/time -l` and dividing by
+  six estimated 1,028 to 960 million retired instructions for Towers,
+  but 610 to 632 million for Permute. Permute's recursive frame grew
+  from 128 to 144 bytes. Three pairs on NBody, Bounce and Richards
+  gave 0.977, 1.028 and 0.904. Check spills and argument pressure
+  before adding a mandatory context word to the private ABI.
+* **Allocation.** A trial on `e80e98efb` let generated code consume
+  a vacant bit in the active page word and charge its stride up to the
+  smaller of the hard quota and one byte below collection pressure.
+  Runtime retained the last bit, refill, closure metadata and misses.
+  Three full pairs with two warmups and five samples gave Storage 0.907
+  and CD 0.920, but Bounce 1.068, List 1.009 and JSON 1.009. The run
+  stopped before the remaining cases. Matching object counts, charged
+  bytes, collections and traced edge slots did not establish safety
+  under rollback or an advantage over a smaller shared reservation leaf.
+* **Reload.** In the [retained control](#publication-admission-and-retained-code)
+  a linker trial retained the current verified scalar expression for
+  old generated closures and queued entries. Four pairs on the 5,000-call
+  `+1` to `+2` update fell from 535.39 to 5.73 µs. A changed operator
+  or loss of the current consumer could still force the original callback.
+  Four single scheduler transfers per condition could not exclude a
+  regression. Compare invoking the current compiled entry across these
+  changes before selecting any permanent specialization.
 
 ### Scalar staging remains open
 
