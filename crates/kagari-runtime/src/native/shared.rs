@@ -6,6 +6,13 @@ mod tests;
 
 use std::{ptr::NonNull, sync::Arc};
 
+use crate::heap::storage::native::{NativeEdges, NativePayload};
+
+use super::{
+    binding::storage::StorageType,
+    managed::{ModuleRelative, NativeIdentity},
+};
+
 /// Immutable storage eligible for projection. Prefer the `SharedType` derive.
 ///
 /// # Safety
@@ -97,6 +104,22 @@ unsafe impl<T: Snapshot> Send for Shared<T> {}
 // SAFETY: concurrent readers obtain only shared borrows. Snapshot excludes
 // interior mutation throughout the graph, including the original allocation.
 unsafe impl<T: Snapshot> Sync for Shared<T> {}
+
+impl<T: SharedType> NativeIdentity for Shared<T> {
+    type Origin = ModuleRelative;
+    const NAME: &'static str = T::NAME;
+    const PATH: Option<&'static str> = T::PATH;
+}
+
+// SAFETY: Snapshot excludes VM edges and user destruction throughout the
+// retained graph. The collector only releases the handle's strong owner.
+unsafe impl<T: SharedType> NativePayload for Shared<T> {
+    const EDGES: Option<NativeEdges<Self>> = None;
+}
+
+impl<T: SharedType> StorageType for Shared<T> {
+    const SNAPSHOT: bool = true;
+}
 
 impl<T: Snapshot> Clone for Shared<T> {
     fn clone(&self) -> Self {

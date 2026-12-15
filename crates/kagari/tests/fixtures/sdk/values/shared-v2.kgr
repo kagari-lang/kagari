@@ -1,0 +1,20 @@
+use core::option::Option;
+
+use core::option::Option::{None, Some};
+
+use data::Skill as OwnedSkill;
+
+use game::{Skill, get_skill};
+
+static var SAVED: Option<Skill> = None;
+
+pub fn remember(id: i32) {
+    SAVED = get_skill(id);
+}
+
+pub fn damage(fallback: OwnedSkill) -> i32 {
+    match SAVED {
+        Some(skill) => skill.damage_at(3),
+        None => fallback.damage,
+    }
+}

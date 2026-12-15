@@ -1,6 +1,6 @@
 use crate::{
     Completion, Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx,
-    NativeFault, NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind,
+    NativeFault, NativeModule, NativeRef, NativeType, Result, RuntimeErrorKind, SharedType,
     advanced::{
         CancellationToken, ConversionLimits, DefinitionId, DefinitionKind, HostCtx,
         HostDeclaration, HostFn, InstallError, LinkError, Managed, ManagedOutput, ModuleIdentity,
@@ -355,7 +355,7 @@ fn native_payloads_resolve_per_installation_before_call_binding() -> Result<()> 
 }
 
 #[test]
-fn value_only_contracts_preserve_schema_but_ignore_rust_carrier_identity() -> Result<()> {
+fn provider_contracts_preserve_schema_and_ownership_but_ignore_rust_identity() -> Result<()> {
     #[derive(KagariValue)]
     #[kagari(name = "Stats")]
     struct OtherStats {
@@ -381,6 +381,37 @@ fn value_only_contracts_preserve_schema_but_ignore_rust_carrier_identity() -> Re
         original,
         fingerprint(ModuleBuilder::value_type::<WideStats>)?
     );
+
+    #[derive(SharedType)]
+    #[kagari(path = "game::Bonus")]
+    struct BonusSnapshot {
+        multiplier: i32,
+    }
+
+    assert_ne!(
+        fingerprint(ModuleBuilder::native_type::<BonusValue>)?,
+        fingerprint(ModuleBuilder::shared_type::<BonusSnapshot>)?
+    );
+    let mut wrong = NativeModule::builder("other");
+    assert!(matches!(
+        wrong.shared_type::<BonusSnapshot>(),
+        Err(Error::Configuration(message)) if message.contains("Native target")
+    ));
+    // An exact Native marker with the right spelling cannot acquire a
+    // mutable loan to a snapshot installed under that same declaration.
+    #[derive(Clone, Copy, Debug, NativeType)]
+    #[kagari(path = "game::Bonus")]
+    struct Editable(i32);
+
+    let mismatch = Engine::builder()
+        .module("game", |module| {
+            module.shared_type::<BonusSnapshot>()?;
+            module.method("Bonus", "set", |bonus: &mut Editable| bonus.0 = 0)
+        })?
+        .build();
+    assert!(matches!(mismatch,
+        Err(Error::Configuration(message)) if message.contains("receiver in set")
+    ));
     Ok(())
 }
 

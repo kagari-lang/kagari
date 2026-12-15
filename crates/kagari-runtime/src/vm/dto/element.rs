@@ -33,10 +33,24 @@ impl<'a> Types<'a> {
         Self::Linked(&image.code.dto_schemas, image.native_storage())
     }
 
+    /// Only the installed immutable carrier may cross the actor boundary.
+    /// A Native identity alone does not prove its payload contract.
+    pub(crate) fn is_snapshot(self, ty: &Ty) -> bool {
+        let TyKind::NativeObject(item) = ty.kind() else {
+            return false;
+        };
+        item.arguments.is_empty()
+            && item.associated_types.is_empty()
+            && match self {
+                Self::Preparing(index) => index.is_snapshot(&item.declaration),
+                Self::Linked(_, storage) => storage.is_snapshot(&item.declaration),
+            }
+    }
+
     /// Check the actor-independent shape in the same installation used for conversion.
     /// Rust transfer still requires an owned carrier implementing Send.
     pub(crate) fn detached(self, ty: &Ty) -> bool {
-        detached_shape(ty, |id| match self {
+        detached_shape(self, ty, |id| match self {
             Self::Preparing(index) => index.detached(id),
             Self::Linked(schemas, _) => schemas.detached(id),
         })
@@ -53,10 +67,12 @@ impl<'a> Types<'a> {
 /// Visit structural wrappers only. Nominal records are edges in the registration
 /// graph, so even a recursive DTO never recurses through declarations here.
 pub(super) fn detached_shape<'a>(
+    types: Types<'_>,
     ty: &'a Ty,
     mut record: impl FnMut(&'a DefinitionId) -> bool,
 ) -> bool {
     fn visit<'a>(
+        types: Types<'_>,
         ty: &'a Ty,
         budget: &mut ShapeBudget,
         depth: usize,
@@ -67,8 +83,12 @@ pub(super) fn detached_shape<'a>(
         }
         let children = match ty.kind() {
             TyKind::Builtin(builtin) => return *builtin != BuiltinType::Never,
-            TyKind::Array(item) => return visit(item, budget, depth + 1, record),
+            TyKind::NativeObject(_) => return types.is_snapshot(ty),
+            TyKind::Array(item) => return visit(types, item, budget, depth + 1, record),
             TyKind::Tuple(items) => items,
+            TyKind::Struct(item) | TyKind::Enum(item) if !item.associated_types.is_empty() => {
+                return false;
+            }
             TyKind::Enum(item) if item.declaration == binding::option_declaration() => {
                 if item.arguments.len() != 1 {
                     return false;
@@ -91,10 +111,10 @@ pub(super) fn detached_shape<'a>(
         };
         children
             .iter()
-            .all(|child| visit(child, budget, depth + 1, record))
+            .all(|child| visit(types, child, budget, depth + 1, record))
     }
 
-    visit(ty, &mut ShapeBudget::default(), 1, &mut record)
+    visit(types, ty, &mut ShapeBudget::default(), 1, &mut record)
 }
 
 pub(crate) trait Resolve<Route = ()>: Sized {

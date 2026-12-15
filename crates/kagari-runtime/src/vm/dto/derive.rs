@@ -17,11 +17,16 @@ use kagari_types::{
 
 use crate::{
     api::{engine::registration::InstallError, value::NativeRoot},
-    native::{managed::NativeIdentity, payload::NativeData, provider::ProviderIndex},
+    native::{
+        managed::NativeIdentity,
+        payload::NativeData,
+        provider::ProviderIndex,
+        shared::{Shared, SharedType},
+    },
 };
 
 use super::{
-    element::detached_shape,
+    element::{Types, detached_shape},
     named::{DtoSchema, NamedDto},
     types::Codec,
 };
@@ -145,6 +150,7 @@ pub(crate) struct DerivedSchemas {
 /// backwards from invalid leaves keeps independent recursive components valid
 /// and avoids approving a cycle before all its outgoing edges have been seen.
 fn detached_records(
+    providers: &ProviderIndex,
     records: &[(DefinitionId, TypeId, TypeDef)],
     demands: &[CollectionDemand],
 ) -> BTreeSet<DefinitionId> {
@@ -168,7 +174,7 @@ fn detached_records(
             .iter()
             .flat_map(|variant| &variant.payload);
         if !fields.chain(payloads).all(|ty| {
-            detached_shape(ty, |child| {
+            detached_shape(Types::Preparing(providers), ty, |child| {
                 if !detached.contains(child) {
                     return false;
                 }
@@ -216,7 +222,7 @@ impl<'a> DtoRegistration<'a> {
             records.push((id, draft.data_type, definition));
             demands.extend(draft.demands);
         }
-        let detached = detached_records(&records, &demands);
+        let detached = detached_records(providers, &records, &demands);
         Ok(DerivedSchemas {
             records,
             demands,
@@ -267,6 +273,12 @@ impl<'a> DtoRegistration<'a> {
     /// Include the exact declared type produced by a Rust field carrier.
     pub fn field<T: DtoFieldType>(&mut self) -> Result<Ty, InstallError> {
         T::dto_field_type(self)
+    }
+
+    fn payload<T: NativeIdentity>(&self) -> Result<Ty, InstallError> {
+        self.providers
+            .native::<T>()
+            .ok_or_else(|| InstallError::DtoSchema(self.owner.clone()))
     }
 
     /// Select a registered script collection for a named field. Its Rust
@@ -346,10 +358,13 @@ impl<S: DtoSchema, T: DtoDefinition> DtoFieldType for NamedDto<S, T> {
 
 impl<T: NativeData + NativeIdentity> DtoFieldType for NativeRoot<T> {
     fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
-        registration
-            .providers
-            .native::<T>()
-            .ok_or_else(|| InstallError::DtoSchema(registration.owner.clone()))
+        registration.payload::<T>()
+    }
+}
+
+impl<T: SharedType> DtoFieldType for Shared<T> {
+    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+        registration.payload::<Self>()
     }
 }
 
@@ -446,13 +461,17 @@ mod tests {
     use std::collections::BTreeMap;
 
     use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
-    use kagari_derive::{KagariValue, NativeType};
+    use kagari_derive::{KagariValue, NativeType, SharedType};
+    use kagari_exec::declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
+    };
 
     use crate::{
         api::value::NativeRoot,
         native::{
-            binding::storage::ManagedStorage,
+            binding::NativeBindings,
             provider::{DtoContract, ProviderIndex},
+            shared::Shared,
         },
         vm::dto::{
             element::{Element, Types},
@@ -463,8 +482,12 @@ mod tests {
     #[derive(Clone, Copy, Debug, NativeType)]
     struct Payload;
 
+    #[derive(SharedType)]
+    struct Leaf {}
+
     #[derive(KagariValue)]
     struct Tree {
+        leaf: Option<Shared<Leaf>>,
         #[kagari(as = "std::collections::HashMap")]
         children: BTreeMap<i32, Tree>,
     }
@@ -490,21 +513,41 @@ mod tests {
             "std::collections::HashMap",
             owner.child(DefinitionKind::Struct, "HashMap", 0).unwrap(),
         );
-        let native = owner
-            .child(DefinitionKind::NativeType, "Payload", 0)
+        let opaque = |name: &str| TypeDeclaration {
+            declaration: owner.child(DefinitionKind::NativeType, name, 0).unwrap(),
+            definition: TypeDef {
+                name: name.into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                fields: Vec::new(),
+                variants: Vec::new(),
+            },
+        };
+        let native = opaque("Payload");
+        let snapshot = opaque("Leaf");
+        providers
+            .insert_native::<Payload>(&native.declaration)
             .unwrap();
-        providers.insert_native::<Payload>(&native).unwrap();
+        providers
+            .insert_native::<Shared<Leaf>>(&snapshot.declaration)
+            .unwrap();
         let graph = DtoContract::prepare::<Branch>(&owner, &providers).unwrap();
         providers.insert(&graph).unwrap();
         let mut schemas = DtoSchemas::default();
         schemas
             .bind_graph(&graph.root, graph.carrier, graph.derived)
             .unwrap();
-        let storage = ManagedStorage::default();
+        let mut bindings = NativeBindings::default();
+        bindings.bind_storage::<Payload>(&native).unwrap();
+        bindings.bind_storage::<Shared<Leaf>>(&snapshot).unwrap();
         for types in [
             Types::Preparing(&providers),
-            Types::Linked(&schemas, &storage),
+            Types::Linked(&schemas, bindings.storage()),
         ] {
+            let snapshot = Option::<Shared<Leaf>>::element_type(types).unwrap();
+            assert!(types.detached(&snapshot));
+            assert!(!types.detached(&NativeRoot::<Payload>::element_type(types).unwrap()));
             let owned = Result::<Option<Vec<Tree>>, String>::element_type(types).unwrap();
             assert!(types.detached(&owned));
             assert!(!Types::Preparing(&ProviderIndex::default()).detached(&owned));

@@ -22,9 +22,9 @@ use kagari_types::{
 };
 
 use crate::{
-    code::CodeLease,
+    code::{CodeLease, ProgramImage},
     host::HostError,
-    vm::{Fault, Value, futures::reply::OwnedReply, valid_scalar},
+    vm::{Fault, Value, dto::element::Types, futures::reply::OwnedReply, valid_scalar},
 };
 
 use self::ready::Ticket;
@@ -167,16 +167,21 @@ impl PendingFuture {
         Ok((pending, completion))
     }
 
-    pub(super) fn owned(result: Ty, lease: Arc<CodeLease>) -> Result<(Self, Completion), Fault> {
-        if !result.is_concrete()
-            || !matches!(
-                result.kind(),
-                TyKind::Struct(_) | TyKind::Enum(_) | TyKind::Tuple(_) | TyKind::Array(_)
-            )
-        {
+    pub(super) fn owned(result: Ty, image: &ProgramImage) -> Result<(Self, Completion), Fault> {
+        let supported = matches!(
+            result.kind(),
+            TyKind::Struct(_) | TyKind::Enum(_) | TyKind::Tuple(_) | TyKind::Array(_)
+        ) || Types::image(image).is_snapshot(&result);
+        if !result.is_concrete() || !supported {
             return Err(Fault::InvalidEntry);
         }
-        let pending = Self::allocate(ProducerOwner::Host, result, Some(lease), None, None);
+        let pending = Self::allocate(
+            ProducerOwner::Host,
+            result,
+            Some(image.code.clone()),
+            None,
+            None,
+        );
         let completion = pending.completion();
         Ok((pending, completion))
     }
@@ -487,9 +492,8 @@ mod tests {
         let staged = StagedProgram::link(verify(empty_product("owned-reply")), &cancel).unwrap();
         let code = Arc::downgrade(&staged.image.code);
         let result = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
-        let (pending, completion) =
-            PendingFuture::owned(result.clone(), staged.image.code.clone()).unwrap();
-        let (orphan, detached) = PendingFuture::owned(result, staged.image.code.clone()).unwrap();
+        let (pending, completion) = PendingFuture::owned(result.clone(), &staged.image).unwrap();
+        let (orphan, detached) = PendingFuture::owned(result, &staged.image).unwrap();
         drop(staged);
         drop(orphan);
         assert!(

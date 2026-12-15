@@ -250,6 +250,23 @@ allocation alive even after all parent handles are dropped. It can be
 sent to a different worker. Its strong reference can therefore retain a
 whole table beyond the lifetime of any particular actor.
 
+Register `module.shared_type::<Skill>()` to install the snapshot as a closed
+Native type. The provider chooses the script module. Its short name defaults
+to `Skill` and an explicit path must match. A Value and a Shared declaration
+with the same short name need distinct owners, for example `data::Skill`
+and `game::Skill`. The [reload scenario](../../crates/kagari/tests/sdk_values/shared.rs)
+uses both from one Rust record.
+
+Use `module.method("Skill", "damage_at", |s: &Skill, level: i32| ...)`
+for a read. The adapter checks the payload tag and retains a snapshot
+before decoding other arguments. It cannot lend `&mut Skill`. Actor calls,
+callbacks and DTO fields carry `Shared<Skill>` by value. Encoding creates
+an actor-local Native slot. Decoding clones the handle after checking
+the installed type. Neither operation copies the table. GC releases each
+slot's share and an outstanding Rust handle remains valid independently.
+Replacing a host table affects new lookups. Script reload changes ordinary
+calls without changing any retained payload or its Rust layout.
+
 [SharedList, SharedMap and SharedSet](../../crates/kagari-runtime/src/native/shared/collections.rs)
 are readonly Rust views constructed with `From` on a shared collection.
 List sources include vectors, boxed slices, fixed arrays and double-ended
@@ -689,8 +706,10 @@ completion and a producer cancellation token. No script runs on the sending
 thread. The actor materializes an accepted value when driven.
 
 The codec must support owned conversion and the Rust reply must be
-`Send + 'static`. A Native root nested in a record, variant or collection
-prevents transfer even if the Rust type is `Send`. Missing or ineligible
+`Send + 'static`. An actor-local Native root nested in a record, variant or
+collection prevents transfer even if the Rust type is `Send`. An installed
+`Shared<T>` carries its independent immutable owner and is eligible, including
+as the direct output of `pending::<Shared<T>>()`. Missing or ineligible
 schemas reject pending input creation with `ModuleValidation`. Only the
 receiving actor retains the code lease needed to convert a structural
 reply. It consumes the message once, checks cancellation, enforces the

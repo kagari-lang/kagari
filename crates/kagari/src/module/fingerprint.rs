@@ -29,6 +29,12 @@ pub(super) fn registered(
     hasher.update(&(specs.len() as u64).to_le_bytes());
     for spec in specs {
         write_module(&mut hasher, &spec.executable, Some(&spec.dtos), cancel)?;
+        // Storage declarations are already ordered within this exact module.
+        // Hash their transfer policy independently of Rust type identities.
+        for entry in &spec.executable.native_storage {
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+            hasher.update(&[u8::from(spec.snapshots.contains(&entry.definition.name))]);
+        }
     }
     // Script-owned DTO authorizations belong to the source capture only.
     let registered = demands

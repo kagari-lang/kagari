@@ -15,6 +15,7 @@ use crate::{
         managed::NativeIdentity,
         payload::NativeData,
         provider::{Callback, Context, IntoCallback, Method, Plain, ProviderIndex},
+        shared::{self, SharedType},
     },
     scalar::Scalar,
     vm::{
@@ -32,8 +33,10 @@ use crate::{
 
 use super::{
     Adapter, Arguments, BoundThunk, Managed, ManagedOutput, NativeFault, NativeInvoker,
-    NativeOutput, NativeRef, NativeValue, Operation, ResultEncoding, carrier::Output,
-    host::HostAdapter, storage::StorageUse,
+    NativeOutput, NativeRef, NativeValue, Operation, ResultEncoding,
+    carrier::Output,
+    host::HostAdapter,
+    storage::{StorageType, StorageUse},
 };
 
 pub enum Value {}
@@ -55,6 +58,8 @@ pub enum SharedWithCancel {}
 pub enum UniqueWithCancel {}
 
 pub enum HostMethod {}
+
+pub enum SnapshotMethod {}
 
 fn callback(
     signature: Signature,
@@ -79,7 +84,7 @@ fn callback(
 
 // Register the type and its storage obligation together. A carrier can
 // describe an exact declaration without having authorized its Rust storage.
-fn payload_type<T: NativeData + NativeIdentity>(
+fn payload_type<T: StorageType>(
     resolve: &ProviderIndex,
     storage: &mut Vec<StorageUse>,
 ) -> Option<Ty> {
@@ -166,6 +171,16 @@ impl Cursor {
         let value = args.reference();
         self.next = args.next;
         value
+    }
+
+    fn snapshot<T: SharedType>(
+        &mut self,
+        cx: &mut NativeCtx<'_, '_>,
+    ) -> Result<shared::Shared<T>, NativeFault> {
+        let receiver = self.reference::<shared::Shared<T>>(cx);
+        // End the tagged heap loan before argument conversion can collect
+        // or reenter. The cloned handle retains the Rust snapshot independently.
+        Ok(cx.borrow(&receiver)?.clone())
     }
 }
 
@@ -422,6 +437,36 @@ macro_rules! method {
     };
 }
 
+macro_rules! snapshot_method {
+    ($loan:ident [$($cancel:ident: $token:ty)?], $($param:ident $kind:ident $arg:ident),*) => {
+        impl<Func,R,K,T,$($param,$kind,)*> IntoCallback<Method, (SnapshotMethod,$loan,T,K,$(($param,$kind),)*)> for Func
+        where
+            T: SharedType,
+            Func: Fn($($token,)? &T, $($param),*) -> R + Send + Sync + 'static,
+            Func: for<'a> Fn($($token,)? &T, $($param::View<'a>),*) -> R,
+            R: Return<K>,
+            $($param: Input<$kind>,)*
+        {
+            fn prepare(self, resolve: &ProviderIndex) -> Option<Callback> {
+                let mut storage = Vec::new();
+                let signature = Signature {
+                    params: vec![payload_type::<shared::Shared<T>>(resolve, &mut storage)?, $($param::ty(resolve)?),*],
+                    result: R::result(resolve, &mut storage)?,
+                };
+                let thunk: Arc<BoundThunk> = Arc::new(move |mut cx, bases| {
+                    let mut cursor = Cursor { bases, next: bases };
+                    let receiver = cursor.snapshot::<T>(&mut cx)?;
+                    $(let $arg = $param::decode(&mut cx, &mut cursor)?;)*
+                    $(let $cancel = cx.cancel();)?
+                    let output = self($($cancel,)? receiver.as_ref(), $($param::view(cx.string_inputs(), $arg)?),*);
+                    output.finish(&mut cx)
+                });
+                Some(callback(signature, Some(ReferenceAccess::Shared), storage, thunk))
+            }
+        }
+    };
+}
+
 // Convenience Host methods can return owned values or checked errors, never
 // an opaque payload. Explicit Host capability transfer belongs to HostFn.
 trait HostResult {}
@@ -486,6 +531,8 @@ macro_rules! methods {
         method!(Mutable Unique borrow_mut [mut] [], $($param $arg),*);
         method!(Shared SharedWithCancel borrow [] [cancel: &CancellationToken], $($param $arg),*);
         method!(Mutable UniqueWithCancel borrow_mut [mut] [cancel: &CancellationToken], $($param $arg),*);
+        snapshot_method!(Shared [], $($param $kind $arg),*);
+        snapshot_method!(SharedWithCancel [cancel: &CancellationToken], $($param $kind $arg),*);
         host_method!(SharedBorrow Shared read [] [], $($param $kind $arg),*);
         host_method!(UniqueBorrow Unique write [mut] [], $($param $kind $arg),*);
         host_method!(SharedBorrow SharedWithCancel read [] [cancel: &CancellationToken], $($param $kind $arg),*);

@@ -16,7 +16,11 @@ use crate::{
         ValueType, sealed,
     },
     code::ProgramImage,
-    native::{binding::host::HostDeclaration, managed::NativeIdentity},
+    native::{
+        binding::host::HostDeclaration,
+        managed::NativeIdentity,
+        shared::{Shared, SharedType},
+    },
     vm::{
         Argument, ExecutionError, Fault, TypedRoot, Value, Vm,
         driver::future_output,
@@ -256,13 +260,15 @@ impl<T: NativeIdentity> Input for NativeRoot<T> {
     type Arg<'a> = &'a Self;
 
     fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
-        matches!(ty.kind(), TyKind::NativeObject(_))
-            && image
-                .native_storage()
-                .payload_type::<T>()
-                .or_else(T::exact_type)
-                .as_ref()
-                == Some(ty)
+        let TyKind::NativeObject(target) = ty.kind() else {
+            return false;
+        };
+        let storage = image.native_storage();
+        if let Some(installed) = storage.payload_type::<T>() {
+            return installed == *ty;
+        }
+        // An exact marker cannot alias another carrier's installed payload.
+        !storage.contains(&target.declaration) && T::exact_type().as_ref() == Some(ty)
     }
 
     fn prepare<'a>(
@@ -297,6 +303,8 @@ pub(in crate::api) trait Owned: Read + Write + 'static {}
 pub(in crate::api) trait Aggregate: Read + Write + 'static {}
 
 impl<T: DtoDefinition + Read + Write> Aggregate for T {}
+
+impl<T: SharedType> Aggregate for Shared<T> {}
 
 impl<T: Aggregate> Owned for T {}
 

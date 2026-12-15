@@ -12,11 +12,12 @@ use kagari_types::{
 use crate::{
     api::value::NativeRoot,
     code::{CodeLease, aggregate::FieldTag},
-    heap::GcError,
-    native::binding::ReferenceType,
+    heap::{GcError, storage::native::NativePayload},
     native::{
+        binding::{NativeFault, ReferenceType},
         managed::{ManagedType, NativeIdentity},
         payload::NativeData,
+        shared::{Shared, SharedType},
     },
     scalar::Scalar,
     vm::{Execution, Fault, TypedRoot, Vm, aggregate::enum_tag},
@@ -447,14 +448,55 @@ macro_rules! host_width {
 host_width!(isize, i64);
 host_width!(usize, u64);
 
+fn payload_type<T: NativeIdentity>(types: Types<'_>) -> Option<Ty> {
+    match types {
+        Types::Preparing(index) => index.native::<T>(),
+        Types::Linked(_, storage) => storage.payload_type::<T>(),
+    }
+}
+
+impl<T: SharedType> Reference for Shared<T> {}
+
+impl<T: SharedType> Resolve for Shared<T> {
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        payload_type::<Self>(types)
+    }
+}
+
+impl<T: SharedType> Encode for Shared<T> {
+    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+        scope.node(depth)?;
+        let (ty, tag) = scope
+            .execution
+            .image
+            .native_storage()
+            .allocation::<Self>()
+            .map_err(|error| Fault::Native(error.into()))?;
+        let root = scope
+            .execution
+            .alloc_payload_root(tag, self)
+            .map_err(NativeFault::into_fault)?;
+        Ok(DtoValue::from_root(TypedRoot { ty, root }))
+    }
+}
+
+impl<T: SharedType> Decode for Shared<T> {
+    fn decode(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
+        scope.node(depth)?;
+        // Retain the Rust owner before releasing the actor-local root.
+        borrow_payload::<Self>(scope, &reference(value)?).cloned()
+    }
+}
+
 impl<T: NativeData + NativeIdentity> Reference for NativeRoot<T> {}
 
 impl<T: NativeData + NativeIdentity> Resolve for NativeRoot<T> {
     fn resolve(types: Types<'_>) -> Option<Ty> {
-        match types {
-            Types::Preparing(index) => index.native::<T>(),
-            Types::Linked(_, storage) => storage.payload_type::<T>(),
-        }
+        payload_type::<T>(types)
     }
 }
 
@@ -487,7 +529,7 @@ impl<T: NativeData + NativeIdentity> NativeRoot<T> {
         depth: usize,
     ) -> Result<DtoValue, Fault> {
         scope.node(depth)?;
-        check_payload::<T>(scope, &self.root)?;
+        borrow_payload::<T>(scope, &self.root)?;
         Ok(DtoValue::from_root(self.root))
     }
 
@@ -498,15 +540,15 @@ impl<T: NativeData + NativeIdentity> NativeRoot<T> {
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
         let root = reference(value)?;
-        check_payload::<T>(scope, &root)?;
+        borrow_payload::<T>(scope, &root)?;
         Ok(Self::new(root))
     }
 }
 
-fn check_payload<T: NativeData + NativeIdentity>(
-    scope: &Conversion<'_, '_>,
+fn borrow_payload<'a, T: NativePayload + NativeIdentity>(
+    scope: &'a Conversion<'_, '_>,
     root: &TypedRoot,
-) -> Result<(), Fault> {
+) -> Result<&'a T, Fault> {
     if T::exact_type().is_some_and(|ty| root.ty() != &ty) {
         return Err(Fault::InvalidAggregateLayout);
     }
@@ -516,8 +558,7 @@ fn check_payload<T: NativeData + NativeIdentity>(
         .native_storage()
         .tag::<T>(root.ty())
         .map_err(|error| Fault::Native(error.into()))?;
-    scope.execution.heap.borrow_native::<T>(root.root(), tag)?;
-    Ok(())
+    Ok(scope.execution.heap.borrow_native::<T>(root.root(), tag)?)
 }
 
 impl Reference for String {}

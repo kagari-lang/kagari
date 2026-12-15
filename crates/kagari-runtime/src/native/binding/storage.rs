@@ -68,6 +68,9 @@ impl StorageUse {
 /// Storage registration owns the type of a fixed traced child. Resolve
 /// its marker once for this installation, before any actor can store it.
 pub(crate) trait StorageType: NativePayload + NativeIdentity {
+    /// Only a checked immutable owner can cross a detached Native boundary.
+    const SNAPSHOT: bool = false;
+
     fn fixed_field_type() -> Option<Ty> {
         None
     }
@@ -81,6 +84,7 @@ struct Registration {
     rust_type: TypeId,
     tag: u16,
     fixed_field: Option<Ty>,
+    snapshot: bool,
 }
 
 /// Images share the installation's exact registrations, so a declaration can
@@ -98,6 +102,10 @@ pub(crate) struct ManagedStorage {
 impl ManagedStorage {
     pub(crate) fn is_empty(&self) -> bool {
         self.payloads.is_empty() && self.buffer.is_none()
+    }
+
+    pub(crate) fn is_snapshot(&self, id: &DefinitionId) -> bool {
+        self.payloads.get(id).is_some_and(|entry| entry.snapshot)
     }
 
     pub(crate) fn has_buffer(&self) -> bool {
@@ -221,6 +229,7 @@ impl NativeBindings {
                 rust_type,
                 tag,
                 fixed_field: T::fixed_field_type(),
+                snapshot: T::SNAPSHOT,
             }),
         );
         Ok(())

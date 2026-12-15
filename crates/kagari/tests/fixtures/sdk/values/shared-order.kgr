@@ -1,0 +1,17 @@
+use core::future::Future;
+
+use shop::{Order, Skill, quote};
+
+pub async fn buy(order: Order, limit: Future<Skill>) -> Skill {
+    val offer = quote(order).await;
+    val cap = limit.await;
+    if offer.fits(2, "hp", cap) {
+        offer
+    } else {
+        cap
+    }
+}
+
+pub fn echo(skill: Skill) -> Skill {
+    skill
+}

@@ -21,7 +21,7 @@ use crate::{
             Operation,
             carrier::{Output, Parameters},
             host::HostFn,
-            storage::NativeStorageFault,
+            storage::{NativeStorageFault, StorageType},
         },
         managed::{NativeIdentity, native_type},
     },
@@ -180,6 +180,7 @@ pub struct ProviderIndex {
     values: BTreeMap<TypeId, DefinitionId>,
     detached: BTreeMap<DefinitionId, bool>,
     natives: BTreeMap<TypeId, Ty>,
+    storage: BTreeMap<DefinitionId, (TypeId, bool)>,
     hosts: BTreeMap<TypeId, Ty>,
     collection_targets: BTreeMap<&'static str, DefinitionId>,
 }
@@ -230,10 +231,11 @@ impl ProviderIndex {
     /// Resolve a Native carrier to one exact provider declaration. Reject a
     /// mismatched target or a second owner for the same Rust payload type.
     /// Storage registration and link admission remain independent checks.
-    pub fn insert_native<T: NativeIdentity>(
-        &mut self,
-        id: &DefinitionId,
-    ) -> Result<(), InstallError> {
+    #[allow(
+        private_bounds,
+        reason = "only Runtime defines eligible Native storage"
+    )]
+    pub fn insert_native<T: StorageType>(&mut self, id: &DefinitionId) -> Result<(), InstallError> {
         let mismatch = || InstallError::NativeStorage {
             declaration: id.clone(),
             source: NativeStorageFault::Mismatch,
@@ -244,9 +246,14 @@ impl ProviderIndex {
             .natives
             .get(&key)
             .is_some_and(|previous| previous != &ty)
+            || self
+                .storage
+                .get(id)
+                .is_some_and(|(carrier, _)| *carrier != key)
         {
             return Err(mismatch());
         }
+        self.storage.insert(id.clone(), (key, T::SNAPSHOT));
         self.natives.insert(key, ty);
         Ok(())
     }
@@ -276,6 +283,11 @@ impl ProviderIndex {
         Ok(())
     }
 
+    /// Whether the exact installed declaration retains an immutable snapshot.
+    pub fn is_snapshot(&self, id: &DefinitionId) -> bool {
+        self.storage.get(id).is_some_and(|(_, snapshot)| *snapshot)
+    }
+
     pub(crate) fn detached(&self, id: &DefinitionId) -> bool {
         self.detached.get(id) == Some(&true)
     }
@@ -292,6 +304,11 @@ impl ProviderIndex {
         let TyKind::NativeObject(target) = ty.kind() else {
             return None;
         };
+        // An exact marker cannot impersonate a registered snapshot or a
+        // different Native payload just by spelling its script name.
+        if self.storage.contains_key(&target.declaration) {
+            return None;
+        }
         native_type::<T>(&target.declaration).filter(|checked| checked == &ty)
     }
 

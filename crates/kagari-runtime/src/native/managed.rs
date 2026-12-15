@@ -1,5 +1,7 @@
 //! Resolve module-relative names and exact Native targets at registration.
 
+use std::iter;
+
 use kagari_base::identity::{
     DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
     definition::DefinitionId,
@@ -19,6 +21,9 @@ pub enum ExactTarget {}
 pub trait NativeIdentity: 'static {
     type Origin;
     const NAME: &'static str;
+
+    /// Optional exact module and name for a provider-defined carrier.
+    const PATH: Option<&'static str> = None;
 
     /// An exact carrier must match the entire installed type, including arguments.
     fn exact_type() -> Option<Ty> {
@@ -44,6 +49,15 @@ pub fn native_type<T: NativeIdentity>(id: &DefinitionId) -> Option<Ty> {
         || id.occurrence() != Some(0)
     {
         return None;
+    }
+    if let Some(path) = T::PATH {
+        let owner = id.module();
+        let target = iter::once(owner.package().as_str())
+            .chain(owner.segments())
+            .chain([T::NAME]);
+        if !path.split("::").eq(target) {
+            return None;
+        }
     }
     let ty = Ty::native_object(NominalTy {
         declaration: id.clone(),

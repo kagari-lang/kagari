@@ -383,24 +383,8 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         payload: T,
     ) -> Result<ManagedOutput<T>, NativeFault> {
         let (ty, tag) = self.execution.image.native_storage().allocation::<T>()?;
-        let root = self.alloc_payload_root(tag, payload)?;
+        let root = self.execution.alloc_payload_root(tag, payload)?;
         Ok(ManagedOutput::new(TypedRoot { ty, root }))
-    }
-
-    fn alloc_payload_root<T: NativePayload>(
-        &mut self,
-        tag: u16,
-        payload: T,
-    ) -> Result<Root, NativeFault> {
-        let execution = &mut self.execution;
-        let heap = &mut execution.heap;
-        let upcoming = heap.upcoming_native_bytes::<T>();
-        // SAFETY: the outgoing Native arguments and all other live VM edges
-        // are still in Scratch or protected by a registered root.
-        unsafe { poll_heap(heap, &execution.scratch.refs, upcoming) }?;
-        let slot = heap.alloc_native(tag, payload)?;
-        // SAFETY: allocation does not collect and this is the fresh slot.
-        Ok(unsafe { heap.root(slot) }?)
     }
 
     /// Lend a managed argument with its exact registered Rust type. The loan
@@ -510,6 +494,20 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 }
 
 impl Execution<'_> {
+    pub(super) fn alloc_payload_root<T: NativePayload>(
+        &mut self,
+        tag: u16,
+        payload: T,
+    ) -> Result<Root, NativeFault> {
+        let upcoming = self.heap.upcoming_native_bytes::<T>();
+        // SAFETY: live VM edges are in Scratch or registered roots, including
+        // the children already encoded by an enclosing DTO conversion.
+        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
+        let slot = self.heap.alloc_native(tag, payload)?;
+        // SAFETY: allocation does not collect and this is the fresh slot.
+        Ok(unsafe { self.heap.root(slot) }?)
+    }
+
     /// A bounded actor must perform ordinary allocation admission even for
     /// an empty string. The Native adapter and its JIT leaf share this rule.
     pub(super) fn shared_literal(&self, text: &str) -> Option<&'static ShortLiteral> {

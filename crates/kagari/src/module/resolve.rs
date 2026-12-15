@@ -315,6 +315,10 @@ impl NativeModule {
             for ty in item.definition.variants.iter().flat_map(|v| &v.payload) {
                 index.validate(ty)?;
             }
+            #[cfg(feature = "source")]
+            if index.providers.is_snapshot(&item.declaration) {
+                spec.snapshots.insert(item.definition.name.clone());
+            }
             spec.declare(item)?;
         }
         bindings.append(&mut builder.bindings);
@@ -468,6 +472,8 @@ impl ProviderSpec {
                 host_fields: Vec::new(),
             },
             dtos: Vec::new(),
+            #[cfg(feature = "source")]
+            snapshots: BTreeSet::new(),
         }
     }
 }

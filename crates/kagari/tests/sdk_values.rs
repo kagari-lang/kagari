@@ -4,6 +4,9 @@
 #[cfg(feature = "derive")]
 #[path = "sdk_values/purchase.rs"]
 mod purchase;
+#[cfg(feature = "derive")]
+#[path = "sdk_values/shared.rs"]
+mod shared;
 
 #[cfg(feature = "derive")]
 use std::{

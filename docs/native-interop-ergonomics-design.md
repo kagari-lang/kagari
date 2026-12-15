@@ -68,7 +68,7 @@ A readonly Host view restricts that alias. Another authorized alias may write.
 | --- | --- | --- |
 | `KagariValue` | `m.value_type::<BuyReq>()?` | Ordinary `BuyReq` |
 | `NativeType` | `m.native_type::<Counter>()?` | Opaque `Counter` |
-| `SharedType` | `m.shared_type::<SkillCfg>()?` | Readonly `Shared<SkillCfg>` |
+| `SharedType` | `m.shared_type::<SkillCfg>()?` | Readonly Native `SkillCfg`, carried by Rust `Shared<SkillCfg>` |
 | `HostType` | `m.host_type::<GamePlayer>()?` | External `Player` with the rename below |
 
 The derive supplies the short Rust name by default. `#[kagari(name = "Player")]`
@@ -981,8 +981,29 @@ cross-thread use after parent drop and final weak-reference expiry. Both
 negative Rustdoc checks reject a hidden lock and a custom destructor.
 Strict-provenance Miri passed the Runtime case locally with nightly
 6c709eb428 (2026-11-25) targeting x86_64-unknown-linux-gnu. CI uses its
-pinned toolchain. Registration, script operations, GC and reload checks
-remain open.
+pinned toolchain.
+
+**Registered snapshots.** Native, Host and Value names share one script
+type namespace. Keep `Shared<T>` as the Rust carrier and install a closed
+Native declaration in its owning module. For a dual derive with identical
+short names, register the Value and snapshot in distinct modules. The
+provider fingerprint includes the ownership choice. Exact Rust markers
+cannot override another registered carrier with a matching script path.
+The VM reuses checked opaque storage, tag checks, allocation and finalization.
+A readonly method retains a Rust handle before converting its arguments,
+so no heap loan crosses a safepoint. DTO conversion and detached replies
+admit only installed snapshots at a Native leaf.
+
+The [SDK scenarios](../crates/kagari/tests/sdk_values/shared.rs) change
+the damage multiplier from two to three, reject a missing field and keep
+the original skill after the host swaps tables. A stripped actor sees the
+new table. Forced collection releases the old table after the retained
+skill is cleared. A separate stripped order crosses the worker boundary
+inside a DTO and returns the same allocation through a second actor.
+Focused Runtime and SDK checks cover the recursive eligibility graph,
+traced storage regression, exact marker rejection and async purchases.
+The minimal SDK build and all four local gates passed. Full matrices remain
+with CI. Generated field reads and readonly collection operations remain open.
 
 - Add `SharedType`, `m.shared_type::<T>()`, `Shared<T>` and typed projection.
   Reuse `m.method`, Native teardown and the NI02 conversion path. Document the

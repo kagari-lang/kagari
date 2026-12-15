@@ -109,7 +109,7 @@ impl Vm {
     }
 
     pub(crate) fn pending_owned(&mut self, output: Ty) -> Result<(TypedRoot, Completion), Fault> {
-        let (pending, completion) = PendingFuture::owned(output, Arc::clone(&self.active.code))?;
+        let (pending, completion) = PendingFuture::owned(output, &self.active)?;
         Ok((self.bind_pending_future(pending)?, completion))
     }
 

@@ -36,6 +36,7 @@ use kagari_runtime::{
             self, Async, Callback, Context, DtoContract, IntoCallback, Method, Pending, Plain,
             ProviderIndex,
         },
+        shared::{Shared, SharedType},
     },
 };
 #[cfg(feature = "source")]
@@ -244,6 +245,25 @@ impl ModuleBuilder {
 
     /// Declare an opaque exact Native target with edge-free Rust payloads.
     pub fn native_type<T: NativeData + NativeIdentity>(&mut self) -> Result<()> {
+        self.payload::<T>(ProviderIndex::insert_native::<T>, |package, id| {
+            package.bind_native_storage::<T>(id)
+        })
+    }
+
+    /// Install an immutable Rust snapshot under the record's script name.
+    /// Each actor retains a separate handle. Shared receivers only lend `&T`.
+    /// An exact path supplied by the derive must match this module.
+    pub fn shared_type<T: SharedType>(&mut self) -> Result<()> {
+        self.payload::<Shared<T>>(ProviderIndex::insert_native::<Shared<T>>, |package, id| {
+            package.bind_native_storage::<Shared<T>>(id)
+        })
+    }
+
+    fn payload<T: NativeIdentity>(
+        &mut self,
+        index: fn(&mut ProviderIndex, &DefinitionId) -> result::Result<(), InstallError>,
+        bind: fn(&mut HostPackage<'_>, &DefinitionId) -> result::Result<(), InstallError>,
+    ) -> Result<()> {
         let name = T::NAME;
         check_name(name)?;
         let id = child(&owner(&self.path)?, DefinitionKind::NativeType, name)?;
@@ -263,11 +283,10 @@ impl ModuleBuilder {
         });
         self.receivers.push(ReceiverRegistration {
             id: id.clone(),
-            index: ProviderIndex::insert_native::<T>,
+            index,
         });
-        self.bindings.push(Box::new(move |package| {
-            package.bind_native_storage::<T>(&id)
-        }));
+        self.bindings
+            .push(Box::new(move |package| bind(package, &id)));
         Ok(())
     }
 
@@ -381,6 +400,10 @@ pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
 struct ProviderSpec {
     executable: ExecutableModule,
     dtos: Vec<TypeDeclaration>,
+    /// Native storage remains opaque in the VM. Preserve its read-only
+    /// ownership policy for the provider contract even without methods.
+    #[cfg(feature = "source")]
+    snapshots: BTreeSet<String>,
 }
 
 pub(crate) struct Installation {
