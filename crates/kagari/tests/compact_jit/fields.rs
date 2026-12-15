@@ -1,6 +1,6 @@
 use super::{compile, link_jit, opcode_pc};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_runtime::{compact::RuntimeLimits, error::RuntimeErrorKind};
 
@@ -131,27 +131,28 @@ fn promoted_reference_join_preserves_the_selected_child_identity() {
     }
 }
 
+fn record_pc(product: &VerifiedCompactProgram, name: &str, opcode: Opcode) -> usize {
+    let index = product
+        .program()
+        .functions
+        .iter()
+        .position(|body| body.identity.declaration.name() == Some(name))
+        .unwrap();
+    product
+        .instructions(FunctionRef::new(index))
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == opcode)
+        .unwrap()
+        .start_pc
+}
+
 #[test]
 fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
-    let store = |name| {
-        let index = product
-            .program()
-            .functions
-            .iter()
-            .position(|body| body.identity.declaration.name() == Some(name))
-            .unwrap();
-        product
-            .instructions(FunctionRef::new(index))
-            .unwrap()
-            .iter()
-            .find(|op| op.opcode == Opcode::ArraySetScalar)
-            .unwrap()
-            .start_pc
-    };
-    let store_pc = store("exchange");
-    let late_pc = store("update_then_store");
+    let store_pc = record_pc(&product, "exchange", Opcode::ArraySetScalar);
+    let late_pc = record_pc(&product, "update_then_store", Opcode::ArraySetScalar);
     let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let replace = program.bind::<(bool, u64), i32>("replace").unwrap();
@@ -208,4 +209,103 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     assert_eq!(at.function().declaration.name(), Some("update_then_store"));
     assert_eq!(at.word_pc(), late_pc);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 55);
+}
+
+#[test]
+fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let forward = record_pc(&product, "forward", Opcode::CallDirect);
+    let side = record_pc(&product, "guarded", Opcode::CallDirect);
+    let store = record_pc(&product, "guarded", Opcode::ArraySetScalar);
+    let program = link_jit(product, &cancel);
+    let staged = program.bind::<(u64, bool), i32>("staged").unwrap();
+    let inspect = program.bind::<(), i32>("inspect").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        frames: 4,
+        ..Default::default()
+    });
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
+
+    // Warm all four calls with observation, including the conditional arm.
+    actor.start_backend_observation();
+    assert_eq!(
+        actor.call_with_cancel(staged, (0, true), &cancel).unwrap(),
+        28
+    );
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 4, 0));
+
+    // The common route reaches the array store through the other alias.
+    // The conditional arm has to re-enter both omitted calls.
+    for (extra, expected, entries) in [
+        (false, 29, if EXECUTION_CANCELLATION { 3 } else { 1 }),
+        (true, 40, if EXECUTION_CANCELLATION { 4 } else { 3 }),
+    ] {
+        let before = actor.jit_entries();
+        assert_eq!(
+            actor.call_with_cancel(staged, (0, extra), &cancel).unwrap(),
+            expected
+        );
+        assert_eq!(actor.jit_entries() - before, entries);
+        assert_eq!(
+            actor.call_with_cancel(inspect, (), &cancel).unwrap(),
+            expected
+        );
+    }
+
+    // A miss after staging the increment must leave it to the ordinary call.
+    let error = actor
+        .call_with_cancel(staged, (1 << 32, false), &cancel)
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("guarded"));
+    assert_eq!(at.word_pc(), store);
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 41);
+
+    // With two frames the increment cannot run. With three it commits
+    // before discovering the missing fourth frame on the conditional arm.
+    for (frames, extra, caller, pc, saved) in [
+        (2, false, "forward", forward, 17),
+        (3, true, "guarded", side, 20),
+    ] {
+        let mut shallow = program.runtime(RuntimeLimits {
+            frames,
+            ..Default::default()
+        });
+        assert_eq!(shallow.call_with_cancel(inspect, (), &cancel).unwrap(), 17);
+        if frames == 3 {
+            // Only the conditional call needs a fourth frame. Warm the
+            // exact three-frame route and require it to stay expanded.
+            assert_eq!(
+                shallow
+                    .call_with_cancel(staged, (0, false), &cancel)
+                    .unwrap(),
+                18
+            );
+            let before = shallow.jit_entries();
+            assert_eq!(
+                shallow
+                    .call_with_cancel(staged, (0, false), &cancel)
+                    .unwrap(),
+                19
+            );
+            assert_eq!(
+                shallow.jit_entries() - before,
+                if EXECUTION_CANCELLATION { 3 } else { 1 }
+            );
+        }
+        let error = shallow
+            .call_with_cancel(staged, (0, extra), &cancel)
+            .unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some(caller));
+        assert_eq!(at.word_pc(), pc);
+        assert_eq!(
+            shallow.call_with_cancel(inspect, (), &cancel).unwrap(),
+            saved
+        );
+    }
 }

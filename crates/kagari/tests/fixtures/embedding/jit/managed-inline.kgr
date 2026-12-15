@@ -16,6 +16,19 @@ mod records {
             slots[index] = 1;
         }
     }
+    fn add_ten(counter: Counter) {
+        counter.value += 10;
+    }
+    fn guarded(first: Counter, alias: Counter, slots: [i32], index: u64, extra: bool) {
+        first.value += 1;
+        if extra {
+            add_ten(first);
+        }
+        slots[index] = alias.value;
+    }
+    pub fn forward(counter: Counter, slots: [i32], index: u64, extra: bool) {
+        guarded(counter, counter, slots, index, extra);
+    }
     pub fn exchange(first: Counter, other: Counter, slots: [i32], index: u64) {
         first.value += 1;
         first.value += 2;
@@ -34,6 +47,12 @@ pub fn inspect() -> i32 {
 
 pub fn conditional_store(index: u64) {
     records::update_then_store(records::SAVED, [0], index);
+}
+
+pub fn staged(index: u64, extra: bool) -> i32 {
+    val slots = [0];
+    records::forward(records::SAVED, slots, index, extra);
+    slots[0]
 }
 
 pub fn replace(alias: bool, index: u64) -> i32 {

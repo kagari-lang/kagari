@@ -58,12 +58,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 let routes = plan
                     .calls
                     .iter()
-                    .map(|&((pc, target), call)| {
+                    .map(|((pc, target), call)| {
                         let native = match call {
                             Call::Expand(_) => None,
-                            Call::Machine(target, _) => Some(target.id),
+                            Call::Machine(target, ..) => Some(target.id),
                         };
-                        (pc, target, native)
+                        (*pc, *target, native)
                     })
                     .collect::<Vec<_>>();
                 let entry = lower::define_linked(module, None, body, cancel, plan, bodies)?;

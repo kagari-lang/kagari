@@ -3130,3 +3130,63 @@ cancellation. Both compiler-free builds and local checks passed after
 fixing a qualified import. Net +214 production effective lines. No
 bytecode, Runtime or interpreter change. Platform execution and full
 tests remain with CI. Next isolate forwarding calls in vector updates.
+
+### JV65 Keep conditional work on the existing machine edge
+
+A small forwarder can finish with a call that normally updates two
+fields but sometimes grows a buffer. Complete substitution was unsafe
+because the growth path needs a real frame. [LLVM 20.1.8 partial inlining](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/PartialInlining.cpp#L1058-L1085)
+extracts a region into another function. Here the original entry
+already supplies that implementation, its stack admission and its
+fault sites.
+
+After complete expansions, spend only the remaining three-level,
+128-step budget. A single-block terminal forwarder may lead to one
+acyclic path that bypasses a conditional call. The caller's machine
+record owns the optional path and logical demand. Both qualification
+and emission walk its exact successors. A membership set could admit
+a different route to the same join. Discard the plan after lowering.
+
+Retain the original PC, inputs and machine demand. Before the fast
+attempt, require logical depth and both bank extents for its selected
+calls. Keep stores pending through the entire path. Charge for every
+possible field alias. No opaque read, call or safepoint may follow a
+staged write. Only return commits. On another branch, bounds failure
+or overflow, the original call performs the operation once. Keep
+ordinary cancellation and dispatch routes. Test with two references
+to one counter, a conditional extra increment and a final array store.
+Two frames reject before the first increment. Three suffice on the
+ordinary path. Requiring a fourth after the increment preserves it.
+
+Against JV64, checked full inputs, four JV30 pairs with two warmups
+and three samples. Median times in ms, ratios paired, count and text
+probes in a separate process.
+
+| Case | Before → after | Ratio and range | Warm direct calls | Text B |
+| --- | ---: | ---: | ---: | ---: |
+| Havlak | 298.58 → 279.35 | 0.947 (0.913–0.954) | 12869321 → 9355865 | 95512 → 98332 |
+| DeltaBlue | 64.26 → 60.66 | 0.944 (0.863–0.967) | 2665081 → 2041375 | 91712 → 93720 |
+| CD | 105.37 → 104.50 | 0.990 (0.981–0.996) | 7612907 → 7289305 | 120436 → 121780 |
+| JSON | 205.73 → 199.35 | 0.969 (0.943–0.984) | 6774401 → 6150601 | 92348 → 92612 |
+
+Havlak's wire 87 at PC 3 can commit the element then length in
+consecutive stores. Its 364 → 568 B body still contains the original
+call on a miss. Expanding again inside the forwarder saved only 5236
+additional calls and cost 1420 B in Havlak. It saved no calls in the
+other three. Reject it. Forcing the e-graph for every such expansion
+and normalizing inverse bounds conditions separately reduced some
+duplicate tests but did not consistently help. Keep existing guard
+selection. Buffer length, availability and non-null tests remain.
+
+The four-pair worker used borrowed plans. The final version indexes
+only single-block candidates and shares one bounded successor walk
+between admission and emission. Both CLIF dumps, VCode and relocated
+bytes matched the initial outer-only proposal for all 760 definitions
+in these four images. Independent review checked alternate successors
+that rejoin, alias forwarding, deferred stores and terminal ancestors.
+Four backend, eighteen SDK and four cancellation tests passed. Fixed
+the diagnostic route reader to borrow the extended machine entry.
+Diagnostic Clippy, both compiler-free runs, fixture formatting and
+local gates passed. Net +150 production effective lines. Full suites
+and other platforms remain CI scope. Next measure tracing cost on
+mixed immediate and object arrays.

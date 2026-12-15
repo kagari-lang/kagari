@@ -79,7 +79,7 @@ pub(super) fn define_linked(
         None => abi::signature(module),
     };
     let kernel = Kernel::prepare(module, &mut context.func, body, &plan, cancel)?;
-    let direct_calls = DirectCalls::new(plan, module, &mut context.func, cancel)?;
+    let direct_calls = DirectCalls::new(&plan, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
     let prologue = builder.create_block();
@@ -237,8 +237,8 @@ struct BodyLowering<'a> {
     runtime: ir::Value,
     calls: CallLowering,
     effects: Option<ir::SigRef>,
-    direct_calls: DirectCalls,
-    region: Option<Region>,
+    direct_calls: DirectCalls<'a>,
+    region: Option<Region<'a>>,
     array_lengths: BTreeMap<u32, ir::Value>,
     bodies: &'a [Option<JitBody>],
     out: Option<ir::Value>,

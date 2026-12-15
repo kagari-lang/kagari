@@ -18,15 +18,15 @@ use kagari_exec::{
 };
 use std::{collections::BTreeMap, mem::offset_of};
 
-pub(super) struct DirectCalls {
-    plan: Plan,
+pub(super) struct DirectCalls<'a> {
+    plan: &'a Plan,
     imports: BTreeMap<FuncId, ir::FuncRef>,
     finish: Option<ir::SigRef>,
 }
 
-impl DirectCalls {
+impl<'a> DirectCalls<'a> {
     pub(super) fn new(
-        plan: Plan,
+        plan: &'a Plan,
         module: &mut impl Module,
         function: &mut ir::Function,
         cancel: &CancellationToken,
@@ -34,7 +34,7 @@ impl DirectCalls {
         let mut imports = BTreeMap::new();
         for (_, route) in &plan.calls {
             check_cancel(cancel)?;
-            if let Call::Machine(target, _) = route {
+            if let Call::Machine(target, ..) = route {
                 imports
                     .entry(target.id)
                     .or_insert_with(|| module.declare_func_in_func(target.id, function));
@@ -191,15 +191,27 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         if let Some(parent) = &self.region {
-            return self.expand(site, parent.miss, cancel);
+            return self.expand(site, parent.miss, parent.path, cancel);
         }
         let Some(route) = self.direct_calls.plan.route(site) else {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };
         let miss = self.miss_block();
-        if let Some(words) = self.route(site, route, miss, cancel)? {
-            self.complete_child(site, words)?;
+        let call = |this: &mut Self| {
+            if let Some(words) = this.route(site, route, miss, cancel)? {
+                this.complete_child(site, words)?;
+            }
+            Ok(())
+        };
+        if let Call::Machine(_, _, Some(partial)) = route {
+            let slow = self.miss_block();
+            let enough = capacity(&mut self.builder, self.calls.credit, partial.need);
+            self.require(enough, slow);
+            self.expand(site, slow, Some(&partial.path), cancel)?;
+            self.recover(slow, call)?;
+        } else {
+            call(self)?;
         }
         self.recover(miss, |this| this.fallback_call(site, cancel))
     }
@@ -209,19 +221,19 @@ impl BodyLowering<'_> {
     fn route(
         &mut self,
         site: &DirectCall,
-        route: Call,
+        route: &Call,
         miss: ir::Block,
         cancel: &CancellationToken,
     ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
         let available = self.calls.credit;
-        let (target, demand) = match route {
+        let (target, demand) = match *route {
             Call::Expand(need) => {
                 let ready = capacity(&mut self.builder, available, need);
                 self.require(ready, miss);
-                self.expand(site, miss, cancel)?;
+                self.expand(site, miss, None, cancel)?;
                 return Ok(None);
             }
-            Call::Machine(target, demand) => (target, demand),
+            Call::Machine(target, demand, _) => (target, demand),
         };
         let function = self.direct_calls.imports[&target.id];
         let flags = MemFlagsData::trusted();

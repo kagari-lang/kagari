@@ -22,10 +22,9 @@ use std::{iter, slice};
 pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
 
-#[derive(Clone, Copy)]
 pub(super) enum Call {
     Expand(u64),
-    Machine(Target, u64),
+    Machine(Target, u64, Option<Box<PartialExpansion>>),
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -159,12 +158,12 @@ pub(super) fn instructions(
 }
 
 impl Plan {
-    pub(super) fn route(&self, site: &DirectCall) -> Option<Call> {
+    pub(super) fn route(&self, site: &DirectCall) -> Option<&Call> {
         let index = self
             .calls
             .binary_search_by_key(&(site.pc, site.target), |(key, _)| *key)
             .ok()?;
-        Some(self.calls[index].1)
+        Some(&self.calls[index].1)
     }
 
     fn declare(
@@ -225,6 +224,7 @@ pub(super) fn prepare(
         check_cancel(cancel)?;
         let Some(body) = body else { continue };
         let mut remaining = REGION_BUDGET;
+        let mut candidates = Vec::new();
         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check_cancel(cancel)?;
             let (sites, dynamic) = match op {
@@ -245,7 +245,7 @@ pub(super) fn prepare(
                 // caller's remaining budget, including on capacity overflow.
                 let mut budget = remaining;
                 let route = if let Some(demand) =
-                    qualify(bodies, site, MAX_LEVELS, true, &mut budget)
+                    qualify(bodies, site, MAX_LEVELS, true, &mut budget, None)
                     && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
                 {
                     remaining = budget;
@@ -258,11 +258,38 @@ pub(super) fn prepare(
                     }
                     Call::Expand(need)
                 } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {
-                    Call::Machine(plans[site.target].declare(module, child)?, need)
+                    // Begin at a single-block forwarder so its inner call
+                    // never retries the same failed test on a slow edge.
+                    if !dynamic && !EXECUTION_CANCELLATION && child.blocks.len() == 1 {
+                        candidates.push((plans[i].calls.len(), site));
+                    }
+                    Call::Machine(plans[site.target].declare(module, child)?, need, None)
                 } else {
                     continue;
                 };
                 plans[i].calls.push(((site.pc, site.target), route));
+            }
+        }
+        // Complete expansions keep priority. A failed partial expansion
+        // enters its existing machine edge before any effect can commit.
+        for (index, site) in candidates {
+            check_cancel(cancel)?;
+            let mut budget = remaining;
+            let plan = &mut plans[i];
+            if let Some(path) = Path::choose(bodies, site, budget)
+                && let Some(demand) =
+                    qualify(bodies, site, MAX_LEVELS, true, &mut budget, Some(&path))
+                && !demand.has_loop
+                && let Some(need) = JitCapacity::demand(demand.depth, 0, demand.banks)
+            {
+                remaining = budget;
+                if plan.expansion == Expansion::None {
+                    plan.expansion = Expansion::Acyclic;
+                }
+                let Call::Machine(_, _, partial) = &mut plan.calls[index].1 else {
+                    unreachable!()
+                };
+                *partial = Some(Box::new(PartialExpansion { need, path }));
             }
         }
         let calls = &mut plans[i].calls;
@@ -286,6 +313,107 @@ pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
     [refs.into(), site.slots.into()]
 }
 
+/// Extra logical capacity needed to bypass a chain of calls. On any
+/// miss the caller still owns the unmodified machine route.
+pub(super) struct PartialExpansion {
+    pub(super) need: u64,
+    pub(super) path: Path,
+}
+
+/// The forwarding chain has a single callee with a conditional call.
+/// Select one acyclic sequence of its blocks ending at a commit.
+pub(super) struct Path {
+    target: usize,
+    blocks: Box<[usize]>,
+}
+
+impl Path {
+    pub(super) fn blocks(&self, site: &DirectCall) -> Option<&[usize]> {
+        (self.target == site.target).then_some(&self.blocks)
+    }
+
+    // Seek an unambiguous route around a conditional call. Follow only
+    // terminal forwarders. Each rejected edge remains a pre-commit miss.
+    fn choose<'a>(
+        bodies: &'a [Option<JitBody>],
+        mut site: &'a DirectCall,
+        budget: usize,
+    ) -> Option<Self> {
+        for _ in 0..MAX_LEVELS {
+            let body = bodies.get(site.target)?.as_ref()?;
+            let blocks = &body.blocks;
+            if blocks.len() > budget {
+                return None;
+            }
+            if let [block] = &blocks[..]
+                && matches!(block.terminator, ScalarTerminator::Return { .. })
+                && let Some(JitInstruction::Direct(next)) = block.instructions.last()
+            {
+                site = next;
+                continue;
+            }
+            let mut path = Vec::new();
+            let mut next = 0;
+            let mut bypass = false;
+            loop {
+                // Each successor is deterministic. A longer path repeats
+                // a block and therefore cannot reach a first return.
+                if path.len() == blocks.len() {
+                    return None;
+                }
+                path.push(next);
+                let block = blocks.get(next)?;
+                next = match block.terminator {
+                    ScalarTerminator::Return { .. } => break,
+                    ScalarTerminator::Jump { target, poll: None } => target,
+                    ScalarTerminator::Branch { yes, no, .. } => {
+                        let mut exit = |id: usize| {
+                            let block = blocks.get(id)?;
+                            Some(match block.terminator {
+                                ScalarTerminator::Trap { .. } => true,
+                                ScalarTerminator::Return { .. } => block.instructions.is_empty(),
+                                ScalarTerminator::Jump { poll: None, .. }
+                                    if matches!(
+                                        &block.instructions[..],
+                                        [JitInstruction::Direct(_)]
+                                    ) =>
+                                {
+                                    bypass = true;
+                                    true
+                                }
+                                _ => false,
+                            })
+                        };
+                        match (exit(yes)?, exit(no)?) {
+                            (true, false) => no,
+                            (false, true) => yes,
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                };
+            }
+            return bypass.then(|| Self {
+                target: site.target,
+                blocks: path.into(),
+            });
+        }
+        None
+    }
+}
+
+/// A selected path has a single successor before its return. Ordinary
+/// expansion emits every block with the original terminator.
+pub(super) fn block_order(
+    body: &JitBody,
+    path: Option<&[usize]>,
+) -> impl Iterator<Item = (usize, Option<usize>)> {
+    (0..path.map_or(body.blocks.len(), <[usize]>::len)).map(move |i| match path {
+        Some(indices) => (indices[i], indices.get(i + 1).copied()),
+        None => (i, None),
+    })
+}
+
 struct Demand {
     has_loop: bool,
     depth: u32,
@@ -298,6 +426,7 @@ fn qualify(
     levels: usize,
     can_commit: bool,
     budget: &mut usize,
+    path: Option<&Path>,
 ) -> Option<Demand> {
     if levels == 0
         || site.params.iter().copied().map(usize::from).sum::<usize>() != site.sources.len()
@@ -311,7 +440,10 @@ fn qualify(
         banks: site.ends,
     };
     let mut returns = false;
-    for block in &body.blocks {
+    let order = path.and_then(|p| p.blocks(site));
+    let mut writes = 0;
+    for (index, _) in block_order(body, order) {
+        let block = &body.blocks[index];
         *budget = budget.checked_sub(1)?;
         // IDs track discovery order. A forward diamond can jump to an
         // earlier ID. Only JumpBack carries a poll among these jumps.
@@ -332,7 +464,11 @@ fn qualify(
         };
         *budget = budget.checked_sub(block.instructions.len())?;
         // Float remainder and scalar hashing use pure leaves with no Runtime access.
-        let mut writes = 0;
+        // A selected path has no merge. Preserve all outstanding aliases
+        // until it returns, including through a guarded branch.
+        if order.is_none() {
+            writes = 0;
+        }
         for (index, op) in block.instructions.iter().enumerate() {
             let nested = match op {
                 JitInstruction::Constant { .. }
@@ -363,7 +499,7 @@ fn qualify(
                     kind: InstalledOp::Write(_),
                     ..
                 } if can_commit => {
-                    if writes == 0 && !returning {
+                    if order.is_none() && writes == 0 && !returning {
                         infallible_suffix(body, &block.terminator, budget)?;
                     }
                     writes += 1;
@@ -381,11 +517,11 @@ fn qualify(
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
                 } => continue,
-                JitInstruction::Direct(child) => {
+                JitInstruction::Direct(child) if order.is_none() => {
                     // A child can commit only if every expanded ancestor
                     // returns immediately, with no staged writes of its own.
                     let terminal = returning && index + 1 == block.instructions.len();
-                    qualify(bodies, child, levels - 1, terminal, budget)?
+                    qualify(bodies, child, levels - 1, terminal, budget, path)?
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
@@ -417,7 +553,7 @@ fn qualify(
             }
         }
     }
-    returns.then_some(demand)
+    (returns && (order.is_none() || writes != 0)).then_some(demand)
 }
 
 /// Every path beyond the commit must finish without a miss, poll or trap.

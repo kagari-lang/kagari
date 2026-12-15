@@ -138,7 +138,9 @@ names from the first line of `.before`. For Kagari look up the wire index
 and C entry in the first line of `.projected`. Its filename identifies
 the call target, which may differ from the C entry. The last line lists
 the call PC, target wire index and selected machine FuncId for each planned
-site. None means expansion. Check the planned route against
+site. None means complete expansion. A machine edge can also be the
+fallback for a partial expansion. Follow the actual entry and compare
+the fast and slow routes in CLIF and final text. Check the plan against
 `OUTER_DIRECT_ENTRIES`, which counts direct descendants of an actual
 top-level machine invocation. Runtime re-entry starts a separate count.
 Lengths exclude inter-function alignment, veneers and the GOT.

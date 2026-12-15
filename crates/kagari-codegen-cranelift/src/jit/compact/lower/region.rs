@@ -2,6 +2,7 @@
 //! Every failure edge rejoins the original uncommitted call. Temporaries
 //! are local SSA values and cannot span any safepoint.
 use super::{BodyLowering, managed::root_window, scalar_type};
+use crate::jit::compact::plan::{Path, block_order};
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -11,14 +12,15 @@ use kagari_exec::{
 };
 use std::mem;
 
-pub(super) struct Region {
+pub(super) struct Region<'a> {
     pub(super) miss: ir::Block,
+    pub(super) path: Option<&'a Path>,
     // Compile-time only. Values and guards are emitted in program order.
     // Writes commit in order before a return or a proven infallible suffix.
     writes: Vec<(ir::Value, i32, ir::Value)>,
 }
 
-impl BodyLowering<'_> {
+impl<'a> BodyLowering<'a> {
     pub(super) fn payload_store(&mut self, base: ir::Value, offset: i32, value: ir::Value) {
         if let Some(region) = &mut self.region {
             region.writes.push((base, offset, value));
@@ -83,13 +85,16 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         miss: ir::Block,
+        path: Option<&'a Path>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
         let [refs, scalars] = site.extents.map(usize::from);
         let outgoing = root_window(body, self.pointer)?;
         let mut root_vars = Vec::with_capacity(refs);
+        let order = path.and_then(|p| p.blocks(site));
         let region = Region {
+            path,
             writes: Vec::new(),
             miss,
         };
@@ -135,7 +140,7 @@ impl BodyLowering<'_> {
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
         let blocks = mem::replace(&mut self.blocks, blocks);
-        let bits = self.region_body(body, miss, cancel)?;
+        let bits = self.region_body(body, miss, order, cancel)?;
         self.region = parent;
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
@@ -153,12 +158,14 @@ impl BodyLowering<'_> {
         &mut self,
         body: &JitBody,
         miss: ir::Block,
+        order: Option<&[usize]>,
         cancel: &CancellationToken,
     ) -> Result<ir::Value, BackendCompileError> {
         let join = self.builder.create_block();
         self.builder.append_block_param(join, types::I64);
         self.builder.ins().jump(self.blocks[0], &[]);
-        for (index, block) in body.blocks.iter().enumerate() {
+        for (index, successor) in block_order(body, order) {
+            let block = &body.blocks[index];
             self.builder.switch_to_block(self.blocks[index]);
             if matches!(block.terminator, ScalarTerminator::Trap { .. }) {
                 self.builder.ins().jump(miss, &[]);
@@ -166,6 +173,24 @@ impl BodyLowering<'_> {
             }
             for op in &block.instructions {
                 self.instruction(op, &Default::default(), cancel)?;
+            }
+            // All selected blocks have one incoming edge. Only a return
+            // can commit their shared sequence of staged writes.
+            if let Some(next) = successor {
+                let target = self.blocks[next];
+                if let ScalarTerminator::Branch { condition, yes, no } = block.terminator {
+                    debug_assert!(yes == next || no == next);
+                    let cond = self.condition(condition)?;
+                    let (yes, no) = if yes == next {
+                        (target, miss)
+                    } else {
+                        (miss, target)
+                    };
+                    self.builder.ins().brif(cond, yes, &[], no, &[]);
+                } else {
+                    self.builder.ins().jump(target, &[]);
+                }
+                continue;
             }
             let value = match block.terminator {
                 ScalarTerminator::Return { value, .. } => Some(self.result_word(value)?),
