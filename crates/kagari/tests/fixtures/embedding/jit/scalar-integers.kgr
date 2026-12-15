@@ -39,6 +39,14 @@ pub fn signed_chain(value: i64, negative: bool) -> i64 {
     }
 }
 
+pub fn ordered_sub(left: i32, right: i32) -> i32 {
+    if left < right {
+        left - right
+    } else {
+        (left - right) / 2
+    }
+}
+
 pub fn signed_div_rem(left: i64, right: i64, remainder: bool) -> i64 {
     if remainder {
         left % right

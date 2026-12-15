@@ -219,6 +219,13 @@ fn scalar_integer_ops_preserve_width_signedness_and_trap_sites() {
     let mut backends = Backends::link(product, cancel);
 
     backends.returns("add_byte", (127u8, 1u8), 128u8);
+    backends.returns("ordered_sub", (i32::MIN, 0), i32::MIN);
+    backends.returns("ordered_sub", (7i32, 7i32), 0i32);
+    backends.returns("ordered_sub", (i32::MAX, 0), i32::MAX / 2);
+    assert_ne!(
+        backends.traps::<_, i32>("ordered_sub", (i32::MIN, 1), OVERFLOW),
+        backends.traps::<_, i32>("ordered_sub", (i32::MAX, -1), OVERFLOW)
+    );
     backends.traps::<_, u8>("add_byte", (u8::MAX, 1u8), OVERFLOW);
     backends.returns("negate_byte", (-127i8,), 127i8);
     backends.traps::<_, i8>("negate_byte", (i8::MIN,), OVERFLOW);

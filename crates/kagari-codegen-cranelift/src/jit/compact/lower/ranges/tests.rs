@@ -118,6 +118,59 @@ fn signed_induction_joins_entry_and_back_edge_without_constraining_exit() {
 }
 
 #[test]
+fn signed_difference_preserves_the_success_edge_for_zero_and_both_wrap_directions() {
+    // MIN - 1 wraps positive, MAX - (-1) wraps negative. Equality can
+    // take the second arm and must succeed for either operand order.
+    for (ty, reverse) in [(I32, false), (I64, true)] {
+        let mut f = Function::new();
+        f.signature.params.extend([AbiParam::new(ty); 2]);
+        f.signature.returns.push(AbiParam::new(ty));
+        let [entry, smaller, other, done] = std::array::from_fn(|_| f.dfg.make_block());
+        let [x, y] = std::array::from_fn(|_| f.dfg.append_block_param(entry, ty));
+        let out = f.dfg.append_block_param(done, ty);
+        let mut c = FuncCursor::new(&mut f);
+        c.insert_block(entry);
+        let lt = c.ins().icmp(IntCC::SignedLessThan, x, y);
+        c.ins().brif(lt, smaller, &[], other, &[]);
+        let edges = [smaller, other].map(|block| {
+            c.insert_block(block);
+            let (a, b) = if reverse { (y, x) } else { (x, y) };
+            let (value, overflow) = c.ins().ssub_overflow(a, b);
+            let branch = c
+                .ins()
+                .brif(overflow, done, &[x.into()], done, &[value.into()]);
+            (value, overflow, branch)
+        });
+        c.insert_block(done);
+        c.ins().return_(&[out]);
+        assert!(simplify(&mut f, &CancellationToken::default()).unwrap());
+        verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+        let op = |v| f.dfg.insts[f.dfg.value_def(v).unwrap_inst()].opcode();
+        for (arm, (value, overflow, branch)) in edges.into_iter().enumerate() {
+            let InstructionData::Brif { arg, blocks, .. } = f.dfg.insts[branch] else {
+                panic!("the difference can overflow");
+            };
+            let values = blocks.map(|b| {
+                b.args(&f.dfg.value_lists)
+                    .next()
+                    .unwrap()
+                    .as_value()
+                    .unwrap()
+            });
+            if reverse && arm == 1 {
+                // y <= x cannot distinguish zero from an underflow by sign.
+                assert_eq!((op(value), arg), (SsubOverflow, overflow));
+                assert_eq!(values, [x, value]);
+            } else {
+                assert_eq!((op(value), op(arg)), (Isub, Band));
+                let negative = !reverse && arm == 0;
+                assert_eq!(values, if negative { [value, x] } else { [x, value] });
+            }
+        }
+    }
+}
+
+#[test]
 fn signed_remainder_preserves_unknown_divisors_and_reuses_in_range_values() {
     let mut func = Function::new();
     func.signature.params.push(AbiParam::new(I32));

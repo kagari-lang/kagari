@@ -4356,3 +4356,43 @@ mutants failed. The normal and cancellation builds each passed six
 backend cases, with nine and three SDK cases respectively. Local
 gates passed. Net +62 production lines. Next compare control flow
 and ordered memory dependencies in the remaining field updates.
+
+### JV90 Reuse the order established by a conditional
+
+For `if x < y { x - y } else { (x - y) / 2 }`, both differences
+can overflow. LLVM 20.1.8 uses [correlated value propagation](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/CorrelatedValuePropagation.cpp#L581-L602)
+for a proven no-wrap result. Keep our earlier range proof first.
+When it fails, a sole incoming signed comparison of the same SSA
+values can still decide what sign the exact difference must have.
+For w-bit arguments the difference lies strictly between −2^w and
+2^w. With x ≥ y its low word is negative exactly on overflow. With
+x < y its low word is nonnegative exactly on underflow. Non-strict
+x ≤ y cannot use the second test because zero succeeds.
+
+Reuse the [edge scan](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs).
+Normalize comparison direction and operands. A join or a branch
+with two edges to one block supplies no order. Keep both successors
+and arguments including the original PC. No check crosses an effect.
+On ARM64 the ordered differences now use SUB and a sign-bit branch
+instead of SUBS, CSET, TST and a branch.
+
+JV38, JV08 machine, Rust 1.100, release source + stdlib + JIT,
+checked, primed identical KBC, serial, four alternating pairs against
+JV89. Use `--only delta_call,delta_pair,delta_window,struct_field_rw`.
+Single and paired updates took 55.42 → 47.63 and 63.33 → 53.67 µs.
+Aggregate preparation 21.33 → 21.47 ms, text 23176 → 22976 bytes.
+Reject two alternatives. [Factoring a common operation](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/InstCombine/InstCombineSelect.cpp#L251-L296)
+after selecting its arguments left a longer dependence chain and
+cost 1.194 / 1.188 times JV89. Sharing the final stores between
+return paths gave 1.000 / 1.001 alone and 1.002 / 1.020 on top of
+the order proof. No general gain from smaller text here.
+
+Ten range cases passed. Check the reversed comparison, the known
+negative arm and the arm including equality, with distinct outgoing
+values. Both emitted arms of the SDK example now test the sign bit.
+VM and native agree on zero, the endpoints and the two distinct trap
+locations for MIN − 1 and MAX − (−1), also with cancellation. The
+initial fixture parsed an adjacent parenthesized expression as a
+call. An explicit else resolved it. Local gates passed on the
+combined tree with ordered element forwarding. Neither change
+affects the interpreter or the product.

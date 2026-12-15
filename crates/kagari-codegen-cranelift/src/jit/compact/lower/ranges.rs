@@ -14,7 +14,7 @@ use cranelift_codegen::{
     ir::{
         Block, BlockCall, DataFlowGraph, Function, Inst, InstBuilder, InstructionData, Opcode,
         Type, Value, ValueDef,
-        condcodes::IntCC,
+        condcodes::{CondCode, IntCC},
         types::{F32, F64, I32, I64},
     },
 };
@@ -136,7 +136,7 @@ struct Arithmetic {
 enum Incoming {
     #[default]
     Unseen,
-    Taken(Inst),
+    Brif(Inst, bool),
     Other,
 }
 
@@ -177,8 +177,8 @@ fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
                 {
                     remaining = remaining.checked_sub(1 + edge.len(&dfg.value_lists))?;
                     let entry = &mut incoming[edge.block(&dfg.value_lists)];
-                    *entry = match (*entry, index, data.opcode()) {
-                        (Incoming::Unseen, 0, Opcode::Brif) => Incoming::Taken(inst),
+                    *entry = match (*entry, data.opcode()) {
+                        (Incoming::Unseen, Opcode::Brif) => Incoming::Brif(inst, index == 0),
                         _ => Incoming::Other,
                     };
                 }
@@ -189,12 +189,12 @@ fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
     // can benefit even if there is no range proof to attempt.
     func.dfg.resolve_all_aliases();
     for (block, &entry) in incoming.iter() {
-        if let Incoming::Taken(branch) = entry
+        if let Incoming::Brif(branch, true) = entry
             && let Some(back) = carried_jump(func, block)
         {
             // Every operand is available at the sole predecessor. This latch
             // has no live definitions, and its successor already had a
-            // Jump predecessor, so it cannot have a stale Taken fact.
+            // Jump predecessor, so it cannot have a stale branch fact.
             let direct = back.deep_clone(&mut func.dfg.value_lists);
             let InstructionData::Brif { blocks, .. } = &mut func.dfg.insts[branch] else {
                 unreachable!()
@@ -270,7 +270,7 @@ pub(super) fn simplify(
             }
         }
         if !changed {
-            rewrite(func, &mut facts);
+            rewrite(func, &mut facts, &incoming);
             return Ok(true);
         }
     }
@@ -329,6 +329,21 @@ fn evaluate(dfg: &DataFlowGraph, facts: &Facts, data: InstructionData, ty: Type)
     }
 }
 
+fn comparison(dfg: &DataFlowGraph, branch: InstructionData) -> Option<(IntCC, [Value; 2])> {
+    if let InstructionData::Brif { arg, .. } = branch
+        && let ValueDef::Result(test, 0) = dfg.value_def(arg)
+        && let InstructionData::IntCompare {
+            opcode: Opcode::Icmp,
+            cond,
+            args,
+        } = dfg.insts[test]
+    {
+        Some((cond, args))
+    } else {
+        None
+    }
+}
+
 // Iterate actual BlockCalls. A branch can target the same block twice with
 // different arguments. A call result, restart or unguarded entry cannot
 // inherit a restriction from another edge.
@@ -341,20 +356,12 @@ fn propagate(
     // A loop can reach its header via a separate back-edge jump.
     // Only a unique true predecessor carries the guard through that jump.
     let branch = match (data.opcode(), incoming) {
-        (Opcode::Jump, Incoming::Taken(parent)) => dfg.insts[parent],
+        (Opcode::Jump, Incoming::Brif(parent, true)) => dfg.insts[parent],
         _ => data,
     };
-    let guard = if let InstructionData::Brif { arg, .. } = branch
-        && let ValueDef::Result(test, 0) = dfg.value_def(arg)
-        && let InstructionData::IntCompare {
-            opcode: Opcode::Icmp,
-            cond: IntCC::SignedLessThan,
-            args: [lhs, rhs],
-        } = dfg.insts[test]
-    {
-        Some((lhs, facts[rhs].hi.saturating_sub(1)))
-    } else {
-        None
+    let guard = match comparison(dfg, branch) {
+        Some((IntCC::SignedLessThan, [lhs, rhs])) => Some((lhs, facts[rhs].hi.saturating_sub(1))),
+        _ => None,
     };
     let mut changed = false;
     let edges = data.branch_destination(&dfg.jump_tables, &dfg.exception_tables);
@@ -399,7 +406,7 @@ fn propagate(
     changed
 }
 
-fn rewrite(func: &mut Function, facts: &mut Facts) {
+fn rewrite(func: &mut Function, facts: &mut Facts, incoming: &SecondaryMap<Block, Incoming>) {
     let mut inputs = Inputs::default();
     let mut uses = SecondaryMap::<Value, u8>::with_capacity(func.dfg.num_values());
     let mut candidates = Vec::new();
@@ -475,8 +482,9 @@ fn rewrite(func: &mut Function, facts: &mut Facts) {
                 }
             }
             InstructionData::Brif { arg, blocks, .. } if uses[arg] == 1 => {
+                let edge = incoming[func.layout.inst_block(inst).expect("branch block")];
                 let destination = match func.dfg.value_def(arg) {
-                    ValueDef::Result(op, 1) if simplify_overflow(func, facts, op, inst) => {
+                    ValueDef::Result(op, 1) if simplify_overflow(func, facts, op, inst, edge) => {
                         blocks[1]
                     }
                     ValueDef::Result(test, 0) if in_range(&func.dfg, facts, test) => blocks[0],
@@ -673,11 +681,32 @@ fn in_range(dfg: &DataFlowGraph, facts: &Facts, test: Inst) -> bool {
         && x.hi < y.lo
 }
 
+// Normalize the sole incoming comparison to the arithmetic operand order.
+// A merge or either arm of a branch to the same block has no such fact.
+fn order(dfg: &DataFlowGraph, edge: Incoming, operands: [Value; 2]) -> Option<IntCC> {
+    let Incoming::Brif(branch, taken) = edge else {
+        return None;
+    };
+    let (cond, args) = comparison(dfg, dfg.insts[branch])?;
+    let cond = if taken { cond } else { cond.complement() };
+    if operands == args {
+        Some(cond)
+    } else {
+        (operands == [args[1], args[0]]).then(|| cond.swap_args())
+    }
+}
+
 // An in-domain proof deletes the failure edge. Otherwise an operation
 // on nonnegative values growing upwards (or negative ones downwards)
 // crosses the sign bit exactly on overflow. Zero belongs to the first
 // group. Keep both original successors and their arguments.
-fn simplify_overflow(func: &mut Function, facts: &Facts, op: Inst, branch: Inst) -> bool {
+fn simplify_overflow(
+    func: &mut Function,
+    facts: &Facts,
+    op: Inst,
+    branch: Inst,
+    edge: Incoming,
+) -> bool {
     let dfg = &mut func.dfg;
     let InstructionData::Binary { opcode, args } = dfg.insts[op] else {
         return false;
@@ -701,6 +730,14 @@ fn simplify_overflow(func: &mut Function, facts: &Facts, op: Inst, branch: Inst)
             Opcode::Iadd if x.hi < 0 && y.hi <= 0 => true,
             Opcode::Isub if x.lo >= 0 && y.hi <= 0 => false,
             Opcode::Isub if x.hi < 0 && y.lo >= 0 => true,
+            // A nonnegative difference wraps negative exactly on overflow.
+            // A strictly negative difference wraps nonnegative. The signed
+            // <= case includes zero and cannot use that second argument.
+            Opcode::Isub => match order(dfg, edge, args) {
+                Some(IntCC::SignedGreaterThan | IntCC::SignedGreaterThanOrEqual) => false,
+                Some(IntCC::SignedLessThan) => true,
+                _ => return false,
+            },
             _ => return false,
         };
         let mut cursor = FuncCursor::new(func);
