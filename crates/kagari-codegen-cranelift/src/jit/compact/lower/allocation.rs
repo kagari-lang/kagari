@@ -14,6 +14,8 @@ impl BodyLowering<'_> {
         plan: &Allocation,
         inputs: &Inputs,
     ) -> Result<(), BackendCompileError> {
+        let args = plan.args;
+        let ref_base = u32::from(args.ref_base);
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
@@ -22,8 +24,8 @@ impl BodyLowering<'_> {
         if plan.requires_host_check {
             self.require_no_host_handles(miss);
         }
-        for i in 0..plan.counts[0] {
-            let word = self.load_root(inputs.root(plan.bases[0], i))?;
+        for i in 0..args.roots {
+            let word = self.load_root(inputs.root(ref_base, i))?;
             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
             self.require(valid, miss);
         }
@@ -40,13 +42,13 @@ impl BodyLowering<'_> {
         let header = self.builder.ins().iconst(types::I64, plan.header as i64);
         self.builder.ins().store(flags, header, slot, 0);
         let mut offset = heap::HEADER;
-        for i in 0..plan.counts[0] {
-            let word = self.load_root(inputs.root(plan.bases[0], i))?;
+        for i in 0..args.roots {
+            let word = self.load_root(inputs.root(ref_base, i))?;
             self.builder.ins().store(flags, word, slot, offset);
             offset += 8;
         }
-        for i in 0..plan.counts[1] {
-            let word = self.input_scalar(inputs, plan.bases[1], i)?;
+        for operand in self.arguments(args.scalars)? {
+            let word = self.argument_bits(operand)?;
             self.builder.ins().store(flags, word, slot, offset);
             offset += 8;
         }
@@ -54,8 +56,8 @@ impl BodyLowering<'_> {
         self.store_root(plan.dst, slot)?;
         self.retire_staged()?;
         self.recover(miss, |this| {
-            this.stage_sources(inputs.sources(), inputs.refs.into(), plan.bases)?;
-            this.consumer_inputs(plan.bases[1], plan.counts[1].into())?;
+            this.stage_sources(inputs.sources(), ref_base)?;
+            this.consumer_inputs(args.scalars)?;
             this.effect(plan.pc, [None, None], None)
         })
     }

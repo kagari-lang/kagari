@@ -19,7 +19,7 @@ See the [backend contract](codegen-backend.md).
 
 Runtime projects verified bodies before consuming the seal. The
 [ordinary call](../../crates/kagari-exec/src/jit.rs) carries its word PC,
-binding, scalar snapshot or bank bases, and exact result destination.
+binding, evaluated scalar inputs, root range and exact result destination.
 Exhausting the substitution budget leaves an independent private call
 candidate where the ABI permits one. Both canonical AOT and JIT receive
 verified single-writer lengths at successful array constructors and
@@ -233,7 +233,7 @@ entry needs contiguous words. The Runtime path receives the original
 call-site word PC and a native-stack scalar snapshot, including when
 private admission fails. For calls in bodies with reference slots or
 outgoing reference windows, generated code stages the roots and
-scalar operands before Runtime consumes the call. Runtime resolves the
+materializes evaluated scalar words on transfer to Runtime. Runtime resolves the
 target and checks the shared logical call windows
 before committing a child frame. Each native entry also checks thread stack
 headroom independently of VM limits.

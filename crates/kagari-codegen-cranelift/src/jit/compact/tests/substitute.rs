@@ -3,7 +3,7 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
     jit::{
-        DirectArgs, DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
+        DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
         JitInstruction::{Direct, Enum, Equal, Inline, Literal, Primitive},
         ScalarPrimitive,
         ScalarValue::{Captured, Local},
@@ -16,10 +16,11 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let site = InlineCall {
         target: CallTarget::Current(0),
         pc: 42,
-        args: InlineArgs::Snapshot {
-            inputs: ScalarSnapshot { first: 3, base: 0 },
+        args: InlineArgs::Snapshot(ScalarSnapshot {
+            first: 3,
+            base: 3,
             count: 3,
-        },
+        }),
         depth: 1,
         slots: 3,
         body: InlineBody::Scalar {
@@ -38,10 +39,11 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     // word later must still replay its own arguments on a capacity miss.
     let larger = InlineCall {
         pc: 40,
-        args: InlineArgs::Snapshot {
-            inputs: ScalarSnapshot { first: 0, base: 1 },
+        args: InlineArgs::Snapshot(ScalarSnapshot {
+            first: 0,
+            base: 4,
             count: 3,
-        },
+        }),
         slots: 4,
         ..site.clone()
     };
@@ -198,9 +200,16 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         pc: 3,
         target: 0,
         result: JitSlot::Empty,
-        args: DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 }),
-        bases: [0, 1],
-        params: [0, 1],
+        args: CallArgs {
+            ref_base: 0,
+            roots: 0,
+            scalars: ScalarSnapshot {
+                base: 1,
+                first: 0,
+                count: 1,
+            },
+        },
+        sources: Box::new([]),
         ends: [1, 1],
         consumed: [1, 1],
         extents: [1, 1],
@@ -208,8 +217,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     let parent = |banked| {
         let mut site = site.clone();
         if banked {
-            site.args = DirectArgs::Banks(Box::new([0]));
-            site.bases[0] = 2;
+            site.args.ref_base = 2;
         }
         let mut instructions = vec![Constant { dst: 0, bits: 1 }, Direct(Box::new(site))];
         if banked {
@@ -218,13 +226,11 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 1 });
         }
         JitBody {
-            arguments: (!banked).then(|| {
-                Box::new(ScalarArguments {
-                    values: vec![Local(0)],
-                    operands: vec![0],
-                    transfers: vec![],
-                })
-            }),
+            arguments: Some(Box::new(ScalarArguments {
+                values: vec![Local(0)],
+                operands: vec![0],
+                transfers: vec![],
+            })),
             overflow: Default::default(),
             slots: vec![Bool],
             param_count: 0,
@@ -394,9 +400,16 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
                     pc,
                     target,
                     result: JitSlot::Scalar(0),
-                    args: DirectArgs::Snapshot(ScalarSnapshot { base: 0, first: 0 }),
-                    bases: [0, 1],
-                    params: [0, 1],
+                    args: CallArgs {
+                        ref_base: 0,
+                        roots: 0,
+                        scalars: ScalarSnapshot {
+                            base: 1,
+                            first: 0,
+                            count: 1,
+                        },
+                    },
+                    sources: Box::new([]),
                     ends: [0, words],
                     consumed: [0, 1],
                     extents: [0, words as u16],
@@ -485,7 +498,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         }
     }
 
-    let call = |pc, target, bases, locals: u16, outgoing: u16| {
+    let call = |pc, target, bases: [u16; 2], locals: u16, outgoing: u16| {
         let words = locals + outgoing;
         let scalars = u16::from(target == 3);
         Direct(Box::new(DirectCall {
@@ -493,9 +506,16 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             pc,
             target,
             result: JitSlot::Empty,
-            args: DirectArgs::Banks(Box::new([])),
-            bases,
-            params: [0, 0],
+            args: CallArgs {
+                ref_base: bases[0],
+                roots: 0,
+                scalars: ScalarSnapshot {
+                    base: bases[1],
+                    first: 0,
+                    count: 0,
+                },
+            },
+            sources: Box::new([]),
             ends: [u32::from(words), scalars.into()],
             consumed: [u32::from(locals), scalars.into()],
             extents: [words, scalars],
@@ -739,7 +759,11 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: None,
+            arguments: Some(Box::new(ScalarArguments {
+                values: vec![Local(0)],
+                operands: vec![0],
+                transfers: vec![],
+            })),
             overflow: Default::default(),
             slots: vec![U64, I32],
             param_count: 1,
@@ -752,13 +776,19 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                     // Use a wide local bank with an unstaged last slot. Stage a
                     // root outside the actual argument to test full retirement.
                     CopyRoot { src: 32, dst: 65 },
-                    StageBank { dst: 2, src: 0 },
                     CopyRoot { src: 32, dst: 33 },
                     Primitive {
-                        counts: [1, 1],
                         pc: 3,
                         kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 1),
-                        bases: [33, 2],
+                        args: CallArgs {
+                            ref_base: 33,
+                            roots: 1,
+                            scalars: ScalarSnapshot {
+                                base: 2,
+                                first: 0,
+                                count: 1,
+                            },
+                        },
                     },
                 ],
                 terminator: Return {
@@ -812,7 +842,11 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: None,
+            arguments: Some(Box::new(ScalarArguments {
+                values: vec![Local(0)],
+                operands: vec![0],
+                transfers: vec![],
+            })),
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,
@@ -823,13 +857,19 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
                 staged_entry: 0,
                 instructions: vec![
                     CopyRoot { src: 0, dst: 2 },
-                    StageBank { dst: 1, src: 0 },
                     CopyRoot { src: 1, dst: 3 },
                     Primitive {
-                        counts: [2, 1],
                         pc: 3,
                         kind: InstalledOp::Write(ArrayKind::Ref),
-                        bases: [2, 1],
+                        args: CallArgs {
+                            ref_base: 2,
+                            roots: 2,
+                            scalars: ScalarSnapshot {
+                                base: 1,
+                                first: 0,
+                                count: 1,
+                            },
+                        },
                     },
                 ],
                 terminator: Return {

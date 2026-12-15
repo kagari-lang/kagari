@@ -24,7 +24,8 @@ verified scalar base and bank counts for constructor and user arguments,
 excluding capture and receiver prefixes. For mixed outgoing moves, a
 [bank consumer](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
 materializes the evaluated words only on its consuming edge. Replaying
-a removed constructor needs all its fields even if a getter reads one. A local identifies the exact value or cell payload through
+a removed constructor needs all its fields even if a getter reads one.
+A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
 Before call expansion or branch folding, [local definitions](../../crates/kagari-bytecode/src/native/ssa.rs)
@@ -36,12 +37,12 @@ to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original
 Compact word offsets across renumbering.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
-It has no serialization format. Each scalar-only call names an ordered
+It has no serialization format. Each call or constructor names an ordered
 [operand range](../../crates/kagari-bytecode/src/native/ssa/arguments.rs)
-shared by expansion, private calls and recovery. The first operand
+shared by expansion, private calls, installed primitives and recovery. The first operand
 is independent of the outgoing base. A value ID can name the current
 definition of a typed local for a complete adjacent group, even when
-the moves occur in another order. Overwriting that local ends this
+root moves intervene or the scalar moves occur in another order. Overwriting that local ends this
 definition. A retained argument move keeps its original word PC and
 defines a separate typed capture. Actual predecessor edges supply
 joined values after branch folding. Neither lookup depends on the PC.

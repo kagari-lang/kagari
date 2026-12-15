@@ -1,4 +1,4 @@
-//! Resolve ordered scalar operands for every call plan.
+//! Resolve ordered scalar operands for calls and constructors.
 //! Expansion and adapter placement never change the original use ordinal.
 
 use super::{Graph, Place, Value, check};
@@ -12,7 +12,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{CallArgs, JitBlock, JitInstruction, ScalarArguments, ScalarValue},
+    jit::{JitBlock, JitInstruction, ScalarArguments, ScalarSnapshot, ScalarValue},
 };
 use std::collections::HashMap;
 
@@ -24,7 +24,7 @@ pub(in crate::native) struct Sites {
     // Only local definitions currently demanded by an operand are named.
     first_local: u32,
     locals: Vec<u32>,
-    calls: Vec<(usize, usize)>,
+    consumers: Vec<(usize, usize)>,
     redirected: HashMap<usize, Vec<u32>>,
     pub(in crate::native) output: Option<Box<ScalarArguments>>,
 }
@@ -47,45 +47,55 @@ impl Sites {
         }
     }
 
-    pub(in crate::native) fn first(&self) -> u32 {
-        // The verifier bounds the sum of window operands.
-        self.output
-            .as_ref()
-            .map_or(0, |args| args.operands.len() as u32)
+    /// A forwarded setter can use its argument only while that definition
+    /// is still in a local. Unresolved positions require a capture.
+    pub(in crate::native) fn local(&self, operand: usize) -> Option<u32> {
+        self.output.as_ref()?.local(operand)
     }
 
-    /// Reserve the same input range regardless of the eventual call plan.
-    /// Complete adjacent moves can read their original local at the call.
-    /// Self-tail restarts need independent values for parallel assignment.
-    pub(in crate::native) fn call(
+    /// Reserve one ordered range before any substitution. A complete run
+    /// of adjacent moves reads the original locals, even with interleaved
+    /// root copies. Self-tail restarts need independent parallel inputs.
+    pub(in crate::native) fn consume(
         &mut self,
         flow: &VerifiedFlow,
         at: usize,
-        args: CallArgs,
+        locals: usize,
+        self_tail: bool,
         block: &mut Vec<JitInstruction>,
         cancel: &CancellationToken,
-    ) -> Result<bool, ProjectionError> {
-        let CallArgs::Snapshot {
-            inputs,
-            count,
-            self_tail,
-        } = args
+    ) -> Result<(ScalarSnapshot, bool), ProjectionError> {
+        let Outgoing::Consume {
+            counts: [_, count],
+            scalar_base: base,
+            ..
+        } = flow.operands.operations[at].outgoing
         else {
-            return Ok(false);
+            return Ok((ScalarSnapshot::default(), false));
         };
         if count == 0 {
-            return Ok(!self_tail);
+            return Ok((ScalarSnapshot::default(), !self_tail));
         }
-        let count = usize::from(count);
         let output = self.output.get_or_insert_default();
-        let first = inputs.first as usize;
+        let first = output.operands.len();
+        // The verifier bounds the sum of window operands.
+        let inputs = ScalarSnapshot {
+            first: first as u32,
+            base,
+            count,
+        };
+        let count = usize::from(count);
         // Reuse the final slice to reorder adjacent moves. The graph
         // replaces every position if any move needs an earlier value.
         output.operands.resize(first + count, u32::MAX);
         let operands = &mut output.operands[first..];
-        if self_tail || !adjacent(flow, block, inputs.base, operands, cancel)? {
-            self.calls.push((at, first));
-            return Ok(false);
+        let start = usize::from(base) - locals;
+        if self_tail || !adjacent(flow, start, block, operands, cancel)? {
+            // A later getter can query a setter before graph resolution.
+            // A tentative local number must never be mistaken for a value ID.
+            operands.fill(u32::MAX);
+            self.consumers.push((at, first));
+            return Ok((inputs, false));
         }
         for source in operands {
             check(cancel)?;
@@ -101,8 +111,7 @@ impl Sites {
             *source = *id;
         }
         self.stages -= count;
-        block.truncate(block.len() - count);
-        Ok(true)
+        Ok((inputs, true))
     }
 
     /// A selected row only writes locals. A residual switch has no
@@ -158,7 +167,7 @@ impl Sites {
         starts: &[Option<usize>],
         cancel: &CancellationToken,
     ) -> Result<(), ProjectionError> {
-        if self.calls.is_empty() {
+        if self.consumers.is_empty() {
             return self.assign(blocks, &HashMap::new(), cancel);
         }
         let edges = |block: usize| {
@@ -184,21 +193,26 @@ impl Sites {
         // never depend on another window position. Group nonlocal uses
         // by position and reuse one input per block across all groups.
         let mut pending = Vec::new();
-        for &(at, first) in &self.calls {
+        for &(at, first) in &self.consumers {
             check(cancel)?;
             let block = flow.containing(at);
-            let slots = flow.operands.arguments(at).expect("verified call inputs");
-            for (i, &slot) in slots.iter().enumerate() {
+            let slots = flow.operands.arguments(at).expect("verified window inputs");
+            let mut operand = first;
+            for &slot in slots {
                 check(cancel)?;
+                if !matches!(slot, Slot::Scalar(_)) {
+                    continue;
+                }
                 let id = match builder.graph.before(block, at, Place::Window(slot)) {
                     Value::Write(source) => builder.capture(source),
                     Value::Parameter(_, _) => {
-                        pending.push((slot, block, first + i));
+                        pending.push((slot, block, operand));
                         0
                     }
                     _ => unreachable!("verified scalar argument"),
                 };
-                builder.output.operands[first + i] = id as u32;
+                builder.output.operands[operand] = id as u32;
+                operand += 1;
             }
         }
         pending.sort_unstable();
@@ -217,18 +231,23 @@ impl Sites {
 /// with distinct destinations cannot change the reaching local values.
 fn adjacent(
     flow: &VerifiedFlow,
-    block: &[JitInstruction],
-    base: u32,
+    base: usize,
+    block: &mut Vec<JitInstruction>,
     inputs: &mut [u32],
     cancel: &CancellationToken,
 ) -> Result<bool, ProjectionError> {
-    let Some(start) = block.len().checked_sub(inputs.len()) else {
-        return Ok(false);
-    };
-    for stage in &block[start..] {
+    let mut start = block.len();
+    let mut left = inputs.len();
+    while left != 0 {
         check(cancel)?;
-        let JitInstruction::Stage { value, .. } = *stage else {
+        let Some(index) = start.checked_sub(1) else {
             return Ok(false);
+        };
+        start = index;
+        let value = match block[start] {
+            JitInstruction::Stage { value, .. } => value,
+            JitInstruction::CopyRoot { .. } => continue,
+            _ => return Ok(false),
         };
         let op = &flow.operands.operations[value];
         let (Outgoing::Move(Slot::Scalar(offset)), Some(Slot::Scalar(src))) =
@@ -236,9 +255,9 @@ fn adjacent(
         else {
             unreachable!("verified scalar move")
         };
-        let Some(input) = u32::from(*offset)
+        let Some(input) = usize::from(*offset)
             .checked_sub(base)
-            .and_then(|i| inputs.get_mut(i as usize))
+            .and_then(|i| inputs.get_mut(i))
         else {
             return Ok(false);
         };
@@ -246,6 +265,17 @@ fn adjacent(
             return Ok(false);
         }
         *input = u32::from(src);
+        left -= 1;
+    }
+    // Keep only the root copies, in their original order. Pure scalar
+    // runs need only the truncation.
+    let end = block.len() - inputs.len();
+    if start == end {
+        block.truncate(end);
+    } else {
+        block
+            .extract_if(start.., |op| matches!(op, JitInstruction::Stage { .. }))
+            .for_each(drop);
     }
     Ok(true)
 }

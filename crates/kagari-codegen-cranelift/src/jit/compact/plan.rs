@@ -14,8 +14,8 @@ use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        Allocation, DirectArgs, DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall,
-        InstalledOp, JitBody, JitCapacity, JitInstruction, JitSlot, ScalarPrimitive,
+        Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, InlineArgs, InlineBody,
+        InlineCall, InstalledOp, JitBody, JitCapacity, JitInstruction, ScalarPrimitive,
         ScalarSnapshot, ScalarTerminator, Transfer,
     },
 };
@@ -61,50 +61,44 @@ type Site = (usize, usize);
 
 #[derive(Default)]
 pub(super) struct Inputs {
-    pub(super) refs: u8,
     len: u8,
     slots: [u32; Allocation::MAX_INPUTS],
 }
 
 impl Inputs {
     fn for_op(op: &JitInstruction, before: &[JitInstruction], locals: usize) -> Option<Self> {
-        let (bases, counts) = match *op {
+        let (base, count) = match *op {
             JitInstruction::Primitive {
                 kind: InstalledOp::NativeLeaf { .. },
                 ..
             } => return None,
-            JitInstruction::Primitive { bases, counts, .. } => {
-                (bases.map(u32::from), counts.map(usize::from))
+            JitInstruction::Primitive { args, .. } => {
+                (u32::from(args.ref_base), usize::from(args.roots))
             }
-            JitInstruction::Allocate(ref plan) => (plan.bases, plan.counts.map(usize::from)),
+            JitInstruction::Allocate(ref plan) => {
+                (u32::from(plan.args.ref_base), usize::from(plan.args.roots))
+            }
             JitInstruction::Enum {
-                operation: EnumOp::Construct { payload, .. },
+                operation:
+                    EnumOp::Construct {
+                        payload: EnumPayload::Root(slot),
+                        ..
+                    },
                 ..
-            } => match payload {
-                JitSlot::Root(slot) => ([slot, 0], [1, 0]),
-                JitSlot::Scalar(slot) => ([0, slot], [0, 1]),
-                JitSlot::Empty => return None,
-            },
+            } => (slot, 1),
             _ => return None,
         };
         // Arrays may read a local range directly. Only an outgoing
         // window may be suppressed and reconstructed on a miss.
-        if counts[0] != 0 && (bases[0] as usize) < locals {
-            return None;
-        }
-        if counts[0] + counts[1] != before.len() {
+        if (base as usize) < locals || count != before.len() {
             return None;
         }
         let mut slots = [0; Allocation::MAX_INPUTS];
-        let sources = JitInstruction::copied_inputs(before, bases, counts, &mut slots)?;
-        if sources[..counts[0]]
-            .iter()
-            .any(|&src| src as usize >= locals)
-        {
+        let sources = JitInstruction::copied_roots(before, base, count, &mut slots)?;
+        if sources.iter().any(|&src| src as usize >= locals) {
             return None;
         }
         Some(Self {
-            refs: counts[0] as u8,
             len: sources.len() as u8,
             slots,
         })
@@ -114,7 +108,7 @@ impl Inputs {
         &self.slots[..usize::from(self.len)]
     }
 
-    pub(super) fn root(&self, base: u32, i: u8) -> u32 {
+    pub(super) fn root(&self, base: u32, i: u16) -> u32 {
         self.sources()
             .get(usize::from(i))
             .copied()
@@ -122,7 +116,7 @@ impl Inputs {
     }
 }
 
-/// Physical lowering can consume complete adjacent argument runs.
+/// Physical lowering can consume complete adjacent root copies.
 /// The effect scan sees the original operations before this elision.
 pub(super) fn instructions(
     mut ops: &[JitInstruction],
@@ -140,12 +134,7 @@ pub(super) fn instructions(
         let n = ops
             .iter()
             .take(Allocation::MAX_INPUTS)
-            .take_while(|op| {
-                matches!(
-                    op,
-                    JitInstruction::CopyRoot { .. } | JitInstruction::StageBank { .. }
-                )
-            })
+            .take_while(|op| matches!(op, JitInstruction::CopyRoot { .. }))
             .count();
         if n != 0
             && let Some(next) = ops.get(n)
@@ -361,7 +350,7 @@ pub(super) fn prepare(
                 // Preserve an argument across the call guard, including
                 // partial expansions selected after this pass.
                 if index >= plans[i].first_reentry {
-                    for &src in site.bank_sources().iter().take(usize::from(site.params[0])) {
+                    for &src in &site.sources {
                         if (src as usize) < body.local_refs {
                             plans[i].mirror(src);
                         }
@@ -414,7 +403,7 @@ pub(super) fn prepare(
 /// deeper calls already flattened into the verified computation.
 pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
     let refs = match &site.args {
-        InlineArgs::Snapshot { .. } => 0,
+        InlineArgs::Snapshot(_) => 0,
         InlineArgs::Banks(args) => args.refs,
     };
     [refs.into(), site.slots.into()]
@@ -611,8 +600,8 @@ struct Demand {
 }
 
 /// Expanded bodies own their locals, but have no physical argument stage.
-fn local_inputs(body: &JitBody, inputs: ScalarSnapshot, count: u16) -> bool {
-    (0..count).all(|i| {
+fn local_inputs(body: &JitBody, inputs: ScalarSnapshot) -> bool {
+    (0..inputs.count).all(|i| {
         body.arguments
             .as_deref()
             .and_then(|args| args.local(inputs.first as usize + usize::from(i)))
@@ -630,21 +619,17 @@ fn qualify(
     path: Option<&Path>,
 ) -> Option<Demand> {
     let body = bodies.get(site.target)?.as_ref()?;
-    // Only the local prefix is replicated in full. Outgoing scalar
-    // variables are created by the already charged moves and consumers.
+    // Only the local prefix is replicated in full. Captures and
+    // parameters are created on demand in the expanded body.
     if levels == 0
         || usize::from(site.extents[0]) > REGION_VARIABLES
         || body.slots.len() > REGION_VARIABLES
     {
         return None;
     }
-    let available = match &site.args {
-        DirectArgs::Snapshot(inputs) => local_inputs(caller, *inputs, site.params[1]),
-        DirectArgs::Banks(sources) => {
-            usize::from(site.params[0]) + usize::from(site.params[1]) == sources.len()
-        }
-    };
-    if !available {
+    if site.sources.len() != usize::from(site.args.roots)
+        || !local_inputs(caller, site.args.scalars)
+    {
         return None;
     }
     let mut demand = Demand {
@@ -714,7 +699,7 @@ fn qualify(
                 | JitInstruction::Copy { .. }
                 | JitInstruction::CopyRoot { .. }
                 | JitInstruction::Numeric { .. }
-                | JitInstruction::StageBank { .. }
+                | JitInstruction::Stage { .. }
                 // These operations read only carriers and immutable tags.
                 // A guard can still miss before committing this block.
                 | JitInstruction::Enum { .. }
@@ -781,9 +766,11 @@ fn qualify(
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
                 {
-                    if let InlineArgs::Snapshot { inputs, count } = child.args
-                        && !local_inputs(body, inputs, count)
-                    {
+                    let inputs = match &child.args {
+                        InlineArgs::Snapshot(inputs) => *inputs,
+                        InlineArgs::Banks(args) => args.inputs.scalars,
+                    };
+                    if !local_inputs(body, inputs) {
                         return None;
                     }
                     match &child.body {
@@ -844,7 +831,7 @@ fn infallible_suffix<'a>(
                     JitInstruction::Constant { .. }
                     | JitInstruction::Copy { .. }
                     | JitInstruction::CopyRoot { .. }
-                    | JitInstruction::StageBank { .. }
+                    | JitInstruction::Stage { .. }
                     | JitInstruction::Equal { text: false, .. }
                     | JitInstruction::Enum {
                         operation: EnumOp::Construct { .. },

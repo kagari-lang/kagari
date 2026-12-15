@@ -16,14 +16,21 @@ impl BodyLowering<'_> {
         args: &BankArgs,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
-        if let InlineBody::Forward { src, result } | InlineBody::Fresh { src, result, .. } =
-            site.body
+        if let InlineBody::Fresh {
+            scalars,
+            ordinal,
+            root,
+            result,
+            ..
+        } = site.body
         {
-            if let InlineBody::Fresh { root, .. } = site.body {
-                // Elision kills one local, independent of outgoing staging.
-                let null = self.builder.ins().iconst(self.pointer, 0);
-                self.store_root(root, null)?;
-            }
+            let operand = self.scalar_input(scalars, ordinal)?;
+            let (ty, value) = self.argument(operand)?;
+            // Elision kills one local, independent of outgoing staging.
+            let null = self.builder.ins().iconst(self.pointer, 0);
+            self.store_root(root, null)?;
+            self.write(result, ty, value)?;
+        } else if let InlineBody::Forward { src, result } = site.body {
             let (ty, value) = self.read(src)?;
             self.write(result, ty, value)?;
         } else if let InlineBody::Field {
@@ -53,7 +60,7 @@ impl BodyLowering<'_> {
                     ));
                     let index = receiver - hidden;
                     let source = if args.sources.is_empty() {
-                        args.ref_base + index
+                        u32::from(args.inputs.ref_base) + index
                     } else {
                         *args
                             .sources
@@ -98,8 +105,8 @@ impl BodyLowering<'_> {
         self.retire_staged()
     }
 
-    // Stores request the packed U64 carrier. Inline arithmetic requests
-    // the parameter type, so deferred locals can stay in their SSA form.
+    // Stores request a packed carrier. Inline arithmetic uses the typed
+    // scalar directly, including values captured before a local changed.
     fn bank_parameter(
         &mut self,
         args: &BankArgs,
@@ -120,22 +127,15 @@ impl BodyLowering<'_> {
                 let bits = self.prefix_word(owner, index);
                 return self.unpack_scalar(ty, bits);
             }
-            Some((_, count)) => u32::from(index) - u32::from(count),
-            None => u32::from(index),
+            Some((_, count)) => index - u16::from(count),
+            None => index,
         };
-        let bits = if args.sources.is_empty() {
-            self.load_staged(args.scalar_base + index)?
-        } else {
-            let slot = args
-                .sources
-                .get(usize::from(args.root_sources) + index as usize)
-                .ok_or_else(|| internal_error("invalid scalar argument"))?;
-            let (actual, value) = self.read(*slot)?;
-            if actual == ty {
-                return Ok(value);
-            }
-            self.pack_scalar(actual, value)
-        };
+        let operand = self.scalar_input(args.inputs.scalars, index)?;
+        let (actual, value) = self.argument(operand)?;
+        if actual == ty {
+            return Ok(value);
+        }
+        let bits = self.pack_scalar(actual, value);
         self.unpack_scalar(ty, bits)
     }
 }

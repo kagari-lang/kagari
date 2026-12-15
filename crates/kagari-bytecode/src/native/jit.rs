@@ -34,8 +34,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         ArrayBounds, CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction,
-        JitSlot, ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, ScalarWindow,
-        Selection,
+        JitSlot, ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -176,7 +175,7 @@ fn project_with(
         switches: &function.switches,
         self_tail_calls: program.self_tail_calls(id).ok_or_else(invalid)?,
         slots: &slots,
-        managed_staging: !function.refs.is_empty() || function.max_out_refs != 0,
+        has_roots: !function.refs.is_empty() || function.max_out_refs != 0,
         id,
         cancel,
     };
@@ -240,7 +239,7 @@ struct Projection<'a> {
     switches: &'a [SwitchTable],
     self_tail_calls: &'a [SelfTailCall],
     slots: &'a [ValueType],
-    managed_staging: bool,
+    has_roots: bool,
     id: FunctionRef,
     cancel: &'a CancellationToken,
 }
@@ -295,17 +294,23 @@ impl Projection<'_> {
             for index in range.start..limit {
                 check(self.cancel)?;
                 let instruction = self.code[index];
-                let Some(projected) = self.instruction(index)? else {
+                let self_tail = instruction.opcode == Opcode::CallDirect
+                    && self
+                        .self_tail_calls
+                        .binary_search_by_key(&instruction.start_pc, |site| site.call_pc)
+                        .is_ok();
+                let (scalars, adjacent) = self.arguments.consume(
+                    self.flow,
+                    index,
+                    self.slots.len(),
+                    self_tail,
+                    &mut instructions,
+                    self.cancel,
+                )?;
+                let Some(projected) = self.instruction(index, scalars, self_tail)? else {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {
-                    let adjacent = self.arguments.call(
-                        self.flow,
-                        index,
-                        call.args,
-                        &mut instructions,
-                        self.cancel,
-                    )?;
                     let (op, deferred) =
                         self.plan_call(index, call, &instructions, adjacent, &mut budget);
                     instructions.truncate(instructions.len() - deferred);
@@ -554,9 +559,7 @@ impl Projection<'_> {
         // switch keeps the same edge costs and fallback in every backend.
         // The residual switch observes the same window as the original
         // default. Other paths into that default can only widen this fact.
-        if !self.managed_staging {
-            self.arguments.select(default, join, &other, self.cancel)?;
-        }
+        self.arguments.select(default, join, &other, self.cancel)?;
         let staged_entry = self.flow.staged_entry(default);
         let mut default = starts.include(default);
         if !other.is_empty() {
@@ -586,10 +589,39 @@ impl Projection<'_> {
         }))))
     }
 
-    fn instruction(&mut self, index: usize) -> Result<Option<JitInstruction>, ProjectionError> {
+    fn instruction(
+        &mut self,
+        index: usize,
+        scalars: ScalarSnapshot,
+        self_tail: bool,
+    ) -> Result<Option<JitInstruction>, ProjectionError> {
         let instruction = self.code[index];
         let operation = &self.flow.operands.operations[index];
         let pc = instruction.start_pc;
+        let call = |target, ref_base: u32| {
+            let Outgoing::Consume {
+                counts: [roots, _], ..
+            } = operation.outgoing
+            else {
+                unreachable!("verified call")
+            };
+            let result = match operation.write {
+                None => JitSlot::Empty,
+                Some(Slot::Scalar(slot)) => JitSlot::Scalar(slot.into()),
+                Some(Slot::Root(slot)) => JitSlot::Root(slot.into()),
+            };
+            JitInstruction::Call(CallSite {
+                pc: pc as u32,
+                self_tail,
+                target,
+                args: CallArgs {
+                    ref_base: ref_base as u16,
+                    roots,
+                    scalars,
+                },
+                result,
+            })
+        };
         Ok(Some(match (instruction.opcode, instruction.operands) {
             (Opcode::LoadImmI | Opcode::LoadConst | Opcode::LoadConstWide, _) => {
                 let (dst, bits) = constant(self.constants, instruction)
@@ -609,19 +641,13 @@ impl Projection<'_> {
                     effect(pc, operation)
                 }
             }
-            (Opcode::MoveToOutScalar, Operands::Ab { a, b }) => {
-                if self.managed_staging {
-                    JitInstruction::StageBank { dst: a, src: b }
-                } else {
-                    // The original ordinal is the definition identity
-                    // until argument projection assigns dense value IDs.
-                    JitInstruction::Stage {
-                        pc,
-                        value: index,
-                        src: b,
-                    }
-                }
-            }
+            // The original ordinal is the definition identity until
+            // argument projection assigns dense value IDs.
+            (Opcode::MoveToOutScalar, Operands::Ab { b, .. }) => JitInstruction::Stage {
+                pc,
+                value: index,
+                src: b,
+            },
             (Opcode::MoveRef | Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
                 JitInstruction::CopyRoot { dst: a, src: b }
             }
@@ -636,20 +662,20 @@ impl Projection<'_> {
                 } else {
                     CallTarget::Helper(target)
                 };
-                self.call(index, binding, ref_base)?
+                call(binding, ref_base)
             }
             (
                 Opcode::CallNative,
                 Operands::CallNative {
                     ref_base, import, ..
                 },
-            ) => self.call(index, CallTarget::Native(import), ref_base)?,
+            ) => call(CallTarget::Native(import), ref_base),
             (
                 Opcode::CallClosure,
                 Operands::CallClosure {
                     receiver, ref_base, ..
                 },
-            ) => self.call(index, CallTarget::Closure(receiver), ref_base)?,
+            ) => call(CallTarget::Closure(receiver), ref_base),
             (
                 Opcode::CallInterface,
                 Operands::CallInterface {
@@ -658,11 +684,7 @@ impl Projection<'_> {
                     ref_base,
                     ..
                 },
-            ) => self.call(
-                index,
-                CallTarget::Interface { receiver, contract },
-                ref_base,
-            )?,
+            ) => call(CallTarget::Interface { receiver, contract }, ref_base),
             _ => {
                 if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
                     if let JitInstruction::Array { bounds, .. } = &mut access
@@ -671,7 +693,7 @@ impl Projection<'_> {
                         *bounds = self.extents[i].1;
                     }
                     access
-                } else if let Some(constructor) = self.managed.constructor(instruction, operation) {
+                } else if let Some(constructor) = self.managed.constructor(instruction, scalars) {
                     constructor
                 } else if frame_effect(instruction.opcode) {
                     effect(pc, operation)
@@ -680,76 +702,6 @@ impl Projection<'_> {
                 }
             }
         }))
-    }
-
-    fn call(
-        &self,
-        index: usize,
-        target: CallTarget,
-        refs: u32,
-    ) -> Result<JitInstruction, ProjectionError> {
-        let pc = self.code[index].start_pc;
-        let operands = &self.flow.operands;
-        let args = if self.managed_staging {
-            let Outgoing::Consume {
-                scalar_base,
-                counts,
-                ..
-            } = operands.operations[index].outgoing
-            else {
-                return Err(ProjectionError::Function(self.id));
-            };
-            // Both absolute starts passed the verifier's bank bounds.
-            CallArgs::Banks {
-                bases: [refs as u16, scalar_base],
-                counts,
-            }
-        } else {
-            // The verified call has no roots. Its ordered inputs form a
-            // contiguous scalar range relative to the outgoing base.
-            let inputs = operands
-                .arguments(index)
-                .ok_or(ProjectionError::Function(self.id))?;
-            let self_tail = matches!(target, CallTarget::Current(_))
-                && self
-                    .self_tail_calls
-                    .binary_search_by_key(&pc, |site| site.call_pc)
-                    .is_ok();
-            CallArgs::Snapshot {
-                inputs: ScalarSnapshot {
-                    base: inputs.first().copied().and_then(Slot::scalar).unwrap_or(0),
-                    first: self.arguments.first(),
-                },
-                count: inputs.len() as u16,
-                self_tail,
-            }
-        };
-        let result = match operands.operations[index].write {
-            None => JitSlot::Empty,
-            Some(Slot::Scalar(slot)) => JitSlot::Scalar(slot.into()),
-            Some(Slot::Root(slot)) => JitSlot::Root(slot.into()),
-        };
-        Ok(JitInstruction::Call(CallSite {
-            pc,
-            target,
-            args,
-            result,
-        }))
-    }
-}
-
-fn scalar_window(op: &Operation) -> ScalarWindow {
-    match op.outgoing {
-        Outgoing::Consume {
-            scalar_base,
-            counts,
-            ..
-        } => ScalarWindow {
-            base: scalar_base,
-            count: counts[1],
-        },
-        Outgoing::LocalRefs(_) => ScalarWindow::default(),
-        _ => unreachable!("verified call or constructor"),
     }
 }
 

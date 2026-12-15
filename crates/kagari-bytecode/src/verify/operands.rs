@@ -126,13 +126,4 @@ impl Operands {
         let start = start as usize;
         Some(&self.arguments[start..start + usize::from(roots) + usize::from(scalars)])
     }
-
-    /// Counts exclude a closure or interface receiver. Those are local
-    /// reads and are bound separately to the chosen implementation.
-    pub(crate) fn counts(&self, index: usize) -> Option<[usize; 2]> {
-        let Outgoing::Consume { counts, .. } = self.operations[index].outgoing else {
-            return None;
-        };
-        Some(counts.map(usize::from))
-    }
 }

@@ -15,7 +15,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{DirectArgs, DirectCall, JitBody, JitSlot, ScalarTerminator},
+    jit::{DirectCall, JitBody, JitSlot, ScalarTerminator},
 };
 use std::{collections::BTreeMap, mem};
 
@@ -107,7 +107,7 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
-        let [refs, scalars] = site.extents.map(usize::from);
+        let refs = usize::from(site.extents[0]);
         let outgoing = root_window(body, self.pointer)?;
         let mut root_vars = BTreeMap::new();
         let mut lengths = BTreeMap::new();
@@ -117,11 +117,7 @@ impl<'a> BodyLowering<'a> {
             writes: Vec::new(),
             miss,
         };
-        let (root_args, scalar_args) = site.bank_sources().split_at(usize::from(site.params[0]));
-        let mut snapshot = match site.args {
-            DirectArgs::Snapshot(inputs) => self.arguments(inputs, site.params[1].into())?,
-            DirectArgs::Banks(_) => 0..0,
-        };
+        let mut snapshot = self.arguments(site.args.scalars)?;
         let (ref_prefix, scalar_prefix) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
@@ -130,7 +126,7 @@ impl<'a> BodyLowering<'a> {
             let v = self.builder.declare_var(self.pointer);
             if let Some(&word) = ref_prefix.get(index) {
                 self.builder.def_var(v, word);
-            } else if let Some(&src) = root_args.get(index - ref_prefix.len()) {
+            } else if let Some(&src) = site.sources.get(index - ref_prefix.len()) {
                 let word = self.load_root(src)?;
                 self.builder.def_var(v, word);
                 if let Some(&count) = self.array_lengths.get(&src) {
@@ -155,9 +151,6 @@ impl<'a> BodyLowering<'a> {
                     return Err(internal_error("mismatched expanded parameter type"));
                 }
                 self.builder.def_var(var, value);
-            } else if let Some(&src) = scalar_args.get(index - scalar_prefix.len()) {
-                let value = self.read_as(src, ty)?;
-                self.builder.def_var(var, value);
             }
             slots.push((ty, var));
         }
@@ -179,8 +172,7 @@ impl<'a> BodyLowering<'a> {
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
-        let scalar_end = mem::replace(&mut self.scalar_end, scalars);
-        let words = mem::take(&mut self.outgoing_words);
+        let captured = mem::take(&mut self.captured);
         let arguments = mem::replace(&mut self.arguments, body.arguments.as_deref());
         let blocks = mem::replace(&mut self.blocks, blocks);
         self.region_body(body, miss, order, destination, defer_entry, cancel)?;
@@ -189,8 +181,7 @@ impl<'a> BodyLowering<'a> {
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
         self.slots = slots;
-        self.scalar_end = scalar_end;
-        self.outgoing_words = words;
+        self.captured = captured;
         self.arguments = arguments;
         self.blocks = blocks;
         if let Destination::Root(dst, var) = destination {
@@ -222,6 +213,7 @@ impl<'a> BodyLowering<'a> {
             for op in &block.instructions {
                 self.instruction(op, &Default::default(), cancel)?;
             }
+            self.transfer(index, cancel)?;
             // All selected blocks have one incoming edge. Only a return
             // can commit their shared sequence of staged writes.
             if let Some(next) = successor {

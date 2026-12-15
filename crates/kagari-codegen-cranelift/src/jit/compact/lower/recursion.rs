@@ -23,7 +23,7 @@ use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
-        DirectArgs, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarArguments,
+        JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarArguments,
         ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End,
     },
     numeric_exec::payload::operation::ScalarOperation,
@@ -115,7 +115,8 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
             return None;
         };
         if target.id != owner
-            || site.params != [0, 1]
+            || site.args.roots != 0
+            || site.args.scalars.count != 1
             || site.captures.is_some()
             || site.ends[0] != 0
             || site.consumed[0] != 0
@@ -204,9 +205,9 @@ impl Tree<'_> {
                     let (x, y) = (read(lhs)?, read(rhs)?);
                     (dst, apply(Step::Binary(op, x, y))?)
                 }
-                Op::Direct(ref site) => match (&site.args, site.result) {
-                    (DirectArgs::Snapshot(inputs), JitSlot::Scalar(dst)) => {
-                        let src = self.arguments.local(inputs.first as usize)?;
+                Op::Direct(ref site) => match site.result {
+                    JitSlot::Scalar(dst) => {
+                        let src = self.arguments.local(site.args.scalars.first as usize)?;
                         (dst, apply(Step::Child(get(src)?))?)
                     }
                     _ => return None,

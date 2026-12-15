@@ -57,7 +57,7 @@ pub enum FrameExposure {
 impl FrameExposure {
     /// Start with the body's required root storage, including unused slots.
     pub fn for_layout(body: &JitBody) -> Self {
-        if body.local_refs == 0 && body.outgoing_refs == 0 {
+        if !body.banked() {
             Self::OnFailure
         } else {
             Self::DuringCall
@@ -80,7 +80,6 @@ impl FrameExposure {
             | JitInstruction::Array { .. }
             | JitInstruction::Field { .. }
             | JitInstruction::CopyRoot { .. }
-            | JitInstruction::StageBank { .. }
             | JitInstruction::Stage { .. }
             | JitInstruction::Call(_)
             | JitInstruction::Direct(_)

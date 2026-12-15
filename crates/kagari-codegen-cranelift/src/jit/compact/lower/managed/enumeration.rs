@@ -4,7 +4,7 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     heap,
-    jit::{EnumOp, JitSlot, TagStorage},
+    jit::{EnumOp, EnumPayload, TagStorage},
 };
 
 use super::{BodyLowering, Inputs};
@@ -21,8 +21,8 @@ impl BodyLowering<'_> {
             self.prepare_outgoing()?;
             let output = match op {
                 EnumOp::Construct { payload, .. } => {
-                    if let JitSlot::Scalar(slot) = payload {
-                        self.consumer_inputs(slot, 1)?;
+                    if let EnumPayload::Scalar(scalars) = payload {
+                        self.consumer_inputs(scalars)?;
                     }
                     None
                 }
@@ -37,10 +37,10 @@ impl BodyLowering<'_> {
                 // enter the high 33 bits. Inputs are already canonical.
                 let prefix = empty_variant(tag);
                 let word = match payload {
-                    JitSlot::Empty => self.builder.ins().iconst(self.pointer, prefix),
-                    JitSlot::Root(slot) => self.load_root(inputs.root(slot, 0))?,
-                    JitSlot::Scalar(slot) => {
-                        let bits = self.input_scalar(inputs, slot, 0)?;
+                    EnumPayload::Empty => self.builder.ins().iconst(self.pointer, prefix),
+                    EnumPayload::Root(slot) => self.load_root(inputs.root(slot, 0))?,
+                    EnumPayload::Scalar(scalars) => {
+                        let bits = self.argument_bits(self.scalar_input(scalars, 0)?)?;
                         let high = self
                             .builder
                             .ins()

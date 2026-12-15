@@ -17,10 +17,9 @@ use kagari_exec::{
         representation::ValueType::{Bool, F32, F64, I32, I64, U64},
     },
     jit::{
-        CallTarget, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
-        JitInstruction::{
-            Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StageBank, StaticRoot,
-        },
+        CallArgs, CallTarget, JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity,
+        JitEntryFn,
+        JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StaticRoot},
         JitSlot, JitVmCtx, PollSite, ScalarArguments,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},

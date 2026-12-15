@@ -1,9 +1,9 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
 use kagari_exec::jit::{
-    CallArgs, CallSite, DirectArgs, DirectCall,
+    CallSite, DirectCall,
     JitInstruction::{Call, Construct, Direct},
-    ScalarValue, ScalarWindow,
+    ScalarValue,
 };
 
 #[repr(C)]
@@ -137,13 +137,18 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                             src: 2,
                         },
                         Call(CallSite {
-                            pc: call_pc,
+                            pc: call_pc as u32,
                             target: CallTarget::Native(0),
-                            args: CallArgs::Snapshot {
-                                inputs: ScalarSnapshot { base: 1, first: 0 },
-                                count: 3,
-                                self_tail: false,
+                            args: CallArgs {
+                                ref_base: 0,
+                                roots: 0,
+                                scalars: ScalarSnapshot {
+                                    base: 4,
+                                    first: 0,
+                                    count: 3,
+                                },
                             },
+                            self_tail: false,
                             result: JitSlot::Scalar(1),
                         }),
                     ],
@@ -282,7 +287,11 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     }
 
     let body = |mut call: Vec<_>| JitBody {
-        arguments: None,
+        arguments: Some(Box::new(ScalarArguments {
+            values: vec![ScalarValue::Local(2), ScalarValue::Local(2)],
+            operands: vec![0, 1],
+            transfers: vec![],
+        })),
         overflow: Default::default(),
         slots: vec![I32, I32, F64],
         param_count: 2,
@@ -323,11 +332,14 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                         CopyRoot { src: 2, dst: 4 },
                         CopyRoot { src: 1, dst: 2 },
                         CopyRoot { src: 0, dst: 3 },
-                        StageBank { src: 2, dst: 3 },
                         // Only an actual consumer exposes this word to Runtime.
                         Construct {
                             pc: 14,
-                            scalars: ScalarWindow { base: 3, count: 1 },
+                            scalars: ScalarSnapshot {
+                                first: 1,
+                                base: 3,
+                                count: 1,
+                            },
                             requires_host_check: true,
                         },
                     ]);
@@ -340,18 +352,24 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             },
         ],
     };
+    let args = CallArgs {
+        ref_base: 3,
+        roots: 2,
+        scalars: ScalarSnapshot {
+            base: 3,
+            first: 0,
+            count: 1,
+        },
+    };
     let native = body(vec![
         CopyRoot { src: 0, dst: 3 },
         CopyRoot { src: 2, dst: 4 },
         Constant { dst: 2, bits: 31 },
-        StageBank { src: 2, dst: 3 },
         Call(CallSite {
             pc: 12,
             target: CallTarget::Native(0),
-            args: CallArgs::Banks {
-                counts: [2, 1],
-                bases: [3, 3],
-            },
+            args,
+            self_tail: false,
             result: JitSlot::Scalar(2),
         }),
     ]);
@@ -363,9 +381,8 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             pc: 12,
             target: 2,
             captures: None,
-            args: DirectArgs::Banks(Box::new([0, 2, 2])),
-            bases: [3, 3],
-            params: [2, 1],
+            args,
+            sources: Box::new([0, 2]),
             ends: [2, 1],
             consumed: [2, 1],
             extents: [2, 1],
@@ -520,13 +537,18 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                             src: 2,
                         },
                         Call(CallSite {
-                            pc: call_pc,
+                            pc: call_pc as u32,
                             target: CallTarget::Current(0),
-                            args: CallArgs::Snapshot {
-                                inputs: ScalarSnapshot { base: 0, first: 0 },
-                                count: 3,
-                                self_tail: true,
+                            args: CallArgs {
+                                ref_base: 0,
+                                roots: 0,
+                                scalars: ScalarSnapshot {
+                                    base: 3,
+                                    first: 0,
+                                    count: 3,
+                                },
                             },
+                            self_tail: true,
                             result: JitSlot::Scalar(0),
                         }),
                     ],

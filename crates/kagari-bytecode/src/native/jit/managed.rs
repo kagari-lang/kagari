@@ -6,19 +6,17 @@ use kagari_exec::{
     abi::representation::opaque_storage_reference,
     heap::ArrayKind,
     jit::{
-        ArrayBounds, EnumOp, FieldLayout, FieldShape, JitInstruction, JitSlot, TagStorage, Transfer,
+        ArrayBounds, EnumOp, EnumPayload, FieldLayout, FieldShape, JitInstruction, ScalarSnapshot,
+        TagStorage, Transfer,
     },
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
 
-use super::{ProjectionError, scalar_window};
+use super::ProjectionError;
 use crate::{
     program::{CompactFunction, SlotBank},
-    verify::{
-        layout::{EnumStorage, ModuleLayout, TailPlan},
-        operands::Operation,
-    },
+    verify::layout::{EnumStorage, ModuleLayout, TailPlan},
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
 };
 
@@ -39,13 +37,12 @@ impl<'a> Layouts<'a> {
         }
     }
 
-    /// Called after immediate and direct enum representations have been
-    /// selected. Consume the exact types verified for this window before
+    /// Consume the exact types verified for this window before
     /// relocation replaces the layout with an offset or a pair of counts.
     pub(super) fn constructor(
         &self,
         op: DecodedInstruction,
-        operation: &Operation,
+        scalars: ScalarSnapshot,
     ) -> Option<JitInstruction> {
         let requires_host_check = match (op.opcode, op.operands) {
             (Opcode::MakeStruct, Operands::Construct { layout, .. }) => {
@@ -54,11 +51,31 @@ impl<'a> Layouts<'a> {
             (
                 Opcode::MakeEnum,
                 Operands::Construct {
+                    dst,
                     layout,
                     variant: Some(tag),
+                    ref_base,
                     ..
                 },
-            ) => !self.module.enums[layout as usize].variants[tag as usize].opaque_inputs,
+            ) => {
+                let plan = &self.module.enums[layout as usize];
+                let variant = &plan.variants[tag as usize];
+                let tag = tag as u16;
+                let payload = match plan.storage.variant(tag, variant.counts) {
+                    EnumStorage::Direct(_) => Some(EnumPayload::Root(ref_base)),
+                    EnumStorage::Scalar if scalars.count == 0 => Some(EnumPayload::Empty),
+                    EnumStorage::Scalar => Some(EnumPayload::Scalar(scalars)),
+                    EnumStorage::Boxed => None,
+                };
+                if let Some(payload) = payload {
+                    return Some(JitInstruction::Enum {
+                        pc: op.start_pc,
+                        dst,
+                        operation: EnumOp::Construct { tag, payload },
+                    });
+                }
+                !variant.opaque_inputs
+            }
             (Opcode::MakeArrayRef, Operands::MakeArray { dst, .. }) => {
                 let element = self.function.refs[dst as usize]
                     .array_element()
@@ -77,7 +94,7 @@ impl<'a> Layouts<'a> {
         Some(JitInstruction::Construct {
             pc: op.start_pc,
             requires_host_check,
-            scalars: scalar_window(operation),
+            scalars,
         })
     }
 
@@ -149,31 +166,6 @@ impl<'a> Layouts<'a> {
                     owner: self.owner,
                     dst,
                     index,
-                })
-            }
-            (
-                Opcode::MakeEnum,
-                Operands::Construct {
-                    dst,
-                    layout,
-                    variant: Some(variant),
-                    ref_base,
-                    scalar_base,
-                },
-            ) => {
-                let plan = &self.module.enums[layout as usize];
-                let tag = variant as u16;
-                let counts = plan.variants[variant as usize].counts;
-                let payload = match plan.storage.variant(tag, counts) {
-                    EnumStorage::Direct(_) => JitSlot::Root(ref_base),
-                    EnumStorage::Scalar if counts[1] == 0 => JitSlot::Empty,
-                    EnumStorage::Scalar => JitSlot::Scalar(scalar_base),
-                    EnumStorage::Boxed => return Ok(None),
-                };
-                Some(JitInstruction::Enum {
-                    pc,
-                    dst,
-                    operation: EnumOp::Construct { tag, payload },
                 })
             }
             (
