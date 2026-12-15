@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Active in the joint rollout.** IB01 passed focused local acceptance. IB02 is active. The
+> **Active in the joint rollout.** IB01 and IB02 passed focused local acceptance. IB03 is active. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
@@ -8,11 +8,10 @@
 
 ## 1. What can a build reuse?
 
-At `bd3476406`, [project builds](../crates/kagari-cli/src/project.rs) check each
-selected root with its complete captured source graph. The compiler closes
-concrete demands and then splits the result for delivery. The
-[output store](../crates/kagari-cli/src/project/output.rs) compares emitted
-bytes before sharing files. A new CLI process still performs the compilation.
+[Project builds](../crates/kagari-cli/src/project.rs) capture complete
+source graphs. The compiler closes concrete demands and splits the result
+for delivery. The [store](../crates/kagari-cli/src/project/store.rs)
+publishes complete generations and can restore a missing explicit export.
 Long-lived sessions already support [file, signature and function reuse](architecture/hir.md#query-work-reuse-and-publication).
 
 The first useful cross-process optimization is to reuse a complete successful
@@ -22,7 +21,7 @@ Function-level reuse can then reduce work inside a changed package.
 
 ### A game server edit
 
-The [CLI integration scenario](../crates/kagari-cli/tests/toolchain.rs#L38)
+The [CLI integration scenario](../crates/kagari-cli/tests/managed.rs)
 builds `server` with `combat` and `loot`, both importing `rules`. Change one
 digit in `combat::points` and keep the file length and timestamp unchanged.
 
@@ -315,8 +314,11 @@ target/
     ├── declarations/                   SDK and editor managed
     ├── dev/
     │   ├── CACHEDIR.TAG
-    │   ├── server.build.json           committed generation
-    │   ├── server.kbc                  convenience export
+    │   ├── roots/<scope>/
+    │   │   ├── owner.json              immutable scope identity
+    │   │   ├── current.build.json      committed generation
+    │   │   ├── claims/                 owned immutable files
+    │   │   └── server.kbc              convenience export
     │   ├── deps/<artifact-hash>.kbc    immutable root and companions
     │   ├── units/<digest>/             paired library products
     │   ├── .fingerprint/<unit-key>/    validated input and result records
@@ -530,7 +532,7 @@ Define source modes, [effective options](#effective-build-options), in-memory
 provider selection, emission options and dep-info. Keep project builds on
 the complete checked graph. Introduce library, external-unit and contract
 file options with IB04. Compare entrypoints for matching options,
-output, diagnostics and cancellation. Extend the [existing overflow scenario](../crates/kagari-cli/tests/toolchain.rs#L174)
+output, diagnostics and cancellation. Extend the [existing overflow scenario](../crates/kagari-cli/tests/managed.rs)
 to check profile overrides in either order and execution after removing source.
 
 **Local acceptance.** The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler)
@@ -565,13 +567,30 @@ an earlier failure. Reuse that scenario for committed generations and hits.
 
 ### IB02 — Managed output generations
 
-Introduce the scoped store, immutable products, generation manifests, locking
-and `kg clean`. Exercise competing writers, readers during publication,
-interruption before commit, stale writers, missing exports and cleanup on
-shared targets. Preserve declarations, arbitrary files, other roots and
-pinned dependencies. Fail a requested write after commit and verify the
-immutable paths, exit status, root counts and retry. Cover Windows junctions
-and Unix symlinks where supported.
+[Cargo 0.90.0](https://github.com/rust-lang/cargo/blob/0.90.0/src/cargo/util/flock.rs)
+ties shared and exclusive access to file handles. Its [output layout](https://doc.rust-lang.org/cargo/reference/build-cache.html)
+separates profiles and dependencies. Kagari uses Rust 1.100 file locks on
+one stable file, with cancellable acquisition and no unlocked fallback.
+A reader acquires a complete set before releasing the shared guard. A writer
+encodes and verifies outside the exclusive section, then checks the expected
+predecessor and cleanup epoch. Immutable installation, manifest replacement
+and export refresh run under the guard. Each scope retains digest claims
+until cleaning, including displaced versions. This permits a workspace to
+reclaim its own old versions without collecting another workspace's objects.
+[Managed products](spec/toolchain-tools.md#managed-build-products) and
+[input identity](spec/packages.md#build-inputs-and-updates) define the
+contract. The local toolchain and target are host controlled. The compiler
+image must remain installed and readable while an invocation runs.
+
+Focused Windows validation covered typed origins, shared readers and
+cancellable waiters, junction rejection, identical and stale writers,
+pre-commit cancellation, pinned companions, committed export failure and
+retry, execution after deletion, package and profile filtering, and shared
+targets. Four simultaneous `kg build --locked` processes on one workspace
+reported the same immutable product. Cleaning retained all four explicit
+outputs. The local gates passed. Unix symlinks, the full workspace and
+feature matrix stay with CI. The current build command emits no optional
+lint records on success. Check and lint retain their normal analysis.
 
 ### IB03 — Exact root reuse
 

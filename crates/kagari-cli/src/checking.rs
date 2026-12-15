@@ -65,16 +65,16 @@ pub(crate) fn source_report(path: &Path, policy: Option<&Policy>, request: &Requ
     let result = (|| {
         let cancel = &request.cancel;
         let session = source_session(cancel)?;
+        let driver = unit.driver();
         let captured =
-            unit.driver()
-                .analyze_standalone(&session, path, SourceMode::SingleFile, None, cancel);
+            driver.analyze_standalone(&session, path, SourceMode::SingleFile, None, cancel);
         if let Err(EmbeddingError::PackageInput { error }) = captured {
             return Err(CliError::message(1, error.to_string()));
         }
         analyze(
             &mut report,
             &context,
-            unit.driver(),
+            driver,
             captured.map(|(analysis, _)| analysis),
             policy,
             cancel,
@@ -194,11 +194,12 @@ fn project_into(
         let succeeded = report.summary.succeeded;
         let mut cancelled = false;
         if let Some(inputs) = &capture.program {
+            let driver = unit.driver();
             cancelled = analyze(
                 report,
                 member,
-                unit.driver(),
-                unit.driver().analyze_package(&session, inputs, cancel),
+                driver,
+                driver.analyze_package(&session, inputs, cancel),
                 policy.as_ref(),
                 cancel,
             );

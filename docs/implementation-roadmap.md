@@ -1940,7 +1940,7 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-IB02 is active. The [embedding API](spec/embedding-api.md) owns Value,
+IB03 is active. The [embedding API](spec/embedding-api.md) owns Value,
 Native and Host behavior. [Source diagnostics](spec/error-reporting.md#source-tool-diagnostics)
 and [CLI output](spec/toolchain-tools.md#output-contracts) define the current
 reporting contracts. The [incremental build plan](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)

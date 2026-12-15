@@ -353,6 +353,17 @@ impl Report {
     }
 
     /// Products already committed survive a later error, e.g. a failed export.
+    pub fn published(&mut self, product: Product, export: Result<(), CliError>) {
+        if let Err(error) = export {
+            self.summary.failed += 1;
+            self.summary.exit_code = error.exit_code();
+            self.operational(&product.name, "KG_OUTPUT", error.to_string());
+        } else {
+            self.summary.succeeded += 1;
+        }
+        self.products.push(product);
+    }
+
     pub fn built(&mut self, context: &str, result: Result<(), CliError>) {
         if let Err(error) = result {
             self.summary.failed += 1;
@@ -649,15 +660,11 @@ mod tests {
         let mut report = Report::new("build");
         let destination = "export/app.kbc";
         let mut writer = &mut [0u8; 1][..];
-        report.products.push(Product::standalone(
-            "app",
-            "kbc",
-            Path::new("immutable/app.kbc"),
-        ));
+        let product = Product::standalone("app", "kbc", Path::new("immutable/app.kbc"));
         let result = writer.write_all(b"KBCE").map_err(|error| {
             CliError::message(1, format!("failed to write {destination}: {error}"))
         });
-        report.built("app", result);
+        report.published(product, result);
         let mut output = Vec::new();
         report.write_json(&mut output).unwrap();
         let records = String::from_utf8(output)
@@ -669,6 +676,7 @@ mod tests {
             panic!("{records:?}")
         };
         assert_eq!(error["type"], "diagnostic");
+        assert_eq!(error["code"], "KG_OUTPUT");
         assert!(error["message"].as_str().unwrap().contains(destination));
         assert_eq!(artifact["type"], "artifact");
         assert_eq!(artifact["path"], "immutable/app.kbc");

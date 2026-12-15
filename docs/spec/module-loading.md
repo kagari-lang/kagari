@@ -177,11 +177,13 @@ Embedding hosts supply their own approved providers. Only declared module trees
 and dependencies are captured, with the loader's canonical-path and resource limits.
 Workspace ownership, dependency names and source visibility remain package/HIR rules.
 
-Project `build` defaults to `<workspace>/target/kagari/programs`. An explicit
-`-o PATH` overrides only the selected root's path. Dependency files stay in
-shared storage. Publication there is atomic and checks existing bytes before
-reuse. See [build inputs and updates](packages.md#build-inputs-and-updates) for
-output identity. Source and project `run` prepare verified code directly without
+Project `build` publishes a [complete generation](toolchain-tools.md#managed-build-products)
+under `<workspace>/target/kagari/` by default. Use `--target-dir DIR` to
+select another parent. An explicit `-o PATH` requests an additional copy
+of the selected root. See [build inputs and updates](packages.md#build-inputs-and-updates)
+for the identities of the generation and its products.
+
+Source and project `run` prepare verified code directly without
 publishing a build product or printing a `built` path. Both project commands use
 the same package acquisition, lockfile policy and structured registrations.
 Neither reads or writes generated Native declarations. `run --output` is invalid.

@@ -417,12 +417,20 @@ tooling origins and Runtime callback captures are excluded. HIR fingerprints bun
 core and query settings separately; the package map belongs to the request. Checked results retain
 the identity of their actual environment. Artifact output identity also includes
 emitted bytes; input hashes alone grant no executable validity or compiler-revision
-compatibility promise. Current CLI storage always checks and compiles its inputs.
+compatibility promise.
 
-For each selected root, [`kg build`](module-loading.md#cli-loading) addresses the
-root `.kbc` or `.kapp` in shared storage by the checked package input fingerprint
-and emitted bytes. A dependency `.kbc` uses its own captured package fingerprint
-and emitted bytes so identical dependency products can be shared across roots.
+[Managed builds](toolchain-tools.md#managed-build-products) bind the SDK
+key to the compiler executable digest, target architecture and OS, resolved
+profile and arithmetic, delivery kind, source retention and the mapping
+from modules to physical origins. Executable anchors can change when an
+origin changes even if source bytes stay identical. The executable digest
+also covers the CLI's fixed lowering defaults. Keep the local compiler
+installation stable throughout the command.
+
+The storage digest is BLAKE3 over the exact emitted bytes of each product.
+An ordered generation record binds a selected input and delivery to the
+immutable root and each of its companions. Identical products can share
+storage across roots in a profile. A stable export is a separate copy.
 The root determines which generic instances and records are needed. Equal package
 names or family IDs alone do not authorize substitution. Supply the dependency
 files reported for the selected root when loading its package. A packed application

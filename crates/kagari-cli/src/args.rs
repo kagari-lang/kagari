@@ -115,6 +115,10 @@ pub(crate) enum Command {
     CheckProject {
         project: ProjectArgs,
     },
+    Clean {
+        project: ProjectArgs,
+        release: bool,
+    },
     BuildSource {
         source: PathBuf,
         script: ScriptBuild,
@@ -163,6 +167,7 @@ pub(crate) struct ProjectArgs {
     pub locked: bool,
     pub offline: bool,
     pub output: Option<PathBuf>,
+    pub target_dir: Option<PathBuf>,
     pub script: ScriptBuild,
 }
 
@@ -192,6 +197,7 @@ Core:
   run      Run a project, source file, package or application
   build    Compile to a .kbc package or a .kapp application
   check    Check source without building or running it
+  clean    Remove managed project build outputs
 
 Code Quality:
   fmt      Format source files
@@ -221,6 +227,22 @@ enum Operation {
     Build(BuildArgs),
     /// Check source without building or running it.
     Check(CheckArgs),
+    /// Remove managed project build outputs.
+    #[command(
+        after_help = "By default, clean all workspace members in both dev and release. Use -p NAME to select members. Cleanup preserves copies exported with -o."
+    )]
+    Clean {
+        /// Select the parent of the kagari directory used by kg build (default <workspace>/target).
+        #[arg(long, value_name = "DIR")]
+        target_dir: Option<PathBuf>,
+
+        /// Clean only the release profile.
+        #[arg(long)]
+        release: bool,
+
+        #[command(flatten)]
+        selection: Selection,
+    },
     /// Format source files.
     Fmt(FmtArgs),
     /// Check required language rules and report optional lint findings.
@@ -304,13 +326,16 @@ pub(crate) struct ScriptBuild {
 }
 
 impl ScriptBuild {
-    pub(crate) fn options(self, cancel: &CancellationToken) -> ArtifactOptions {
-        let profile = self.profile.unwrap_or(if self.release {
+    pub(crate) fn profile(self) -> Profile {
+        self.profile.unwrap_or(if self.release {
             Profile::Release
         } else {
             Profile::Dev
-        });
-        ArtifactOptions::for_profile(profile, self.overflow_checks, cancel)
+        })
+    }
+
+    pub(crate) fn options(self, cancel: &CancellationToken) -> ArtifactOptions {
+        ArtifactOptions::for_profile(self.profile(), self.overflow_checks, cancel)
     }
 }
 
@@ -370,7 +395,7 @@ struct RunArgs {
 
 #[derive(Args)]
 #[command(
-    after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/programs. Pass each reported dependency path to run or inspect with --dep PATH. Use -p NAME to select one application root."
+    after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/<profile>. Use the immutable paths reported together for each root. Pass each dependency to run or inspect with --dep PATH. Use -p NAME to select one application root."
 )]
 struct BuildArgs {
     /// A standalone .kgr source file. Omit to build the selected project.
@@ -385,9 +410,13 @@ struct BuildArgs {
     #[arg(long, requires_all = ["target", "output"])]
     aot: bool,
 
-    /// Override one root output path. Dependency packages keep their default paths. With --aot, supply a directory.
+    /// Set the standalone output path or export a copy of one project root. With --aot, supply a directory.
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
+
+    /// Store project outputs under DIR/kagari/<profile>.
+    #[arg(long, value_name = "DIR", conflicts_with = "target")]
+    target_dir: Option<PathBuf>,
 
     #[command(flatten)]
     script: ScriptBuild,
@@ -511,6 +540,21 @@ impl Cli {
             Operation::Run(args) => return args.into_cli(),
             Operation::Build(args) => (args.diagnostics, args.into_command()?),
             Operation::Check(args) => (args.diagnostics, args.into_command()?),
+            Operation::Clean {
+                selection,
+                release,
+                target_dir,
+            } => {
+                let project = ProjectArgs {
+                    workspace: selection.packages.is_empty(),
+                    target_dir,
+                    ..selection.project(Resolution::default())
+                };
+                (
+                    OutputOptions::default(),
+                    Command::Clean { project, release },
+                )
+            }
             Operation::Fmt(args) => (OutputOptions::default(), args.into_command()?),
             Operation::Lint(args) => {
                 let lint = matches
@@ -607,6 +651,7 @@ impl BuildArgs {
                 action: ProjectAction::Build(kind),
                 options: ProjectArgs {
                     output: self.output,
+                    target_dir: self.target_dir,
                     script: self.script,
                     ..self.selection.project(self.resolution)
                 },

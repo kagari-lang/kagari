@@ -1,6 +1,7 @@
 use super::{Cli, Command, DisassemblyMode, FormatArgs, OutputOptions, ProjectAction, ProjectArgs};
 use crate::report::{Color, MessageFormat, terminal::Progress};
 use clap::{Error, error::ErrorKind};
+use kagari::engine::source::driver::Profile;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_lint::{policy::Level, registry::LintId};
 use rstest::rstest;
@@ -75,6 +76,69 @@ fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Comma
     assert_eq!(parse(args).unwrap().command, expected);
 }
 
+#[rstest]
+#[case::default(&[], Profile::Dev)]
+#[case::release(&["--release"], Profile::Release)]
+#[case::explicit(&["--profile=release", "--overflow-checks=on"], Profile::Release)]
+fn project_build_keeps_the_store_separate_from_the_export(
+    #[case] flags: &[&str],
+    #[case] profile: Profile,
+) {
+    let mut args = vec!["build", "--target-dir", "shared", "-o", "dist/game.kbc"];
+    args.extend_from_slice(flags);
+    let Command::Project {
+        action: ProjectAction::Build(ArtifactKind::Package),
+        options,
+    } = parse(&args).unwrap().command
+    else {
+        panic!("expected a project package build");
+    };
+    assert_eq!(options.target_dir, Some("shared".into()));
+    assert_eq!(options.output, Some("dist/game.kbc".into()));
+    assert_eq!(options.script.profile(), profile);
+}
+
+#[test]
+fn clean_defaults_to_every_member_and_both_profiles() {
+    let all = Command::Clean {
+        project: ProjectArgs {
+            workspace: true,
+            ..Default::default()
+        },
+        release: false,
+    };
+    assert_eq!(parse(&["clean"]).unwrap().command, all);
+    assert_eq!(parse(&["clean", "--workspace"]).unwrap().command, all);
+    let selected = parse(&[
+        "clean",
+        "--target-dir",
+        "shared",
+        "--release",
+        "--manifest-path",
+        "project/Kagari.toml",
+        "--input-root",
+        "project",
+        "-p",
+        "game",
+        "-p",
+        "tool",
+    ])
+    .unwrap();
+    assert_eq!(
+        selected.command,
+        Command::Clean {
+            project: ProjectArgs {
+                target_dir: Some("shared".into()),
+                manifest: Some("project/Kagari.toml".into()),
+                input_root: Some("project".into()),
+                packages: vec!["game".into(), "tool".into()],
+                ..Default::default()
+            },
+            release: true,
+        }
+    );
+}
+
 #[test]
 fn source_check_keeps_output_options_separate_from_the_command() {
     let cli = parse(&["check", "main.kgr", "--message-format", "json"]).unwrap();
@@ -131,6 +195,11 @@ fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case]
 #[case::leading_option(&["--frozen", "build"])]
 #[case::source_with_lock(&["check", "main.kgr", "--locked"])]
 #[case::workspace_and_package(&["build", "--workspace", "-p", "game"])]
+#[case::source_with_target_dir(&["build", "main.kgr", "--target-dir", "shared"])]
+#[case::run_with_target_dir(&["run", "--target-dir", "shared"])]
+#[case::clean_workspace_and_package(&["clean", "--workspace", "-p", "game"])]
+#[case::clean_rejects_resolution(&["clean", "--frozen"])]
+#[case::clean_rejects_output(&["clean", "-o", "game.kbc"])]
 #[case::missing_manifest_value(&["run", "--manifest-path"])]
 #[case::build_requires_source(&["build", "main.kbc"])]
 #[case::wrong_output_kind(&["build", "--app", "main.kgr", "-o", "main.kbc"])]

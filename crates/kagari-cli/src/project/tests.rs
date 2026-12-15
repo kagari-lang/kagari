@@ -46,7 +46,7 @@ fn project_report(args: &ProjectArgs, cwd: &Path, policy: Option<&Policy>) -> Re
     )
 }
 
-fn fixture() -> PathBuf {
+pub(super) fn fixture() -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/cli-projects")
         .join(format!(
@@ -89,7 +89,7 @@ fn fixture() -> PathBuf {
 }
 
 fn artifacts(directory: &Path) -> BTreeSet<PathBuf> {
-    fs::read_dir(directory.join("target/kagari/programs"))
+    fs::read_dir(directory.join("target/kagari/dev/deps"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect()
@@ -133,7 +133,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
     run_from(ProjectAction::Run, Default::default(), false, &directory).unwrap();
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
-    assert!(!directory.join("target/kagari/programs").exists());
+    assert!(!directory.join("target/kagari/dev/deps").exists());
     let all = ProjectArgs {
         workspace: true,
         ..Default::default()
@@ -170,7 +170,7 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
     .unwrap();
     assert_eq!(report.summary.failed, 1);
     assert!(report.has_diagnostic("KG_BUILD", "entry"));
-    assert!(!directory.join("target/kagari/programs").exists());
+    assert!(!directory.join("target/kagari/dev/deps").exists());
     let build = ProjectAction::Build(ArtifactKind::Package);
     let products = run_from(build, all, false, &directory).unwrap();
     assert!(!directory.join("target/kagari/declarations").exists());

@@ -1,17 +1,24 @@
 //! Project commands reuse package acquisition and the SDK compilation pipeline.
 
+mod input;
 mod output;
+mod store;
 #[cfg(test)]
 mod tests;
 
+use self::{
+    input::Toolchain,
+    output::Delivery,
+    store::{Published, Target},
+};
 use crate::{
     CliError,
     args::{OutputOptions, ProjectAction, ProjectArgs},
     compact, embedding_error,
-    progress::Request,
-    report::{Report, product::Product},
+    progress::{Request, Unit},
+    report::Report,
 };
-use kagari::engine::source::driver::Driver;
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_package::{
     error::PackageError,
@@ -28,6 +35,10 @@ use std::{
     io::{self, ErrorKind},
     path::{Path, PathBuf},
 };
+
+pub(crate) fn clean(args: &ProjectArgs, release: bool, cwd: &Path) -> Result<(), CliError> {
+    store::clean_project(args, release, cwd, &CancellationToken::default())
+}
 
 pub(crate) fn run(
     action: ProjectAction,
@@ -126,22 +137,36 @@ fn run_from(
     };
     let workspace = acquired.workspace();
     let output = args.output.map(|path| cwd.join(path));
-    build_roots(roots, request, report, |driver, inputs| {
+    let target = Target::open(
+        &workspace,
+        args.target_dir.map(|path| cwd.join(path)),
+        args.script,
+    )?;
+    let toolchain = Toolchain::capture(cancel)?;
+    build_roots(roots, request, report, |unit, inputs| {
+        let ticket = target.begin(inputs.root(), kind, cancel)?;
+        let package = session
+            .package_fingerprint(inputs, cancel)
+            .map_err(embedding_error)?;
+        let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
+        if output.as_ref().is_some_and(|path| !path.is_file())
+            && let Some(product) = ticket.restore(&input, output.as_deref(), cancel)?
+        {
+            return Ok(product);
+        }
+        let driver = unit.driver();
         let checked = driver
             .compile_package(&session, inputs, cancel)
             .map_err(embedding_error)?;
+        if checked.package_fingerprint() != Some(&package) {
+            return Err(CliError::message(
+                1,
+                "compiler inputs changed during project build",
+            ));
+        }
         let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
-        output::build(
-            &workspace,
-            output.as_deref(),
-            inputs,
-            checked
-                .package_fingerprint()
-                .expect("checked package inputs"),
-            &artifact,
-            kind,
-            cancel,
-        )
+        let delivery = Delivery::encode(inputs, &artifact, kind, cancel)?;
+        ticket.commit(input, delivery, output.as_deref(), cancel)
     });
     Ok(())
 }
@@ -150,7 +175,7 @@ fn build_roots<'a>(
     roots: impl ExactSizeIterator<Item = &'a ProgramInputs>,
     request: &Request,
     report: &mut Report,
-    mut build: impl FnMut(Driver<'_>, &ProgramInputs) -> Result<Product, CliError>,
+    mut build: impl FnMut(&Unit<'_>, &ProgramInputs) -> Result<Published, CliError>,
 ) {
     let total = roots.len();
     request.plan(total);
@@ -162,12 +187,18 @@ fn build_roots<'a>(
         }
         let name = inputs.root().family.name();
         let unit = request.unit(index, name);
-        let result = build(unit.driver(), inputs);
-        unit.finish(result.is_ok());
+        let result = build(&unit, inputs);
+        if result.as_ref().is_ok_and(|publication| publication.reused) {
+            unit.fresh();
+        } else {
+            unit.finish(result.is_ok());
+        }
         let cancelled = request.cancel.check().is_err();
         let failed = result.is_err();
-        let result = result.map(|product| report.products.push(product));
-        report.built(name, result);
+        match result {
+            Ok(published) => report.published(published.product, published.export),
+            Err(error) => report.built(name, Err(error)),
+        }
         report.flush_root(request, index + 1 < total && !cancelled);
         if failed && cancelled {
             report.summary.incomplete += total - index - 1;

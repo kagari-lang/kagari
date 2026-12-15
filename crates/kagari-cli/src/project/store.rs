@@ -1,0 +1,365 @@
+//! A manifest replacement commits exactly one root. All filesystem users of
+//! the store coordinate through the same stable lock, including cleanup.
+
+mod clean;
+mod fs;
+mod manifest;
+mod snapshot;
+#[cfg(test)]
+mod tests;
+
+use self::{
+    fs::{Store, directory, file},
+    manifest::{Generation, Owner},
+};
+use crate::{
+    CliError,
+    args::{ProjectArgs, ScriptBuild},
+    project::{locate, output::Delivery, package_error},
+    publication::Staged,
+    report::product::Product,
+};
+use blake3::hash;
+use kagari::engine::source::driver::Profile;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::ArtifactKind;
+use kagari_package::{
+    identity::PackageSelection,
+    workspace::{MemberSelection, WorkspaceInputs},
+};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{from_slice, to_vec};
+use std::{
+    collections::BTreeSet,
+    fmt::Display,
+    fs::File,
+    io::{ErrorKind, Read},
+    iter,
+    path::{Path, PathBuf},
+};
+
+const MANIFEST: &str = "current.build.json";
+const OWNER: &str = "owner.json";
+const MAX_RECORD: usize = 1024 * 1024;
+const TAG: &[u8] =
+    b"Signature: 8a477f597d28d172789f06886806bc55\n# Kagari managed build products\n";
+
+pub(super) struct Target {
+    store: Store,
+    workspace: String,
+    profile: &'static str,
+}
+
+pub(super) struct Ticket<'a> {
+    target: &'a Target,
+    owner: Owner,
+    kind: ArtifactKind,
+    dir: PathBuf,
+    predecessor: Option<String>,
+    epoch: u64,
+}
+
+pub(super) struct Published {
+    pub reused: bool,
+    pub product: Product,
+    pub export: Result<(), CliError>,
+}
+
+impl Target {
+    pub fn open(
+        workspace: &Path,
+        parent: Option<PathBuf>,
+        script: ScriptBuild,
+    ) -> Result<Self, CliError> {
+        let parent = parent.unwrap_or_else(|| workspace.join("target"));
+        let store =
+            Store::open(&parent, true)?.ok_or_else(|| failure("missing managed directory"))?;
+        let profile = match script.profile() {
+            Profile::Dev => "dev",
+            Profile::Release => "release",
+        };
+        Ok(Self {
+            store,
+            workspace: workspace_id(workspace)?,
+            profile,
+        })
+    }
+
+    fn profile_dir(&self) -> PathBuf {
+        self.store.root().join(self.profile)
+    }
+
+    pub fn begin(
+        &self,
+        selection: &PackageSelection,
+        kind: ArtifactKind,
+        cancel: &CancellationToken,
+    ) -> Result<Ticket<'_>, CliError> {
+        let owner = Owner::new(&self.workspace, self.profile, selection, kind);
+        let dir = self.profile_dir().join("roots").join(owner.scope()?);
+        let _guard = self.store.read(cancel)?;
+        let predecessor = revision_checked(&dir, &owner)?;
+        Ok(Ticket {
+            target: self,
+            owner,
+            kind,
+            dir,
+            predecessor,
+            epoch: epoch(&self.store)?,
+        })
+    }
+}
+
+impl Ticket<'_> {
+    /// The complete encoded set is admitted before the publication lock. A
+    /// stale writer may reuse an identical winner but may not replace it.
+    pub fn commit(
+        self,
+        input: String,
+        delivery: Delivery,
+        output: Option<&Path>,
+        cancel: &CancellationToken,
+    ) -> Result<Published, CliError> {
+        delivery.verify(self.kind, cancel)?;
+        let generation = Generation::new(&self.owner, input, &delivery)?;
+        let bytes = json(&generation)?;
+        let store = &self.target.store;
+        let profile = self.target.profile_dir();
+        let _guard = store.write(cancel)?;
+        check(cancel)?;
+        let revision = revision_checked(&self.dir, &self.owner)?;
+        let same = revision.as_deref() == Some(&digest(&bytes));
+        if epoch(store)? != self.epoch || (revision != self.predecessor && !same) {
+            return Err(failure(
+                "stale build, generation changed during compilation",
+            ));
+        }
+        directory(&profile, true)?;
+        install(&profile.join("CACHEDIR.TAG"), TAG)?;
+        directory(&profile.join("deps"), true)?;
+        if !directory(&self.dir, false)? {
+            directory(&self.dir, true)?;
+            install(&self.dir.join(OWNER), &json(&self.owner)?)?;
+        }
+        let claims = self.dir.join("claims");
+        directory(&claims, true)?;
+        let products =
+            iter::once(&delivery.root).chain(delivery.dependencies.iter().map(|(_, bytes)| bytes));
+        for (entry, data) in generation.entries().zip(products) {
+            check(cancel)?;
+            let name = entry.file();
+            install(
+                &claims.join(name),
+                claim(&generation.scope, name).as_bytes(),
+            )?;
+            install(&profile.join("deps").join(name), data)?;
+        }
+        if !same {
+            let path = self.dir.join(MANIFEST);
+            let staged = Staged::write(&path, &bytes)?;
+            check(cancel)?;
+            staged.replace(&path)?;
+        }
+        Ok(self.export(&generation, &delivery.root, output, cancel))
+    }
+
+    fn export(
+        &self,
+        generation: &Generation,
+        root: &[u8],
+        output: Option<&Path>,
+        cancel: &CancellationToken,
+    ) -> Published {
+        let product = generation.product(&self.target.profile_dir());
+        let export = (|| {
+            let stable = self.owner.export(&self.dir);
+            check(cancel)?;
+            file(&stable)?;
+            Staged::write(&stable, root)?.replace(&stable)?;
+            if let Some(path) = output {
+                check(cancel)?;
+                let parent = path
+                    .parent()
+                    .ok_or_else(|| failure("missing export parent"))?
+                    .canonicalize()
+                    .map_err(|error| {
+                        failure(format!("cannot export to {}: {error}", path.display()))
+                    })?;
+                if parent.starts_with(self.target.store.root()) {
+                    return Err(failure(format!(
+                        "explicit output {} overlaps the managed store",
+                        path.display()
+                    )));
+                }
+                Staged::write(path, root)?.replace(path)?;
+            }
+            Ok(())
+        })();
+        Published {
+            product,
+            export,
+            reused: false,
+        }
+    }
+}
+
+fn check_owner(dir: &Path, owner: &Owner) -> Result<(), CliError> {
+    let recorded: Owner = decode(&dir.join(OWNER))?;
+    if recorded != *owner {
+        return Err(failure("generation owner mismatch"));
+    }
+    Ok(())
+}
+
+fn revision_checked(dir: &Path, owner: &Owner) -> Result<Option<String>, CliError> {
+    if directory(dir, false)? {
+        check_owner(dir, owner)?;
+        revision(dir)
+    } else {
+        Ok(None)
+    }
+}
+
+fn revision(dir: &Path) -> Result<Option<String>, CliError> {
+    let path = dir.join(MANIFEST);
+    if !file(&path)? {
+        return Ok(None);
+    }
+    Ok(Some(digest(&read(&path, MAX_RECORD)?)))
+}
+
+fn epoch(store: &Store) -> Result<u64, CliError> {
+    let path = store.root().join(".clean-epoch");
+    if !file(&path)? {
+        return Ok(0);
+    }
+    let bytes = read(&path, 8)?;
+    Ok(u64::from_le_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| failure("invalid clean epoch"))?,
+    ))
+}
+
+fn workspace_id(workspace: &Path) -> Result<String, CliError> {
+    let path = workspace.canonicalize().map_err(failure)?;
+    Ok(digest(path.as_os_str().as_encoded_bytes()))
+}
+
+fn digest(bytes: &[u8]) -> String {
+    hash(bytes).to_hex().to_string()
+}
+
+fn valid_digest(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn claim(scope: &str, name: &str) -> String {
+    digest(format!("kagari object claim {scope}/{name}").as_bytes())
+}
+
+fn check(cancel: &CancellationToken) -> Result<(), CliError> {
+    cancel.check().map_err(|_| failure("build cancelled"))
+}
+
+fn json<T: Serialize>(value: &T) -> Result<Vec<u8>, CliError> {
+    let bytes = to_vec(value).map_err(failure)?;
+    if bytes.len() > MAX_RECORD {
+        return Err(failure("generation record too large"));
+    }
+    Ok(bytes)
+}
+
+fn decode<T: DeserializeOwned>(path: &Path) -> Result<T, CliError> {
+    from_slice(&read(path, MAX_RECORD)?)
+        .map_err(|error| failure(format!("invalid record {}: {error}", path.display())))
+}
+
+fn read(path: &Path, max: usize) -> Result<Vec<u8>, CliError> {
+    if !file(path)? {
+        return Err(failure(format!("missing managed file {}", path.display())));
+    }
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(failure)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(failure)?;
+    if bytes.len() > max {
+        return Err(failure(format!(
+            "oversized managed file {}",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+fn install(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    if !file(path)? {
+        let staged = Staged::write(path, bytes)?;
+        match staged.link(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(failure(error)),
+        }
+    }
+    if read(path, bytes.len())? != bytes {
+        return Err(failure(format!(
+            "conflicting managed file {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn failure(error: impl Display) -> CliError {
+    CliError::message(1, format!("managed build store: {error}"))
+}
+
+pub(super) fn clean_project(
+    args: &ProjectArgs,
+    release: bool,
+    cwd: &Path,
+    cancel: &CancellationToken,
+) -> Result<(), CliError> {
+    let (source, directory) = locate(args, cwd)?;
+    let workspace = WorkspaceInputs::load(
+        &source,
+        &directory,
+        Default::default(),
+        Default::default(),
+        cancel,
+    )
+    .map_err(package_error)?;
+    let selected = if args.packages.is_empty() {
+        None
+    } else {
+        let members = workspace
+            .select(&MemberSelection::Names(args.packages.clone()))
+            .map_err(package_error)?;
+        Some(
+            members
+                .into_iter()
+                .map(|(_, package)| package.family.package_id().as_str().to_owned())
+                .collect::<BTreeSet<_>>(),
+        )
+    };
+    let path = source.root().join(&workspace.directory);
+    let parent = args
+        .target_dir
+        .as_ref()
+        .map_or_else(|| path.join("target"), |path| cwd.join(path));
+    let Some(store) = Store::open(&parent, false)? else {
+        return Ok(());
+    };
+    clean::remove(
+        &store,
+        &workspace_id(&path)?,
+        selected.as_ref(),
+        release,
+        cancel,
+    )
+}

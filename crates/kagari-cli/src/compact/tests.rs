@@ -260,7 +260,7 @@ fn default_project_runs_without_export_and_build_publishes_compact() {
     let source = dir.0.join("src/lib.kgr");
     fs::create_dir(source.parent().unwrap()).unwrap();
     fs::write(&source, SCALAR).unwrap();
-    let products = dir.0.join("target/kagari/programs");
+    let products = dir.0.join("target/kagari/dev/deps");
 
     cli(&[
         "run".as_ref(),

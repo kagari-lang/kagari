@@ -100,6 +100,42 @@ For one standalone file, `kg build --app main.kgr` writes `main.kapp` next
 to the source. Use `kg build main.kgr` to emit a package, including a library
 without an entry.
 
+## Managed build products
+
+Project builds publish under `<target-dir>/kagari/`. The default target
+directory is the workspace's `target/`. Use the same `--target-dir DIR`
+for building and cleaning a shared target. For example, to build a release
+application and later reclaim this package's managed release products, use
+
+```sh
+kg build -p server --release --app --target-dir out -o server.kapp
+kg clean -p server --release --target-dir out
+```
+
+Within `dev/` or `release/`, `deps/<digest>.kbc` and `deps/<digest>.kapp` are
+immutable products. Each `roots/<scope>/` belongs to one workspace, package
+selection, profile and delivery kind. A build replaces `current.build.json`
+only after the entire root and companion set is available. Under the same
+lock it refreshes a convenience copy such as `server.kapp`, then any explicit
+`-o` copy. Keep explicit outputs outside the managed store. Use paths from
+one report together and copy them before cleaning if they must outlive the
+build. Running an existing artifact never searches these directories.
+
+A failed export returns a nonzero status with `KG_OUTPUT` and the destination.
+The committed products remain available under their immutable paths. Retry
+the request to restore a missing output from a validated generation. An
+earlier failure before commit leaves the previous generation in place and
+omits it from this request's report. No build installs code in a live host.
+
+`kg clean` defaults to both profiles and all roots of the current workspace.
+Use `--release` for release alone or `-p NAME` to restrict package ownership.
+Cleanup validates the store and accounts for other roots before deleting
+recognized products. It leaves the permanent lock, ownership metadata,
+SDK declarations, other workspaces, unrelated files and explicit copies
+alone. Managed paths reject symbolic links and Windows reparse points.
+The host must control the target tree and prevent outside processes from
+replacing directories while commands run.
+
 ## Native execution options
 
 With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact

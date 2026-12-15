@@ -76,6 +76,7 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
             require_run_target(&bundle, true)?;
             aot::run(&bundle)
         }
+        Command::Clean { project, release } => project::clean(&project, release, &current_dir()?),
         Command::Project { action, options } => project::run(action, options, cli.jit, cli.output),
         Command::SyntaxOnly { source } => {
             let request = Request::new("Checking", cli.output);

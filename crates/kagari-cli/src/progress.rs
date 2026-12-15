@@ -16,6 +16,7 @@ struct UnitKey(usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnitOutcome {
     Built,
+    Fresh,
     Failed,
     Cancelled,
 }
@@ -27,6 +28,7 @@ enum Event<'a> {
     Planned(usize),
     UnitStarted(UnitKey, &'a str),
     CacheBypassed(UnitKey),
+    Reused(UnitKey),
     Stage(UnitKey, CompileStage),
     Completed(UnitKey, UnitOutcome),
     Finished,
@@ -81,7 +83,6 @@ impl Request {
     pub fn unit(&self, index: usize, name: &str) -> Unit<'_> {
         let key = UnitKey(index);
         self.notify(Event::UnitStarted(key, name));
-        self.notify(Event::CacheBypassed(key));
         Unit {
             observer: self.shell.enabled().then_some(self),
             key,
@@ -121,7 +122,17 @@ pub(crate) struct Unit<'a> {
 
 impl Unit<'_> {
     pub fn driver(&self) -> Driver<'_> {
+        if let Some(request) = self.observer {
+            request.observe(Event::CacheBypassed(self.key));
+        }
         Driver::new(self.observer.map(|_| self as &dyn CompileObserver))
+    }
+
+    pub fn fresh(self) {
+        if let Some(request) = self.observer {
+            request.observe(Event::Reused(self.key));
+            request.observe(Event::Completed(self.key, UnitOutcome::Fresh));
+        }
     }
 
     pub fn finish(self, success: bool) {
@@ -187,7 +198,7 @@ impl Display {
                 return None;
             }
             Event::UnitStarted(key, name) => self.units[key.0] = State::Active(name.into(), None),
-            Event::CacheBypassed(key) => {
+            Event::CacheBypassed(key) | Event::Reused(key) => {
                 debug_assert!(matches!(self.units[key.0], State::Active(..)));
                 return None;
             }
