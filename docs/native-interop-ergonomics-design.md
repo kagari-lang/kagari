@@ -494,7 +494,7 @@ passing styles, effects, the Rust payload and exact signature independently
 of verification. Field access is checked separately.
 
 Support scalars, owned strings, DTOs, collections, `Option` and `Result` in
-either direction, plus `&str` inputs. Add `Shared<U>` in NI03. For a call
+either direction, plus `&str` inputs and installed `Shared<U>` handles. For a call
 such as `player.send_message(format_reward(item))`, follow the
 [callback staging rules](../crates/kagari-runtime/src/native/binding/callback.rs).
 
@@ -1052,6 +1052,35 @@ with CI.
   an unavailable field and verify that the last published formula still runs.
 
 ### NI04 — Host integration validation and measurements
+
+**Host integration.** The first direct `Buyer.reserve(Shared<Skill>)`
+returning `Option<Shared<Skill>>` failed at installation. The signature
+walker rejected every Native leaf outside a named DTO. Its caller now
+supplies the relevant proof. The catalog checks the opaque declaration
+in the provider scope. Installation requires the exact snapshot carrier.
+The [stripped order](../crates/kagari/tests/sdk_values/shared.rs) retains
+pointer identity across a worker, a second actor and a scoped Host call.
+An ordinary rooted payload with the same script name fails installation.
+
+The [mixed call](../crates/kagari/src/module/tests.rs) now checks the
+executed backend on success, input and output failure and subsequent
+receiver access. [Reentry](../crates/kagari/tests/artifact_features/host_interfaces/reentry.rs)
+checks both frames during a loan conflict, recovery after a trap and
+revocation through a retained interface. The local interpreter and JIT
+runs observed the expected frames without backend changes.
+
+Three SDK scenarios exercise host policy. [Purchases](../crates/kagari/tests/sdk_values/game.rs)
+reconcile cancellation before and after a simulated charge. Another player
+uses the replacement price during the wait. The old session gets one charge
+at its original price, even on retry. [UI delivery](../crates/kagari/tests/sdk_values/ui.rs)
+rejects an old view and a queued click independently after window reuse.
+[Asset processing](../crates/kagari/tests/sdk_values/automation.rs) preserves
+completed saves and releases the unfinished staging slot on cancellation.
+The billing service, window and file store are in-memory test doubles.
+Focused local checks passed for the executable loan policy, SDK scenarios,
+interpreter storage and suspension, actual JIT scope rejection, cancellation
+and panic recovery. All four local gates passed. Full matrices stay with CI.
+Measurements remain open.
 
 - Compare [individual and batch calls](#high-frequency-operations) with the
   same resulting world state. Record boundary crossings. Measure Value

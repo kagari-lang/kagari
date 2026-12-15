@@ -473,21 +473,21 @@ fn host_value_methods_confine_loans_to_the_receiver_and_borrowed_text() {
         HostPassingStyle::UniqueBorrow,
         HostPassingStyle::Owned,
     ]));
-    assert!(host_value_method(&native));
+    assert!(host_value_method(&native, |_| false));
 
     let text = Ty::builtin(BuiltinType::String);
     let values = |ty| binding::result(binding::option(Ty::array(Box::new(ty))), text.clone());
     native.function.signature.params[1].ty = text.clone();
     native.function.signature.return_type = values(Ty::builtin(BuiltinType::I64));
     native.function.host_policy = Some(host_value_policy(vec![HostPassingStyle::SharedBorrow; 2]));
-    assert!(checked(&native.function) && host_value_method(&native));
+    assert!(checked(&native.function) && host_value_method(&native, |_| false));
 
     let mut forged = native.clone();
     forged.function.host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::Owned;
-    assert!(!host_value_method(&forged));
+    assert!(!host_value_method(&forged, |_| false));
     let mut forged = native.clone();
     forged.function.host_policy.as_mut().unwrap().passing[1] = HostPassingStyle::UniqueBorrow;
-    assert!(!host_value_method(&forged));
+    assert!(!host_value_method(&forged, |_| false));
     let mut forged = native.clone();
     forged
         .function
@@ -496,10 +496,10 @@ fn host_value_methods_confine_loans_to_the_receiver_and_borrowed_text() {
         .unwrap()
         .effects
         .may_suspend = true;
-    assert!(!host_value_method(&forged));
+    assert!(!host_value_method(&forged, |_| false));
     let mut forged = native.clone();
     forged.function.signature.params[0].ty = Ty::host(foreign_player());
-    assert!(!host_value_method(&forged));
+    assert!(!host_value_method(&forged, |_| false));
 
     for invalid in [
         native.function.signature.params[0].ty.clone(),
@@ -515,6 +515,6 @@ fn host_value_methods_confine_loans_to_the_receiver_and_borrowed_text() {
         }),
     ] {
         native.function.signature.return_type = values(invalid);
-        assert!(!host_value_method(&native));
+        assert!(!host_value_method(&native, |_| false));
     }
 }

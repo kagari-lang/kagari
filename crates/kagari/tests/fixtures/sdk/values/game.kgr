@@ -1,0 +1,11 @@
+use core::option::Option;
+
+use game::{Order, Player, Skill, charge};
+
+pub fn quote(player: Player, skill: Skill) -> Option<Order> {
+    player.reserve(skill.price)
+}
+
+pub async fn purchase(order: Order) -> bool {
+    charge(order).await
+}

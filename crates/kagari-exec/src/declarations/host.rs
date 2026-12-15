@@ -252,8 +252,13 @@ pub fn host_value_policy(passing: Vec<HostPassingStyle>) -> HostCallPolicy {
 
 /// Check the closed signature and loan contract of a synchronous Host method.
 /// The linked catalog proves public membership and the receiver's Host schema.
-/// Runtime installation independently authorizes the exact declaration.
-pub fn host_value_method(native: &NativeDeclaration) -> bool {
+/// For a direct Native leaf, the catalog checks the opaque declaration and
+/// Runtime installation independently requires a registered snapshot.
+/// Named DTO fields have their own storage and conversion checks.
+pub fn host_value_method(
+    native: &NativeDeclaration,
+    snapshot: impl Fn(&DefinitionId) -> bool,
+) -> bool {
     let id = &native.declaration;
     let function = &native.function;
     let signature = &function.signature;
@@ -292,15 +297,15 @@ pub fn host_value_method(native: &NativeDeclaration) -> bool {
             Some(HostPassingStyle::SharedBorrow | HostPassingStyle::UniqueBorrow)
         )
         && policy.valid_for(function)
-        && signature.params[1..]
-            .iter()
-            .all(|param| !param.mutable && param.name != "self" && value_carrier(&param.ty))
-        && value_carrier(&signature.return_type)
+        && signature.params[1..].iter().all(|param| {
+            !param.mutable && param.name != "self" && value_carrier(&param.ty, &snapshot)
+        })
+        && value_carrier(&signature.return_type, &snapshot)
 }
 
 // Collections cross the call as arrays. A nominal DTO has no parameters of
 // its own; only the exact core Option and Result supply generic wrappers.
-fn value_carrier(ty: &Ty) -> bool {
+fn value_carrier(ty: &Ty, snapshot: &impl Fn(&DefinitionId) -> bool) -> bool {
     if !ty.within_wire_limits() {
         return false;
     }
@@ -310,12 +315,12 @@ fn value_carrier(ty: &Ty) -> bool {
             TyKind::Builtin(kind) if *kind != BuiltinType::Never => {}
             TyKind::Tuple(fields) => pending.extend(fields),
             TyKind::Array(element) => pending.push(element),
-            TyKind::Struct(nominal) | TyKind::Enum(nominal) => {
+            TyKind::Struct(nominal) | TyKind::Enum(nominal) | TyKind::NativeObject(nominal) => {
                 let id = &nominal.declaration;
-                let kind = if matches!(ty.kind(), TyKind::Struct(_)) {
-                    DefinitionKind::Struct
-                } else {
-                    DefinitionKind::Enum
+                let kind = match ty.kind() {
+                    TyKind::Struct(_) => DefinitionKind::Struct,
+                    TyKind::Enum(_) => DefinitionKind::Enum,
+                    _ => DefinitionKind::NativeType,
                 };
                 let arity = if id == &binding::option_declaration() {
                     1
@@ -330,6 +335,7 @@ fn value_carrier(ty: &Ty) -> bool {
                     || id.name().is_none_or(str::is_empty)
                     || !nominal.associated_types.is_empty()
                     || nominal.arguments.len() != arity
+                    || (kind == DefinitionKind::NativeType && !snapshot(id))
                 {
                     return false;
                 }

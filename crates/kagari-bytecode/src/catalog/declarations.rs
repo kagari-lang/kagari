@@ -808,7 +808,7 @@ fn validate_natives(
         let id = &import.instance.declaration;
         if FoundationNative::for_id(id).is_none() {
             require(
-                host_calls::accepts(native, import),
+                host_calls::accepts(graph, native, import),
                 "unsupported compact Host call policy or carrier",
             )?;
             require(

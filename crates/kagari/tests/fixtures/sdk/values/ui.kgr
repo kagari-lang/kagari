@@ -1,0 +1,8 @@
+use ui::{View, WindowKey};
+
+static var CLICKS: i32 = 0;
+
+pub fn on_click(target: WindowKey) -> View {
+    CLICKS += 1;
+    View { target, clicks: CLICKS }
+}

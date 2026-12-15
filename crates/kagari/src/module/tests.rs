@@ -172,9 +172,8 @@ fn inventory(multiplier: i32) -> Result<NativeModule> {
 
 #[test]
 fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -> Result<()> {
-    let engine = Engine::builder()
-        .add_modules([inventory(2)?, combat(COMBAT)?])?
-        .build()?;
+    let install = || Engine::builder().add_modules([inventory(2)?, combat(COMBAT)?]);
+    let engine = install()?.build()?;
     let source = include_str!("../../tests/fixtures/sdk_modules.kgr");
     let live = engine.compile(source)?.into_shared();
     let hit = live.bind_scoped::<Player, (), i32>("hit")?;
@@ -222,21 +221,27 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
             if declaration.name() == Some("send_message")),
         "{error:?}"
     );
-    for (installation, expected) in [(engine, 79), (other, 71)] {
+    for (installation, expected, jit) in [
+        (engine, 79, false),
+        (other, 71, false),
+        #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+        (install()?.with_jit().build()?, 79, true),
+    ] {
         let program = installation.load_bytes(&bytes)?;
         let run = program.bind_scoped::<Player, (), i32>("hit")?;
         let mut actor = program.actor();
         let mut player = Player { hp: 100, level: 3 };
         assert_eq!(actor.scope_host(&run, &mut player, ())?, expected);
         assert_eq!((player.hp, player.level), (expected, 3));
+        assert_eq!(actor.jit_entries(), u64::from(jit), "hit");
     }
     Ok(())
 }
 
 #[test]
 fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Result<()> {
-    let engine = Engine::builder()
-        .module("game::combat", |m| {
+    let install = || {
+        Engine::builder().module("game::combat", |m| {
             m.host_type::<Player>()?;
             m.value_type::<Score>()?;
             send_message(m)?;
@@ -244,8 +249,9 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
                 p.hp -= costs.into_iter().sum::<i32>();
                 p.hp
             })
-        })?
-        .build()?;
+        })
+    };
+    let engine = install()?.build()?;
     let invalid = include_str!("../../tests/fixtures/sdk/player-readonly.kgr");
     let Err(Error::Preparation(error)) = engine.compile(invalid) else {
         panic!("a writable method does not authorize writes to readonly fields");
@@ -278,7 +284,16 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
             .any(|note| note.contains("game::combat::Player::spend") && note.contains("i32")),
         "{record:?}"
     );
-    let program = engine.load_bytes(&engine.export_bytes(source)?)?;
+    let bytes = engine.export_bytes(source)?;
+    check_receiver_cleanup(&engine, &bytes, false)?;
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    check_receiver_cleanup(&install()?.with_jit().build()?, &bytes, true)?;
+    Ok(())
+}
+
+fn check_receiver_cleanup(engine: &Engine, bytes: &[u8], jit: bool) -> Result<()> {
+    let entries_per_call = u64::from(jit);
+    let program = engine.load_bytes(bytes)?;
     let spend = program.bind_scoped::<Player, (), i32>("spend")?;
     let send = program.bind_scoped::<Player, (), i32>("send")?;
     let mut actor = program.actor().with_conversion_limits(ConversionLimits {
@@ -293,6 +308,7 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
         "{input}"
     );
     assert_eq!(player.hp, 100);
+    assert_eq!(actor.jit_entries(), entries_per_call, "failed spend");
     let output = actor.scope_host(&send, &mut player, ()).unwrap_err();
     assert_eq!(
         output.kind(),
@@ -300,11 +316,22 @@ fn host_method_conversion_limits_guard_mutation_and_release_the_receiver() -> Re
         "{output}"
     );
     assert_eq!(player.hp, 97);
+    assert_eq!(actor.jit_entries(), 2 * entries_per_call, "failed send");
 
     let mut actor = actor.with_conversion_limits(ConversionLimits::default());
     assert_eq!(actor.scope_host(&send, &mut player, ())?, 97);
+    assert_eq!(
+        actor.jit_entries(),
+        3 * entries_per_call,
+        "send after failure"
+    );
     assert_eq!(actor.scope_host(&spend, &mut player, ())?, 88);
     assert_eq!(player.hp, 88);
+    assert_eq!(
+        actor.jit_entries(),
+        4 * entries_per_call,
+        "spend after failure"
+    );
     Ok(())
 }
 

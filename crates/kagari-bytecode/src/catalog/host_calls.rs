@@ -28,7 +28,17 @@ use kagari_types::{
 };
 use std::collections::HashSet;
 
-pub(super) fn accepts(native: &NativeDeclaration, import: &NativeImport) -> bool {
+fn opaque(graph: &Graph<'_>, index: usize, id: &DefinitionId) -> bool {
+    graph.nominal(id, index).is_some_and(|definition| {
+        definition.kind == TypeDefKind::NativeStorage(NativeStorageLayout::Opaque)
+    })
+}
+
+pub(super) fn accepts(
+    graph: &Graph<'_>,
+    native: &NativeDeclaration,
+    import: &NativeImport,
+) -> bool {
     let Some(policy) = &native.function.host_policy else {
         return true;
     };
@@ -49,7 +59,12 @@ pub(super) fn accepts(native: &NativeDeclaration, import: &NativeImport) -> bool
             import.signature.result.kind(),
             TyKind::Builtin(BuiltinType::Unit)
         );
-    text || host_handle_call(native) || host_value_method(native)
+    text || host_handle_call(native)
+        || host_value_method(native, |id| {
+            graph
+                .owner(native.declaration.module())
+                .is_ok_and(|owner| opaque(graph, owner, id))
+        })
 }
 
 /// Expand each DTO declaration at most once in the supplying module's scope.
@@ -93,7 +108,7 @@ impl<'a> Methods<'a> {
             return Ok(());
         };
         require(
-            host_value_method(native)
+            host_value_method(native, |id| opaque(graph, index, id))
                 && matches!(graph.public_type(owner, index), Some(PublicItem::Type(ty))
                     if matches!(ty.kind, TypeDefKind::Host(policy) if policy.ownership == HostTypeOwnership::HostRoot))
                 && graph
@@ -140,16 +155,12 @@ impl<'a> Methods<'a> {
                         pending.extend(&variant.payload);
                     }
                 }
-                // Only a DTO field may carry an explicitly rooted Native object.
-                // Direct parameters and results were checked by host_value_method.
+                // DTO fields can carry rooted Native objects. Direct leaves
+                // additionally require snapshot authorization at installation.
                 TyKind::NativeObject(nominal)
                     if nominal.arguments.is_empty()
-                        && graph.nominal(&nominal.declaration, index).is_some_and(
-                            |definition| {
-                                definition.kind
-                                    == TypeDefKind::NativeStorage(NativeStorageLayout::Opaque)
-                            },
-                        ) => {}
+                        && nominal.associated_types.is_empty()
+                        && opaque(graph, index, &nominal.declaration) => {}
                 _ => return Err(VerifyError::InvalidProduct("unsupported Host value field")),
             }
         }

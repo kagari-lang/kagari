@@ -1,10 +1,12 @@
 use super::compact::{self, Counter, READER};
+#[cfg(all(feature = "jit", not(target_family = "wasm")))]
+use kagari::engine::with_jit;
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
     compact::{
-        CompactProviders, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot, LinkError,
-        NativeFault, NativeRef, RuntimeLimits, SharedHost, SharedProgram, TypedFunc, UniqueHost,
-        Update,
+        CompactProviders, Engine, HostCtx, HostDeclaration, HostFn, HostPackage, HostRoot,
+        HostSchema, LinkError, NativeFault, NativeRef, Runtime, RuntimeLimits, SharedHost,
+        SharedProgram, TypedFunc, UniqueHost, Update,
     },
     error::RuntimeErrorKind,
 };
@@ -119,8 +121,15 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
         },
     )
     .unwrap();
+    exercise(&engine, &schema, &first, &second, false);
+    #[cfg(all(feature = "jit", not(target_family = "wasm")))]
+    exercise(&with_jit(engine).unwrap(), &schema, &first, &second, true);
+}
+
+fn exercise(engine: &Engine, schema: &Arc<HostSchema>, first: &[u8], second: &[u8], jit: bool) {
+    let cancel = CancellationToken::default();
     let program = engine
-        .link(compact::decode(&first, &cancel), &cancel)
+        .link(compact::decode(first, &cancel), &cancel)
         .unwrap()
         .into_shared();
     let save = program.bind::<HostArgument, ()>("save").unwrap();
@@ -139,12 +148,12 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
     let retained = RetainedRoot::default();
     let update = program
         .prepare_update_with(&cancel, |_, _| {
-            Ok::<_, LinkError>(compact::decode(&second, &cancel))
+            Ok::<_, LinkError>(compact::decode(second, &cancel))
         })
         .unwrap();
     let registration = actor
         .register_host::<Counter, _>(
-            &schema,
+            schema,
             CounterState {
                 answer,
                 mutate,
@@ -160,23 +169,41 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
         .call_with_cancel(save, (root.as_ref(),), &cancel)
         .unwrap();
     assert_eq!(actor.call_with_cancel(saved, (21,), &cancel).unwrap(), 42);
+
+    let check_frames = |actor: &mut Runtime, frames, operation: &str| {
+        let counts = actor.take_backend_observation().unwrap();
+        let expected = if jit { (0, frames, 0) } else { (frames, 0, 0) };
+        assert_eq!(
+            (counts.interpreted, counts.jit, counts.aot),
+            expected,
+            "{operation}"
+        );
+    };
+    actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(saved, (22,), &cancel).unwrap(), 22);
+    check_frames(&mut actor, 2, "read_saved and conflicting mutate");
+    actor.start_backend_observation();
     assert_eq!(
         actor
             .call_with_cancel(mutate, (root.as_ref(),), &cancel)
             .unwrap(),
         1
     );
+    check_frames(&mut actor, 1, "mutate after conflict");
 
+    actor.start_backend_observation();
     let error = actor.call_with_cancel(saved, (-1,), &cancel).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
     assert!(error.to_string().contains("expected host trap"), "{error}");
+    check_frames(&mut actor, 1, "read_saved trap");
+    actor.start_backend_observation();
     assert_eq!(
         actor
             .call_with_cancel(mutate, (root.as_ref(),), &cancel)
             .unwrap(),
         2
     );
+    check_frames(&mut actor, 1, "mutate after trap");
 
     drop(retained.lock().unwrap().take());
     drop(root);
@@ -189,6 +216,18 @@ fn rooted_host_interfaces_keep_live_loans_across_reentry_reload_and_trap_cleanup
         actor.call_with_cancel(fresh, (&root, 21), &cancel).unwrap(),
         43
     );
+
+    // Only the saved interface supplies a receiver. Revocation must be checked
+    // during dispatch even with the proxy still rooted in Rust.
+    actor.remove_host::<Counter>(&registration).unwrap();
+    actor.start_backend_observation();
+    let revoked = actor.call_with_cancel(saved, (21,), &cancel).unwrap_err();
+    assert_eq!(revoked.kind(), RuntimeErrorKind::HostCallFailure);
+    assert!(
+        revoked.to_string().contains("stale Host capability"),
+        "{revoked}"
+    );
+    check_frames(&mut actor, 1, "read_saved after revocation");
     actor.call_with_cancel(clear, (), &cancel).unwrap();
     assert_eq!(actor.call_with_cancel(saved, (21,), &cancel).unwrap(), -1);
 }

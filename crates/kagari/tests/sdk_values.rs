@@ -1,12 +1,21 @@
 //! The SDK's typed conversions use the same actor as dynamic roots and callbacks.
 #![cfg(feature = "source")]
 
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+#[path = "sdk_values/automation.rs"]
+mod automation;
+#[cfg(feature = "derive")]
+#[path = "sdk_values/game.rs"]
+mod game;
 #[cfg(feature = "derive")]
 #[path = "sdk_values/purchase.rs"]
 mod purchase;
 #[cfg(feature = "derive")]
 #[path = "sdk_values/shared.rs"]
 mod shared;
+#[cfg(feature = "derive")]
+#[path = "sdk_values/ui.rs"]
+mod ui;
 
 #[cfg(feature = "derive")]
 use std::{

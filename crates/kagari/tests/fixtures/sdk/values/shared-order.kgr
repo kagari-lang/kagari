@@ -1,6 +1,12 @@
 use core::future::Future;
 
-use shop::{Order, Skill, quote};
+use core::option::Option;
+
+use shop::{Buyer, Order, Skill, quote};
+
+pub fn reserve(buyer: Buyer, skill: Skill) -> Option<Skill> {
+    buyer.reserve(skill)
+}
 
 pub async fn buy(order: Order, limit: Future<Skill>) -> Skill {
     val offer = quote(order).await;

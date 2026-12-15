@@ -135,7 +135,7 @@ impl<'a> HostPackage<'a> {
             let Some(TyKind::Host(owner)) = callback.signature.params.first().map(Ty::kind) else {
                 return Err(native_error(id, NativeLinkFault::Mismatch));
             };
-            if !host_value_method(authorized) {
+            if !host_value_method(authorized, |id| self.native.storage().is_snapshot(id)) {
                 return Err(native_error(id, NativeLinkFault::Mismatch));
             }
             self.host

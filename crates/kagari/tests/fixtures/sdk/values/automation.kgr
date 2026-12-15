@@ -1,0 +1,16 @@
+use alloc::string::String;
+
+use assets::{Batch, FileOutcome, list_assets, save_batch};
+
+use std::collections::HashMap;
+
+pub async fn resize(width: u32) -> [FileOutcome] {
+    val paths = list_assets().await;
+    val requests: HashMap<String, u32> = HashMap::new();
+    var i = 0u64;
+    while i < paths.len() {
+        requests.insert(paths[i], width);
+        i += 1u64;
+    }
+    save_batch(Batch { requests }).await
+}

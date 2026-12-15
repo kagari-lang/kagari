@@ -10,11 +10,13 @@ use std::{
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{
-        BindError, CancellationToken, ConversionLimits, ConversionStage, FutureRoot, NativeRoot,
+        BindError, CancellationToken, ConversionLimits, ConversionStage, FutureRoot, InstallError,
+        NativeRoot,
     },
     prelude::*,
 };
 use kagari_bytecode::artifact::CompactArtifact;
+use kagari_runtime::compact::NativeLinkFault;
 
 const V1: &str = include_str!("../fixtures/sdk/values/shared-v1.kgr");
 const V2: &str = include_str!("../fixtures/sdk/values/shared-v2.kgr");
@@ -104,6 +106,11 @@ fn retained_skill_uses_new_code_but_keeps_its_original_table() -> kagari::Result
     Ok(())
 }
 
+#[derive(HostType)]
+struct Buyer {
+    reserved: i32,
+}
+
 #[derive(KagariValue)]
 struct Order {
     offer: Shared<Skill>,
@@ -115,6 +122,15 @@ fn an_async_order_returns_the_original_snapshot_to_a_different_actor() -> kagari
     let engine = Engine::builder()
         .module("shop", |m| {
             m.value_type::<Order>()?;
+            m.host_type::<Buyer>()?;
+            m.method(
+                "Buyer",
+                "reserve",
+                |buyer: &mut Buyer, skill: Shared<Skill>| {
+                    buyer.reserved += skill.as_ref().damage;
+                    Some(skill)
+                },
+            )?;
             m.shared_type::<Skill>()?;
             m.method(
                 "Skill",
@@ -169,8 +185,33 @@ fn an_async_order_returns_the_original_snapshot_to_a_different_actor() -> kagari
     assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
     let reply = actor.read_outcome(&task.outcome().unwrap())?;
     drop(actor);
-    let retained = program.actor().call(echo, (reply,))?;
-    assert!(ptr::eq(owner.as_ref(), retained.as_ref()));
+    let mut other = program.actor();
+    let retained = other.call(echo, (reply,))?;
+    let reserve =
+        program.bind_scoped::<Buyer, (Shared<Skill>,), Option<Shared<Skill>>>("reserve")?;
+    let mut buyer = Buyer { reserved: 0 };
+    let returned = other
+        .scope_host(&reserve, &mut buyer, (retained,))?
+        .unwrap();
+    assert_eq!(buyer.reserved, 4);
+    assert!(ptr::eq(owner.as_ref(), returned.as_ref()));
+
+    // An identical script path and opaque layout cannot authorize a mutable
+    // actor-local Native root in the same structural result position.
+    let invalid = Engine::builder()
+        .module("shop", |m| {
+            m.host_type::<Buyer>()?;
+            m.native_type::<Editable>()?;
+            m.method(
+                "Buyer",
+                "reserve",
+                |_: &mut Buyer| -> Option<NativeRoot<Editable>> { None },
+            )
+        })?
+        .build();
+    assert!(matches!(invalid, Err(Error::Installation(error))
+        if matches!(*error, InstallError::Native { source: NativeLinkFault::Mismatch, ref declaration }
+            if declaration.name() == Some("reserve"))));
     Ok(())
 }
 
