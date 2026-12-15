@@ -1414,7 +1414,7 @@ callee must see (7, 9) on a private entry and on recovery. The previous
 projection dropped the move origin. A nonadjacent move wrote memory
 unconditionally, even when the private callee accepted two registers.
 
-The first executable [NativeSsa](../crates/kagari-codegen/src/ssa.rs)
+The first executable [NativeSsa](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
 slice gives surviving scalar-only moves an original word PC and a
 typed definition. The call reads an ordered range of definitions.
 A merge of different reaching values receives a parameter and inputs
@@ -1607,6 +1607,89 @@ structure, fmt, workspace Clippy and diff checks passed. Strengthened
 coverage distinguishes a copied one from 65,537 with identical low
 bits, a hidden temporary and a changed backedge. Full suites and
 platform AOT remain in CI.
+
+### NA01 scalar inputs on the verified graph
+
+A switch stages its selector at PC 0, assigns a constant on each
+dense row, and replaces the argument at PC 7 only for key 100.
+The local is 99 at the call regardless of path. Folding rows redirects
+edges, so a value arriving via a removed row must now come from the
+selecting block. The residual switch carries the same inputs. It can
+still enter the shared default or the outlier. Keep the original
+move on the folded and shared paths, the replacement on the outlier,
+and discard an unused move without dropping its source expression.
+
+[Projection](../crates/kagari-bytecode/src/native/jit.rs) records the
+verified ordinal and whether expansion consumed a complete adjacent
+group. [Local and window definitions](../crates/kagari-bytecode/src/native/ssa.rs)
+share the same search over actual writes and predecessor exits.
+[Resolve](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
+the original ordered operands over those edges with explicit switch
+redirections. The compiler no longer reconstructs the CFG and the
+effects of consumption from transformed instructions. A position
+cannot remain live past a consume or a backedge. This is a verifier
+guarantee. It would be incorrect for local definitions, which can be
+cyclic. Tiered inputs own the projected values and transfers until
+emission or disposal. Count these alongside slots and switch payloads.
+No KBC or Runtime ABI change. Custom Rust producers of `JitBody` now
+supply the scalar argument table for surviving snapshots.
+
+**Scale.** For a stripped checked body stage the same I32 value 1
+in 128 distinct positions. Insert 32,768 `Jump +1` operations before
+the call to `fold(p0, ..., p127) = p0 + p127 - 1`, shift origins,
+rebuild evidence, verify, encode and decode. The call at word 32,897
+needs 128 values and no transfers. Memoizing every (block, position)
+created over four million entries. A 2,671-byte product needed a
+323,239,827-byte incremental projection peak. Each window move reads
+a local, so the dependencies of a position cannot include another
+position. Group nonlocal queries by position, write results into
+declaration order and reuse one temporary input per block. This alone
+reduced the peak to 8,407,955 bytes. It still visited the chain for
+every position. Share the reaching exit of a single earlier predecessor
+when a block defines nothing in the requested namespace. Preserve the
+real edge for transfers and retain separate ingress to block zero.
+
+**Evidence.** Same NA00 Mac and toolchain, release workers and
+separate diagnostic builds as [scalar inputs](#na01-scalar-argument-definitions).
+The grouped form took 62.76 ms versus 3.18 ms for one argument.
+Sharing exits gave 2.23 and 2.88 ms respectively (projection including
+drop, two warmups then seven samples in one process, insufficient for
+a width ranking). Peak incremental allocator requests fell to 7,759,239
+and 7,735,069 bytes respectively. Both returned 1 on VM and JIT with
+two observed frames, as did the 128-argument controls with one and
+16,384 jumps. The unrolled and looped staging controls retained seven
+observed frames, six warm private calls and byte-identical arm64 text
+for all fourteen emitted entries against dd1b40758.
+
+For each of the 14 AWFY, five literal, four staging and wide96
+stripped inputs, compare both call policies to that commit. Expanding
+value IDs into typed move PCs and predecessor inputs matched for all
+56 call sites with surviving scalar operands. For the same verified
+input compare Inline projection and drop, including the old argument
+builder for every eligible body on the baseline. Four alternating
+process pairs, two warmups and eleven batches of 25 projections above
+20,000 input bytes or 300 otherwise, gave medians of 10.16 to 8.61 µs
+for Storage, 109.57 to 103.31 µs for Json, 3.51 to 3.51 µs for the
+looped staging control, 3.60 to 4.08 µs unrolled and 24.13 to 26.86 µs
+for wide96. The first implementation allocated a list per written
+place including unrelated locals and took 54.92 µs on wide96. A flat
+index of definitions in the queried namespace avoids that work.
+Retained Inline projection across AWFY grew from 954,853 to 961,541
+bytes. Wide96 grew from 20,207 to 25,787. No execution speedup claimed.
+
+**From scratch.** Keep the common demand-driven definition owner and
+the separation between edge identity and value origin. Reject using
+a word PC as an additional lookup key for values in the final form.
+Give moves and calls direct operand IDs, retire the independent
+adjacent scalar lists and feed cyclic local definitions to executable
+loops. Managed storage, effects, resume inputs and private ABI work
+remain open.
+
+Sixteen projection and three backend tests passed with cancellation
+disabled and enabled. Four Runtime and six SDK cases covered tier
+budgets, publication, fault sites, reload, private calls, restart and
+switch exits. Structure, format, workspace Clippy and diff checks
+passed. The Windows object test and full matrices remain in CI.
 
 ### Evidence at each checkpoint
 

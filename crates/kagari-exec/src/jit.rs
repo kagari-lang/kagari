@@ -2,6 +2,7 @@
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     ffi::{c_int, c_void},
+    ops::Range,
     ptr,
     sync::Arc,
 };
@@ -33,8 +34,25 @@ pub struct JitBody {
     /// consuming operation retires this suffix, including unused arguments.
     pub outgoing_refs: usize,
     pub outgoing_scalars: usize,
+    /// Evaluated scalar inputs needed across operations or CFG edges.
+    pub arguments: Option<Box<ScalarArguments>>,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<JitBlock>,
+}
+
+/// Values for the surviving scalar calls in one body. Value IDs index
+/// `types`. Tables are ordered by the source PC or predecessor block.
+/// Physical window offsets belong to the call's recovery adapter.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ScalarArguments {
+    pub types: Vec<ValueType>,
+    /// (move word PC, value ID) at the original evaluation point.
+    pub captures: Vec<(usize, usize)>,
+    /// (call word PC, range in `operands`), in declaration order per call.
+    pub calls: Vec<(usize, Range<usize>)>,
+    pub operands: Vec<usize>,
+    /// (projected predecessor, input ID, successor parameter ID).
+    pub transfers: Vec<(usize, usize, usize)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

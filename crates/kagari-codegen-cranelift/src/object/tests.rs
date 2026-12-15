@@ -7,7 +7,7 @@ use kagari_exec::{
     jit::{
         CallArgs, CallSite, CallTarget, JitBlock, JitBody,
         JitInstruction::{Call, Numeric, Stage},
-        JitSlot,
+        JitSlot, ScalarArguments,
         ScalarOperand::Slot,
         ScalarTerminator::Return,
     },
@@ -28,6 +28,13 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
 
     let bodies = [
         Some(JitBody {
+            arguments: Some(Box::new(ScalarArguments {
+                types: vec![F64],
+                captures: vec![(8, 0)],
+                calls: vec![(9, 0..1)],
+                operands: vec![0],
+                transfers: vec![],
+            })),
             overflow: Default::default(),
             slots: vec![F64, F64],
             param_count: 2,
@@ -69,6 +76,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
         None,
         Some(JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: Vec::new(),
             param_count: 0,

@@ -11,7 +11,7 @@ use std::ops::Range;
 
 /// A position within the named bank. Local and outgoing positions use
 /// separate origins, even when their numeric indices coincide.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Slot {
     Root(u16),
     Scalar(u16),

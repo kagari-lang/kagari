@@ -1,7 +1,7 @@
 use super::*;
 use kagari_exec::{
     abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
-    jit::{JitBlock, JitEntry, JitSlot, JitVmCtx, Selection},
+    jit::{JitBlock, JitEntry, JitSlot, JitVmCtx, ScalarArguments, Selection},
 };
 use std::sync::atomic::AtomicUsize;
 
@@ -47,6 +47,7 @@ unsafe impl JitPreparation for UnitCompiler {
 
 fn empty() -> JitBody {
     JitBody {
+        arguments: None,
         overflow: Default::default(),
         slots: vec![],
         param_count: 0,
@@ -129,6 +130,17 @@ fn variable_sized_switch_and_scalar_slots_consume_the_same_budget() {
     }));
     assert_eq!(charge(&body, WORK_LIMIT), None);
     assert_eq!(charge(&body, WORK_LIMIT + 2), Some(0));
+
+    // Two captures supply one block parameter used by a call.
+    body.arguments = Some(Box::new(ScalarArguments {
+        types: vec![ValueType::I32; 3],
+        captures: vec![(4, 0), (8, 1)],
+        transfers: vec![(1, 0, 2), (2, 1, 2)],
+        calls: vec![(12, 0..1)],
+        operands: vec![2],
+    }));
+    assert_eq!(charge(&body, WORK_LIMIT + 7), None);
+    assert_eq!(charge(&body, WORK_LIMIT + 8), Some(0));
 }
 
 #[test]

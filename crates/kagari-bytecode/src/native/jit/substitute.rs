@@ -45,39 +45,36 @@ impl Projection<'_> {
         &self,
         index: usize,
         call: CallSite,
-        block: &mut Vec<JitInstruction>,
+        block: &[JitInstruction],
         budget: &mut Budget,
-    ) {
-        let (op, deferred) =
-            if let Some(site) = self.inline_call(index, call, block, &mut budget.expansion) {
-                let deferred = match &site.args {
-                    InlineArgs::Snapshot { count, .. } => usize::from(*count),
-                    InlineArgs::Banks(args) => args.sources.len(),
-                };
-                let constructor = if matches!(site.body, InlineBody::Fresh { .. }) {
-                    2
-                } else {
-                    0
-                };
-                (
-                    JitInstruction::Inline(Box::new(site)),
-                    deferred + constructor,
-                )
-            } else if let Some(direct) = self.direct_call(index, call, block, None) {
-                let count = direct.sources.len();
-                (JitInstruction::Direct(Box::new(direct)), count)
-            } else if budget.dispatch > 0
-                && !self.targets.closures.is_empty()
-                && let Some(group) = self.dispatch(index, call, block, budget.dispatch)
-            {
-                budget.dispatch -= group.len();
-                let count = group[0].sources.len();
-                (JitInstruction::Dispatch(group), count)
-            } else {
-                (JitInstruction::Call(call), 0)
+    ) -> (JitInstruction, usize) {
+        if let Some(site) = self.inline_call(index, call, block, &mut budget.expansion) {
+            let deferred = match &site.args {
+                InlineArgs::Snapshot { count, .. } => usize::from(*count),
+                InlineArgs::Banks(args) => args.sources.len(),
             };
-        block.truncate(block.len() - deferred);
-        block.push(op);
+            let constructor = if matches!(site.body, InlineBody::Fresh { .. }) {
+                2
+            } else {
+                0
+            };
+            (
+                JitInstruction::Inline(Box::new(site)),
+                deferred + constructor,
+            )
+        } else if let Some(direct) = self.direct_call(index, call, block, None) {
+            let count = direct.sources.len();
+            (JitInstruction::Direct(Box::new(direct)), count)
+        } else if budget.dispatch > 0
+            && !self.targets.closures.is_empty()
+            && let Some(group) = self.dispatch(index, call, block, budget.dispatch)
+        {
+            budget.dispatch -= group.len();
+            let count = group[0].sources.len();
+            (JitInstruction::Dispatch(group), count)
+        } else {
+            (JitInstruction::Call(call), 0)
+        }
     }
 
     fn dispatch(

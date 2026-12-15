@@ -21,7 +21,7 @@ use kagari_exec::{
         JitInstruction::{
             Constant, Copy, CopyRoot, Effect, Hash, Numeric, Stage, StageBank, StaticRoot,
         },
-        JitSlot, JitVmCtx, PollSite,
+        JitSlot, JitVmCtx, PollSite, ScalarArguments,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
         ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
@@ -225,6 +225,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         &mut owner,
         [
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
@@ -241,6 +242,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![I64],
                 param_count: 1,
@@ -257,6 +259,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![],
                 param_count: 0,
@@ -309,6 +312,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
         &mut owner,
         [
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
@@ -334,6 +338,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![F64, F64, F64, F64],
                 param_count: 2,
@@ -384,6 +389,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![I32, I64],
                 param_count: 1,
@@ -457,6 +463,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
@@ -496,6 +503,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         &mut owner,
         [
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![I64, I64],
                 param_count: 2,
@@ -527,6 +535,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 ],
             },
             JitBody {
+                arguments: None,
                 overflow: Default::default(),
                 slots: vec![I32],
                 param_count: 1,
@@ -605,6 +614,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![I32, Bool],
             param_count: 2,
@@ -704,6 +714,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,

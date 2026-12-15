@@ -253,7 +253,7 @@ struct BodyLowering<'a> {
     vmctx: ir::Value,
     pointer: ir::Type,
     runtime: ir::Value,
-    calls: CallLowering,
+    calls: CallLowering<'a>,
     effects: Option<ir::SigRef>,
     direct_calls: DirectCalls<'a>,
     copies: &'a [u32],

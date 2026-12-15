@@ -60,6 +60,13 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: Some(Box::new(ScalarArguments {
+                types: vec![I32, I32, I32, F64, Bool, Bool],
+                captures: vec![(32, 5), (33, 0), (34, 1), (35, 3), (36, 4)],
+                transfers: vec![(1, 0, 2), (2, 1, 2)],
+                calls: vec![(call_pc, 0..3)],
+                operands: vec![2, 3, 4],
+            })),
             overflow: Default::default(),
             slots: vec![I32, F64, Bool],
             param_count: 3,
@@ -184,6 +191,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: None,
             overflow: Default::default(),
             slots: vec![I32, F32],
             param_count: 2,
@@ -265,6 +273,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
 
     // Exercise the linked plan, including any deferred local copies.
     let body = JitBody {
+        arguments: None,
         overflow: Default::default(),
         slots: vec![I32, I32, F64],
         param_count: 2,
@@ -412,6 +421,13 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            arguments: Some(Box::new(ScalarArguments {
+                types: vec![F64, F64, I32],
+                captures: vec![(call_pc - 3, 0), (call_pc - 2, 1), (call_pc - 1, 2)],
+                transfers: vec![],
+                calls: vec![(call_pc, 0..3)],
+                operands: vec![0, 1, 2],
+            })),
             overflow: Default::default(),
             slots: vec![F64, F64, I32],
             param_count: 3,
