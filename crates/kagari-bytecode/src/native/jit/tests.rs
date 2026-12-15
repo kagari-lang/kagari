@@ -1,12 +1,17 @@
-use super::{CallPolicy, project, project_effect};
+use super::{CallPolicy, effect, frame_effect, project};
 use crate::{
     evidence::project_evidence,
     program::{
-        CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin, SlotBank,
-        SlotType,
+        CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin, SlotType,
     },
-    verify::VerifiedCompactProgram,
-    word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
+    verify::{
+        VerifiedCompactProgram,
+        operands::{
+            Operation, Outgoing,
+            Slot::{Root, Scalar},
+        },
+    },
+    word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -230,8 +235,9 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 import: 0,
             },
         ),
-        (Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 }),
+        // Move order differs from the declared capture order.
         (Opcode::MoveToOutScalar, Operands::Ab { a: 2, b: 0 }),
+        (Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 }),
         (
             Opcode::MakeClosure,
             Operands::MakeClosure {
@@ -301,6 +307,10 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
 
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
+    let operands = &sealed.flow(FunctionRef::new(0)).operands;
+    assert_eq!(operands.arguments(4), Some([Root(0), Scalar(0)].as_slice()));
+    assert_eq!(operands.operations[6].reads, [Some(Root(1)), None, None]);
+    assert_eq!(operands.arguments(6), Some([Scalar(0)].as_slice()));
     let creator = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
@@ -317,8 +327,8 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 },
                 result: JitSlot::Scalar(0)
             }),
-            JitInstruction::CopyRoot { dst: 2, src: 0 },
             JitInstruction::StageBank { dst: 2, src: 0 },
+            JitInstruction::CopyRoot { dst: 2, src: 0 },
             // String storage is opaque, but a closure needs a transitive
             // retention check for any capture graph.
             JitInstruction::Construct {
@@ -498,6 +508,9 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     fixture.body(body, vec![]);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
+    let op = &sealed.flow(FunctionRef::new(0)).operands.operations[7];
+    assert_eq!(op.outgoing, Outgoing::LocalRefs(1..2));
+    assert_eq!((op.temporary, op.write), (Some(Root(6)), Some(Root(1))));
     let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
         .unwrap()
         .unwrap();
@@ -508,6 +521,16 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             requires_host_check: false,
         })
     ));
+    let concat = sealed.instructions(FunctionRef::new(0)).unwrap()[7].start_pc;
+    assert!(
+        body.blocks[0]
+            .instructions
+            .contains(&JitInstruction::Effect {
+                pc: concat,
+                inputs: [None, None],
+                output: None
+            })
+    );
     let bindings = body
         .blocks
         .iter()
@@ -553,78 +576,102 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
 
 #[test]
 fn jit_projection_effects_use_locals_not_receivers_metadata_or_windows() {
-    let field = Operands::Field {
-        receiver: 2,
-        value: 3,
-        field: 4,
-    };
-    let indexed = Operands::Index { reg: 5, index: 6 };
-    let interface = |bank| Operands::MakeInterface {
-        dst: 1,
-        receiver: 2,
-        bank,
-        table: 3,
-    };
-    let test_cases = [
-        (Opcode::HostSetFieldScalar, field, Some(3), None),
-        (Opcode::HostGetFieldScalar, field, None, Some(3)),
-        (Opcode::HostSetFieldRef, field, None, None),
-        (Opcode::HostGetFieldRef, field, None, None),
-        (Opcode::StoreStaticScalar, indexed, Some(5), None),
-        (Opcode::LoadStaticScalar, indexed, None, Some(5)),
-        (Opcode::StoreStaticRef, indexed, None, None),
-        (Opcode::LoadStaticRef, indexed, None, None),
+    let r = Some(Root(2));
+    let s = Some(Scalar(3));
+    let other = Some(Scalar(5));
+    let empty = [None; 2];
+    for (opcode, reads, write, inputs, output) in [
+        (
+            Opcode::HostSetFieldScalar,
+            [r, s, None],
+            None,
+            [Some(3), None],
+            None,
+        ),
+        (
+            Opcode::HostGetFieldScalar,
+            [r, None, None],
+            s,
+            empty,
+            Some(3),
+        ),
+        (
+            Opcode::HostSetFieldRef,
+            [r, Some(Root(3)), None],
+            None,
+            empty,
+            None,
+        ),
+        (
+            Opcode::HostGetFieldRef,
+            [r, None, None],
+            Some(Root(3)),
+            empty,
+            None,
+        ),
+        (
+            Opcode::StoreStaticScalar,
+            [other, None, None],
+            None,
+            [Some(5), None],
+            None,
+        ),
+        (Opcode::LoadStaticScalar, [None; 3], other, empty, Some(5)),
+        (Opcode::StoreStaticRef, [r, None, None], None, empty, None),
+        (Opcode::LoadStaticRef, [None; 3], r, empty, None),
         (
             Opcode::MakeInterface,
-            interface(SlotBank::Scalar),
-            Some(2),
+            [Some(Scalar(2)), None, None],
+            Some(Root(1)),
+            [Some(2), None],
             None,
         ),
-        (Opcode::MakeInterface, interface(SlotBank::Ref), None, None),
+        (
+            Opcode::MakeInterface,
+            [r, None, None],
+            Some(Root(1)),
+            empty,
+            None,
+        ),
         (
             Opcode::UpcastInterface,
-            Operands::Ab { a: 1, b: 2 },
-            None,
-            None,
-        ),
-        (
-            Opcode::StrConcatN,
-            Operands::StrConcatN {
-                dst: 1,
-                base: 41,
-                array: 2,
-                count: 3,
-            },
-            None,
+            [r, None, None],
+            Some(Root(1)),
+            empty,
             None,
         ),
         (
             Opcode::StringPartsJoin,
-            Operands::Abc { a: 1, b: 2, c: 3 },
-            None,
+            [r, Some(Root(3)), None],
+            Some(Root(1)),
+            empty,
             None,
         ),
-    ];
-    for (opcode, operands, input, output) in test_cases {
-        let instruction = DecodedInstruction {
-            start_pc: 19,
-            next_pc: 20,
-            opcode,
-            operands,
+        (Opcode::MakeRange, [None, s, None], r, [None, Some(3)], None),
+        (
+            Opcode::ArraySetScalar,
+            [r, s, other],
+            None,
+            [Some(3), Some(5)],
+            None,
+        ),
+    ] {
+        let operation = Operation {
+            reads,
+            write,
+            temporary: None,
+            outgoing: Outgoing::Unchanged,
         };
+        assert!(frame_effect(opcode), "{opcode:?}");
         assert_eq!(
-            project_effect(instruction),
-            Some(effect(19, input, output)),
+            effect(19, &operation),
+            JitInstruction::Effect {
+                pc: 19,
+                inputs,
+                output
+            },
             "{opcode:?}"
         );
-    }
-}
-
-fn effect(pc: usize, input: Option<u32>, output: Option<u32>) -> JitInstruction {
-    JitInstruction::Effect {
-        pc,
-        inputs: [input, None],
-        output,
     }
 }
 

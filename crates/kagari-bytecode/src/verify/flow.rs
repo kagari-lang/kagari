@@ -1,5 +1,6 @@
 use super::{
     Budget, VerifyError, charge,
+    operands::Operands,
     origins::{WatchWord, Watches},
     require,
 };
@@ -17,6 +18,11 @@ pub(super) struct Effect {
     pub window: Window,
 }
 
+pub(super) struct WindowInputs {
+    pub counts: [u16; 2],
+    pub slots: Box<[(u32, u32)]>,
+}
+
 #[derive(Default)]
 pub(super) enum Window {
     #[default]
@@ -27,7 +33,7 @@ pub(super) enum Window {
         ty: u32,
     },
     Consume {
-        inputs: Box<[(u32, u32)]>,
+        inputs: WindowInputs,
         mismatch: &'static str,
     },
     /// Reference array inputs occupying an initialized range of locals.
@@ -142,8 +148,8 @@ impl State {
                 self.staged_refs = self.staged_refs.max(Some(end));
             }
             Window::Consume { inputs, mismatch } => {
-                budget.work(inputs.len() + self.window.len())?;
-                for &(slot, ty) in inputs {
+                budget.work(inputs.slots.len() + self.window.len())?;
+                for &(slot, ty) in &inputs.slots {
                     require(self.window[slot as usize] == ty, mismatch)?;
                 }
                 self.window.fill(0);
@@ -359,6 +365,7 @@ impl Cfg {
 pub(crate) struct VerifiedFlow {
     /// Incoming reference and scalar prefixes, including captures.
     pub(crate) inputs: [u32; 2],
+    pub(crate) operands: Operands,
     blocks: Box<[Block]>,
     targets: Box<[u32]>,
 }
@@ -379,6 +386,7 @@ impl Cfg {
         steps: &[Step],
         captures: usize,
         inputs: [usize; 2],
+        roots: [u32; 2],
         budget: &Budget<'_>,
     ) -> Result<VerifiedFlow, VerifyError> {
         let mut blocks = Vec::new();
@@ -408,6 +416,7 @@ impl Cfg {
         }
         Ok(VerifiedFlow {
             inputs: inputs.map(|n| n as u32),
+            operands: Operands::seal(steps, roots[0], roots[1], budget)?,
             blocks: blocks.into_boxed_slice(),
             targets: targets.into_boxed_slice(),
         })

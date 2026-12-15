@@ -836,7 +836,7 @@ The [implementation roadmap](implementation-roadmap.md) records follow-up work.
 | `kagari-mir` | Lowered typed CFGs/instructions, analyses, passes, verification and portable MIR encoding |
 | `kagari-exec` | Executable declarations, logical slots/layouts, checked operations and calls, linked verification, and `abi` for lowering, physical values/calls, helper signatures, backend descriptors and code ownership interfaces |
 | `kagari-bytecode` | Interpreter instructions/programs, bounded artifact encoding and independent verification |
-| `kagari-codegen` | Compilation-only backend interface over verified MIR and owned native products |
+| `kagari-codegen` | Compilation-only backend interfaces, transient native values over verified executable facts and owned native products |
 | `kagari-codegen-cranelift` | Cranelift machine-code emission |
 | `kagari-runtime` | Canonical executable Program, Runtime, interpreter/debugger, scheduling, values, GC, Host/Native APIs, linking, versions and verified core/alloc bootstrap and bindings |
 | `kagari-core-source` | Sole authored source owner for `kagari-core` and `kagari-alloc`, with alias metadata |

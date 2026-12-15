@@ -5,6 +5,7 @@ mod tail_cases;
 
 use super::{
     Budget, VerifyError,
+    operands::Slot,
     product::Product,
     structure::{VerifiedBody, verify_function},
 };
@@ -734,7 +735,16 @@ fn host_field_access_checks_immediate_receiver_and_setter_policy() {
     with_origin(body, Opcode::HostSetFieldScalar, operands);
     with_origin(body, Opcode::HostGetFieldScalar, operands);
     with_origin(body, Opcode::ReturnScalar, Operands::A { a: 0 });
-    assert!(check(&program).is_ok());
+    let sealed = check_body(&program, 0).unwrap();
+    let ops = &sealed.flow.operands.operations;
+    // The receiver and value both occupy position zero in distinct banks.
+    assert_eq!(
+        ops[0].reads,
+        [Some(Slot::Root(0)), Some(Slot::Scalar(0)), None]
+    );
+    assert_eq!(ops[0].write, None);
+    assert_eq!(ops[1].reads, [Some(Slot::Root(0)), None, None]);
+    assert_eq!(ops[1].write, Some(Slot::Scalar(0)));
 
     let other = Ty::host(root.child(DefinitionKind::HostType, "Other", 0).unwrap());
     let body = &mut program.functions[0];
