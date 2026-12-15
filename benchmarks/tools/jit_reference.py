@@ -15,7 +15,8 @@ ORDER = ("none", "original", "speed-latch", "speed", "forms", "speed_and_size-la
 LEVELS = tuple(label for label in ORDER if label not in ("original", "forms", "micro"))
 RECURRENCE = ("forms_direct", "forms_helper", "forms_specialized", "forms_specialized_bounded")
 SWITCH = ("switch_dispatch", "switch_dispatch_table", "switch_dispatch_bounded")
-CALLS = ("delta_pair", "delta_window")
+RAMP_CALLS = ("delta_pair", "delta_window")
+CALLS = (*RAMP_CALLS, "palette_call")
 # A /suffix compares the same JIT samples with a different raw boundary.
 # Only one row for each workload gets a vote in the diagnostic mean.
 CASES = {
@@ -37,9 +38,13 @@ CASES = {
     "switch_dispatch": (None, SWITCH),
     "delta_call": (1.10, ("delta_call", "delta_call_bounded", "delta_flat", "delta_flat_bounded",
                           "delta_scalarized", "delta_scalarized_bounded")),
-    **{name: (1.30, (name, f"{name}_bounded")) for name in CALLS},
+    **{name: (1.30, (name, f"{name}_bounded")) for name in RAMP_CALLS},
     **{f"{name}/inline": (None, (f"{name}_flat", f"{name}_flat_bounded",
-                                f"{name}_scalarized", f"{name}_scalarized_bounded")) for name in CALLS},
+                                f"{name}_scalarized", f"{name}_scalarized_bounded")) for name in RAMP_CALLS},
+    "palette_call": (1.30, ("palette_call", "palette_call_bounded",
+                            "palette_call_switch", "palette_call_switch_bounded")),
+    "palette_call/inline": (None, ("palette_flat", "palette_flat_bounded",
+                                   "palette_flat_switch", "palette_flat_switch_bounded")),
     "forms_direct": (None, RECURRENCE),
     "forms_helper": (None, RECURRENCE),
     "forms_field": (None, RECURRENCE),

@@ -101,7 +101,7 @@ and selected [micro cases](suites/matched/micro_ops/).
 javac -encoding UTF-8 -d target/bench/java-matched benchmarks/tools/MatchedRunner.java
 java -cp target/bench/java-matched MatchedRunner
 java -Xint -cp target/bench/java-matched MatchedRunner forms_direct forms_helper
-java -cp target/bench/java-matched MatchedRunner switch_dispatch switch_call delta_call delta_pair delta_window
+java -cp target/bench/java-matched MatchedRunner switch_dispatch switch_call delta_call delta_pair delta_window palette_call
 ```
 
 For each case the worker reads a volatile input on every invocation, doubles
@@ -244,13 +244,30 @@ scalarized control carries the last four samples and selects the new one
 at a rebase. Both actual and substituted forms retain the checked and
 separately bounded arithmetic variants.
 
+[`palette_call`](suites/matched/micro_ops/palette.kgr) has one ordinary
+static call per byte to decode a 16 by 16 indexed tile. Each of the 256
+keys occurs at least 195 times. Sixteen different outputs contribute to
+the sum of their XORs with the full pixel position. The same-image
+planner pays for the complete decision, including keys sharing an arm.
+Neither a callee name nor a compiler flag affects its eligibility.
+Compare both a 256-key switch and an indexed read of immutable bytes at
+each raw boundary. A bounded control uses the sum of i + 80 as an upper
+bound. The raw harness checks every prefix through the first complete tile.
+Compare called and inline costs within the same implementation and level
+to distinguish call overhead from lookup quality.
+The Java and Lua controls index the same immutable string. For a separate
+source-shaped Java screen, replace the body of `decodePixel` in a temporary
+copy with the 16 grouped `case` arms of `decode_pixel`, using commas between
+keys and a zero default. Run the same driver on that copy. Verify the
+`tableswitch` with `javap -c -private` and inspect compilation separately.
+
 The diagnostic geometric mean gives each row with a limit one vote.
-Screen `delta_pair` and `delta_window` independently. Only a surviving
-call receives the ordinary-call allowance against its fastest actual
+Screen `delta_pair`, `delta_window` and `palette_call` independently.
+Only a surviving call receives the ordinary-call allowance against its fastest actual
 call. Each `/inline` row compares the same JIT samples with inline and
 scalarized versions. A folded or ambiguous site faces all variants
-at the removable-call limit. Withhold the mean if neither site survives
-or either is ambiguous. A timed invocation has one entry plus an
+at the removable-call limit. Withhold the mean if no site survives
+or any site is ambiguous. A timed invocation has one entry plus an
 optional wrapper when folded, plus 50,003 more for a surviving call.
 The direct, helper, field and captured-cell forms use the same
 recurrence as the concrete generic and known interface rows. Keep
@@ -262,13 +279,13 @@ The first invocation can grow Scratch and take a different route.
 Compute `entries_per_invocation` from measured invocations alone.
 Counts are a screen. Confirm the actual machine edge with a separate
 [diagnostic worker](#inspect-jit-code), `--check --micro-ops`,
-`--only=delta_pair` or `--only=delta_window`, `--fixture-evidence` and
+`--only=delta_pair`, `--only=delta_window` or `--only=palette_call`, `--fixture-evidence` and
 the timed KBC and policy. Check the planned and emitted call from
-the actual loop to the two-root field update or the indexed
-write followed by a read. The warmed `OUTER_DIRECT_ENTRIES` for
+the actual loop to the two-root field update, indexed write followed by
+a read or scalar decoder. The warmed `OUTER_DIRECT_ENTRIES` for
 a surviving call must be 50,003 or 50,004
 including a possible wrapper, and exactly one less than the matching
-unobserved JIT count. If both calls fold, find a surviving ordinary
+unobserved JIT count. If all calls fold, find a surviving ordinary
 call before claiming that target.
 The raw workers have no actor, quota, collection or reload behavior.
 Account separately for those differences even on equivalent payloads.

@@ -4446,3 +4446,61 @@ late vacancy and full-width index errors with exact state and PC.
 The selected 14 normal and eight cancellation SDK cases passed,
 including source-free wrapping in the normal set. Fixture format
 and local gates passed for JV90–91. Exhaustive testing stays in CI. Net +31 production lines across both changes.
+
+### JV92 Restore an ordinary machine edge
+
+Both remaining ramp helpers folded in JV91. They retain all controls
+and are now charged as removable. A module boundary cannot guarantee
+a private machine call under future substitution. Do not interfere
+with inlining. Use an independent [tile decoder](../benchmarks/suites/matched/micro_ops/palette.kgr)
+whose complete decision currently exceeds the caller budget. Every
+one of 256 keys is live. In 50003 pixels each complete tile adds
+32644 from the low bytes and the last 83 add 6298. Add the unchanged
+high parts for 1250128678. Compare the grouped cases with the separate
+row-major oracle and byte tables at every key. Keep call and flat,
+switch and immutable array, checked and separately bounded raw
+controls. The sum of i + 80 through 60000 inputs fits i32. JVM and
+Lua use the table directly. No credit for switching to a slower raw
+control or for labelling the whole gap as call overhead.
+
+JV45 on the JV08 host. Rust 1.100, serial release source, stdlib and
+JIT, checked. Precompile then run two fresh processes per worker in
+opposite orders with all six CLIF configurations. Use the fastest
+fixed reference per row, median of process ratios. Compare original
+16 weighted rows separately. Both series retain
+two entries per ramp input and 50005 per decoder input. With a
+separate jit-dump worker and the same timed KBC, the first three
+sites at words 15, 28 and 28 have no machine target. At decoder word
+9 the actual caller's loop in block 8 invokes the one-argument core.
+Relocated ARM64 BL offsets, VCode, CLIF and projection agree. The
+wrapper and loop account for 50004 direct entries. The raw called
+versions keep a physical edge to the corresponding lookup under
+every configuration. Flat versions have none.
+
+| Checked kernel | JIT µs | Best raw µs | Ratio | Range |
+|---|---:|---:|---:|---:|
+| Generic | 20.604 | 18.573 | 1.109 | 1.094–1.125 |
+| Known receiver | 20.666 | 18.573 | 1.113 | 1.094–1.131 |
+| Packed array | 25.791 | 21.914 | 1.177 | 1.173–1.181 |
+| Single update | 47.645 | 28.937 | 1.647 | 1.644–1.649 |
+| Paired update | 53.584 | 32.397 | 1.654 | 1.653–1.655 |
+| Indexed update | 75.312 | 34.929 | 2.156 | 2.154–2.159 |
+| Decoder | 154.979 | 46.528 | 3.331 | 3.331–3.331 |
+
+Other weighted ratios 0.882–1.076. The unweighted rotating receiver
+gave 33.438 / 23.341 = 1.433. Original set 1.148, all 17 together
+1.222. Both open. Decoder flat raw 28.833. Fastest called switch
+122.874. Within speed with latch, bounded called / flat 46.528 /
+29.142 for indexed data vs 122.925 / 91.814 for control flow. The
+lookup accounts for more than the call in those paired raw forms.
+One Java 17.0.7 process per form for context. Table 25.124 µs
+(6756.28 under -Xint). The source-shaped tableswitch took 184.397
+µs. An independent PrintInlining run kept the 1122-byte method out
+of the level-four caller. Keep the stronger table comparison.
+
+Both overflow policies retain all 50 previous KBC digests. New
+VM, JIT, Lua, Java and all raw checks agreed. The first emit
+attempt needed the output directory created first. Fourteen selected
+driver tests, fixture format and local gates passed. No compiler
+change. Next isolate constant data representation and the obligations
+of an ordinary non-suspending caller independently.

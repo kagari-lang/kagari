@@ -185,6 +185,24 @@ public final class MatchedRunner {
     return addExact(sum, value);
   }
 
+  private static final String PALETTE =
+      "OAJDIBNGFLCKPEMHBFCIADOEMKJPGLNHLKCJBMIAHPGDFONEIMGFJDPHELOACNKB"
+      + "JLFMBEPIKDONGAHCADHLBMJGEKFPNICOHEMKABODJCINPFGLBNJGAKIODMFPEHCL"
+      + "PGCBEHJNKLOAIDFMCGMFBPIHDKALEONJKBNMLPJAOEDHFGICNILJOFEDCGAMHKBP"
+      + "AEOPBILFKDNGJCMHMDNKFJAIBLOHGPECJCOHLFMAPGIENDBKGEFACMBNJHDIPKLO";
+
+  private static int decodePixel(int code) {
+    return PALETTE.charAt(code);
+  }
+
+  private static int paletteCall(int n) {
+    int sum = 0;
+    for (int i = 0; i < n; i = addExact(i, 1)) {
+      sum = addExact(sum, i ^ decodePixel(i & 255));
+    }
+    return sum;
+  }
+
   private static int switchCall(int n) {
     int sum = 0;
     for (int i = 0; i < n; i = addExact(i, 1)) {
@@ -644,6 +662,7 @@ public final class MatchedRunner {
       new Case("delta_call", 50003, 99614, MatchedRunner::deltaCall),
       new Case("delta_pair", 50003, 93363, MatchedRunner::deltaPair),
       new Case("delta_window", 50003, 320410, MatchedRunner::deltaWindow),
+      new Case("palette_call", 50003, 1250128678, MatchedRunner::paletteCall),
       new Case("arrays", 2000, 286670, MatchedRunner::arrays),
       new Case("maps", 1000, 47995, MatchedRunner::maps),
       new Case("array_i32_rw", 50003, 1366, MatchedRunner::packed),

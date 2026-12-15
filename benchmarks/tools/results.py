@@ -32,7 +32,7 @@ SEQUENCE_CASES = ("array_index", "buffer_read", "vec_index", "vec_get", "vec_ite
 MICRO_GROUPS = {
     "dispatch": ("switch_dispatch", "nested_loop"),
     "calls": ("switch_call", "delta_call", "delta_pair", "delta_window", "tail_recursion", "call_one_arg_scalar",
-              "call_multi_arg_scalar", "call_one_arg_ref", "call_multi_arg_ref"),
+              "call_multi_arg_scalar", "call_one_arg_ref", "call_multi_arg_ref", "palette_call"),
     "aggregate": ("array_i32_rw", "array_ref_rw", "array_ref_rw_host", "struct_field_flat_rw",
                   "struct_field_rw"),
     "enum": ("enum_match", "enum_construct_match", "option_chain", "result_chain"),
@@ -83,7 +83,7 @@ def fixture_names(suite: str) -> tuple[str, ...]:
     if suite == "cost":
         return "cost_breakdown.kgr", "cost_breakdown.lua", "source_forms_numeric.kgr"
     if suite == "micro":
-        families = ("control", "data", "dynamic", "values", "abstraction", "window")
+        families = ("control", "data", "dynamic", "values", "abstraction", "window", "palette")
         return tuple(f"micro_ops/{family}.{ext}" for family in families
                      for ext in ("kgr", "lua"))
     return ()

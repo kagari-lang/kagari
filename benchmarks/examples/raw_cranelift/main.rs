@@ -15,7 +15,7 @@ use kagari_codegen_cranelift::dump::Recording;
 use kagari_exec::heap::{self, ArrayKind};
 use std::{collections::HashMap, env, hint::black_box, mem, ptr, time::Instant};
 
-const CASES: [(&str, i32, i32); 59] = [
+const CASES: [(&str, i32, i32); 67] = [
     ("arithmetic", 50000, 2398830),
     ("branches", 30000, 775385),
     ("calls", 10000, 8283268),
@@ -77,6 +77,14 @@ const CASES: [(&str, i32, i32); 59] = [
     ("delta_window_scalarized_bounded", 50003, 320410),
     ("branches_divisible", 30000, 775385),
     ("branches_divisible_bounded", 30000, 775385),
+    ("palette_call", 50003, 1250128678),
+    ("palette_call_bounded", 50003, 1250128678),
+    ("palette_call_switch", 50003, 1250128678),
+    ("palette_call_switch_bounded", 50003, 1250128678),
+    ("palette_flat", 50003, 1250128678),
+    ("palette_flat_bounded", 50003, 1250128678),
+    ("palette_flat_switch", 50003, 1250128678),
+    ("palette_flat_switch_bounded", 50003, 1250128678),
 ];
 
 // The private bounded entries are called only with 0..=n. The original
@@ -91,6 +99,9 @@ fn checked_domain(name: &str, n: i32) -> &str {
         "calls_specialized" => i32::MAX / (96 * 17 + 13),
         "forms_specialized" => i32::MAX / 250,
         "switch_call" | "switch_dispatch" => i32::MAX / 29,
+        // i XOR a palette byte is at most i + 80. Even 60,000 terms
+        // sum to at most 60,000 * (59,999 + 160) / 2 < i32::MAX.
+        "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => 60_000,
         "nested_loop" => i32::MAX / (16 * (31 + 15)),
         // Distances are in 0..=255. The last sample is in -128..=127.
         "delta_call"
@@ -119,6 +130,11 @@ const COLLECTIONS: [(&str, i32, i32); 3] = [
     ("map_expanded_clustered", ROWS, 47995),
 ];
 const READERS: [&str; 3] = ["read_first", "read_second", "read_third"];
+static PALETTE: &[u8; 256] = b"\
+    OAJDIBNGFLCKPEMHBFCIADOEMKJPGLNHLKCJBMIAHPGDFONEIMGFJDPHELOACNKB\
+    JLFMBEPIKDONGAHCADHLBMJGEKFPNICOHEMKABODJCINPFGLBNJGAKIODMFPEHCL\
+    PGCBEHJNKLOAIDFMCGMFBPIHDKALEONJKBNMLPJAOEDHFGICNILJOFEDCGAMHKBP\
+    AEOPBILFKDNGJCMHMDNKFJAIBLOHGPECJCOHLFMAPGIENDBKGEFACMBNJHDIPKLO";
 
 // Same offsets and canonical tail words as epoch-zero compact objects.
 // Storage is private to the benchmark. There is no collector or allocation charge.
@@ -183,6 +199,8 @@ fn compile<const LATCH: bool>(
         "delta_pair_step_bounded",
         "delta_window_step",
         "delta_window_step_bounded",
+        "palette_step",
+        "palette_step_switch",
     ]
     .into_iter()
     .chain(CASES.map(|case| case.0))
@@ -238,6 +256,10 @@ fn compile<const LATCH: bool>(
             "delta_pair_bounded" => Some(ids["delta_pair_step_bounded"]),
             "delta_window" => Some(ids["delta_window_step"]),
             "delta_window_bounded" => Some(ids["delta_window_step_bounded"]),
+            "palette_call" | "palette_call_bounded" => Some(ids["palette_step"]),
+            "palette_call_switch" | "palette_call_switch_bounded" => {
+                Some(ids["palette_step_switch"])
+            }
             "calls" => Some(ids["mix"]),
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
@@ -271,6 +293,12 @@ fn compile<const LATCH: bool>(
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
+        "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
+            return (0..n)
+                .zip(PALETTE.iter().cycle())
+                .map(|(i, &v)| i ^ i32::from(v))
+                .sum();
+        }
         "delta_window" | "delta_window_flat" | "delta_window_scalarized" => {
             let mut history = [0; 8];
             let mut sum = 0;
@@ -361,6 +389,12 @@ fn oracle(name: &str, n: i32) -> i32 {
 
 fn measure((name, n, expected): (&str, i32, i32), check: bool, mut run: impl FnMut(i32) -> i32) {
     let kernel = checked_domain(name, n);
+    if kernel.starts_with("palette_") {
+        // Every successive prefix distinguishes one more byte mapping.
+        for input in 1..=256 {
+            assert_eq!(run(input), oracle(kernel, input), "{name}({input})");
+        }
+    }
     if kernel.starts_with("delta_") {
         // Cross a signed reset, the subsequent rebase and its next step.
         for input in [255, 256, 257, 259, 260] {

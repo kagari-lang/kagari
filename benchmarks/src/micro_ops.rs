@@ -55,6 +55,7 @@ const DYNAMIC: Fixture = fixture!("dynamic");
 const VALUES: Fixture = fixture!("values");
 const ABSTRACTION: Fixture = fixture!("abstraction");
 const WINDOW: Fixture = fixture!("window");
+const PALETTE: Fixture = fixture!("palette");
 const N: i32 = 50_003;
 
 struct Case {
@@ -139,6 +140,7 @@ const CASES: &[Case] = &[
     // one rising step, never the initial value or a 127 to -128 reset.
     Case::new("delta_pair", DATA, |n| delta_score(n) - (n + 5) / 8),
     Case::new("delta_window", WINDOW, window_score),
+    Case::new("palette_call", PALETTE, palette_score),
     Case::new("array_i32_rw", DATA, array_score),
     Case::new("array_ref_rw", DATA, ref_array_score),
     Case::new("array_ref_rw_host", DATA, ref_array_score),
@@ -222,6 +224,32 @@ fn window_score(n: i32) -> i32 {
         + sample(n - 1)
 }
 
+fn palette_score(n: i32) -> i32 {
+    // Each row supplies one tile. Keep a row-major oracle independent of
+    // the grouped code keys in the script.
+    let tiles = [
+        b"OAJDIBNGFLCKPEMH",
+        b"BFCIADOEMKJPGLNH",
+        b"LKCJBMIAHPGDFONE",
+        b"IMGFJDPHELOACNKB",
+        b"JLFMBEPIKDONGAHC",
+        b"ADHLBMJGEKFPNICO",
+        b"HEMKABODJCINPFGL",
+        b"BNJGAKIODMFPEHCL",
+        b"PGCBEHJNKLOAIDFM",
+        b"CGMFBPIHDKALEONJ",
+        b"KBNMLPJAOEDHFGIC",
+        b"NILJOFEDCGAMHKBP",
+        b"AEOPBILFKDNGJCMH",
+        b"MDNKFJAIBLOHGPEC",
+        b"JCOHLFMAPGIENDBK",
+        b"GEFACMBNJHDIPKLO",
+    ];
+    (0..n)
+        .map(|i| i ^ i32::from(tiles[i as usize / 16 % 16][i as usize % 16]))
+        .sum()
+}
+
 fn array_score(n: i32) -> i32 {
     7 * (n / 256) + i32::from(n % 256 > 0) + 2 * i32::from(n % 256 > 127)
 }
@@ -276,7 +304,7 @@ fn selected_cases(options: &Options) -> Vec<&'static Case> {
 
 pub(super) fn run(options: &Options) {
     let cases = selected_cases(options);
-    for fixture in [CONTROL, DATA, DYNAMIC, VALUES, ABSTRACTION, WINDOW] {
+    for fixture in [CONTROL, DATA, DYNAMIC, VALUES, ABSTRACTION, WINDOW, PALETTE] {
         emit_fixture(
             options.fixture_evidence,
             &format!("micro_ops/{}.kgr", fixture.stem),

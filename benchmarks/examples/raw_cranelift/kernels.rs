@@ -1,12 +1,12 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. An unexpected
 //! checked overflow stops the process. There is no Runtime trap adapter.
-use super::{BUCKETS, Cell, Edges, Method, READERS, Window, Wrapper};
+use super::{BUCKETS, Cell, Edges, Method, PALETTE, READERS, Window, Wrapper};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
     condcodes::IntCC,
     immediates::Ieee64,
-    types::{I32, I64},
+    types::{I8, I32, I64},
 };
 use cranelift_frontend::{FunctionBuilder, Switch};
 use std::{iter::once, mem::offset_of};
@@ -558,6 +558,39 @@ fn deltas<const CHECKED: bool, const LATCH: bool>(
     add::<CHECKED>(b, sum, last)
 }
 
+// The sole private caller masks code to 0..=255. The immutable bytes
+// outlive the JIT module. Keep the source-shaped switch as a separate
+// control to distinguish the cost of selection from that of the call.
+fn decode_pixel(b: &mut FunctionBuilder, code: Value, switch: bool) -> Value {
+    if !switch {
+        let offset = b.ins().uextend(I64, code);
+        let address = b
+            .ins()
+            .iadd_imm_s(offset, PALETTE.as_ptr().expose_provenance() as i64);
+        let byte = b
+            .ins()
+            .load(I8, MemFlagsData::trusted().with_readonly(), address, 0);
+        return b.ins().uextend(I32, byte);
+    }
+    let mut dispatch = Switch::new();
+    let arms = (b'A'..=b'P')
+        .map(|c| (b.create_block(), c))
+        .collect::<Vec<_>>();
+    for (i, &c) in PALETTE.iter().enumerate() {
+        dispatch.set_entry(i as u128, arms[usize::from(c - b'A')].0);
+    }
+    let done = b.create_block();
+    let pixel = b.append_block_param(done, I32);
+    dispatch.emit(b, code, arms[0].0);
+    for (block, c) in arms {
+        b.switch_to_block(block);
+        let score = b.ins().iconst(I32, i64::from(c));
+        b.ins().jump(done, &[score.into()]);
+    }
+    b.switch_to_block(done);
+    pixel
+}
+
 // Isolate the dispatch itself from the direct-call protocol.
 fn switch_table<const CHECKED: bool>(b: &mut FunctionBuilder, sum: Value, i: Value) -> Value {
     let index = b.ins().band_imm_u(i, 7);
@@ -671,6 +704,21 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
         "delta_window_step" => return window_step::<CHECKED>(b, args.try_into().unwrap()),
         "delta_window" | "delta_window_flat" | "delta_window_scalarized" => {
             return window::<CHECKED, LATCH>(b, args, target);
+        }
+        "palette_step" | "palette_step_switch" => {
+            return decode_pixel(b, n, name.ends_with("_switch"));
+        }
+        "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
+            let zero = b.ins().iconst(I32, 0);
+            return counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
+                let code = b.ins().band_imm_u(i, 255);
+                let pixel = match target {
+                    Some(f) => call(b, f, code),
+                    None => decode_pixel(b, code, name.ends_with("_switch")),
+                };
+                let value = b.ins().bxor(i, pixel);
+                [add::<CHECKED>(b, sum, value)]
+            })[0];
         }
         "switch_step" => return switch_step::<CHECKED>(b, args[0], args[1]),
         "switch_step_table" => return switch_table::<CHECKED>(b, args[0], args[1]),
