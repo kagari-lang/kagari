@@ -234,6 +234,29 @@ and script-owned DTO authorizations. A build must also account for those
 inputs where applicable. Each installation still validates its own bindings.
 A matching digest grants no access and cannot approve a reload.
 
+### Rust snapshot ownership
+
+With the `derive` feature, `#[derive(SharedType)]` checks a nongeneric
+named record and generates a `shared_<field>()` selector with the field's
+Rust visibility. `#[kagari(skip)]` hides the selector while retaining the
+storage check. All fields must recursively be snapshot data. Locks, atomic
+mutation, actor roots, borrowed data and custom destructors are excluded.
+A compatible record may also derive `KagariValue` independently.
+
+Create a `Shared<T>` with `Shared::new(value)` or `Shared::from_arc(owner)`.
+Read through `as_ref()` and retain a field with
+`handle.project(Skill::shared_price())`. The child keeps the original
+allocation alive even after all parent handles are dropped. It can be
+sent to a different worker. Its strong reference can therefore retain a
+whole table beyond the lifetime of any particular actor.
+
+[SharedList, SharedMap and SharedSet](../../crates/kagari-runtime/src/native/shared/collections.rs)
+are readonly Rust views constructed with `From` on a shared collection.
+List sources include vectors, boxed slices, fixed arrays and double-ended
+queues. Maps and sets accept standard tree or default hash storage with
+built-in ordered keys. List and map `get` return a projected handle or
+`None`. See the [nested selection example](../../crates/kagari-runtime/src/native/shared/tests.rs).
+
 ## Source packages
 
 With `source`, `SourceSession::core` selects Core and Alloc. With `stdlib`,

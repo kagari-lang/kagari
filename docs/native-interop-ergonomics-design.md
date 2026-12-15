@@ -142,7 +142,7 @@ let engine = Engine::builder()
             i64::from(s.damage) * i64::from(level)
         })?;
         m.func("get_skill", move |id: i32| {
-            configs.try_project(|table| table.skills.get(&id))
+            SharedMap::from(configs.project(ConfigTable::shared_skills())).get(&id)
         })?;
         m.async_func("buy", |cancel: CancellationToken, req: BuyReq| {
             rpc::buy(cancel, req)
@@ -278,29 +278,13 @@ owns its layout, hashing and ordering.
 ### 3.2 Shared Native projections
 
 A `Shared<T>` retains a strong reference to the original Rust allocation.
-`project` selects a field and `try_project` handles a missing entry. The
-following signatures sketch the ownership relationship. The implementation
-must additionally enforce the snapshot restrictions below.
-
-```rust
-impl<T: Send + Sync + 'static> Shared<T> {
-    pub fn new(value: T) -> Self;
-
-    pub fn from_arc(owner: Arc<T>) -> Self;
-
-    pub fn as_ref(&self) -> &T;
-
-    pub fn project<U: Send + Sync + 'static>(
-        &self,
-        select: impl for<'a> FnOnce(&'a T) -> &'a U,
-    ) -> Shared<U>;
-
-    pub fn try_project<U: Send + Sync + 'static>(
-        &self,
-        select: impl for<'a> FnOnce(&'a T) -> Option<&'a U>,
-    ) -> Option<Shared<U>>;
-}
-```
+Create it with `Shared::new(value)` or `Shared::from_arc(owner)`. A borrow
+from `as_ref()` lasts at most as long as the handle. The derive supplies a
+typed selector for each exposed field. For example,
+`config.project(ConfigTable::shared_skills())` keeps the table alive.
+For optional selection use a checked collection `get`. An arbitrary Rust
+closure is insufficient evidence that the returned address belongs to
+the immutable graph.
 
 A child keeps the root alive after the parent handle drops. A single retained
 skill can therefore keep the entire table resident. Each actor allocates and
@@ -314,7 +298,7 @@ edges, cannot hide actor roots or Host capabilities, and cannot reenter the
 heap during destruction. It requires no `HostStore` registration. Validate the
 installed payload and projection types before invoking an accessor.
 
-**Safety requirements.** Rust 1.100.1 documents the ownership and thread
+**Safety requirements.** Rust 1.100.0 documents the ownership and thread
 safety of [Arc](https://doc.rust-lang.org/std/sync/struct.Arc.html#thread-safety).
 Strong ownership protects the allocation's lifetime. `Send + Sync` still
 admits locks and atomic mutation. Require audited snapshot storage and
@@ -959,6 +943,46 @@ checks passed. Full workspace, backend and platform matrices remain with CI.
   the [async example](../crates/kagari/examples/async_tasks/provider.rs).
 
 ### NI03 — Shared Native snapshots
+
+**Ownership decision.** Look up one skill in a large map and read its
+price in a loop. Replaying the lookup for every read would retain each
+intermediate selector and key and repeat the map search. Use a single
+strong owner and a typed address selected once. Rust 1.100.0
+[`Arc`](https://github.com/rust-lang/rust/blob/1.100.0/library/alloc/src/sync.rs#L1913-L1941)
+keeps the root address valid while a strong reference exists. Its
+[unique mutation check](https://github.com/rust-lang/rust/blob/1.100.0/library/alloc/src/sync.rs#L2761-L2801)
+prevents another safe owner from replacing that allocation. Neither
+guarantee alone protects an element in a resizable collection.
+
+**Transfer proof.** The private owner is an `Arc<dyn Snapshot>`. Both the
+root and each nested field must recursively exclude interior mutation,
+references, pointers, actor capabilities and user destruction. Standard
+collections use their default allocator and audited keys. A field token
+selects an actual member through a shared borrow. A collection view can
+retain only an element borrowed from its immutable source. No relocation,
+removal or reallocation is possible while the owner is retained. Each
+handle keeps that same owner, even after every ancestor is gone.
+[`NonNull::as_ref`](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/ptr/non_null.rs#L425-L456)
+reborrows the original typed pointer for the lifetime of the handle.
+The address is never serialized, converted to an integer, written through
+or exposed for mutation. Sharing this pair across threads is sound because
+all reachable storage is immutable, both owner and target are `Send + Sync`
+and dropping the final owner on another thread can only drop audited data.
+An unsafe manual implementation must uphold the same invariants. Script
+publication still requires a separate checked registration.
+
+[Snapshot handles](../crates/kagari-runtime/src/native/shared.rs),
+[derive checks](../crates/kagari-derive/src/shared.rs) and the Rust
+[collection views](../crates/kagari-runtime/src/native/shared/collections.rs)
+are in place. Each view allocates a small type-erased owner once. The
+projected element holds the original root directly. Dual derivation and a
+nested map-to-deque projection pass locally, including pointer identity,
+cross-thread use after parent drop and final weak-reference expiry. Both
+negative Rustdoc checks reject a hidden lock and a custom destructor.
+Strict-provenance Miri passed the Runtime case locally with nightly
+6c709eb428 (2026-11-25) targeting x86_64-unknown-linux-gnu. CI uses its
+pinned toolchain. Registration, script operations, GC and reload checks
+remain open.
 
 - Add `SharedType`, `m.shared_type::<T>()`, `Shared<T>` and typed projection.
   Reuse `m.method`, Native teardown and the NI02 conversion path. Document the

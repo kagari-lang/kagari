@@ -8,3 +8,4 @@ pub mod bundled;
 pub mod managed;
 pub mod payload;
 pub mod provider;
+pub mod shared;

@@ -40,11 +40,15 @@ pub use kagari_runtime::{
         Value,
     },
     error::RuntimeErrorKind,
+    native::shared::{
+        Shared,
+        collections::{SharedList, SharedMap, SharedSet},
+    },
 };
 pub use program::{Executable, Program, SharedProgram};
 
 #[cfg(feature = "derive")]
-pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData, NativeType};
+pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData, NativeType, SharedType};
 
 #[cfg(all(feature = "derive", feature = "serde"))]
 pub use kagari_derive::KagariSchema;
