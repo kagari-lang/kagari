@@ -249,6 +249,40 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
 }
 
 #[test]
+fn a_recursive_exit_still_needs_logical_capacity_before_its_write() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let recursive = record_pc(&product, "walk", Opcode::CallDirect);
+    let program = link_jit(product, &cancel);
+    let walk = program.bind::<(i32,), ()>("traverse").unwrap();
+    let inspect = program.bind::<(), i32>("inspect").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        frames: 3,
+        ..Default::default()
+    });
+    assert_eq!(actor.call(inspect, ()).unwrap(), 17);
+    actor.start_backend_observation();
+    actor.call(walk, (1,)).unwrap();
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    assert_eq!(actor.call(inspect, ()).unwrap(), 29);
+    let before = actor.jit_entries();
+    actor.call(walk, (1,)).unwrap();
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 2 }
+    );
+    assert_eq!(actor.call(inspect, ()).unwrap(), 41);
+
+    // Both admitted visits increment. Neither resumes after the denied leaf.
+    let error = actor.call(walk, (2,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("walk"));
+    assert_eq!(at.word_pc(), recursive);
+    assert_eq!(actor.call(inspect, ()).unwrap(), 43);
+}
+
+#[test]
 fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
@@ -301,11 +335,25 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     assert_eq!(at.word_pc(), store);
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 41);
 
-    // With two frames the increment cannot run. With three it commits
-    // before discovering the missing fourth frame on the conditional arm.
+    // A public caller can end at a second forwarder. Only the last
+    // edge into the guarded body should avoid retrying its caller's path.
+    let finish = program.bind::<(u64, bool), ()>("finish_stage").unwrap();
+    actor.start_backend_observation();
+    actor.call_with_cancel(finish, (0, false), &cancel).unwrap();
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    let before = actor.jit_entries();
+    actor.call_with_cancel(finish, (0, false), &cancel).unwrap();
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
+    assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 43);
+
+    // With two frames the first increment cannot run. With three the
+    // ordinary path must commit both increments before the failed call.
     for (frames, extra, caller, pc, saved) in [
         (2, false, "forward", forward, 17),
-        (3, true, "guarded", side, 20),
+        (3, true, "guarded", side, 22),
     ] {
         let mut shallow = program.runtime(RuntimeLimits {
             frames,

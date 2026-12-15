@@ -3528,3 +3528,51 @@ the post-write restriction still requires all 7.5M calls.
 Four backend and ten SDK checks including cancellation, nested roots,
 signed zero, exact replay PCs and reload passed. Fixture format and
 local gates passed. Production +25 effective lines.
+
+### JV72 Let a direct machine edge own a conditional return
+
+Extend [JV65](#jv65-keep-conditional-work-on-the-existing-machine-edge)
+to branching callees. Complete paths still win, then terminal chains.
+Skip the last forwarder's attempt to avoid retesting an outer miss.
+Suppressing all links also lost the original three-to-one reduction
+on a chain ending in two forwarders. Prefer a continuation without a
+call to an empty return, and either to a call or trap. Ties decline.
+Only the existing ordered path proof can authorize emission. Retain
+the same budget. A selected recursive exit is one acyclic visit,
+never an unbounded sequence of substitutions.
+
+For example, stage two coordinates. If either needs a clamp and a call,
+retry before either store. Otherwise commit both in order. In a separate
+recursive witness, three logical frames still admit exactly two visits.
+The next visit fails before its increment, both earlier increments are
+visible and neither successful-return update occurs. Cancellation retains
+machine calls. Tested the exact depths, side effects and failure PCs.
+
+JV30 checked, eight-case direct screen then four more pairs on Bounce,
+DeltaBlue and CD with two warmups and four samples. Bounce 46.72 →
+31.84 ms (0.659–0.684), offsetting JV71. Hot caller 24916 → 25080 B.
+DeltaBlue 0.998 after a 1.054 screen, CD 1.002. Both speculative sort
+sites on DeltaBlue stayed cold (+448 B). Allowing the recursive edge
+separately, three pairs, Permute 44.88 → 30.09 ms (0.654–0.678).
+Queens, List, Towers, Bounce and CD within 0.3%. JV38 four Fibonacci
+pairs 1.000 with unchanged text.
+
+Instrument JV67's emitted edge counters on the JV69 checked products.
+All 14 full cases reconcile. 73,083,114 full, 13,090,984 partial,
+64,828,666 machine. Bounce avoids 5,503,500 machine calls. Both
+Permute self edges hit 2,520,000 times. Its outer attempt misses
+1,000 times. Neither loop position nor static size predicts these
+differences. Keep the cold cost visible before adding profile state.
+
+JV38 three pairs over 16 controls. Summed checked preparation 341.04 →
+348.34 ms and text 625216 → 627232 B. Apparent Vec each / iterator
+losses of 2.8% / 3.8% fell to 0.3% / 0.1% in six further pairs.
+The push/pop control went from 1282 → 892 µs (0.693–0.698). 50000
+successful guarded push paths avoid two machine transitions each,
+250005 → 150005 warm direct entries. The physical pop is still present.
+
+Scoped SDK checks passed for forwarding, late errors, alias writes,
+recursive depth, native stack exhaustion, observed trees, cancellation,
+pending roots and mixed routes. Fixture formatting and local gates
+passed. Production +19 effective lines. Keep CI matrix open. Next
+address shared closure ownership with exact actor and code lifetimes.

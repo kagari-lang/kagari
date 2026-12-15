@@ -131,6 +131,14 @@ On overflow before commitment, return to the original call with its
 inputs intact. Only the actual callee can report the failing word PC.
 Keep back edges requiring cancellation polls out of expansion.
 
+If complete expansion fails, a direct machine edge can still carry one
+acyclic path around a conditional call. Spend remaining budget first on
+terminal forwarding chains and then on branching callees. This can include
+the return path of a recursive child. The selected path cannot recurse.
+It must pass the same capacity, alias and commit checks, including logical
+depth for that child. Any other successor resumes the uncommitted machine
+call once. No partial attempt runs with cancellation enabled.
+
 ```mermaid
 flowchart LR
     B[Verified batch] --> P[Select each outer call once]

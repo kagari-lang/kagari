@@ -29,13 +29,21 @@ mod records {
             slots[index] = 1;
         }
     }
-    fn add_ten(counter: Counter) {
-        counter.value += 10;
+    pub fn walk(counter: Counter, depth: i32) {
+        counter.value += 1;
+        if depth != 0 {
+            walk(counter, depth - 1);
+            counter.value += 10;
+        }
+    }
+    fn add_eight(counter: Counter) {
+        counter.value += 8;
     }
     fn guarded(first: Counter, alias: Counter, slots: [i32], index: u64, extra: bool) {
         first.value += 1;
         if extra {
-            add_ten(first);
+            alias.value += 2;
+            add_eight(first);
         }
         slots[index] = alias.value;
     }
@@ -70,6 +78,14 @@ pub fn staged(index: u64, extra: bool) -> i32 {
     val slots = [0];
     records::forward(records::SAVED, slots, index, extra);
     slots[0]
+}
+
+pub fn traverse(depth: i32) {
+    records::walk(records::SAVED, depth);
+}
+
+pub fn finish_stage(index: u64, extra: bool) {
+    records::forward(records::SAVED, [0], index, extra);
 }
 
 pub fn replace(alias: bool, index: u64) -> i32 {

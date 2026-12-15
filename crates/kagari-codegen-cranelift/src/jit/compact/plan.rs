@@ -224,7 +224,8 @@ pub(super) fn prepare(
         check_cancel(cancel)?;
         let Some(body) = body else { continue };
         let mut remaining = REGION_BUDGET;
-        let mut candidates = Vec::new();
+        let mut chains = Vec::new();
+        let mut branches = Vec::new();
         for op in body.blocks.iter().flat_map(|b| &b.instructions) {
             check_cancel(cancel)?;
             let (sites, dynamic) = match op {
@@ -258,10 +259,15 @@ pub(super) fn prepare(
                     }
                     Call::Expand(need)
                 } else if let Some(need) = JitCapacity::demand(1, 1, site.ends) {
-                    // Begin at a single-block forwarder so its inner call
-                    // never retries the same failed test on a slow edge.
-                    if !dynamic && !EXECUTION_CANCELLATION && child.blocks.len() == 1 {
-                        candidates.push((plans[i].calls.len(), site));
+                    if !dynamic && !EXECUTION_CANCELLATION {
+                        let candidate = (plans[i].calls.len(), site);
+                        if child.blocks.len() == 1 {
+                            chains.push(candidate);
+                        } else if forwarder(body).is_none_or(|next| next.pc != site.pc) {
+                            // Skip only the final edge into the conditional
+                            // body. Earlier links can bypass the whole chain.
+                            branches.push(candidate);
+                        }
                     }
                     Call::Machine(plans[site.target].declare(module, child)?, need, None)
                 } else {
@@ -272,7 +278,7 @@ pub(super) fn prepare(
         }
         // Complete expansions keep priority. A failed partial expansion
         // enters its existing machine edge before any effect can commit.
-        for (index, site) in candidates {
+        for (index, site) in chains.into_iter().chain(branches) {
             check_cancel(cancel)?;
             let mut budget = remaining;
             let plan = &mut plans[i];
@@ -320,8 +326,18 @@ pub(super) struct PartialExpansion {
     pub(super) path: Path,
 }
 
-/// The forwarding chain has a single callee with a conditional call.
-/// Select one acyclic sequence of its blocks ending at a commit.
+fn forwarder(body: &JitBody) -> Option<&DirectCall> {
+    let [block] = &body.blocks[..] else {
+        return None;
+    };
+    let JitInstruction::Direct(site) = block.instructions.last()? else {
+        return None;
+    };
+    matches!(block.terminator, ScalarTerminator::Return { .. }).then_some(site.as_ref())
+}
+
+/// Follow a conditional call in the callee or its terminal forwarding chain.
+/// Select one acyclic sequence of blocks ending at a commit.
 pub(super) struct Path {
     target: usize,
     blocks: Box<[usize]>,
@@ -345,10 +361,7 @@ impl Path {
             if blocks.len() > budget {
                 return None;
             }
-            if let [block] = &blocks[..]
-                && matches!(block.terminator, ScalarTerminator::Return { .. })
-                && let Some(JitInstruction::Direct(next)) = block.instructions.last()
-            {
+            if let Some(next) = forwarder(body) {
                 site = next;
                 continue;
             }
@@ -367,28 +380,38 @@ impl Path {
                     ScalarTerminator::Return { .. } => break,
                     ScalarTerminator::Jump { target, poll: None } => target,
                     ScalarTerminator::Branch { yes, no, .. } => {
-                        let mut exit = |id: usize| {
+                        // The selected path has no outgoing call. Prefer a
+                        // continuation over an empty return, then check the
+                        // complete path with the same budget and alias proof.
+                        let mut priority = |id: usize| {
                             let block = blocks.get(id)?;
-                            Some(match block.terminator {
-                                ScalarTerminator::Trap { .. } => true,
-                                ScalarTerminator::Return { .. } => block.instructions.is_empty(),
-                                ScalarTerminator::Jump { poll: None, .. }
-                                    if matches!(
-                                        &block.instructions[..],
-                                        [JitInstruction::Direct(_)]
-                                    ) =>
-                                {
-                                    bypass = true;
-                                    true
-                                }
-                                _ => false,
-                            })
+                            if matches!(block.terminator, ScalarTerminator::Trap { .. }) {
+                                return Some(0);
+                            }
+                            if block.instructions.len() > budget {
+                                return None;
+                            }
+                            if block.instructions.iter().any(|op| {
+                                matches!(
+                                    op,
+                                    JitInstruction::Direct(_)
+                                        | JitInstruction::Dispatch(_)
+                                        | JitInstruction::Call { .. }
+                                        | JitInstruction::CallWithBanks { .. }
+                                )
+                            }) {
+                                bypass = true;
+                                return Some(0);
+                            }
+                            let empty_exit = block.instructions.is_empty()
+                                && matches!(block.terminator, ScalarTerminator::Return { .. });
+                            Some(if empty_exit { 1 } else { 2 })
                         };
-                        match (exit(yes)?, exit(no)?) {
-                            (true, false) => no,
-                            (false, true) => yes,
-                            _ => return None,
+                        let (a, b) = (priority(yes)?, priority(no)?);
+                        if a == b {
+                            return None;
                         }
+                        if a > b { yes } else { no }
                     }
                     _ => return None,
                 };
