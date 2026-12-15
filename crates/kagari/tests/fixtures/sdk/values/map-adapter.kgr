@@ -1,3 +1,5 @@
+use core::future::Future;
+
 use game::{Ranking, Referee, award};
 
 pub fn promote(board: Ranking) -> Ranking {
@@ -10,4 +12,8 @@ pub fn promote(board: Ranking) -> Ranking {
 
 pub fn settle(referee: Referee, board: Ranking) -> Ranking {
     referee.apply_bonus("final", 7, board)
+}
+
+pub async fn deliver(pending: Future<Ranking>) -> Ranking {
+    pending.await
 }

@@ -1,5 +1,7 @@
 //! Cold Future admission and the Future/Task continuation boundary.
 
+pub(crate) mod reply;
+
 use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
@@ -10,6 +12,7 @@ use kagari_types::{
 };
 
 use crate::{
+    api::runtime::diagnostics::ConversionStage,
     code::{BodyIndex, CodeLease, PreparedFunc},
     heap::{GcError, GcSlot, storage::StringBuilder},
     native::binding::NativeFault,
@@ -20,6 +23,7 @@ use crate::{
     },
 };
 
+use self::reply::OwnedReply;
 use super::{
     CallFrame, Execution, Fault, ReturnTo, TypedRoot, Value, Vm,
     call::{CallHandoff, CallPrefix, Captures, ScriptCall},
@@ -104,6 +108,11 @@ impl Vm {
     /// Private exact input for source-free task and completion driving.
     pub(crate) fn pending_future(&mut self, output: Ty) -> Result<(TypedRoot, Completion), Fault> {
         let (pending, completion) = PendingFuture::new(output)?;
+        Ok((self.bind_pending_future(pending)?, completion))
+    }
+
+    pub(crate) fn pending_owned(&mut self, output: Ty) -> Result<(TypedRoot, Completion), Fault> {
+        let (pending, completion) = PendingFuture::owned(output, Arc::clone(&self.active.code))?;
         Ok((self.bind_pending_future(pending)?, completion))
     }
 
@@ -207,7 +216,7 @@ impl Execution<'_> {
         let pending =
             unsafe { self.heap.claim_pending_future(slot) }.ok_or(Fault::FutureClaimed)?;
         if let Some(outcome) = pending.poll_outcome(self.cancel)? {
-            self.write_external_result(frame, result, outcome)?;
+            self.write_external_result(frame, result, &pending, outcome)?;
             return Ok(Await::Ready);
         }
         Ok(Await::Pending(PendingAwait {
@@ -261,7 +270,7 @@ impl Execution<'_> {
         match &pending.kind {
             WaitKind::External(external) => {
                 let outcome = external.outcome().ok_or(Fault::SuspensionUnavailable)?;
-                self.write_external_result(frame, pending.result, outcome)?;
+                self.write_external_result(frame, pending.result, external, outcome)?;
             }
             WaitKind::Task(task) => {
                 let outcome = task.outcome().ok_or(Fault::SuspensionUnavailable)??;
@@ -313,6 +322,7 @@ impl Execution<'_> {
         &mut self,
         frame: CallFrame,
         result: ResultSlot,
+        pending: &PendingFuture,
         outcome: PendingOutcome,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
@@ -330,9 +340,44 @@ impl Execution<'_> {
                 // No safepoint between allocation and rooting in the bank.
                 self.scratch.refs[frame.ref_base as usize + slot as usize] = value;
             }
+            (ResultSlot::Ref(slot), PendingOutcome::Owned(reply)) => {
+                let root = self.materialize_pending_owned(pending, reply)?;
+                self.scratch.refs[frame.ref_base as usize + slot as usize] =
+                    self.heap.root_slot(root.root())?;
+            }
             _ => return Err(Fault::InvalidEntry),
         }
         Ok(())
+    }
+
+    /// Both a direct await and a scheduled producer consume the same Rust reply
+    /// once. Keep the root live until the caller installs its bank or task edge.
+    pub(super) fn materialize_pending_owned(
+        &mut self,
+        pending: &PendingFuture,
+        reply: OwnedReply,
+    ) -> Result<TypedRoot, Fault> {
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        self.heap.check_quarantine()?;
+        let lease = pending
+            .lease()
+            .filter(|lease| {
+                lease.lineage_id() == self.image.code.lineage_id()
+                    && lease.epoch() <= self.image.epoch()
+            })
+            .ok_or(Fault::InvalidCompletion)?;
+        let root = reply
+            .encode(self, Arc::clone(lease))
+            .map_err(output_failure)?;
+        // A collection adapter can reenter script before returning its root.
+        self.check_reentry_failure()
+            .map_err(NativeFault::into_fault)
+            .map_err(output_failure)?;
+        self.cancel.check().map_err(|_| Fault::Cancelled)?;
+        if root.ty() != pending.result() {
+            return Err(output_failure(Fault::InvalidAggregateLayout));
+        }
+        Ok(root)
     }
 
     pub(super) fn materialize_pending_string(&mut self, text: &str) -> Result<GcSlot, Fault> {
@@ -355,6 +400,14 @@ impl Execution<'_> {
         }
         self.check_cancel()?;
         Ok(self.heap.finish_string(builder)?)
+    }
+}
+
+fn output_failure(fault: Fault) -> Fault {
+    match fault {
+        // A script Task records the cancellation reason on this exact fault.
+        Fault::Cancelled => fault,
+        fault => ConversionStage::Output.failure(fault),
     }
 }
 

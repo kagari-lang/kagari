@@ -292,15 +292,22 @@ impl<T: NativeIdentity> Output for NativeRoot<T> {
 
 pub(in crate::api) trait Owned: Read + Write + 'static {}
 
-impl<T: DtoDefinition + Read + Write> Owned for T {}
+// Structural results need the installed aggregate codec at consumption.
+// String has its own replayable representation for independent waiters.
+pub(in crate::api) trait Aggregate: Read + Write + 'static {}
+
+impl<T: DtoDefinition + Read + Write> Aggregate for T {}
+
+impl<T: Aggregate> Owned for T {}
+
+impl Owned for String {}
 
 macro_rules! structural {
     ($ty:ty $(, $param:ident)*) => {
-        impl<$($param: 'static),*> Owned for $ty where Self: Read + Write {}
+        impl<$($param: 'static),*> Aggregate for $ty where Self: Read + Write {}
     };
 }
 
-structural!(String);
 structural!(Vec<T>, T);
 structural!(VecDeque<T>, T);
 structural!(Box<[T]>, T);

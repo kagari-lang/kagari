@@ -618,10 +618,23 @@ check cancellation independently. GC is allocation-driven, not a fairness poll.
 `actor.pending::<T>()` returns an actor-local Future input and a detached
 [`Completion<T>`](../../crates/kagari-runtime/src/api/runtime/completion.rs).
 A scalar input uses `FutureRoot<T>`. An owned Rust `String` uses
-`FutureRoot<StringRoot>`. A Native provider can instead return
+`FutureRoot<StringRoot>`. Owned structural results including records,
+arrays, `Option` and `Result` use `FutureRoot<Root<T>>`. For example, the
+input for `pending::<Result<Wallet, String>>()` has type
+`FutureRoot<Root<Result<Wallet, String>>>`. The binding checks the entire
+result against the installed image. A Native provider can instead return
 `cx.pending::<T>(start)`. Its first drive calls `start` once with the
 completion and a producer cancellation token. No script runs on the sending
 thread. The actor materializes an accepted value when driven.
+
+The codec must support owned conversion and the Rust reply must be
+`Send + 'static`. A Native root nested in a record, variant or collection
+prevents transfer even if the Rust type is `Send`. Missing or ineligible
+schemas reject pending input creation with `ModuleValidation`. Only the
+receiving actor retains the code lease needed to convert a structural
+reply. It consumes the message once, checks cancellation, enforces the
+actor's conversion limits and roots the result before resuming the caller.
+Conversion errors retain `ConversionStage::Output` and any earlier effects.
 
 `complete(value)` returns `Ok(true)` if publication won. A duplicate or
 retired endpoint returns `Ok(false)`. `fail(HostError)` competes for the same

@@ -29,7 +29,7 @@ use crate::{
 use crate::{
     api::{
         runtime::completion::{Completion, PendingValue},
-        value::{NativeRoot, Parameter},
+        value::NativeRoot,
     },
     code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
@@ -56,7 +56,10 @@ use super::{
     backtrace::ErrorTrace,
     call::CallHandoff,
     driver::TaskOrigin,
-    dto::types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
+    dto::{
+        element::Types,
+        types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
+    },
     poll_heap,
 };
 
@@ -211,15 +214,27 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         &mut self,
         start: impl FnOnce(Completion<T>, CancellationToken) + Send + 'static,
     ) -> Result<PendingNative<T::Carrier>, NativeFault> {
+        let types = Types::Linked(
+            &self.execution.native_lease().dto_schemas,
+            self.execution.image.native_storage(),
+        );
+        let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
         let upcoming = self.execution.heap.upcoming_future_bytes(0, 0)?;
         // SAFETY: the Native input banks and registered roots remain live.
         unsafe { poll_heap(self.execution.heap, &self.execution.scratch.refs, upcoming) }?;
         let producer = CancellationToken::default();
-        let pending = PendingFuture::cold(
-            <T::Carrier as Parameter>::ty(),
-            producer.clone(),
-            move |endpoint| start(Completion::new(endpoint), producer),
-        );
+        let cancellation = producer.clone();
+        let start = move |endpoint| start(Completion::new(endpoint), producer);
+        let pending = if T::NEEDS_LEASE {
+            PendingFuture::cold_owned(
+                result,
+                self.execution.native_lease().clone(),
+                cancellation,
+                start,
+            )
+        } else {
+            PendingFuture::cold(result, cancellation, start)
+        };
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
         // SAFETY: the Future is fresh and no safepoint precedes rooting it.

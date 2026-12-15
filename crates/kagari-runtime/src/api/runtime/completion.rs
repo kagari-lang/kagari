@@ -2,24 +2,44 @@
 
 use std::marker::PhantomData;
 
+use kagari_base::cancellation::CancellationToken;
+use kagari_types::ty::Ty;
+
 use crate::{
-    api::value::{FutureRoot, Parameter, StringRoot, ValueType},
+    api::value::{FutureRoot, StringRoot},
     host::HostError,
     scalar::Scalar,
     task::Completion as Endpoint,
-    vm::{ExecutionError, Fault, Value},
+    vm::{
+        ExecutionError, Fault, Value,
+        dto::element::{Element, Types},
+        futures::reply::OwnedReply,
+    },
 };
 
-use super::Runtime;
+use super::{
+    Runtime,
+    conversion::{Aggregate, CallResult, Root},
+};
 
 impl Runtime {
     /// Create an input for this actor and a producer that may move to another
     /// thread. Scalars use their own carrier. `pending::<String>()` returns
     /// a `FutureRoot<StringRoot>` and keeps string allocation on the actor.
+    /// Structural replies use `FutureRoot<Root<T>>`. The installed schema
+    /// must describe a detached value, including every nested field.
     pub fn pending<T: PendingValue>(
         &mut self,
     ) -> Result<(FutureRoot<T::Carrier>, Completion<T>), ExecutionError> {
-        let (root, endpoint) = self.vm.pending_future(<T::Carrier as Parameter>::ty())?;
+        if T::NEEDS_LEASE {
+            self.vm.admit(&CancellationToken::default())?;
+        }
+        let ty = T::pending_type(self.vm.dto_types()).ok_or(Fault::InvalidCompletion)?;
+        let (root, endpoint) = if T::NEEDS_LEASE {
+            self.vm.pending_owned(ty)?
+        } else {
+            self.vm.pending_future(ty)?
+        };
         Ok((FutureRoot::new(root), Completion::new(endpoint)))
     }
 
@@ -66,34 +86,76 @@ impl<T: PendingValue> Completion<T> {
 /// Exact mapping from a detached Rust result to its actor-local carrier.
 #[allow(private_bounds, reason = "only Runtime defines completion transport")]
 pub trait PendingValue: Publish + Send + 'static {
-    type Carrier: ValueType;
+    type Carrier: CallResult;
 }
 
-trait Publish {
+pub(crate) trait Publish: Element {
+    const NEEDS_LEASE: bool;
+
+    fn pending_type(types: Types<'_>) -> Option<Ty> {
+        Self::element_type(types).filter(|ty| types.detached(ty))
+    }
+
     fn publish(self, endpoint: &Endpoint) -> Result<bool, Fault>;
 }
 
-impl<T: Scalar + Send> PendingValue for T {
-    type Carrier = T;
+macro_rules! scalars {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl PendingValue for $ty {
+            type Carrier = Self;
+        }
+
+        impl Publish for $ty {
+            const NEEDS_LEASE: bool = false;
+
+            fn publish(self, endpoint: &Endpoint) -> Result<bool, Fault> {
+                let value = if Self::TYPE == <() as Scalar>::TYPE {
+                    Value::Unit
+                } else {
+                    Value::Scalar(self.encode())
+                };
+                endpoint.complete(value)
+            }
+        }
+    )+};
 }
 
-impl<T: Scalar> Publish for T {
-    fn publish(self, endpoint: &Endpoint) -> Result<bool, Fault> {
-        let value = if T::TYPE == <() as Scalar>::TYPE {
-            Value::Unit
-        } else {
-            Value::Scalar(self.encode())
-        };
-        endpoint.complete(value)
-    }
-}
+scalars!(
+    (),
+    bool,
+    char,
+    i8,
+    i16,
+    i32,
+    i64,
+    u8,
+    u16,
+    u32,
+    u64,
+    f32,
+    f64
+);
 
 impl PendingValue for String {
     type Carrier = StringRoot;
 }
 
 impl Publish for String {
+    const NEEDS_LEASE: bool = false;
+
     fn publish(self, endpoint: &Endpoint) -> Result<bool, Fault> {
         endpoint.complete_string(self)
+    }
+}
+
+impl<T: Aggregate + Send> PendingValue for T {
+    type Carrier = Root<T>;
+}
+
+impl<T: Aggregate + Send> Publish for T {
+    const NEEDS_LEASE: bool = true;
+
+    fn publish(self, endpoint: &Endpoint) -> Result<bool, Fault> {
+        endpoint.complete_owned(OwnedReply::new(self))
     }
 }

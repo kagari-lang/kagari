@@ -26,6 +26,7 @@ pub(crate) struct DtoSchemas {
 struct Schema {
     carrier: TypeId,
     data_type: Option<TypeId>,
+    detached: bool,
     definition: TypeDef,
     collections: BTreeMap<String, CollectionDemand>,
 }
@@ -34,6 +35,12 @@ impl DtoSchemas {
     /// Resolve the unique Rust data type proved by a derived registration.
     pub(crate) fn target<T: 'static>(&self) -> Option<&DefinitionId> {
         self.targets.get(&TypeId::of::<T>())
+    }
+
+    pub(super) fn detached(&self, id: &DefinitionId) -> bool {
+        self.declarations
+            .get(id)
+            .is_some_and(|schema| schema.detached)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -71,6 +78,8 @@ impl DtoSchemas {
             Schema {
                 carrier: TypeId::of::<T>(),
                 data_type: None,
+                // A manual layout binding does not prove an owned Rust graph.
+                detached: false,
                 definition: contract.definition,
                 collections: BTreeMap::new(),
             },
@@ -102,9 +111,11 @@ impl DtoSchemas {
         }
         for (id, data_type, definition) in derived.records {
             let collections = by_owner.remove(&id).unwrap_or_default();
+            let detached = derived.detached.contains(&id);
             if id != *root
                 && self.declarations.get(&id).is_some_and(|record| {
                     record.data_type == Some(data_type)
+                        && record.detached == detached
                         && record.definition == definition
                         && record.collections == collections
                 })
@@ -127,6 +138,7 @@ impl DtoSchemas {
                 Schema {
                     carrier,
                     data_type: Some(data_type),
+                    detached,
                     definition,
                     collections,
                 },

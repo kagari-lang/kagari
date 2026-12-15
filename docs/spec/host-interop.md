@@ -159,7 +159,8 @@ never turns a borrowed payload into an unrestricted reference.
 ### Completion transport foundation
 
 The [detached completion](embedding-api.md#typed-async-calls-scheduling-and-native-waits)
-transfers an owned scalar, string or Host failure into the actor's producer slot. Completion wakes the driver, and the
+transfers an owned scalar, string, structural result or Host failure into
+the actor's producer slot. Completion wakes the driver, and the
 actor validates and adopts the value before exposing the result. A Rust borrow
 cannot cross suspension.
 

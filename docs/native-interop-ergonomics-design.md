@@ -877,9 +877,36 @@ The wake race now asserts both the new and the replaced waker counts after
 Clippy flagged the empty old callback. The focused rerun and all four local
 checks passed. The full workspace and feature matrix remain with CI.
 
-Worker transport must still reject actor-local roots recursively, including
-those reachable through an owned DTO. Rich completion conversion, both
-registration routes and the long-running actor workload remain open.
+The [registration graph](../crates/kagari-runtime/src/vm/dto/derive.rs)
+now computes worker eligibility from each complete schema. For instance,
+`Result<Vec<Score>, String>` is ineligible when `Score` contains a Native
+root, even if the caller intends to send only an error. Propagate invalid
+leaves to their parents once, including through recursive components,
+variant payloads and the packed entries of collection adapters. Preparation
+and the admitted image retain the same per-declaration decision. Each use
+then checks the outer type shape, without walking the full graph. Rust
+carriers must also be owned and `Send + 'static`.
+
+The [task owner](../crates/kagari-runtime/src/task.rs) uses
+[Rust 1.100 Weak](https://github.com/rust-lang/rust/blob/1.100.0/library/alloc/src/sync.rs#L336-L351)
+for a structural producer. Keeping a sender after shutdown cannot keep the
+payload alive. The actor separately retains the selected code lease. Its
+first read takes the message and leaves a terminal slot, so duplicate
+publication loses even while conversion is running. This supports replies
+without `Clone` or `Sync`. Both a parked await and a scheduled join use
+[actor-side conversion](../crates/kagari-runtime/src/vm/futures.rs), with
+the actor's limits, allocation epoch from the retained layout, and checked
+roots before resumption. A collection adapter can call script during this
+step, so observed drives preserve their existing interpreter-only policy.
+
+Local cases cover graph cycles, sender and lease lifetime, duplicate and
+late completion, array cancellation and roots, immediate and suspended
+results, joined endpoints and output limits at `reply.await`. A stripped
+map-adapter case resumes into a script constructor and reads the exported
+map on the actor. After making provider index insertion atomic, the focused
+SDK registration and reply cases, minimal SDK build and all four local
+checks passed. Full workspace tests and other platforms remain with CI.
+Both registration routes and the long-running actor workload remain open.
 
 - Replace `ScalarCompletion` and `StringCompletion` with `Completion<T>`.
   Replace `pending_scalar` and `pending_string` with `pending::<T>` on both

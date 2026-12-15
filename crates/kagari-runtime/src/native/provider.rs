@@ -157,6 +157,7 @@ impl DtoContract {
 #[derive(Default)]
 pub struct ProviderIndex {
     values: BTreeMap<TypeId, DefinitionId>,
+    detached: BTreeMap<DefinitionId, bool>,
     natives: BTreeMap<TypeId, Ty>,
     hosts: BTreeMap<TypeId, Ty>,
     collection_targets: BTreeMap<&'static str, DefinitionId>,
@@ -173,11 +174,20 @@ impl ProviderIndex {
     }
 
     pub fn insert(&mut self, contract: &DtoContract) -> Result<(), InstallError> {
+        let mut staged = Vec::new();
         for (id, key, _) in contract.declarations() {
-            if self.values.get(&key).is_some_and(|previous| previous != id) {
-                return Err(InstallError::DtoSchema(id.clone()));
+            let detached = contract.derived.detached.contains(id);
+            match (self.values.get(&key), self.detached.get(id)) {
+                (None, None) => staged.push((id, key, detached)),
+                (Some(previous), Some(eligible)) if previous == id && *eligible == detached => {}
+                _ => return Err(InstallError::DtoSchema(id.clone())),
             }
+        }
+        // A record's eligibility covers its whole graph. Publish only after
+        // every dependency has passed the installation's identity checks.
+        for (id, key, detached) in staged {
             self.values.insert(key, id.clone());
+            self.detached.insert(id.clone(), detached);
         }
         Ok(())
     }
@@ -229,6 +239,10 @@ impl ProviderIndex {
         }
         self.hosts.insert(key, ty);
         Ok(())
+    }
+
+    pub(crate) fn detached(&self, id: &DefinitionId) -> bool {
+        self.detached.get(id) == Some(&true)
     }
 
     pub(crate) fn host<T: HostType>(&self) -> Option<Ty> {

@@ -2,7 +2,10 @@
 #![cfg(feature = "source")]
 
 #[cfg(feature = "derive")]
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    thread,
+};
 
 use kagari::advanced::BindError;
 #[cfg(feature = "derive")]
@@ -46,6 +49,12 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
     let reuse = program.bind::<(Root<Score>,), Root<Score>>("echo")?;
     let increment = program.bind::<(Root<Score>,), Score>("increment")?;
     let mut actor = program.actor();
+    // Score is legal for an actor-local call. Its nested Native root
+    // prevents detachment even inside otherwise owned containers.
+    assert!(matches!(
+        actor.pending::<Result<Vec<Score>, String>>(),
+        Err(error) if error.kind() == RuntimeErrorKind::ModuleValidation
+    ));
     let config = actor.root_native(Config { multiplier: 2 }, &CancellationToken::default())?;
     let owned = actor.call(copy, (Score { points: 7, config },))?;
     assert_eq!(owned.points, 7);
@@ -69,14 +78,15 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
 }
 
 #[cfg(feature = "derive")]
+#[derive(Debug, PartialEq, KagariValue)]
+struct Wallet {
+    player: String,
+    coins: i32,
+}
+
+#[cfg(feature = "derive")]
 #[test]
 fn async_outcome_decodes_registered_values_only_on_the_owning_actor() -> kagari::Result<()> {
-    #[derive(Debug, PartialEq, KagariValue)]
-    struct Wallet {
-        player: String,
-        coins: i32,
-    }
-
     type Inputs = (Wallet, FutureRoot<i32>);
     let engine = Engine::builder()
         .module("game", ModuleBuilder::value_type::<Wallet>)?
@@ -127,6 +137,71 @@ fn async_outcome_decodes_registered_values_only_on_the_owning_actor() -> kagari:
             })
         );
     }
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn owned_replies_convert_at_the_await_or_the_joined_endpoint() -> kagari::Result<()> {
+    type Reply = Result<Wallet, String>;
+    type Input = FutureRoot<Root<Reply>>;
+    let engine = Engine::builder()
+        .module("game", ModuleBuilder::value_type::<Wallet>)?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/async-outcome.kgr");
+    let program = engine.load_bytes(&engine.export_bytes(source)?)?;
+    let receive = program.bind_async::<(Input,), i32>("receive")?;
+    let credited = program.bind_async::<(Input, FutureRoot<i32>), i32>("credited")?;
+    let mut actor = program.actor().with_conversion_limits(ConversionLimits {
+        max_string_bytes: 4,
+        ..ConversionLimits::default()
+    });
+    let (reply, send) = actor.pending::<Reply>()?;
+    let waiting = actor.submit(receive, (&reply,))?;
+    assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+    thread::spawn(move || {
+        assert!(
+            send.complete(Ok(Wallet {
+                player: "Mira".into(),
+                coins: 8
+            }))
+            .unwrap()
+        );
+        assert!(!send.complete(Err("late".into())).unwrap());
+    })
+    .join()
+    .unwrap();
+    assert!(waiting.outcome().is_none());
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    assert_eq!(waiting.outcome().unwrap().result().unwrap(), 8);
+
+    let (reply, send) = actor.pending::<Reply>()?;
+    let (bonus, add) = actor.pending::<i32>()?;
+    let joined = actor.submit(credited, (&reply, &bonus))?;
+    assert!(send.complete(Err("busy".into()))?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+    assert!(add.complete(5)?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    assert_eq!(joined.outcome().unwrap().result().unwrap(), 4);
+
+    // The worker accepts the message. Only the actor can enforce its
+    // conversion limit. The scalar script result never needs a string codec.
+    let (reply, send) = actor.pending::<Reply>()?;
+    let waiting = actor.submit(receive, (&reply,))?;
+    assert!(send.complete(Ok(Wallet {
+        player: "oversized".into(),
+        coins: 9
+    }))?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    let failed = waiting.outcome().unwrap();
+    let error = failed.result().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
+    let span = error.location().unwrap().source().unwrap().span();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "reply.await"
+    );
     Ok(())
 }
 
@@ -305,7 +380,25 @@ fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari:
         Some("from_entries")
     );
     assert!(error.to_string().contains("DTO field scores"), "{error}");
-    for program in [compiled, engine.load_bytes(&bytes)?] {
+    let stripped = engine.load_bytes(&bytes)?;
+    // Restoring a parked frame must leave its banks rooted when from_entries
+    // reenters script. The exporter then reads the resulting map on the actor.
+    let deliver = stripped.bind_async::<(FutureRoot<Root<Ranking>>,), Ranking>("deliver")?;
+    let mut actor = stripped.actor();
+    let (input, producer) = actor.pending::<Ranking>()?;
+    let delivery = actor.submit(deliver, (&input,))?;
+    assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+    let expected = BTreeMap::from([(8, 5_000_000_000)]);
+    assert!(producer.complete(Ranking {
+        scores: expected.clone()
+    })?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    assert_eq!(
+        actor.read_outcome(&delivery.outcome().unwrap())?.scores,
+        expected
+    );
+
+    for program in [compiled, stripped] {
         let promote = program.bind::<(Ranking,), Ranking>("promote")?;
         let input = Ranking {
             scores: BTreeMap::from([(4, 11), (7, 4_294_967_296)]),

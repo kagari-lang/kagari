@@ -10,7 +10,7 @@ pub(crate) mod debug;
 pub(super) mod dispatch;
 pub(crate) mod driver;
 pub(crate) mod dto;
-mod futures;
+pub(crate) mod futures;
 mod hashing;
 mod host;
 mod interfaces;
@@ -198,6 +198,9 @@ pub(super) enum Fault {
 
     #[error("compact image does not match the publication base")]
     StaleImage,
+
+    #[error("pending result requires an installed type with no actor-local fields")]
+    InvalidCompletion,
 
     #[error("Future is already claimed")]
     FutureClaimed,

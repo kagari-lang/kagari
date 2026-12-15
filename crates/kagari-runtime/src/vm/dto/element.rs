@@ -1,7 +1,12 @@
 //! A structural carrier can contain a mix of static and installation-local leaves.
 //! Use the same recursion at signature preparation and at the actor boundary.
 
-use kagari_types::ty::Ty;
+use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
+use kagari_types::{
+    language::binding,
+    scalar::BuiltinType,
+    ty::{Ty, TyKind, shape::ShapeBudget},
+};
 
 use crate::{
     code::ProgramImage,
@@ -28,12 +33,68 @@ impl<'a> Types<'a> {
         Self::Linked(&image.code.dto_schemas, image.native_storage())
     }
 
+    /// Check the actor-independent shape in the same installation used for conversion.
+    /// Rust transfer still requires an owned carrier implementing Send.
+    pub(crate) fn detached(self, ty: &Ty) -> bool {
+        detached_shape(ty, |id| match self {
+            Self::Preparing(index) => index.detached(id),
+            Self::Linked(schemas, _) => schemas.detached(id),
+        })
+    }
+
     fn scope(scope: &'a Conversion<'_, '_>) -> Self {
         Self::Linked(
             &scope.lease.dto_schemas,
             scope.execution.image.native_storage(),
         )
     }
+}
+
+/// Visit structural wrappers only. Nominal records are edges in the registration
+/// graph, so even a recursive DTO never recurses through declarations here.
+pub(super) fn detached_shape<'a>(
+    ty: &'a Ty,
+    mut record: impl FnMut(&'a DefinitionId) -> bool,
+) -> bool {
+    fn visit<'a>(
+        ty: &'a Ty,
+        budget: &mut ShapeBudget,
+        depth: usize,
+        record: &mut impl FnMut(&'a DefinitionId) -> bool,
+    ) -> bool {
+        if budget.enter(ty, depth).is_err() {
+            return false;
+        }
+        let children = match ty.kind() {
+            TyKind::Builtin(builtin) => return *builtin != BuiltinType::Never,
+            TyKind::Array(item) => return visit(item, budget, depth + 1, record),
+            TyKind::Tuple(items) => items,
+            TyKind::Enum(item) if item.declaration == binding::option_declaration() => {
+                if item.arguments.len() != 1 {
+                    return false;
+                }
+                &item.arguments
+            }
+            TyKind::Enum(item) if item.declaration == binding::result_declaration() => {
+                if item.arguments.len() != 2 {
+                    return false;
+                }
+                &item.arguments
+            }
+            TyKind::Struct(item) if item.declaration.kind() == Some(DefinitionKind::Struct) => {
+                return item.arguments.is_empty() && record(&item.declaration);
+            }
+            TyKind::Enum(item) if item.declaration.kind() == Some(DefinitionKind::Enum) => {
+                return item.arguments.is_empty() && record(&item.declaration);
+            }
+            _ => return false,
+        };
+        children
+            .iter()
+            .all(|child| visit(child, budget, depth + 1, record))
+    }
+
+    visit(ty, &mut ShapeBudget::default(), 1, &mut record)
 }
 
 pub(crate) trait Resolve<Route = ()>: Sized {

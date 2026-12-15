@@ -1,6 +1,10 @@
 //! Prepare a finite Rust DTO dependency graph before installing any contracts.
 
-use std::{any::TypeId, collections::BTreeMap, iter};
+use std::{
+    any::TypeId,
+    collections::{BTreeMap, BTreeSet},
+    iter,
+};
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind, collection::CollectionDemand};
@@ -17,6 +21,7 @@ use crate::{
 };
 
 use super::{
+    element::detached_shape,
     named::{DtoSchema, NamedDto},
     types::Codec,
 };
@@ -133,6 +138,55 @@ struct Draft {
 pub(crate) struct DerivedSchemas {
     pub(crate) records: Vec<(DefinitionId, TypeId, TypeDef)>,
     pub(crate) demands: Vec<CollectionDemand>,
+    pub(crate) detached: BTreeSet<DefinitionId>,
+}
+
+/// Reject every record that can reach an actor-local capability. Propagating
+/// backwards from invalid leaves keeps independent recursive components valid
+/// and avoids approving a cycle before all its outgoing edges have been seen.
+fn detached_records(
+    records: &[(DefinitionId, TypeId, TypeDef)],
+    demands: &[CollectionDemand],
+) -> BTreeSet<DefinitionId> {
+    let adapters: BTreeMap<_, _> = demands
+        .iter()
+        .map(|d| ((&d.owner, d.field.as_str()), d))
+        .collect();
+    let mut detached: BTreeSet<_> = records.iter().map(|(id, _, _)| id.clone()).collect();
+    let mut parents = BTreeMap::<_, Vec<_>>::new();
+    let mut local = Vec::new();
+    for (id, _, definition) in records {
+        // The worker receives packed entries, not the script collection object.
+        let fields = definition.fields.iter().map(|field| {
+            adapters
+                .get(&(id, field.name.as_str()))
+                .filter(|d| d.collection == field.ty)
+                .map_or(&field.ty, |d| &d.entries)
+        });
+        let payloads = definition
+            .variants
+            .iter()
+            .flat_map(|variant| &variant.payload);
+        if !fields.chain(payloads).all(|ty| {
+            detached_shape(ty, |child| {
+                if !detached.contains(child) {
+                    return false;
+                }
+                parents.entry(child).or_default().push(id);
+                true
+            })
+        }) {
+            local.push(id);
+        }
+    }
+    while let Some(id) = local.pop() {
+        if detached.remove(id)
+            && let Some(dependents) = parents.remove(id)
+        {
+            local.extend(dependents);
+        }
+    }
+    detached
 }
 
 impl<'a> DtoRegistration<'a> {
@@ -162,7 +216,12 @@ impl<'a> DtoRegistration<'a> {
             records.push((id, draft.data_type, definition));
             demands.extend(draft.demands);
         }
-        Ok(DerivedSchemas { records, demands })
+        let detached = detached_records(&records, &demands);
+        Ok(DerivedSchemas {
+            records,
+            demands,
+            detached,
+        })
     }
 
     /// Include the ordinary schema of a named owned field or payload.
@@ -381,3 +440,77 @@ tuple!(A, B, C, D, E, F, G, H, I);
 tuple!(A, B, C, D, E, F, G, H, I, J);
 tuple!(A, B, C, D, E, F, G, H, I, J, K);
 tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+    use kagari_derive::{KagariValue, NativeType};
+
+    use crate::{
+        api::value::NativeRoot,
+        native::{
+            binding::storage::ManagedStorage,
+            provider::{DtoContract, ProviderIndex},
+        },
+        vm::dto::{
+            element::{Element, Types},
+            schema::DtoSchemas,
+        },
+    };
+
+    #[derive(Clone, Copy, Debug, NativeType)]
+    struct Payload;
+
+    #[derive(KagariValue)]
+    struct Tree {
+        #[kagari(as = "std::collections::HashMap")]
+        children: BTreeMap<i32, Tree>,
+    }
+
+    #[derive(KagariValue)]
+    struct Branch {
+        tree: Tree,
+        back: Option<Box<Cycle>>,
+        #[kagari(as = "std::collections::HashMap")]
+        roots: BTreeMap<i32, NativeRoot<Payload>>,
+    }
+
+    #[derive(KagariValue)]
+    enum Cycle {
+        Next(Branch),
+    }
+
+    #[test]
+    fn detached_graph_propagates_local_capabilities_through_cycles() {
+        let owner = DefinitionId::root(ModuleIdentity::single_file("dto")).unwrap();
+        let mut providers = ProviderIndex::default();
+        providers.register_collection(
+            "std::collections::HashMap",
+            owner.child(DefinitionKind::Struct, "HashMap", 0).unwrap(),
+        );
+        let native = owner
+            .child(DefinitionKind::NativeType, "Payload", 0)
+            .unwrap();
+        providers.insert_native::<Payload>(&native).unwrap();
+        let graph = DtoContract::prepare::<Branch>(&owner, &providers).unwrap();
+        providers.insert(&graph).unwrap();
+        let mut schemas = DtoSchemas::default();
+        schemas
+            .bind_graph(&graph.root, graph.carrier, graph.derived)
+            .unwrap();
+        let storage = ManagedStorage::default();
+        for types in [
+            Types::Preparing(&providers),
+            Types::Linked(&schemas, &storage),
+        ] {
+            let owned = Result::<Option<Vec<Tree>>, String>::element_type(types).unwrap();
+            assert!(types.detached(&owned));
+            assert!(!Types::Preparing(&ProviderIndex::default()).detached(&owned));
+            assert!(!types.detached(&Branch::element_type(types).unwrap()));
+            let local = Result::<Tree, Cycle>::element_type(types).unwrap();
+            assert!(!types.detached(&local));
+        }
+    }
+}

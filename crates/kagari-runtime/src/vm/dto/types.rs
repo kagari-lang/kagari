@@ -105,6 +105,14 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         limits: ConversionLimits,
     ) -> Self {
         let lease = Arc::clone(execution.native_lease());
+        Self::with_lease(execution, limits, lease)
+    }
+
+    fn with_lease(
+        execution: &'scope mut Execution<'vm>,
+        limits: ConversionLimits,
+        lease: Arc<CodeLease>,
+    ) -> Self {
         Self {
             execution,
             lease,
@@ -208,7 +216,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         values: &[DtoValue],
     ) -> Result<DtoValue, Fault> {
         self.execution
-            .dto_construct(layout, values)
+            .dto_construct_in(&self.lease, layout, values)
             .map(DtoValue::from_root)
     }
 
@@ -259,6 +267,17 @@ pub(crate) fn reference(value: DtoValue) -> Result<TypedRoot, Fault> {
 }
 
 impl Execution<'_> {
+    /// The producer and the awaiting frame can belong to different publications.
+    /// Use the producer's retained layout and the receiving actor's limits.
+    pub(in crate::vm) fn encode_pending<T: Write>(
+        &mut self,
+        value: T,
+        lease: Arc<CodeLease>,
+    ) -> Result<TypedRoot, Fault> {
+        let mut scope = Conversion::with_lease(self, self.conversion_limits, lease);
+        reference(value.write(&mut scope, 0)?)
+    }
+
     pub(crate) fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
         value: T,

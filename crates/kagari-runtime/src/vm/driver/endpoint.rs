@@ -31,12 +31,21 @@ impl Endpoint {
         vm: &mut Vm,
         cancel: &CancellationToken,
         ticket: &Arc<Ticket>,
+        allow_jit: bool,
     ) -> SliceOutcome {
         if cancel.check().is_err() {
             return SliceOutcome::Terminal(Err(Fault::Cancelled.into()));
         }
         match self.pending.poll_outcome(cancel) {
-            Ok(Some(outcome)) => return SliceOutcome::Terminal(materialize(vm, cancel, outcome)),
+            Ok(Some(outcome)) => {
+                return SliceOutcome::Terminal(materialize(
+                    vm,
+                    cancel,
+                    &self.pending,
+                    outcome,
+                    allow_jit,
+                ));
+            }
             Ok(None) => {}
             Err(fault) => return SliceOutcome::Terminal(Err(fault.into())),
         }
@@ -57,7 +66,13 @@ impl Drop for Endpoint {
     }
 }
 
-fn materialize(vm: &mut Vm, cancel: &CancellationToken, outcome: PendingOutcome) -> TaskOutcome {
+fn materialize(
+    vm: &mut Vm,
+    cancel: &CancellationToken,
+    pending: &PendingFuture,
+    outcome: PendingOutcome,
+    allow_jit: bool,
+) -> TaskOutcome {
     match outcome {
         PendingOutcome::Unit => Ok(Value::Unit),
         PendingOutcome::Scalar(bits) => Ok(Value::Scalar(bits)),
@@ -65,6 +80,16 @@ fn materialize(vm: &mut Vm, cancel: &CancellationToken, outcome: PendingOutcome)
         PendingOutcome::HostFailure(error) => {
             Err(Fault::from(NativeFault::Host(error.as_ref().clone())).into())
         }
+        PendingOutcome::Owned(reply) => vm.with_execution([0, 0], cancel, |execution| {
+            // Collection conversion can call script. Preserve the driver's
+            // interpreter-only policy for observed drives and AOT images.
+            if !allow_jit {
+                execution.native = None;
+            }
+            Ok(Value::Ref(
+                execution.materialize_pending_owned(pending, reply)?,
+            ))
+        }),
         PendingOutcome::String(text) => vm.with_execution([0, 0], cancel, |execution| {
             let slot = execution.materialize_pending_string(&text)?;
             // SAFETY: the new String belongs to the actor; no collection intervenes.
