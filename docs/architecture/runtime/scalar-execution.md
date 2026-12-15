@@ -44,6 +44,10 @@ The selected body owns the mapping back to word PCs for debugger locations,
 faults, retained frames and native boundaries. A mixed-width body stores the
 rank and start bits for each 32-word group; a single-word-only body needs no
 map. An interior word may carry a second origin, never a new execution entry.
+At a verified `Await` ordinal the linked record indexes its body's
+[suspension metadata](../../spec/bytecode.md#async-execution-contract).
+The operand and result lanes remain available on the ready path. Parking
+uses the same selected body's liveness masks even after adoption.
 `RemI32Imm` reads its signed divisor from the prepared record and shares checked
 `i32` remainder with the register form.
 

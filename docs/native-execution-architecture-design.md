@@ -1879,6 +1879,47 @@ cancellation mode, plus ten SDK, three cancellation SDK and one tier
 budget test. Structure, fmt, workspace Clippy and diff checks passed.
 Full feature and platform matrices including Windows objects stay in CI.
 
+### NA01 suspension origins
+
+A wide move can make the third instruction start at word three.
+A second await in the same block can overwrite the same local yet
+require different roots. [Keep](../crates/kagari-bytecode/src/verify.rs)
+the original word PC for observations and the decoded ordinal for the
+operation in the selected function. Its verified read names the
+awaitable. Its optional write defines the successful result through
+that function's exact slot declaration. The old destination can still
+be a pre-instruction watch. Never and Unit can both lack a destination.
+Retain the verified continuation and the original awaited type.
+
+Rust 1.89.0 [records a suspension point](https://github.com/rust-lang/rust/blob/1.89.0/compiler/rustc_mir_transform/src/coroutine.rs#L165-L179)
+with a state, successor and resume place. Its [resume dispatcher](https://github.com/rust-lang/rust/blob/1.89.0/compiler/rustc_mir_transform/src/coroutine.rs#L1236-L1265)
+restores storage and assigns the incoming value. Kagari already
+retains the selected body and instruction. Its scheduler owns the
+wait, and GC needs the independently rooted operand plus the correct
+program and debugger sets. [Derive both](../crates/kagari-bytecode/src/verify/liveness.rs)
+using the original ordinals. Share one allocation for the disjoint
+sets and keep the admission charge of five machine words per site
+plus all mask bytes. [Link](../crates/kagari-runtime/src/code/control.rs)
+the site index into the spare payload of the 12-byte instruction.
+Keep the ready path's operand and result lanes. On wake the pending
+operation still commits the selected result before advancing.
+
+**From scratch.** Keep one body-relative origin and a direct index.
+The old path rejoined operations by word PC, converted each PC back to
+an ordinal at link, built another table and searched it for every
+parked frame. Reuse the seal's table. No frame pointers or new wire
+metadata are needed. This checkpoint preserves the interpreter oracle.
+Scalar parking still saves the local prefix. NA08 owns native entry
+and resume code, including proofs of actual compiled resumption.
+
+Six verifier tests, eight Runtime tests and two source-free SDK
+tests passed. They include wide PCs, two awaits in one block, typed
+destination kills, nested collection, cancellation after wake,
+failed resume admission, debugger watches, retained code and a
+resumed interpreter calling new synchronous JIT entries. Structure,
+fmt, workspace Clippy and diff checks passed. Platform and feature
+matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

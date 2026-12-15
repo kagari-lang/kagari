@@ -1188,7 +1188,10 @@ direct resume-body calls and non-suspendable resources, and permits rooted curso
 Runtime also checks actual reachable mutable/host state.
 
 Independent verification derives one `ParkLiveness` record per `Await`, ordered by
-the instruction's starting word PC (including a `Wide` prefix). Unreachable awaits
+the instruction's starting word PC (including a `Wide` prefix). Each record
+also identifies the original decoded ordinal in its owning function. This
+links the suspension to the verified operand and optional result definition
+even when multiple awaits share a block or reuse a destination. Unreachable awaits
 have empty live sets. A body without `Await` has no records and needs no backward
 suspension analysis. All bodies still undergo control-flow, initialization,
 debug-local and outgoing-window checks. These records are absent from `.kbc`.

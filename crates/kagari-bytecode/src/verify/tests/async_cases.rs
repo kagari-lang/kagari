@@ -327,7 +327,7 @@ fn await_cfg_requires_an_initialized_operand_and_valid_boundaries() {
         } else {
             let parks = check_body(&program, 0).unwrap().park_liveness;
             assert_eq!(parks.len(), 1);
-            assert_eq!(parks[0].pc, pc);
+            assert_eq!((parks[0].ordinal, parks[0].pc), (2, pc));
         }
     }
     program.functions[0].words.pop();
@@ -550,17 +550,19 @@ fn park_mask_distinguishes_resume_watches_from_the_old_await_destination() {
     // The resume join needs slot 2 solely for Watch. Slot 1 will be written by
     // Await, and the scalar watch sharing the packed word isn't a GC root.
     let sealed = check_body(&program, 0).unwrap();
-    let op = &sealed.flow.operands.operations[2];
-    assert_eq!(sealed.decoded[2].start_pc, park as usize);
-    assert_eq!(op.reads, [Some(Slot::Root(0)), None, None]);
-    assert_eq!(op.write, Some(Slot::Root(1)));
-    assert_eq!(op.outgoing, Outgoing::Clean);
     let masks = sealed.park_liveness;
     // The two awaits share one block. Only the first must keep slot 0.
     let [before, at_result] = &*masks else {
         panic!("expected both awaits");
     };
     assert_eq!((before.pc, at_result.pc), (first, park));
+    let ordinal = at_result.ordinal as usize;
+    assert_eq!(ordinal, 2);
+    let op = &sealed.flow.operands.operations[ordinal];
+    assert_eq!(sealed.decoded[ordinal].start_pc, park as usize);
+    assert_eq!(op.reads, [Some(Slot::Root(0)), None, None]);
+    assert_eq!(op.write, Some(Slot::Root(1)));
+    assert_eq!(op.outgoing, Outgoing::Clean);
     assert_eq!(before.ref_mask(), &[1]);
     assert_eq!(at_result.ref_mask(), &[0]);
     for site in &masks {

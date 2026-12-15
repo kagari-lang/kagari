@@ -101,7 +101,7 @@ pub(super) struct Projection {
     starts: Starts,
     records: Box<[PreparedInstruction]>,
     switches: Box<[PreparedSwitch]>,
-    parks: Box<[(ExecPc, ParkLiveness)]>,
+    parks: Box<[ParkLiveness]>,
 }
 
 /// Keep stable slot and original operands. Only a frame of this image
@@ -192,16 +192,15 @@ impl Projection {
             poll(cancel)?;
             records[starts.start(candidate.call_pc).0 as usize].certify_self_tail();
         }
-        let mut parks = Vec::with_capacity(facts.parks.len());
-        for park in facts.parks {
+        for (site, park) in facts.parks.iter().enumerate() {
             poll(cancel)?;
-            parks.push((starts.start(park.pc as usize), park));
+            records[park.ordinal as usize].relocate_await(site as u32);
         }
         Ok(Self {
             starts,
             records: records.into_boxed_slice(),
             switches: switches.into_boxed_slice(),
-            parks: parks.into_boxed_slice(),
+            parks: facts.parks,
         })
     }
 
@@ -292,9 +291,8 @@ impl PreparedFunc {
     }
 
     pub(crate) fn park(&self, pc: ExecPc) -> Option<&ParkLiveness> {
-        let parks = &self.projection.parks;
-        let index = parks.binary_search_by_key(&pc, |(site, _)| *site).ok()?;
-        Some(&parks[index].1)
+        let record = self.projection.records.get(pc.0 as usize)?;
+        (record.opcode() == Opcode::Await).then(|| &self.projection.parks[record.index() as usize])
     }
 
     #[cfg(test)]
