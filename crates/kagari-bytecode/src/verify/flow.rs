@@ -440,12 +440,6 @@ impl VerifiedFlow {
         self.targets.contains(&0)
     }
 
-    /// Containing block of a reachable executable instruction.
-    pub(crate) fn containing(&self, ordinal: usize) -> usize {
-        self.blocks
-            .partition_point(|block| block.ops.end as usize <= ordinal)
-    }
-
     /// Decoded instruction ordinals, including any explicit terminator.
     pub(crate) fn operations(&self, block: usize) -> Range<usize> {
         let range = &self.blocks[block].ops;

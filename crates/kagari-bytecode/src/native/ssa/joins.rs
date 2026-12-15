@@ -2,45 +2,12 @@
 //! Group reads by place so long chains need only one row per block.
 //! Intern a parameter before descending, including on irreducible cycles.
 
-use super::{Graph, Place, Value, check, rename::Rename};
-use crate::{native::scalar::ProjectionError, verify::operands::Slot};
+use super::{Bindings, Graph, Input, check, rename::Rename};
+use crate::native::scalar::ProjectionError;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{Home, Join};
+use kagari_exec::jit::{Home, JitBlock, Join};
 
-/// Thread unresolved reads by position while projecting. Each record
-/// is the block and the previous read of this position. The verified
-/// instruction and operand budgets keep these temporary references
-/// disjoint from executable IDs. Reserve u32::MAX for an unfilled
-/// entry while gathering adjacent root copies.
-#[derive(Default)]
-pub(super) struct Requests {
-    heads: Vec<u32>,
-    records: Vec<(u32, u32)>,
-    pub(super) has_local: bool,
-    pub(super) has_window: bool,
-}
-
-impl Requests {
-    pub(super) fn read(&mut self, pos: usize, block: u32, locals: usize) -> u32 {
-        if pos >= self.heads.len() {
-            self.heads.resize(pos + 1, u32::MAX);
-        }
-        self.has_local |= pos < locals;
-        self.has_window |= pos >= locals;
-        let index = self.records.len() as u32;
-        self.records.push((block, self.heads[pos]));
-        self.heads[pos] = index;
-        !(index + 1)
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.records.is_empty()
-    }
-}
-
-#[derive(Default)]
-pub(in crate::native) struct Joins {
-    pub(super) homes: Vec<Home>,
+pub(super) struct Joins {
     pub(super) pool: Vec<Join>,
     resolved: Vec<u32>,
 }
@@ -58,6 +25,8 @@ impl Rename for Joins {
 
     fn write_root(&mut self, _: &mut u32) {}
 
+    fn selected(&mut self, _: &mut u32) {}
+
     fn forwarded(&mut self, id: &mut u32) {
         self.read(id);
     }
@@ -66,44 +35,41 @@ impl Rename for Joins {
 }
 
 pub(super) fn resolve(
-    graph: &mut Graph<'_>,
-    writes: &[u32],
-    pending: &Requests,
-    scalars: usize,
-    locals: usize,
+    blocks: &mut [JitBlock],
+    homes: &mut Vec<Home>,
+    bindings: &Bindings,
     cancel: &CancellationToken,
 ) -> Result<Joins, ProjectionError> {
-    if pending.is_empty() {
-        return Ok(Joins::default());
-    }
-    // A window move may alias a local block input. Resolve all locals
-    // first. No local definition depends on a staged position's ID.
     let mut walk = Walk {
-        entries: vec![None; graph.blocks.len()],
-        graph,
-        writes,
+        entries: vec![None; blocks.len()],
+        graph: Graph::new(blocks, homes, bindings, cancel)?,
         stack: Vec::new(),
         open: Vec::new(),
         merges: Vec::new(),
         inputs: Vec::new(),
         output: Joins {
-            resolved: vec![0; pending.records.len()],
-            ..Joins::default()
+            resolved: vec![0; bindings.reads.len()],
+            pool: Vec::new(),
         },
     };
-    for (pos, &head) in pending.heads.iter().enumerate() {
+    // A window move may alias a local block input. Visit local positions
+    // first so their IDs are final when installing the window writes.
+    for (pos, slot) in bindings.positions.iter().enumerate() {
         check(cancel)?;
-        let place = if pos < scalars {
-            Place::Local(Slot::Scalar(pos as u16))
-        } else if pos < locals {
-            Place::Local(Slot::Root((pos - scalars) as u16))
-        } else {
-            Place::Window(Slot::Scalar((pos - locals) as u16))
-        };
-        let mut i = head;
-        while let Some(&(block, next)) = pending.records.get(i as usize) {
+        if slot.read == u32::MAX {
+            continue;
+        }
+        let pos = pos as u32;
+        for write in bindings.writes(slot) {
             check(cancel)?;
-            walk.output.resolved[i as usize] = walk.parameter(place, block, cancel)?;
+            let mut id = write.id;
+            walk.output.read(&mut id);
+            walk.graph.nodes[write.block as usize].write = Some((pos, id));
+        }
+        let mut i = slot.read;
+        while let Some(&(block, next)) = bindings.reads.get(i as usize) {
+            check(cancel)?;
+            walk.output.resolved[i as usize] = walk.parameter(pos, block, cancel)?;
             i = next;
         }
     }
@@ -136,7 +102,7 @@ fn canonical(entries: &mut [Option<Entry>], mut id: u32) -> u32 {
 
 #[derive(Clone, Copy)]
 struct Entry {
-    place: Place,
+    place: u32,
     value: u32,
     // Index on the component stack, or MAX once all inputs are known.
     rank: u32,
@@ -149,9 +115,8 @@ struct Frame {
     merges: usize,
 }
 
-struct Walk<'a, 'body> {
-    graph: &'a mut Graph<'body>,
-    writes: &'a [u32],
+struct Walk<'a> {
+    graph: Graph<'a>,
     entries: Vec<Option<Entry>>,
     stack: Vec<Frame>,
     inputs: Vec<u32>,
@@ -162,8 +127,8 @@ struct Walk<'a, 'body> {
     output: Joins,
 }
 
-impl Walk<'_, '_> {
-    fn push(&mut self, place: Place, block: u32) {
+impl Walk<'_> {
+    fn push(&mut self, place: u32, block: u32) {
         let rank = self.open.len() as u32;
         self.open.push(block);
         self.entries[block as usize] = Some(Entry {
@@ -183,7 +148,7 @@ impl Walk<'_, '_> {
     // A write ends the search even when its block has an incoming cycle.
     fn parameter(
         &mut self,
-        place: Place,
+        place: u32,
         start: u32,
         cancel: &CancellationToken,
     ) -> Result<u32, ProjectionError> {
@@ -197,29 +162,18 @@ impl Walk<'_, '_> {
             let i = self.inputs.len() - frame.base;
             if let Some(&pred) = self.graph.predecessors(block).get(i) {
                 let id = match self.graph.input(pred, block, place) {
-                    Value::Ingress(Place::Local(Slot::Scalar(slot))) => slot.into(),
-                    Value::Ingress(Place::Local(Slot::Root(slot))) => {
-                        self.graph.flow.inputs[1] + u32::from(slot)
-                    }
-                    // StrConcatN defines its array immediately before
-                    // the final string. Both share one original ordinal.
-                    Value::Temporary(at) => self.writes[at] - 1,
-                    Value::Write(at) => {
-                        let mut id = self.writes[at];
-                        self.output.read(&mut id);
-                        id
-                    }
-                    Value::Selected(_, id) => id,
-                    Value::Parameter(parent, _) => {
-                        let Some(entry) = self.entries[parent].filter(|e| e.place == place) else {
-                            self.inputs.push(!(parent as u32));
-                            self.push(place, parent as u32);
+                    Input::Definition(id) => id,
+                    Input::Parameter(parent) => {
+                        let Some(entry) =
+                            self.entries[parent as usize].filter(|e| e.place == place)
+                        else {
+                            self.inputs.push(!parent);
+                            self.push(place, parent);
                             continue;
                         };
                         frame.low = frame.low.min(entry.rank);
                         entry.value
                     }
-                    _ => unreachable!("verified definition"),
                 };
                 self.inputs.push(id);
                 continue;
@@ -265,7 +219,7 @@ impl Walk<'_, '_> {
     // unchanged, regardless of which block first demanded it.
     fn close(
         &mut self,
-        place: Place,
+        place: u32,
         frame: &Frame,
         cancel: &CancellationToken,
     ) -> Result<(), ProjectionError> {
@@ -293,23 +247,14 @@ impl Walk<'_, '_> {
         for group in edges.chunk_by(|a, b| a.0 == b.0) {
             check(cancel)?;
             let id = unique.unwrap_or_else(|| {
-                let parameter = (self.graph.homes.len() + self.output.homes.len()) as u32;
-                let home = match place {
-                    Place::Local(Slot::Scalar(home)) => Home::Scalar(home),
-                    Place::Local(Slot::Root(home)) => Home::Root(home),
+                let parameter = self.graph.homes.len() as u32;
+                let home = self.graph.bindings.home(place).unwrap_or_else(|| {
                     // All window inputs have one verified type. Clean
                     // backedges exclude cyclic window definitions.
-                    Place::Window(Slot::Scalar(_)) => {
-                        let id = canonical(&mut self.entries, group[0].1) as usize;
-                        self.graph
-                            .homes
-                            .get(id)
-                            .copied()
-                            .unwrap_or_else(|| self.output.homes[id - self.graph.homes.len()])
-                    }
-                    _ => unreachable!("scalar join"),
-                };
-                self.output.homes.push(home);
+                    let id = canonical(&mut self.entries, group[0].1) as usize;
+                    self.graph.homes[id]
+                });
+                self.graph.homes.push(home);
                 parameter
             });
             self.entries[group[0].0 as usize].as_mut().unwrap().value = id;

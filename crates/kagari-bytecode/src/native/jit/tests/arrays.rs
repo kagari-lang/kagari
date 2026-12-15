@@ -42,7 +42,9 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 1 });
     body.emit(Opcode::MoveScalar, Operands::Ab { a: 3, b: 2 });
     body.emit(Opcode::LoadConst, Operands::Index { reg: 2, index: 0 });
+    let first_pc = body.words.len();
     body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 3, b: 1, c: 3 });
+    let second_pc = body.words.len();
     body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 4, b: 1, c: 2 });
     body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 4 });
     body.emit(Opcode::ArrayGetRef, Operands::Abc { a: 5, b: 0, c: 1 });
@@ -94,59 +96,89 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         panic!("expected the loop, its exit and its backedge");
     };
     let home = |id: u32| body.ssa.homes[id as usize];
-    let JitInstruction::Construct(Constructor {
-        pc: 0,
-        requires_host_check: false,
-        dst: initial,
-        kind: ConstructorKind::RefArray,
-        args:
-            CallArgs {
-                ref_base: 1,
-                roots: 1,
-                scalars:
-                    ScalarSnapshot {
-                        first: 0,
-                        base: 0,
-                        count: 0,
-                    },
-            },
-    }) = entry.instructions[0]
+    let [
+        JitInstruction::Construct(Constructor {
+            pc: 0,
+            requires_host_check: false,
+            dst: initial,
+            kind: ConstructorKind::RefArray,
+            args: first_args,
+        }),
+        JitInstruction::Construct(Constructor { dst: fixed, .. }),
+        JitInstruction::BindArrayLength { .. },
+        JitInstruction::Construct(Constructor { dst: old, .. }),
+        JitInstruction::Construct(Constructor { dst: empty, .. }),
+        JitInstruction::Constant { dst: one, bits: 1 },
+        JitInstruction::Copy { src, dst: saved },
+        JitInstruction::Constant {
+            dst: large,
+            bits: 65_537,
+        },
+        JitInstruction::ArrayRepeat {
+            pc: first,
+            dst: repeated,
+            value: JitSlot::Root(3),
+            count: short_count,
+        },
+        JitInstruction::ArrayRepeat {
+            pc: second,
+            dst: long,
+            value: JitSlot::Root(3),
+            count: long_count,
+        },
+        JitInstruction::CopyRoot {
+            src: long_source,
+            dst: wide,
+        },
+        JitInstruction::Array {
+            transfer: Transfer::ReadRoot(part),
+            ..
+        },
+        JitInstruction::CopyRoot {
+            src: short_source,
+            dst: short,
+        },
+        JitInstruction::Concat {
+            pc,
+            dst: text,
+            temporary: array,
+            args,
+        },
+        ref remaining @ ..,
+    ] = entry.instructions[..]
     else {
-        panic!("expected the first array to read local r1");
+        panic!("expected repeated arrays, the selected string and its concatenation");
     };
+    assert!(
+        remaining
+            .iter()
+            .all(|op| matches!(op, JitInstruction::Array { .. }))
+    );
     assert_eq!((body.param_count, body.ref_count), (2, 2));
     assert_eq!([2, initial].map(home), [Home::Root(0); 2]);
     assert_ne!(initial, 2);
-    let constructs = entry
-        .instructions
-        .iter()
-        .filter_map(|op| match op {
-            JitInstruction::Construct(site) => Some(site.dst),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [_, fixed, old, empty] = constructs[..] else {
-        panic!("expected the four reference array constructors");
-    };
     assert_eq!([fixed, old, empty].map(home), [2, 6, 7].map(Home::Root));
-    let concat = entry
-        .instructions
-        .iter()
-        .find_map(|op| match op {
-            JitInstruction::Effect(site) if site.pc == code[ordinal].start_pc => Some(site),
-            _ => None,
-        })
-        .expect("fused concatenation");
-    let array = concat.temporary.expect("the array precedes the string");
-    let JitSlot::Root(text) = concat.output else {
-        panic!("expected the string output")
-    };
-    assert_eq!([array, text].map(home), [Home::Root(6), Home::Root(1)]);
+
+    // The first count was copied before the second replaced its home.
+    assert_eq!([one, saved, large].map(home), [2, 3, 2].map(Home::Scalar));
+    assert_ne!(one, large);
+    assert_eq!((src, short_count, long_count), (one, saved, large));
+    assert_eq!((first, second), (first_pc, second_pc));
+    assert_eq!([repeated, long].map(home), [3, 4].map(Home::Root));
+    assert_eq!((long_source, short_source), (long, repeated));
+    assert_eq!([wide, short].map(home), [Home::Root(5); 2]);
+    assert_ne!(wide, short);
+
+    // Both operations take the local r1 window. Concat replaces its
+    // input only after it has produced a distinct temporary array.
+    assert_eq!(pc, code[ordinal].start_pc);
+    assert_eq!([array, part, text].map(home), [6, 1, 1].map(Home::Root));
     assert_ne!(array, old);
-    assert_ne!(text, 3);
-    assert_eq!(concat.inputs, [JitSlot::Empty; 3]);
+    assert_ne!(part, 3);
+    assert!(![3, part].contains(&text));
+    assert_eq!(first_args, args);
     assert_eq!(
-        concat.args,
+        args,
         CallArgs {
             ref_base: 1,
             roots: 1,
@@ -163,19 +195,6 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         })
         .collect::<Vec<_>>();
     assert_eq!(bindings, [(fixed, ScalarOperand::Immediate(1))]);
-    let copies = entry
-        .instructions
-        .iter()
-        .filter_map(|op| match op {
-            JitInstruction::CopyRoot { dst, src } => Some((*dst, *src)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [(wide, _), (short, repeated)] = copies[..] else {
-        panic!("expected two writes to r5")
-    };
-    assert_eq!([wide, short, repeated].map(home), [5, 5, 3].map(Home::Root));
-    assert_ne!(wide, short);
     let uses = body
         .blocks
         .iter()

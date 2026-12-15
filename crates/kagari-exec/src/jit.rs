@@ -132,19 +132,25 @@ impl Join {
         &self.words[..self.width]
     }
 
-    fn columns(&self) -> impl ExactSizeIterator<Item = &[u32]> {
-        self.words[self.width..].chunks_exact(self.width + 1)
+    /// Each parameter and its input definitions in predecessor order.
+    pub fn columns(&self) -> impl ExactSizeIterator<Item = (u32, &[u32])> {
+        self.words[self.width..]
+            .chunks_exact(self.width + 1)
+            .map(|column| (column[0], &column[1..]))
     }
 
     /// Definitions visible at the start of the block.
     pub fn parameters(&self) -> impl ExactSizeIterator<Item = u32> {
-        self.columns().map(|column| column[0])
+        self.columns().map(|(parameter, _)| parameter)
     }
 
     /// Simultaneous (parameter, value) pairs on the edge from `from`.
     pub fn inputs(&self, from: u32) -> Option<impl ExactSizeIterator<Item = (u32, u32)>> {
-        let row = self.predecessors().binary_search(&from).ok()? + 1;
-        Some(self.columns().map(move |column| (column[0], column[row])))
+        let row = self.predecessors().binary_search(&from).ok()?;
+        Some(
+            self.columns()
+                .map(move |(parameter, inputs)| (parameter, inputs[row])),
+        )
     }
 
     /// Count the incoming operands across every edge.
@@ -282,20 +288,29 @@ pub enum JitInstruction {
     Construct(Constructor),
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
-    /// Runtime executes the verified operation at its original PC.
-    Effect(Box<Effect>),
-}
-
-/// Local uses retain their verified positions, including absent range
-/// endpoints. A successful operation may define a temporary array
-/// before its final result. Runtime owns both writes to root storage.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Effect {
-    pub pc: usize,
-    pub inputs: [JitSlot; 3],
-    pub temporary: Option<u32>,
-    pub output: JitSlot,
-    pub args: CallArgs,
+    /// Repeat a local value using the scalar count at this instruction.
+    /// Runtime defines the array root without consuming staged arguments.
+    ArrayRepeat {
+        pc: usize,
+        dst: u32,
+        value: JitSlot,
+        count: u32,
+    },
+    /// Runtime builds the rooted parts array from a local or outgoing
+    /// range, consumes the staging window, then defines the string.
+    Concat {
+        pc: usize,
+        dst: u32,
+        temporary: u32,
+        args: CallArgs,
+    },
+    /// Runtime executes a local operation at its original PC. Inputs
+    /// retain their verified positions, including absent range endpoints.
+    Effect {
+        pc: u32,
+        inputs: [JitSlot; 3],
+        output: JitSlot,
+    },
 }
 
 impl JitInstruction {

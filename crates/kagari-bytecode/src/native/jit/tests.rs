@@ -30,7 +30,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         BlockParams, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
-        DirectCall, Effect, Home, InlineArgs, JitBody, JitInstruction, JitSlot, ScalarCondition,
+        DirectCall, Home, InlineArgs, JitBody, JitInstruction, JitSlot, ScalarCondition,
         ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
@@ -879,14 +879,12 @@ fn jit_projection_effects_keep_typed_local_roles_and_missing_inputs() {
         };
         assert!(frame_effect(opcode), "{opcode:?}");
         assert_eq!(
-            effect(19, &operation, CallArgs::default()),
-            JitInstruction::Effect(Box::new(Effect {
+            effect(19, &operation),
+            JitInstruction::Effect {
                 pc: 19,
                 inputs,
-                temporary: None,
                 output,
-                args: CallArgs::default()
-            })),
+            },
             "{opcode:?}"
         );
     }

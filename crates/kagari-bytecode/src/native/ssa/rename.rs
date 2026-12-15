@@ -15,6 +15,9 @@ pub(super) trait Rename {
 
     fn write_root(&mut self, slot: &mut u32);
 
+    /// Only the hit edge defines this scalar.
+    fn selected(&mut self, slot: &mut u32);
+
     /// An earlier operation already assigned this ID. It may still
     /// require resolution through a block parameter.
     fn forwarded(&mut self, id: &mut u32);
@@ -185,14 +188,26 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             }
             InstalledOp::Write(_) | InstalledOp::NativeLeaf { dst: None, .. } => {}
         },
-        JitInstruction::Effect(effect) => {
-            for src in &mut effect.inputs {
+        JitInstruction::ArrayRepeat {
+            value, count, dst, ..
+        } => {
+            input(value, names);
+            names.read(count);
+            names.write_root(dst);
+        }
+        JitInstruction::Concat { temporary, dst, .. } => {
+            names.write_root(temporary);
+            names.write_root(dst);
+        }
+        JitInstruction::Effect {
+            inputs,
+            output: result,
+            ..
+        } => {
+            for src in inputs {
                 input(src, names);
             }
-            if let Some(dst) = &mut effect.temporary {
-                names.write_root(dst);
-            }
-            output(&mut effect.output, names);
+            output(result, names);
         }
         JitInstruction::Literal { dst, .. } | JitInstruction::StaticRoot { dst, .. } => {
             names.write_root(dst)
@@ -225,11 +240,11 @@ pub(super) fn terminator(op: &mut ScalarTerminator, names: &mut impl Rename) {
             names.read(&mut table.slot);
             let [first, second] = &mut table.dst;
             let repeated = first == second;
-            names.write(first);
+            names.selected(first);
             if repeated {
                 *second = *first;
             } else {
-                names.write(second);
+                names.selected(second);
             }
         }
         ScalarTerminator::ForLoop {

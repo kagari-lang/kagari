@@ -29,8 +29,8 @@ use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, Effect, Home, JitBody, JitInstruction, JitSlot,
-        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator,
+        CallArgs, CallSite, CallTarget, Home, JitBody, JitInstruction, JitSlot, ScalarCondition,
+        ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     numeric_exec::{
         NumericConversion,
@@ -494,11 +494,11 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
         .unwrap();
     assert_eq!(
         hash.blocks[0].instructions,
-        [effect(
-            0,
-            [JitSlot::Scalar(0), JitSlot::Empty, JitSlot::Empty],
-            JitSlot::Scalar(1)
-        )]
+        [JitInstruction::Effect {
+            pc: 0,
+            inputs: [JitSlot::Scalar(0), JitSlot::Empty, JitSlot::Empty],
+            output: JitSlot::Scalar(1)
+        }]
     );
     let optimized = project(&program, FunctionRef::new(2), Inline, &cancel)
         .unwrap()
@@ -1144,16 +1144,6 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
             && site.args == (CallArgs{ref_base:0,roots:0,scalars:ScalarSnapshot{first:0,base:257,count:0}})
     ));
     assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 8 }));
-}
-
-fn effect(pc: usize, inputs: [JitSlot; 3], output: JitSlot) -> JitInstruction {
-    JitInstruction::Effect(Box::new(Effect {
-        pc,
-        inputs,
-        temporary: None,
-        output,
-        args: CallArgs::default(),
-    }))
 }
 
 fn add_hash_contract(program: &mut CompactProgram) {

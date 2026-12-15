@@ -1,23 +1,19 @@
-//! Unsigned ranges on the success edge. The receiver and index must
-//! independently establish the comparison for this exact access.
+//! Unsigned intervals on successful paths. A scalar definition carries
+//! its canonical bits, an array definition its immutable element count.
+//! A repeat therefore transports its count without a conversion.
 
-use super::{Graph, Value, check};
-use crate::{
-    native::scalar::{ProjectionError, constant},
-    program::TypedConstant,
-    word::{
-        DecodedInstruction, Opcode, Operands,
-        numeric::{RightOperand, scalar_operation},
-    },
-};
+use super::check;
+use crate::native::scalar::ProjectionError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    jit::{ArrayBounds, ScalarTerminator},
+    jit::{
+        ArrayBounds, ConstructorKind, JitBlock, JitInstruction, NativeSsa, ScalarOperand,
+        ScalarTerminator,
+    },
     numeric_exec::payload::operation::ScalarOperation,
 };
-use std::collections::{HashMap, VecDeque, hash_map::Entry};
+use std::collections::VecDeque;
 
-/// Inclusive canonical carrier bounds, before any index narrowing.
 #[derive(Clone, Copy, PartialEq)]
 struct Interval {
     min: u64,
@@ -25,6 +21,11 @@ struct Interval {
 }
 
 impl Interval {
+    const UNKNOWN: Self = Self {
+        min: 0,
+        max: u64::MAX,
+    };
+
     fn exact(n: u64) -> Self {
         Self { min: n, max: n }
     }
@@ -35,205 +36,191 @@ impl Interval {
             max: self.max.max(other.max),
         }
     }
-}
 
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Fact {
-    #[default]
-    Pending,
-    Scalar(Interval),
-    Array(Interval),
-    Unknown,
-}
-
-impl Fact {
-    fn upper(self) -> u64 {
-        match self {
-            Self::Scalar(range) => range.max,
-            _ => u64::MAX,
-        }
-    }
-
-    // On success BitAnd preserves either canonical extension, so its
-    // unsigned carrier cannot exceed either operand, including for I64.
-    fn bit_and(self, other: Self) -> Self {
-        if self == Self::Pending || other == Self::Pending {
-            return Self::Pending;
-        }
-        Self::Scalar(Interval {
+    // BitAnd preserves canonical sign or zero extension. Its unsigned
+    // carrier cannot exceed either operand, including for I64.
+    fn mask(self, other: Self) -> Self {
+        Self {
             min: 0,
-            max: self.upper().min(other.upper()),
-        })
+            max: self.max.min(other.max),
+        }
     }
 
     fn bounds(self, index: Self) -> ArrayBounds {
-        let Self::Array(length) = self else {
-            return ArrayBounds::Dynamic;
-        };
-        if index.upper() < length.min {
+        if index.max < self.min {
             ArrayBounds::InRange
-        } else if length.min == length.max
-            && let Ok(n) = u16::try_from(length.min)
+        } else if self.min == self.max
+            && let Ok(n) = u16::try_from(self.min)
         {
             ArrayBounds::Exact(n)
         } else {
             ArrayBounds::Dynamic
         }
     }
+}
 
-    fn join(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Pending, x) | (x, Self::Pending) => x,
-            (Self::Scalar(a), Self::Scalar(b)) => Self::Scalar(a.union(b)),
-            (Self::Array(a), Self::Array(b)) => Self::Array(a.union(b)),
-            _ => Self::Unknown,
+/// Only demanded definitions need user lists and propagation state.
+/// A parameter borrows the same column that supplies machine edges.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Unknown,
+    Fixed(Interval),
+    Copy(u32),
+    Mask(u32, u32),
+    Selection(&'a [i32]),
+    Parameter(&'a [u32]),
+    Demanded(usize),
+}
+
+/// Original array definition and its successful element count. A fused
+/// concatenation creates a parts array before it defines the string.
+pub(in crate::native) fn length(op: &JitInstruction) -> Option<(u32, ScalarOperand)> {
+    match *op {
+        JitInstruction::ArrayRepeat { dst, count, .. } => Some((dst, ScalarOperand::Slot(count))),
+        JitInstruction::Construct(site) => {
+            let n = match site.kind {
+                ConstructorKind::RefArray => site.args.roots,
+                ConstructorKind::ScalarArray => site.args.scalars.count,
+                _ => return None,
+            };
+            Some((site.dst, ScalarOperand::Immediate(n.into())))
         }
+        JitInstruction::Concat {
+            temporary, args, ..
+        } => Some((temporary, ScalarOperand::Immediate(args.roots.into()))),
+        _ => None,
     }
 }
 
-#[derive(Clone, Copy)]
-enum Transfer {
-    Copy,
-    Repeat,
-    BitAnd(Value),
+fn source(op: &JitInstruction) -> Option<(u32, Source<'static>)> {
+    match *op {
+        JitInstruction::Constant { dst, bits } => Some((dst, Source::Fixed(Interval::exact(bits)))),
+        JitInstruction::Copy { dst, src } | JitInstruction::CopyRoot { dst, src } => {
+            Some((dst, Source::Copy(src)))
+        }
+        JitInstruction::Numeric {
+            op: ScalarOperation::BitAnd(_),
+            dst,
+            lhs: ScalarOperand::Slot(lhs),
+            rhs: Some(ScalarOperand::Slot(rhs)),
+            ..
+        } => Some((dst, Source::Mask(lhs, rhs))),
+        JitInstruction::Numeric {
+            op: ScalarOperation::BitAnd(_),
+            dst,
+            rhs: Some(ScalarOperand::Immediate(n)),
+            ..
+        } => Some((
+            dst,
+            Source::Fixed(Interval::UNKNOWN.mask(Interval::exact(n as u64))),
+        )),
+        _ => length(op).map(|(id, count)| {
+            (
+                id,
+                match count {
+                    ScalarOperand::Immediate(n) => Source::Fixed(Interval::exact(n as u64)),
+                    ScalarOperand::Slot(src) => Source::Copy(src),
+                },
+            )
+        }),
+    }
 }
 
 #[derive(Default)]
 struct State {
-    fact: Fact,
+    interval: Option<Interval>,
     propagated: bool,
-    users: Vec<(Value, Transfer)>,
+    // A copy or join propagates directly. A mask also needs its other operand.
+    users: Vec<(usize, Option<usize>)>,
 }
 
-#[derive(Default)]
-struct Solver {
-    states: HashMap<Value, State>,
-    needed: Vec<Value>,
-    pending: VecDeque<Value>,
+struct Solver<'a> {
+    sources: Vec<Source<'a>>,
+    states: Vec<State>,
+    needed: Vec<(usize, Source<'a>)>,
+    pending: VecDeque<usize>,
 }
 
-impl Solver {
-    /// Intern before following inputs so even a cyclic parameter has
-    /// exactly one equation. No graph traversal uses the Rust stack.
-    fn demand(&mut self, id: Value) -> &mut State {
-        match self.states.entry(id) {
-            Entry::Occupied(state) => state.into_mut(),
-            Entry::Vacant(state) => {
-                self.needed.push(id);
-                state.insert(State::default())
-            }
+impl<'a> Solver<'a> {
+    /// Intern before following inputs so a cyclic parameter has one equation.
+    fn demand(&mut self, id: u32) -> usize {
+        let source = &mut self.sources[id as usize];
+        if let Source::Demanded(index) = *source {
+            return index;
         }
+        let index = self.states.len();
+        self.states.push(State::default());
+        self.needed.push((index, *source));
+        *source = Source::Demanded(index);
+        index
     }
 
-    fn merge(&mut self, id: Value, input: Fact) {
-        let value = self.states.get_mut(&id).expect("demanded value");
-        let merged = value.fact.join(input);
-        if value.fact != merged {
-            value.fact = merged;
+    fn merge(&mut self, id: usize, input: Interval) {
+        let fact = &mut self.states[id].interval;
+        let merged = Some(fact.map_or(input, |old| old.union(input)));
+        if *fact != merged {
+            *fact = merged;
             self.pending.push_back(id);
         }
     }
 
     fn collect(
         &mut self,
-        graph: &Graph<'_>,
-        code: &[DecodedInstruction],
-        constants: &[TypedConstant],
+        mut remaining: usize,
         cancel: &CancellationToken,
     ) -> Result<(), ProjectionError> {
-        let mut remaining = graph.flow.work;
-        while let Some(id) = self.needed.pop() {
+        while let Some((id, source)) = self.needed.pop() {
             check(cancel)?;
-            let fact = match id {
-                Value::Ingress(_) => Fact::Unknown,
-                Value::Parameter(block, slot) => {
-                    for source in graph.inputs(block, slot) {
-                        check(cancel)?;
-                        // As in verification, a missed optional proof
-                        // must never change admission or another body.
-                        let Some(left) = remaining.checked_sub(1) else {
-                            self.merge(id, Fact::Unknown);
-                            break;
-                        };
-                        remaining = left;
-                        self.demand(source).users.push((id, Transfer::Copy));
-                    }
-                    continue;
-                }
-                Value::Selected(pred, _) => {
-                    let ScalarTerminator::Select(table) = &graph.blocks[pred].terminator else {
-                        unreachable!("selection result")
-                    };
-                    let mut range = Interval::exact(table.values[0] as u64);
-                    for &value in &table.values[1..] {
+            match source {
+                Source::Unknown => self.merge(id, Interval::UNKNOWN),
+                Source::Fixed(value) => self.merge(id, value),
+                Source::Selection(values) => {
+                    let mut range = Interval::exact(values[0] as u64);
+                    for &value in &values[1..] {
                         check(cancel)?;
                         range = range.union(Interval::exact(value as u64));
                     }
-                    Fact::Scalar(range)
+                    self.merge(id, range);
                 }
-                Value::Temporary(at) => match code[at].operands {
-                    Operands::StrConcatN { count, .. } => {
-                        Fact::Array(Interval::exact(count.into()))
-                    }
-                    _ => Fact::Unknown,
-                },
-                Value::Write(at) => {
-                    let op = code[at];
-                    match (op.opcode, op.operands) {
-                        (_, Operands::MakeArray { count, .. }) => {
-                            Fact::Array(Interval::exact(count.into()))
-                        }
-                        (Opcode::MoveScalar | Opcode::MoveRef, _) => {
-                            self.demand(graph.read(at, 0))
-                                .users
-                                .push((id, Transfer::Copy));
-                            continue;
-                        }
-                        (Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef, _) => {
-                            self.demand(graph.read(at, 1))
-                                .users
-                                .push((id, Transfer::Repeat));
-                            continue;
-                        }
-                        _ => {
-                            if let Some((_, bits)) = constant(constants, op) {
-                                Fact::Scalar(Interval::exact(bits))
-                            } else if let Some(numeric) = scalar_operation(op)
-                                && let ScalarOperation::BitAnd(_) = numeric.op
-                            {
-                                match numeric.rhs.expect("binary input") {
-                                    RightOperand::Immediate(n) => Fact::Unknown
-                                        .bit_and(Fact::Scalar(Interval::exact(n as u64))),
-                                    RightOperand::Slot(_) => {
-                                        let lhs = graph.read(at, 0);
-                                        let rhs = graph.read(at, 1);
-                                        self.demand(lhs).users.push((id, Transfer::BitAnd(rhs)));
-                                        self.demand(rhs).users.push((id, Transfer::BitAnd(lhs)));
-                                        continue;
-                                    }
-                                }
-                            } else {
-                                Fact::Unknown
-                            }
-                        }
+                Source::Parameter(inputs) => {
+                    let Some(left) = remaining.checked_sub(inputs.len()) else {
+                        self.merge(id, Interval::UNKNOWN);
+                        continue;
+                    };
+                    remaining = left;
+                    for &value in inputs {
+                        check(cancel)?;
+                        let parent = self.demand(value);
+                        self.states[parent].users.push((id, None));
                     }
                 }
-            };
-            self.merge(id, fact);
+                Source::Copy(value) => {
+                    let parent = self.demand(value);
+                    self.states[parent].users.push((id, None));
+                }
+                Source::Mask(lhs, rhs) => {
+                    let a = self.demand(lhs);
+                    let b = self.demand(rhs);
+                    self.states[a].users.push((id, Some(b)));
+                    self.states[b].users.push((id, Some(a)));
+                }
+                Source::Demanded(_) => unreachable!("each source is collected once"),
+            }
         }
         Ok(())
     }
 
-    fn solve(&mut self, work: usize, cancel: &CancellationToken) -> Result<bool, ProjectionError> {
-        // Register every edge before propagation. A later backedge
-        // contribution can invalidate a provisional constant.
-        // Each dependency can propagate once for free. Bound repeated
-        // widening by the function's existing flow work. A partially
-        // solved interval must never be consumed as a proof.
-        let mut remaining = work;
+    fn solve(
+        &mut self,
+        mut remaining: usize,
+        cancel: &CancellationToken,
+    ) -> Result<bool, ProjectionError> {
+        // Register every edge before propagation. A late backedge can
+        // invalidate a provisional constant. Bound repeated widening by
+        // the existing verified work and discard incomplete solutions.
         while let Some(id) = self.pending.pop_front() {
             check(cancel)?;
-            let state = self.states.get_mut(&id).expect("pending value");
+            let state = &mut self.states[id];
             if state.propagated {
                 let Some(left) = remaining.checked_sub(state.users.len()) else {
                     return Ok(false);
@@ -241,15 +228,17 @@ impl Solver {
                 remaining = left;
             }
             state.propagated = true;
-            let fact = state.fact;
-            for i in 0..self.states[&id].users.len() {
+            let fact = state.interval.expect("enqueued value");
+            for i in 0..state.users.len() {
                 check(cancel)?;
-                let (user, transfer) = self.states[&id].users[i];
-                let input = match (transfer, fact) {
-                    (Transfer::Copy, x) => x,
-                    (Transfer::Repeat, Fact::Scalar(n)) => Fact::Array(n),
-                    (Transfer::BitAnd(other), x) => x.bit_and(self.states[&other].fact),
-                    _ => Fact::Unknown,
+                let (user, other) = self.states[id].users[i];
+                let input = if let Some(other) = other {
+                    let Some(second) = self.states[other].interval else {
+                        continue;
+                    };
+                    fact.mask(second)
+                } else {
+                    fact
                 };
                 self.merge(user, input);
             }
@@ -258,43 +247,65 @@ impl Solver {
     }
 }
 
-/// Stable until unused stages are removed. Folding can change both
-/// the order of blocks and the number of instructions before a use.
-pub(in crate::native) struct Access {
-    pub(in crate::native) at: usize,
-    pub(in crate::native) instruction: usize,
-}
-
 pub(in crate::native) fn derive(
-    graph: &Graph<'_>,
-    accesses: &[Access],
-    code: &[DecodedInstruction],
-    constants: &[TypedConstant],
+    blocks: &mut [JitBlock],
+    ssa: &NativeSsa,
+    work: usize,
     cancel: &CancellationToken,
-) -> Result<Vec<(usize, usize, ArrayBounds)>, ProjectionError> {
-    let mut solver = Solver::default();
-    let mut queries = Vec::with_capacity(accesses.len());
-    for access in accesses {
-        check(cancel)?;
-        let receiver = graph.read(access.at, 0);
-        let index = graph.read(access.at, 1);
-        solver.demand(receiver);
-        solver.demand(index);
-        queries.push((access, receiver, index));
-    }
-    solver.collect(graph, code, constants, cancel)?;
-    if !solver.solve(graph.flow.work, cancel)? {
-        return Ok(Vec::new());
-    }
-    let mut uses = Vec::new();
-    for (access, receiver, index) in queries {
-        check(cancel)?;
-        let bounds = solver.states[&receiver]
-            .fact
-            .bounds(solver.states[&index].fact);
-        if bounds != ArrayBounds::Dynamic {
-            uses.push((graph.block(access.at), access.instruction, bounds));
+) -> Result<(), ProjectionError> {
+    let mut sources = vec![Source::Unknown; ssa.homes.len()];
+    for join in &ssa.joins {
+        for (parameter, inputs) in join.columns() {
+            check(cancel)?;
+            sources[parameter as usize] = Source::Parameter(inputs);
         }
     }
-    Ok(uses)
+    let mut accesses = Vec::new();
+    for block in blocks {
+        check(cancel)?;
+        if let ScalarTerminator::Select(table) = &block.terminator {
+            for id in table.dst {
+                sources[id as usize] = Source::Selection(&table.values);
+            }
+        }
+        for op in &mut block.instructions {
+            check(cancel)?;
+            if let JitInstruction::Array {
+                receiver,
+                index,
+                bounds,
+                ..
+            } = op
+            {
+                accesses.push((bounds, *receiver, *index));
+            } else if let Some((id, fact)) = source(op) {
+                sources[id as usize] = fact;
+            }
+        }
+    }
+    let mut solver = Solver {
+        sources,
+        states: Vec::new(),
+        needed: Vec::new(),
+        pending: VecDeque::new(),
+    };
+    for &mut (_, receiver, index) in &mut accesses {
+        check(cancel)?;
+        solver.demand(receiver);
+        solver.demand(index);
+    }
+    solver.collect(work, cancel)?;
+    if solver.solve(work, cancel)? {
+        let interval = |id: u32| {
+            let Source::Demanded(index) = solver.sources[id as usize] else {
+                unreachable!("queried input")
+            };
+            solver.states[index].interval.unwrap_or(Interval::UNKNOWN)
+        };
+        for (bounds, receiver, index) in accesses {
+            check(cancel)?;
+            *bounds = interval(receiver).bounds(interval(index));
+        }
+    }
+    Ok(())
 }

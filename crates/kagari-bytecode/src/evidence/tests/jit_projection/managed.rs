@@ -123,8 +123,10 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         JitInstruction::Construct(Constructor { dst: array, .. }),
         _,
         _,
-        JitInstruction::Effect(ref repeat),
-        JitInstruction::Effect(ref strings),
+        JitInstruction::ArrayRepeat {
+            dst: replacement, ..
+        },
+        JitInstruction::ArrayRepeat { dst: texts, .. },
         _,
         _,
         JitInstruction::Array {
@@ -135,9 +137,6 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     ] = entry.instructions[..]
     else {
         panic!("expected the array and element producers");
-    };
-    let (JitSlot::Root(replacement), JitSlot::Root(texts)) = (repeat.output, strings.output) else {
-        panic!("expected both repeated arrays");
     };
     let ScalarTerminator::Branch {
         condition: ScalarCondition::Truthy(comparison),
@@ -196,16 +195,18 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 index,
                 transfer: Transfer::ReadScalar(loaded),
             },
-            effect(
-                7,
-                [JitSlot::Scalar(loaded), JitSlot::Scalar(1), JitSlot::Empty],
-                JitSlot::Root(replacement)
-            ),
-            effect(
-                8,
-                [JitSlot::Root(copied), JitSlot::Scalar(1), JitSlot::Empty],
-                JitSlot::Root(texts)
-            ),
+            JitInstruction::ArrayRepeat {
+                pc: 7,
+                dst: replacement,
+                value: JitSlot::Scalar(loaded),
+                count: 1,
+            },
+            JitInstruction::ArrayRepeat {
+                pc: 8,
+                dst: texts,
+                value: JitSlot::Root(copied),
+                count: 1,
+            },
             // Only r3 has one constructor. Capture its count on success.
             JitInstruction::BindArrayLength {
                 root: texts,

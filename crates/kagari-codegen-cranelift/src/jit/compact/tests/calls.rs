@@ -257,20 +257,16 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
                 // Increasing definition IDs name descending physical homes.
                 Copy { src: 1, dst: 2 },
                 Copy { src: 0, dst: 3 },
-                JitInstruction::Effect(Box::new(Effect {
+                Effect {
                     pc: 10,
                     inputs: [JitSlot::Scalar(2), JitSlot::Scalar(3), JitSlot::Empty],
-                    temporary: None,
                     output: JitSlot::Scalar(4),
-                    args: CallArgs::default(),
-                })),
-                JitInstruction::Effect(Box::new(Effect {
+                },
+                Effect {
                     pc: 20,
                     inputs: [JitSlot::Empty, JitSlot::Scalar(4), JitSlot::Empty],
-                    temporary: None,
                     output: JitSlot::Empty,
-                    args: CallArgs::default(),
-                })),
+                },
                 // Without relocation there is no static bank to dereference.
                 StaticRoot {
                     pc: 21,

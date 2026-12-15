@@ -88,7 +88,9 @@ impl FrameExposure {
             | JitInstruction::Primitive { .. }
             | JitInstruction::Construct(_)
             | JitInstruction::Allocate(_)
-            | JitInstruction::Effect(_) => *self = Self::DuringCall,
+            | JitInstruction::ArrayRepeat { .. }
+            | JitInstruction::Concat { .. }
+            | JitInstruction::Effect { .. } => *self = Self::DuringCall,
         }
     }
 

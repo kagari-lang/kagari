@@ -37,12 +37,19 @@ A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
 After folding, the [definition graph](../../crates/kagari-bytecode/src/native/ssa.rs)
-uses the projected successors and retains the original decoded ranges
-for local and outgoing definitions. A synthetic control block has no
-original writes. The selected value is defined only on the lookup's
+uses the projected successors and the last definition written by each
+block to a local or outgoing position. A synthetic control block has
+no original writes. The selected value is defined only on the lookup's
 hit edge. A miss preserves both incoming locals, even if both arms
 immediately join. An indexed access carries either a dynamic extent, an exact
 length for comparison or a proof that the full index is in range.
+[Range analysis](../../crates/kagari-bytecode/src/native/ssa/extent.rs)
+follows the same local and block parameter definitions as lowering.
+The successful repeat length comes from its evaluated count.
+Concatenation defines an intermediate array with one element per
+part before defining its result. A late loop input may weaken a
+bound. Never use a partially solved interval as a proof.
+
 Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original

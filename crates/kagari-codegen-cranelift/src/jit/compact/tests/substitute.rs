@@ -698,13 +698,11 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             1,
             40,
             vec![
-                JitInstruction::Effect(Box::new(Effect {
+                Effect {
                     pc: 1,
                     inputs: [JitSlot::Empty; 3],
-                    temporary: None,
                     output: JitSlot::Empty,
-                    args: CallArgs::default(),
-                })),
+                },
                 call(4, 2, [1, 0], 40, 0),
             ],
             done(),

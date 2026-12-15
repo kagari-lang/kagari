@@ -8,41 +8,142 @@ mod joins;
 mod rename;
 
 use super::{check, scalar::ProjectionError};
-use crate::verify::{
-    flow::VerifiedFlow,
-    operands::{Outgoing, Slot},
-};
+use crate::verify::flow::VerifiedFlow;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{BlockParams, Home, JitBlock, ScalarTerminator};
-use std::ops::Range;
+use std::{iter, ops::Range};
 
-/// Window positions are independent of locals. A move binds the
-/// evaluated definition even if its source is later overwritten.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Place {
-    Local(Slot),
-    Window(Slot),
+/// A position is a scalar local, a root local or a scalar window offset,
+/// in that order. Reads and writes each have at most one record per block.
+struct Position {
+    // Current definition, including an unresolved block input.
+    block: u32,
+    id: u32,
+    // Separate list heads: reading an input never creates an exit write.
+    read: u32,
+    write: u32,
 }
 
-/// An operation identity is its original decoded ordinal. A parameter
-/// belongs to a block entrance, including one with a backedge to entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Value {
-    Ingress(Place),
-    Write(usize),
-    Temporary(usize),
-    Parameter(usize, Place),
-    /// The lookup result exists only on a successful selection edge.
-    Selected(usize, u32),
+impl Position {
+    fn new(block: u32, id: u32) -> Self {
+        Self {
+            block,
+            id,
+            read: u32::MAX,
+            write: u32::MAX,
+        }
+    }
 }
 
-/// Original definitions and a slice of the shared predecessor
-/// table. The exit identifies the last nontrivial block on a chain.
+struct Write {
+    block: u32,
+    id: u32,
+    previous: u32,
+}
+
+struct Bindings {
+    scalars: usize,
+    locals: usize,
+    scalar_inputs: u32,
+    collect_exits: bool,
+    positions: Vec<Position>,
+    reads: Vec<(u32, u32)>,
+    writes: Vec<Write>,
+}
+
+impl Bindings {
+    fn new(flow: &VerifiedFlow, scalars: usize, roots: usize) -> Self {
+        let [root_inputs, scalar_inputs] = flow.inputs;
+        let mut positions = Vec::new();
+        let backedge = flow.jumps_to_entry();
+        if !backedge {
+            positions.extend((0..scalar_inputs).map(|id| Position::new(0, id)));
+            if root_inputs > 0 {
+                positions.resize_with(scalars, || Position::new(u32::MAX, 0));
+                positions.extend((0..root_inputs).map(|id| Position::new(0, scalar_inputs + id)));
+            }
+        }
+        Self {
+            scalars,
+            locals: scalars + roots,
+            scalar_inputs,
+            collect_exits: flow.len() > 1 || backedge,
+            positions,
+            reads: Vec::new(),
+            writes: Vec::new(),
+        }
+    }
+
+    fn home(&self, pos: u32) -> Option<Home> {
+        let pos = pos as usize;
+        if pos < self.scalars {
+            Some(Home::Scalar(pos as u16))
+        } else if pos < self.locals {
+            Some(Home::Root((pos - self.scalars) as u16))
+        } else {
+            None
+        }
+    }
+
+    fn ensure(&mut self, pos: usize) {
+        if self.positions.len() <= pos {
+            self.positions
+                .resize_with(pos + 1, || Position::new(u32::MAX, 0));
+        }
+    }
+
+    fn read(&mut self, block: u32, pos: usize) -> u32 {
+        self.ensure(pos);
+        let slot = &mut self.positions[pos];
+        if slot.block != block {
+            // The verified budgets keep temporary references disjoint from
+            // executable IDs. MAX denotes a missing deferred root source.
+            slot.block = block;
+            let index = self.reads.len() as u32;
+            self.reads.push((block, slot.read));
+            slot.read = index;
+            slot.id = !(slot.read + 1);
+        }
+        slot.id
+    }
+
+    fn define(&mut self, block: u32, pos: usize, id: u32) {
+        self.ensure(pos);
+        let slot = &mut self.positions[pos];
+        slot.block = block;
+        slot.id = id;
+        if !self.collect_exits {
+            return;
+        }
+        if let Some(write) = self.writes.get_mut(slot.write as usize)
+            && write.block == block
+        {
+            write.id = id;
+        } else {
+            let index = self.writes.len() as u32;
+            self.writes.push(Write {
+                block,
+                id,
+                previous: slot.write,
+            });
+            slot.write = index;
+        }
+    }
+
+    fn writes(&self, slot: &Position) -> impl Iterator<Item = &Write> {
+        iter::successors(self.writes.get(slot.write as usize), |write| {
+            self.writes.get(write.previous as usize)
+        })
+    }
+}
+
+/// The exit skips single-predecessor chains with no demanded writes.
+/// Reuse one (position, ID) row per block across successive searches.
 #[derive(Clone, Default)]
 struct Node {
-    writes: Range<u32>,
     incoming: Range<u32>,
     exit: u32,
+    write: Option<(u32, u32)>,
 }
 
 impl Node {
@@ -90,69 +191,45 @@ fn predecessors(
     Ok(incoming)
 }
 
-/// Include definitions only in namespaces with unresolved uses.
-/// A call whose inputs were all bound locally needs no window index.
-pub(super) struct Demand {
-    pub(super) locals: bool,
-    pub(super) window: bool,
+enum Input {
+    Definition(u32),
+    Parameter(u32),
 }
 
-/// Resolve a read by position within its block. Keep only actual writes
-/// in the index. A pass-through block has no slot table to copy.
-pub(super) struct Graph<'a> {
-    flow: &'a VerifiedFlow,
+struct Graph<'a> {
     blocks: &'a mut [JitBlock],
-    starts: &'a [Option<usize>],
-    homes: &'a [Home],
+    homes: &'a mut Vec<Home>,
+    bindings: &'a Bindings,
     nodes: Vec<Node>,
     incoming: Vec<u32>,
-    writes: Vec<(Place, u32)>,
 }
 
 impl<'a> Graph<'a> {
-    pub(super) fn new(
-        flow: &'a VerifiedFlow,
+    fn new(
         blocks: &'a mut [JitBlock],
-        starts: &'a [Option<usize>],
-        demand: Demand,
-        homes: &'a [Home],
+        homes: &'a mut Vec<Home>,
+        bindings: &'a Bindings,
         cancel: &CancellationToken,
     ) -> Result<Self, ProjectionError> {
         let mut nodes = vec![Node::default(); blocks.len()];
         let incoming = predecessors(blocks, &mut nodes, cancel)?;
-        // Synthetic control blocks have no decoded operations. Eliminated
-        // rows contribute only the definition on the selection's hit edge.
-        let mut writes = Vec::new();
-        for (source, &index) in starts.iter().enumerate() {
+        // A block writing any demanded position must keep its own exit.
+        for slot in &bindings.positions {
             check(cancel)?;
-            let Some(block) = index else { continue };
-            let start = writes.len();
-            for at in flow.operations(source) {
-                check(cancel)?;
-                let op = &flow.operands.operations[at];
-                if demand.locals {
-                    for slot in [op.temporary, op.write].into_iter().flatten() {
-                        writes.push((Place::Local(slot), at as u32));
-                    }
-                }
-                if demand.window
-                    && let Outgoing::Move(slot) = op.outgoing
-                {
-                    writes.push((Place::Window(slot), at as u32));
+            if slot.read != u32::MAX {
+                for write in bindings.writes(slot) {
+                    check(cancel)?;
+                    nodes[write.block as usize].exit = write.block;
                 }
             }
-            // Each lookup knows its block. Keep only that block's
-            // definitions in the search, including on a loop backedge.
-            writes[start..].sort_unstable();
-            nodes[block].writes = start as u32..writes.len() as u32;
         }
-        for block in 0..nodes.len() {
+        for block in 1..nodes.len() {
             check(cancel)?;
-            // An incoming selection may define a local on just one edge.
-            // Entry has an implicit ABI predecessor even with a backedge.
+            // A selection can define a local on just one incoming edge.
+            // Block zero always has an implicit ABI predecessor.
             nodes[block].exit = match nodes[block].predecessors(&incoming) {
                 &[pred]
-                    if nodes[block].writes.start == nodes[block].writes.end
+                    if nodes[block].exit != block as u32
                         && (pred as usize) < block
                         && !matches!(
                             blocks[pred as usize].terminator,
@@ -165,13 +242,11 @@ impl<'a> Graph<'a> {
             };
         }
         Ok(Self {
-            flow,
             blocks,
-            starts,
             homes,
+            bindings,
             nodes,
             incoming,
-            writes,
         })
     }
 
@@ -179,64 +254,29 @@ impl<'a> Graph<'a> {
         self.nodes[block].predecessors(&self.incoming)
     }
 
-    fn block(&self, ordinal: usize) -> usize {
-        self.starts[self.flow.containing(ordinal)].expect("projected instruction")
-    }
-
-    fn read(&self, ordinal: usize, operand: usize) -> Value {
-        let block = self.block(ordinal);
-        let slot =
-            self.flow.operands.operations[ordinal].reads[operand].expect("verified local input");
-        self.before(block, ordinal, Place::Local(slot))
-    }
-
-    fn before(&self, block: usize, end: usize, slot: Place) -> Value {
-        let range = &self.nodes[block].writes;
-        let writes = &self.writes[range.start as usize..range.end as usize];
-        let at = writes.partition_point(|&item| item < (slot, end as u32));
-        if let Some(&(place, ordinal)) = writes[..at].last()
-            && place == slot
-        {
-            let ordinal = ordinal as usize;
-            let op = &self.flow.operands.operations[ordinal];
-            if let Place::Local(local) = slot
-                && op.write != Some(local)
-            {
-                return Value::Temporary(ordinal);
-            }
-            return Value::Write(ordinal);
-        }
-        Value::Parameter(block, slot)
-    }
-
-    fn exit(&self, predecessor: usize, slot: Place) -> Value {
-        let owner = self.nodes[predecessor].exit as usize;
-        self.before(owner, u32::MAX as usize, slot)
-    }
-
-    /// ABI ingress is an extra predecessor of block zero. Polling a
-    /// taken backedge does not reload captures or parameters.
-    fn inputs(&self, block: usize, slot: Place) -> impl Iterator<Item = Value> + '_ {
-        self.predecessors(block)
-            .iter()
-            .map(move |&pred| self.input(pred, block, slot))
-    }
-
-    fn input(&self, pred: u32, block: usize, slot: Place) -> Value {
+    fn input(&self, pred: u32, block: usize, pos: u32) -> Input {
         if pred == BlockParams::ENTRY {
-            return Value::Ingress(slot);
+            let id = match self.bindings.home(pos) {
+                Some(Home::Scalar(slot)) => u32::from(slot),
+                Some(Home::Root(slot)) => self.bindings.scalar_inputs + u32::from(slot),
+                None => unreachable!("verified clean entry"),
+            };
+            return Input::Definition(id);
         }
-        let pred = pred as usize;
-        if let Place::Local(Slot::Scalar(local)) = slot
-            && let ScalarTerminator::Select(table) = &self.blocks[pred].terminator
+        if let ScalarTerminator::Select(table) = &self.blocks[pred as usize].terminator
             && table.target == block
+            && let Some(Home::Scalar(local)) = self.bindings.home(pos)
             && let Some(&id) = table
                 .dst
                 .iter()
                 .find(|&&id| self.homes[id as usize] == Home::Scalar(local))
         {
-            return Value::Selected(pred, id);
+            return Input::Definition(id);
         }
-        self.exit(pred, slot)
+        let owner = self.nodes[pred as usize].exit;
+        match self.nodes[owner as usize].write {
+            Some((place, id)) if place == pos => Input::Definition(id),
+            _ => Input::Parameter(owner),
+        }
     }
 }

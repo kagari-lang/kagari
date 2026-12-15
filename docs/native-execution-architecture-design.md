@@ -2499,6 +2499,50 @@ returned 1 with full observed JIT coverage. Structure, fmt, workspace
 Clippy, links and diff checks passed. Full and Windows execution remain
 in CI.
 
+### NA01 range analysis on executable definitions
+
+**Decision from scratch.** Yes. A repeat consumes its count once. If
+the count local later changes from 1 to 65,537, the array still has
+one element. Take that exact input ID from the repeat. Use a fused
+concatenation's root count for the intermediate array only. Propagate
+over the [executable graph](../crates/kagari-bytecode/src/native/ssa/extent.rs),
+borrowing the same parameter columns as the backends. Wait for the
+whole solution, including late writes. As in the
+[SSA study](#na01-executable-scalar-definitions), a block needs the
+last definition of each written position at exit. Link those writes
+while projecting. Selection outputs exist only on the hit edge.
+Drop the ordinal search, write sorting, implicit temporary numbering
+and second predecessor walk. Release construction scratch before
+solving intervals. The verifier still owns validation and the existing
+work allowance for optional proofs.
+
+**Evidence.** Same NA00 machine and
+[projection protocol](#na01-shared-projected-definitions), four fresh
+alternating pairs against 456b5525f. Projection and drop in us
+fell from 7.78 to 4.88 for equal repeats, 7.66 to 4.66 for unequal,
+5.68 to 2.63 for the late overwrite, 106.49 to 98.79 for 193 sites,
+1,989.87 to 1,197.78 for 128 wide diamonds and 1,457.65 to 1,349.93
+for the long chain. Storage fell from 14.47 to 12.62 and Havlak from
+250.40 to 222.74. Havlak is still above 200.10 before reference SSA.
+Storage peak rose by 108 bytes. The wide peak fell by 121,300 bytes.
+The inline local effect fits the 40-byte instruction and removes
+4,928 retained bytes across 14 AWFY artifacts. The temporary source
+index scales with definition count in functions creating and accessing
+arrays. Include it in future wide memory measurements.
+
+Both [repeat controls](#na01-full-width-array-bounds) and the 193-site
+kernel retained identical arm64 code. Separate diagnostics counted
+15,001 private entries. The redundant reload remains. Investigate
+where the successful store first loses its value before changing CLIF.
+
+**Checks.** 18 projection cases, six Cranelift, two Runtime, 12 SDK
+and two cancellation cases passed. Stripped VM and JIT preserved all
+four bounds fault PCs, wide and sparse joins, staging and long chains.
+Bounce, Storage and Havlak returned 1 with full observed JIT coverage.
+Fixed a missing import and the structure check's qualified iterator
+path. Structure, fmt, workspace Clippy, links and diff checks passed.
+Exhaustive and Windows execution remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
