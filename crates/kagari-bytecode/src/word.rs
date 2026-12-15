@@ -135,8 +135,7 @@
 //!
 //! See [`encode`] for width selection and [`decode_at`] for scanning boundaries.
 
-use crate::program::SlotBank;
-use kagari_exec::operations::LoopPredicate;
+use kagari_exec::{abi::representation::SlotBank, operations::LoopPredicate};
 use kagari_types::{range::RangeKind, scalar::BuiltinType};
 use std::fmt;
 use thiserror::Error;

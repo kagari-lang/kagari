@@ -114,15 +114,16 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1]),
+            ssa: NativeSsa {
+                homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1].map(Scalar)),
                 joins: joins.into_boxed_slice(),
                 operands: Box::new([7, 1, 2, 8, 9, 1]),
             },
             overflow: Default::default(),
             slots: vec![I32, F64, Bool, I32],
             param_count: 3,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 4,
             blocks: vec![
@@ -231,11 +232,22 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
 fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
     let child = || JitBody {
-        scalars: scalars(&[0, 1, 1, 0, 1]),
+        ssa: NativeSsa {
+            homes: Box::new([
+                Scalar(0),
+                Scalar(1),
+                Scalar(1),
+                Scalar(0),
+                Scalar(1),
+                Root(0),
+            ]),
+            ..NativeSsa::default()
+        },
         overflow: Default::default(),
         slots: vec![I32, F32],
         param_count: 2,
-        local_refs: 1,
+        ref_count: 0,
+        refs: tag_slots(1),
         outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![JitBlock {
@@ -245,26 +257,30 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
                 // Increasing definition IDs name descending physical homes.
                 Copy { src: 1, dst: 2 },
                 Copy { src: 0, dst: 3 },
-                Effect {
+                JitInstruction::Effect(Box::new(Effect {
                     pc: 10,
-                    inputs: [Some(2), Some(3)],
-                    output: Some(4),
-                },
-                Effect {
+                    inputs: [JitSlot::Scalar(2), JitSlot::Scalar(3), JitSlot::Empty],
+                    temporary: None,
+                    output: JitSlot::Scalar(4),
+                    args: CallArgs::default(),
+                })),
+                JitInstruction::Effect(Box::new(Effect {
                     pc: 20,
-                    inputs: [None, Some(4)],
-                    output: None,
-                },
+                    inputs: [JitSlot::Empty, JitSlot::Scalar(4), JitSlot::Empty],
+                    temporary: None,
+                    output: JitSlot::Empty,
+                    args: CallArgs::default(),
+                })),
                 // Without relocation there is no static bank to dereference.
                 StaticRoot {
                     pc: 21,
                     slot: None,
-                    dst: 0,
+                    dst: 5,
                 },
             ],
             terminator: Return {
                 pc: 30,
-                value: JitSlot::Root(0),
+                value: JitSlot::Root(5),
             },
         }],
     };
@@ -336,14 +352,16 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
     }
 
     let caller = JitBody {
-        scalars: ScalarSsa {
+        ssa: NativeSsa {
+            homes: Box::new([Scalar(0), Scalar(1), Root(0)]),
             operands: Box::new([0, 1]),
-            ..scalars(&[0, 1])
+            ..NativeSsa::default()
         },
         overflow: Default::default(),
         slots: vec![I32, F32],
         param_count: 2,
-        local_refs: 1,
+        ref_count: 0,
+        refs: tag_slots(1),
         outgoing_refs: 0,
         outgoing_scalars: 2,
         blocks: vec![JitBlock {
@@ -353,7 +371,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
                 captures: None,
                 pc: 4,
                 target: 0,
-                result: JitSlot::Root(0),
+                result: JitSlot::Root(2),
                 args: CallArgs {
                     ref_base: 1,
                     roots: 0,
@@ -370,7 +388,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
             }))],
             terminator: Return {
                 pc: 6,
-                value: JitSlot::Root(0),
+                value: JitSlot::Root(2),
             },
         }],
     };
@@ -445,17 +463,38 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     }
 
     let body = |mut call: Vec<_>| {
-        let (parameters, joins) = loop_inputs(0, 2, [3, 0]);
+        let (parameters, joins) = loop_inputs(0, 3, [6, 0]);
+        let mut refs = tag_slots(4);
+        let tag = refs[0].semantic_type().clone();
+        refs[3] = SlotType::Value(Ty::tuple(vec![
+            tag.clone(),
+            tag,
+            Ty::builtin(BuiltinType::F64),
+        ]));
         JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0, 1, 0, 0, 2, 2]),
-                operands: Box::new([4, 5]),
+            ssa: NativeSsa {
+                homes: Box::new([
+                    Scalar(0),
+                    Scalar(1),
+                    Root(0),
+                    Scalar(0),
+                    Root(1),
+                    Root(2),
+                    Scalar(0),
+                    Scalar(2),
+                    Scalar(2),
+                    Root(1),
+                    Root(2),
+                    Root(3),
+                ]),
+                operands: Box::new([7, 8]),
                 joins,
             },
             overflow: Default::default(),
             slots: vec![I32, I32, F64],
             param_count: 2,
-            local_refs: 3,
+            ref_count: 1,
+            refs,
             outgoing_refs: 2,
             outgoing_scalars: 1,
             blocks: vec![
@@ -466,15 +505,15 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                         StaticRoot {
                             pc: 9,
                             slot: Some(1),
-                            dst: 1,
+                            dst: 4,
                         },
-                        CopyRoot { src: 1, dst: 2 },
+                        CopyRoot { src: 4, dst: 5 },
                     ],
                     terminator: ForLoop {
                         predicate: LoopPredicate::Less,
                         pc: 10,
-                        index: 2,
-                        next: 3,
+                        index: 3,
+                        next: 6,
                         limit: 1,
                         step: 1,
                         back: 0,
@@ -489,19 +528,19 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                             StaticRoot {
                                 pc: 13,
                                 slot: Some(1),
-                                dst: 1,
+                                dst: 9,
                             },
                             // Snapshot the renewed loop destination before replacing it.
-                            CopyRoot { src: 2, dst: 4 },
-                            CopyRoot { src: 1, dst: 2 },
-                            CopyRoot { src: 0, dst: 3 },
+                            StageRoot { src: 5, dst: 5 },
+                            CopyRoot { src: 9, dst: 10 },
+                            StageRoot { src: 2, dst: 4 },
                             // Only an actual consumer exposes this word to Runtime.
                             Construct(Constructor {
                                 pc: 14,
-                                dst: 0,
+                                dst: 11,
                                 kind: ConstructorKind::Tuple,
                                 args: CallArgs {
-                                    ref_base: 3,
+                                    ref_base: 4,
                                     roots: 2,
                                     scalars: ScalarSnapshot {
                                         first: 1,
@@ -516,14 +555,14 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                     },
                     terminator: Return {
                         pc: 15,
-                        value: JitSlot::Scalar(5),
+                        value: JitSlot::Scalar(8),
                     },
                 },
             ],
         }
     };
     let args = CallArgs {
-        ref_base: 3,
+        ref_base: 4,
         roots: 2,
         scalars: ScalarSnapshot {
             base: 3,
@@ -532,31 +571,31 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         },
     };
     let native = body(vec![
-        CopyRoot { src: 0, dst: 3 },
-        CopyRoot { src: 2, dst: 4 },
-        Constant { dst: 4, bits: 31 },
+        StageRoot { src: 2, dst: 4 },
+        StageRoot { src: 5, dst: 5 },
+        Constant { dst: 7, bits: 31 },
         Call(CallSite {
             pc: 12,
             target: CallTarget::Native(0),
             args,
             self_tail: false,
-            result: JitSlot::Scalar(5),
+            result: JitSlot::Scalar(8),
         }),
     ]);
     // The sparse batch has no private entry for the exact target. Replay
     // both banks, including the deferred copy from the loop, at PC 12.
     let missing = body(vec![
-        Constant { dst: 4, bits: 31 },
+        Constant { dst: 7, bits: 31 },
         Direct(Box::new(DirectCall {
             pc: 12,
             target: 2,
             captures: None,
             args,
-            sources: Box::new([0, 2]),
+            sources: Box::new([2, 5]),
             ends: [2, 1],
             consumed: [2, 1],
             extents: [2, 1],
-            result: JitSlot::Scalar(5),
+            result: JitSlot::Scalar(8),
         })),
     ]);
     let image = CraneliftBackend::for_host()
@@ -577,10 +616,10 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         let none = ptr::null_mut();
         let old_static = [none, b];
         let new_static = [none, a];
-        let mut roots = [a, none, none, none, none];
+        let mut roots = [a, none, none, none, none, none];
         let mut scalars = [0; 4];
         let c = ptr::without_provenance_mut(9);
-        let mut moved = [b, none, c, none, none];
+        let mut moved = [b, none, c, none, none, none];
         let mut grown = [0; 4];
         let mut trace = BankTrace {
             banks: JitBanks {
@@ -617,14 +656,14 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         // outlive the invocation. Inline roots are only copied.
         let status = unsafe { entry.invoke(&mut context, [0, 2].as_ptr(), &mut out) };
         assert_eq!(context.return_pc, if success { 15 } else { usize::MAX });
-        assert_eq!(roots, [a, b, b, a, b]);
+        assert_eq!(roots, [a, b, b, none, a, b]);
         assert_eq!(scalars, [0, 0, 0, 31]);
         assert_eq!(
             moved,
             if success {
-                [b, a, a, b, c]
+                [b, a, a, none, b, c]
             } else {
-                [b, none, c, none, none]
+                [b, none, c, none, none, none]
             }
         );
         assert_eq!(grown, [0, 0, 0, if success { result } else { 0 }]);
@@ -658,15 +697,16 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            scalars: ScalarSsa {
-                homes: Box::new([0, 1, 2, 2, 2, 0, 2]),
+            ssa: NativeSsa {
+                homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),
                 joins,
                 operands: Box::new([1, 0, 4]),
             },
             overflow: Default::default(),
             slots: vec![F64, F64, I32],
             param_count: 3,
-            local_refs: 0,
+            ref_count: 0,
+            refs: Box::new([]),
             outgoing_refs: 0,
             outgoing_scalars: 3,
             blocks: vec![

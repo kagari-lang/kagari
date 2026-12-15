@@ -21,12 +21,16 @@ use std::{
     io::{self, Write},
 };
 
-use kagari_bytecode::{program::SlotBank, word::Opcode};
+use kagari_bytecode::word::Opcode;
 #[cfg(test)]
 use kagari_exec::jit::ScalarWindow;
 use kagari_exec::{
-    abi::native_call::{
-        EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME, JIT_STATUS_OK,
+    abi::{
+        native_call::{
+            EXECUTION_CANCELLATION, JIT_STATUS_ENGINE_FAULT, JIT_STATUS_INVALID_RUNTIME,
+            JIT_STATUS_OK,
+        },
+        representation::SlotBank,
     },
     declarations::native::BufferMethod,
     jit::{JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitVmCtx, PollSite, ScalarTrap},

@@ -10,8 +10,8 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
-        JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx, ScalarSsa,
-        ScalarTerminator,
+        Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx,
+        NativeSsa, ScalarTerminator,
     },
 };
 
@@ -78,12 +78,14 @@ fn image(
         .unwrap()
         .unwrap();
         assert_eq!((projected.param_count, projected.outgoing_scalars), (0, 0));
+        assert_eq!((projected.ref_count, projected.outgoing_refs), (0, 0));
+        assert!(projected.refs.is_empty());
         assert_eq!(projected.slots, [ValueType::I32]);
         assert_eq!(
-            projected.scalars,
-            ScalarSsa {
-                homes: Box::new([0]),
-                ..ScalarSsa::default()
+            projected.ssa,
+            NativeSsa {
+                homes: Box::new([Scalar(0)]),
+                ..NativeSsa::default()
             }
         );
         assert_eq!(

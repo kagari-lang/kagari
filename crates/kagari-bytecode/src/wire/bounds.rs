@@ -4,13 +4,14 @@ use super::{Error, check_cancel, function, module};
 use crate::{
     program::ModuleRef,
     program::{
-        CompactFunction, CompactModule, CompactProgram, CompactTarget, Origin, SlotBank,
-        SwitchCase, TypedConstant,
+        CompactFunction, CompactModule, CompactProgram, CompactTarget, Origin, SwitchCase,
+        TypedConstant,
     },
     word::is_switch_type,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::representation::SlotBank,
     decode_limits::{
         MAX_FUNCTIONS, MAX_INSTRUCTIONS, MAX_MODULES, MAX_NESTED_RECORDS, MAX_TABLE_RECORDS,
     },

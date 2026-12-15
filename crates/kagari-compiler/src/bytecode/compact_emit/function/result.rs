@@ -1,10 +1,8 @@
 use super::Lowering;
 use crate::bytecode::compact_emit::EmitError;
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{Opcode, Operands, ResultSlot},
-};
+use kagari_bytecode::word::{Opcode, Operands, ResultSlot};
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_mir::instruction::{Constant, OperationResult};
 use kagari_types::{
     scalar::BuiltinType,

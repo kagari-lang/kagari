@@ -1,13 +1,13 @@
 use super::Checker;
 use crate::{
     catalog::range_bound_import,
-    program::{SlotBank, SlotType},
     verify::{
         VerifyError,
         flow::{Effect, Window},
         require,
     },
 };
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::{range::RangeKind, scalar::BuiltinType, ty::TyKind};
 
 impl Checker<'_, '_> {

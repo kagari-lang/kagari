@@ -13,11 +13,11 @@ use std::{slice, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::layout::EnumStorage;
-use kagari_bytecode::{
-    program::SlotBank,
-    word::{ResultSlot, read::PreparedInstruction},
+use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
+use kagari_exec::{
+    abi::representation::SlotBank, jit::ScalarPrimitive,
+    numeric_exec::payload::operation::FloatType,
 };
-use kagari_exec::{jit::ScalarPrimitive, numeric_exec::payload::operation::FloatType};
 use kagari_types::ty::Ty;
 
 #[cfg(test)]

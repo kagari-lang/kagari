@@ -1,10 +1,14 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project},
-    program::{CompactProgram, ConstantOperand, SlotType, TypedConstant},
+    program::{CompactProgram, ConstantOperand, TypedConstant},
     word::{Opcode, Operands, ResultSlot},
 };
-use kagari_exec::{abi::native_call::JIT_STATUS_OK, ids::FunctionRef, jit::PollSite};
+use kagari_exec::{
+    abi::{native_call::JIT_STATUS_OK, representation::SlotType},
+    ids::FunctionRef,
+    jit::PollSite,
+};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{

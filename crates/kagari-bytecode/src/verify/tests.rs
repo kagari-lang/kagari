@@ -15,7 +15,7 @@ use crate::{
     program::ModuleRef,
     program::{
         CompactFunction, CompactModule, CompactProgram, DebugLocal, FuncDebugInfo, Origin,
-        PcOrigin, SlotBank, SlotType, SwitchCase, SwitchTable, TypedConstant,
+        PcOrigin, SwitchCase, SwitchTable, TypedConstant,
     },
     word::{AggregateMember, CompactOp, DecodedInstruction, Opcode, Operands, ResultSlot, encode},
 };
@@ -25,6 +25,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     declarations::{
         FieldDef, FnDecl, TypeDeclaration, TypeDef, TypeDefKind,
         callable::CallableImplementation,

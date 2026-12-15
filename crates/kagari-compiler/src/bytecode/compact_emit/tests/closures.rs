@@ -2,12 +2,13 @@ use super::source::{function_index, mir_with_level, replace};
 use crate::bytecode::compact_emit::{emit, emit_with_level};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    program::{CompactProgram, SlotBank, SlotType},
+    program::CompactProgram,
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, ResultSlot, encode},
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     ids::FunctionRef,
     updates::{BodyClassification, CallRequirement, UnknownReason},
 };

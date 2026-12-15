@@ -6,7 +6,7 @@ use crate::{
         range_bound_import, require, strings::format_member,
     },
     evidence::update_error,
-    program::{CompactFunction, CompactModule, SlotBank, SlotType, TypedConstant},
+    program::{CompactFunction, CompactModule, TypedConstant},
     verify::{ClosureEntry, VerifyError},
     word::{
         AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot,
@@ -19,6 +19,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     call_contracts::construction::evidence::{ConstructionSelection, ConstructionWitness},
     exec_types::{ClosureKind, GeneratedEntry, InterfaceTableApplication},
     native_import::NativeImport,

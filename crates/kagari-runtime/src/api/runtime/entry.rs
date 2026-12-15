@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use kagari_base::cancellation::{CancellationSubscription, CancellationToken};
-use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 
 use kagari_types::{
     language::binding::result_declaration,

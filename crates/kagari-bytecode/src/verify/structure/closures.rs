@@ -1,6 +1,5 @@
 use super::{Checker, Layout};
 use crate::{
-    program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Effect, Window},
@@ -8,7 +7,10 @@ use crate::{
     },
     word::{Opcode, ResultSlot},
 };
-use kagari_exec::exec_types::{ClosureKind, GeneratedEntry};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    exec_types::{ClosureKind, GeneratedEntry},
+};
 use kagari_types::ty::{Ty, TyKind};
 
 impl Checker<'_, '_> {

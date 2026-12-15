@@ -7,10 +7,8 @@ use crate::bytecode::compact_emit::{
     slots::{Slots, slot_type},
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind, span::Span};
-use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{Opcode, Operands},
-};
+use kagari_bytecode::word::{Opcode, Operands};
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_mir::{
     function::MirFunction,
     ids::InstanceId,

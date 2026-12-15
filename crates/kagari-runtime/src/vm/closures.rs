@@ -321,7 +321,8 @@ fn check_callable<'a>(
 #[cfg(test)]
 mod tests {
     use kagari_base::cancellation::CancellationToken;
-    use kagari_bytecode::{program::SlotType, word::Operands};
+    use kagari_bytecode::word::Operands;
+    use kagari_exec::abi::representation::SlotType;
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
     use crate::{

@@ -58,16 +58,9 @@ impl BodyLowering<'_> {
                         args.prefix,
                         Prefix::Interface { scalar: false, .. }
                     ));
-                    let index = receiver - hidden;
-                    let source = if args.sources.is_empty() {
-                        u32::from(args.inputs.ref_base) + index
-                    } else {
-                        *args
-                            .sources
-                            .get(index as usize)
-                            .ok_or_else(|| internal_error("invalid receiver index"))?
-                    };
-                    self.load_root(source)?
+                    let index = u16::try_from(receiver - hidden)
+                        .map_err(|_| internal_error("invalid receiver index"))?;
+                    self.root_input(&args.sources, args.inputs.ref_base.into(), index)?
                 }
             };
             match transfer {

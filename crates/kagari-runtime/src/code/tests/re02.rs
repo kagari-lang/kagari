@@ -5,8 +5,8 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_bytecode::{
+    program::CompactProgram,
     program::ModuleRef,
-    program::{CompactProgram, SlotBank, SlotType},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
@@ -19,6 +19,7 @@ use kagari_compiler::{
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{

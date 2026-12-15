@@ -11,8 +11,8 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks,
-        JitVmCtx, ScalarOperand, ScalarPrimitive, ScalarSnapshot, Transfer,
+        ArrayBounds, CallArgs, ClosureInputs, Effect, FieldLayout, FieldShape, InstalledOp,
+        JitBanks, JitSlot, JitVmCtx, ScalarOperand, ScalarPrimitive, ScalarSnapshot, Transfer,
     },
     numeric_exec::payload::operation::FloatType,
 };
@@ -40,10 +40,26 @@ impl BodyLowering<'_> {
         };
         let count = self.builder.declare_var(types::I64);
         self.builder.def_var(count, length);
-        if self.region.is_some() || self.array_lengths.insert(root, count).is_some() {
+        let slot = self.flow.root(root)?;
+        if self.region.is_some() || self.array_lengths.insert(slot, count).is_some() {
             return Err(internal_error("invalid Compact array binding"));
         }
         Ok(())
+    }
+
+    /// The original operation reads root homes and publishes all root
+    /// writes in Runtime, including any temporary before the final write.
+    pub(super) fn frame_effect(&mut self, effect: &Effect) -> Result<(), BackendCompileError> {
+        self.prepare_outgoing()?;
+        let scalar = |slot| match slot {
+            JitSlot::Scalar(id) => Some(id),
+            JitSlot::Root(_) | JitSlot::Empty => None,
+        };
+        let mut reads = effect.inputs.into_iter().filter_map(scalar);
+        let inputs = [reads.next(), reads.next()];
+        debug_assert!(reads.next().is_none());
+        self.consumer_inputs(effect.args.scalars)?;
+        self.effect(effect.pc, inputs, scalar(effect.output))
     }
 
     /// A helper borrows the existing live frame. Synchronize only the
@@ -65,7 +81,7 @@ impl BodyLowering<'_> {
         self.resume(status)?;
         if let Some(dst) = output {
             // A successful stateful helper has published every pending frame.
-            let home = u32::from(self.flow.home(dst)?);
+            let home = u32::from(self.flow.scalar_home(dst)?);
             let base = self.physical_scalars();
             let bits = self.builder.ins().load(
                 types::I64,
@@ -104,7 +120,28 @@ impl BodyLowering<'_> {
         }
     }
 
-    pub(super) fn load_root(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
+    pub(super) fn load_root(&mut self, id: u32) -> Result<ir::Value, BackendCompileError> {
+        self.load_root_at(self.flow.root(id)?)
+    }
+
+    // Elided moves retain their source definitions. Materialized inputs
+    // live in the user window, which may also be a verified local range.
+    pub(super) fn root_input(
+        &mut self,
+        sources: &[u32],
+        base: u32,
+        index: u16,
+    ) -> Result<ir::Value, BackendCompileError> {
+        if sources.is_empty() {
+            return self.load_root_at(base + u32::from(index));
+        }
+        let &id = sources
+            .get(usize::from(index))
+            .ok_or_else(|| internal_error("unknown root operand"))?;
+        self.load_root(id)
+    }
+
+    pub(super) fn load_root_at(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
         if let Some(&var) = self.root_vars.get(&src) {
             return Ok(self.builder.use_var(var));
         }
@@ -127,9 +164,13 @@ impl BodyLowering<'_> {
 
     pub(super) fn store_root(
         &mut self,
-        dst: u32,
+        id: u32,
         value: ir::Value,
     ) -> Result<(), BackendCompileError> {
+        self.store_root_at(self.flow.root(id)?, value)
+    }
+
+    fn store_root_at(&mut self, dst: u32, value: ir::Value) -> Result<(), BackendCompileError> {
         if let Some(&var) = self.root_vars.get(&dst) {
             self.builder.def_var(var, value);
             if self.region.is_some() {
@@ -207,12 +248,18 @@ impl BodyLowering<'_> {
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
-        self.stage_root(dst)?;
+        let dst = self.flow.root(dst)?;
         if self.region.is_none() && self.copies.contains(&dst) {
             self.builder.def_var(self.root_vars[&dst], value);
             return Ok(());
         }
-        self.store_root(dst, value)
+        self.store_root_at(dst, value)
+    }
+
+    pub(super) fn stage_copy(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
+        let value = self.load_root(src)?;
+        self.stage_root(dst)?;
+        self.store_root_at(dst, value)
     }
 
     // On a path without a copy, the current definition is the original
@@ -224,7 +271,7 @@ impl BodyLowering<'_> {
         }
         let base = self.roots();
         for &dst in self.copies {
-            let value = self.load_root(dst)?;
+            let value = self.load_root_at(dst)?;
             self.store_word(base, dst, value)?;
         }
         Ok(())
@@ -291,12 +338,11 @@ impl BodyLowering<'_> {
 
     fn store_edge(
         &mut self,
-        src: u32,
+        child: ir::Value,
         object: ir::Value,
         offset: i32,
         miss: ir::Block,
     ) -> Result<(), BackendCompileError> {
-        let child = self.load_root(src)?;
         let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
         self.require(present, miss);
         self.payload_store(object, offset, child);
@@ -321,7 +367,8 @@ impl BodyLowering<'_> {
             Transfer::WriteRoot(src) => {
                 // Displacement permits a root write only on an ordinary Struct.
                 let miss = self.miss_block();
-                self.store_edge(src, ptr, offset, miss)?;
+                let child = self.load_root(src)?;
+                self.store_edge(child, ptr, offset, miss)?;
                 return self.fallback(miss, pc, None, transfer);
             }
             Transfer::ReadRoot(dst) => {
@@ -433,7 +480,8 @@ impl BodyLowering<'_> {
             return self.access_effect(pc, Some(index), transfer);
         }
         let position = self.read_bits(index)?;
-        let ptr = self.load_root(receiver)?;
+        let receiver = self.flow.root(receiver)?;
+        let ptr = self.load_root_at(receiver)?;
         let mut miss = None;
         let base = if bounds == ArrayBounds::InRange {
             self.element_address(ptr, position, kind)
@@ -452,7 +500,8 @@ impl BodyLowering<'_> {
         match transfer {
             Transfer::WriteRoot(src) => {
                 let failure = *miss.get_or_insert_with(|| self.miss_block());
-                self.store_edge(src, base, 0, failure)?;
+                let child = self.load_root(src)?;
+                self.store_edge(child, base, 0, failure)?;
             }
             Transfer::ReadRoot(dst) => {
                 // Fixed arrays are fully initialized. Only Buffer can have holes.
@@ -613,13 +662,13 @@ impl BodyLowering<'_> {
                 ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength,
                 dst,
             ) => {
-                let ptr = self.load_root(inputs.root(receiver, 0))?;
+                let ptr = self.root_input(inputs.sources(), receiver, 0)?;
                 let value = self.physical_length(ptr);
                 self.write_bits(dst, value)?;
                 Some(dst)
             }
             kind => {
-                let ptr = self.load_root(inputs.root(receiver, 0))?;
+                let ptr = self.root_input(inputs.sources(), receiver, 0)?;
                 let length = self.physical_length(ptr);
                 let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
                 match kind {
@@ -648,7 +697,8 @@ impl BodyLowering<'_> {
                             // This one operation imports a new edge into a
                             // Buffer. Preserve both storage and parking checks.
                             self.require_no_host_handles(miss);
-                            self.store_edge(inputs.root(receiver, 1), base, 0, miss)?;
+                            let child = self.root_input(inputs.sources(), receiver, 1)?;
+                            self.store_edge(child, base, 0, miss)?;
                         } else {
                             let bits = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
                             self.store_element(element, base, bits, &mut Some(miss))?;

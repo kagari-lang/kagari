@@ -1,7 +1,8 @@
 use super::{cold_compact_artifact, compile_compact};
 use crate::{authored_standard, io, portable};
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::{program::SlotBank, verify::VerifiedCompactProgram};
+use kagari_bytecode::verify::VerifiedCompactProgram;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_runtime::{
     compact::{DtoRoot, RuntimeLimits},
     error::RuntimeErrorKind,

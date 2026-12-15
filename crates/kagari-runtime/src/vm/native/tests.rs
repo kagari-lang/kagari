@@ -3,8 +3,8 @@ mod generic_storage;
 mod traced_storage;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SlotBank;
 use kagari_bytecode::verify::layout::EnumStorage;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{

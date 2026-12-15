@@ -1,7 +1,6 @@
 use super::{Checker, Layout};
 use crate::{
     catalog::strings::format_member,
-    program::{SlotBank, SlotType},
     verify::{
         Budget, VerifyError,
         flow::{Effect, Window},
@@ -9,6 +8,7 @@ use crate::{
     },
     word::{Opcode, formatting::BuiltinFormat},
 };
+use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind, access::supports_array_repetition},

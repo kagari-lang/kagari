@@ -6,7 +6,7 @@ use crate::bytecode::compact_emit::{
     liveness::{Interval, Location},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::program::SlotType;
+use kagari_exec::abi::representation::SlotType;
 use kagari_mir::{
     function::{MirFunction, MirTy},
     ids::{LocalId, TempId},

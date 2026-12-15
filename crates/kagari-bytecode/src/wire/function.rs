@@ -9,7 +9,7 @@ use super::{
     io::{Input, Output},
 };
 use crate::{
-    program::{CompactFunction, CompactProgram, FuncDebugInfo, SlotType, SwitchTable},
+    program::{CompactFunction, CompactProgram, FuncDebugInfo, SwitchTable},
     word::{CompactOp, MAX_BANK, MAX_INTERFACE_CONTRACT},
 };
 use kagari_base::{
@@ -20,6 +20,7 @@ use kagari_base::{
     },
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     call_contracts::wire::InterfaceCallContractRecord,
     declarations::wire::native::SignatureRecord,
     decode_limits::{MAX_NESTED_RECORDS, MAX_TABLE_RECORDS},

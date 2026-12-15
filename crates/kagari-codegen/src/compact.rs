@@ -80,6 +80,7 @@ impl FrameExposure {
             | JitInstruction::Array { .. }
             | JitInstruction::Field { .. }
             | JitInstruction::CopyRoot { .. }
+            | JitInstruction::StageRoot { .. }
             | JitInstruction::Call(_)
             | JitInstruction::Direct(_)
             | JitInstruction::Dispatch(_)
@@ -87,7 +88,7 @@ impl FrameExposure {
             | JitInstruction::Primitive { .. }
             | JitInstruction::Construct(_)
             | JitInstruction::Allocate(_)
-            | JitInstruction::Effect { .. } => *self = Self::DuringCall,
+            | JitInstruction::Effect(_) => *self = Self::DuringCall,
         }
     }
 

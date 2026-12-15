@@ -11,13 +11,14 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
-    program::{CompactProgram, Origin, SlotType},
+    program::{CompactProgram, Origin},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{DecodedInstruction, Opcode, Operands, formatting::BuiltinFormat},
 };
 use kagari_core_source::include_foundation;
 use kagari_exec::{
+    abi::representation::SlotType,
     exec_types::PublicItem,
     ids::FunctionRef,
     updates::{CallRequirement, CanonicalOperand, UnknownReason},

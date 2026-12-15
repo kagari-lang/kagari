@@ -11,7 +11,7 @@ use kagari_bytecode::{
     program::ConstantOperand,
     program::ModuleRef,
     program::{
-        CompactFunction, CompactModule, CompactProgram, CompactTarget, Origin, PcOrigin, SlotType,
+        CompactFunction, CompactModule, CompactProgram, CompactTarget, Origin, PcOrigin,
         TypedConstant,
     },
     verify::VerifiedCompactProgram,
@@ -26,6 +26,7 @@ use kagari_compiler::{
     },
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     declarations::{FnDecl, callable::CallableImplementation},
     exec_types::{
         ConcreteFunctionIdentity, PublicItem,

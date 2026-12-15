@@ -13,11 +13,12 @@ use kagari_base::{
     },
 };
 use kagari_bytecode::{
-    program::{CompactModule, SlotBank, SlotType},
+    program::CompactModule,
     verify::layout::{EnumPlan, EnumStorage, ModuleLayout, TailPlan},
     word::{AggregateMember, CompactOp, Opcode, Operands, read::PreparedInstruction},
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     exec_types::named::correspondence::normalization::{
         DefinitionNormalization, NormalizeDefinitions,
     },

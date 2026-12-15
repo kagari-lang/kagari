@@ -1,11 +1,17 @@
 use super::*;
 use kagari_exec::{
-    abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
+    abi::{
+        native::NativeCodeOwner,
+        native_call::JIT_STATUS_OK,
+        representation::{SlotType, ValueType},
+    },
     jit::{
-        CallArgs, CallSite, CallTarget, JitBlock, JitEntry, JitSlot, JitVmCtx, ScalarSnapshot,
-        ScalarSsa, Selection,
+        CallArgs, CallSite, CallTarget,
+        Home::{Root, Scalar},
+        JitBlock, JitEntry, JitSlot, JitVmCtx, NativeSsa, ScalarSnapshot, Selection,
     },
 };
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::sync::atomic::AtomicUsize;
 
 #[derive(Debug, Default)]
@@ -50,11 +56,12 @@ unsafe impl JitPreparation for UnitCompiler {
 
 fn empty() -> JitBody {
     JitBody {
-        scalars: ScalarSsa::default(),
+        ssa: NativeSsa::default(),
         overflow: Default::default(),
         slots: vec![],
         param_count: 0,
-        local_refs: 0,
+        ref_count: 0,
+        refs: Box::new([]),
         outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks: vec![JitBlock {
@@ -111,11 +118,11 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
 }
 
 #[test]
-fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
+fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
     let mut body = empty();
     body.slots.push(ValueType::I32);
     body.param_count = 1;
-    body.scalars.homes = Box::new([0]);
+    body.ssa.homes = Box::new([Scalar(0)]);
     body.blocks.insert(
         0,
         JitBlock {
@@ -133,7 +140,7 @@ fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
     assert_eq!(charge(&body, 5), None);
 
     // A hit writes the same home twice. Both definitions and every row count.
-    body.scalars.homes = Box::new([0; 3]);
+    body.ssa.homes = Box::new([Scalar(0); 3]);
     body.blocks.insert(
         1,
         JitBlock {
@@ -158,14 +165,16 @@ fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
     assert_eq!(charge(&body, WORK_LIMIT), None);
     assert_eq!(charge(&body, WORK_LIMIT + 7), Some(0));
 
-    // Two edges supply a single parameter to one call with one operand.
-    body.scalars.homes = Box::new([0; 4]);
+    // Two edges supply one argument. The returned root needs a declaration
+    // and a definition in addition to the call and its scalar operand.
+    body.refs = Box::new([SlotType::Value(Ty::builtin(BuiltinType::String))]);
+    body.ssa.homes = Box::new([Scalar(0), Scalar(0), Scalar(0), Scalar(0), Root(0)]);
     let mut joins = Vec::new();
     body.blocks[2]
         .parameters
         .push(&mut joins, &[0, 1], 3, [0, 2]);
-    body.scalars.joins = joins.into_boxed_slice();
-    body.scalars.operands = Box::new([3]);
+    body.ssa.joins = joins.into_boxed_slice();
+    body.ssa.operands = Box::new([3]);
     body.outgoing_scalars = 1;
     body.blocks[2]
         .instructions
@@ -174,6 +183,7 @@ fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
             self_tail: false,
             target: CallTarget::Native(0),
             args: CallArgs {
+                ref_base: 1,
                 scalars: ScalarSnapshot {
                     first: 0,
                     base: 1,
@@ -181,14 +191,14 @@ fn variable_sized_switches_and_scalar_ssa_share_the_compilation_budget() {
                 },
                 ..CallArgs::default()
             },
-            result: JitSlot::Empty,
+            result: JitSlot::Root(4),
         }));
     body.blocks[2].terminator = ScalarTerminator::Return {
         pc: 4,
-        value: JitSlot::Empty,
+        value: JitSlot::Root(4),
     };
-    assert_eq!(charge(&body, WORK_LIMIT + 11), None);
-    assert_eq!(charge(&body, WORK_LIMIT + 12), Some(0));
+    assert_eq!(charge(&body, WORK_LIMIT + 13), None);
+    assert_eq!(charge(&body, WORK_LIMIT + 14), Some(0));
 }
 
 #[test]

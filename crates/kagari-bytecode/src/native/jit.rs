@@ -10,10 +10,10 @@ use self::{managed::Layouts, substitute::Budget};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::{Graph, extent, scalars::Scalars},
+    ssa::{Graph, definitions::Definitions, extent},
 };
 use crate::{
-    program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
+    program::{CompactVTable, SwitchTable, TypedConstant},
     verify::{
         ReferenceFact, SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
@@ -29,12 +29,12 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{
         native_call::EXECUTION_CANCELLATION,
-        representation::{ValueType, builtin_representation},
+        representation::{SlotBank, SlotType, ValueType, builtin_representation},
     },
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
-        ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        CallArgs, CallSite, CallTarget, Effect, InlineCall, JitBlock, JitBody, JitInstruction,
+        JitSlot, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -42,10 +42,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::{
-    array,
-    collections::{HashMap, VecDeque},
-};
+use std::collections::{HashMap, VecDeque};
 
 /// Select the call contract of the consuming backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +160,7 @@ fn project_with(
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
     let mut projection = Projection {
-        scalars: Scalars::new(flow, slots.len()),
+        definitions: Definitions::new(flow, slots.len(), function.refs.len()),
         flow,
         targets,
         calls,
@@ -183,11 +180,12 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
-        scalars: projection.scalars.into_ssa(),
+        ssa: projection.definitions.into_ssa(),
         overflow: program.program().overflow,
         slots,
         param_count,
-        local_refs: function.refs.len(),
+        refs: function.refs.clone().into_boxed_slice(),
+        ref_count: flow.inputs[0] as usize,
         outgoing_refs: usize::from(function.max_out_refs),
         outgoing_scalars: usize::from(function.max_out_scalars),
         blocks,
@@ -226,7 +224,7 @@ impl BlockStarts {
 }
 
 struct Projection<'a> {
-    scalars: Scalars,
+    definitions: Definitions,
     flow: &'a VerifiedFlow,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
@@ -275,11 +273,11 @@ impl Projection<'_> {
         let mut budget = Budget::new();
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
-            self.scalars.enter(blocks.len());
+            self.definitions.enter(blocks.len());
             let block = match item {
                 Pending::Source(index) => index,
                 Pending::Residual(mut block) => {
-                    self.scalars.terminator(&mut block.terminator);
+                    self.definitions.terminator(&mut block.terminator);
                     blocks.push(*block);
                     continue;
                 }
@@ -299,12 +297,12 @@ impl Projection<'_> {
                         .self_tail_calls
                         .binary_search_by_key(&instruction.start_pc, |site| site.call_pc)
                         .is_ok();
-                self.scalars.at(index);
+                self.definitions.at(index);
                 if instruction.opcode == Opcode::MoveToOutScalar {
-                    self.scalars.stage(self.flow);
+                    self.definitions.stage(self.flow);
                     continue;
                 }
-                let args = self.scalars.consume(self.flow, self.cancel)?;
+                let args = self.definitions.consume(self.flow, self.cancel)?;
                 let Some(mut projected) = self.instruction(index, args, self_tail)? else {
                     return Ok(None);
                 };
@@ -319,19 +317,19 @@ impl Projection<'_> {
                         instruction: instructions.len(),
                     });
                 }
-                self.scalars.instruction(&mut projected);
+                self.definitions.instruction(&mut projected);
                 instructions.push(projected);
                 if let Some(mut binding) = self.binding(instruction) {
-                    self.scalars.instruction(&mut binding);
+                    self.definitions.instruction(&mut binding);
                     instructions.push(binding);
                 }
             }
-            self.scalars.at(end);
+            self.definitions.at(end);
             let mut terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
                 target: starts.include(edges[0] as usize),
                 poll: None,
             });
-            self.scalars.terminator(&mut terminator);
+            self.definitions.terminator(&mut terminator);
             blocks.push(JitBlock {
                 parameters: Default::default(),
                 staged_entry,
@@ -339,19 +337,19 @@ impl Projection<'_> {
                 terminator,
             });
         }
-        let demand = self.scalars.demand(!accesses.is_empty());
+        let demand = self.definitions.demand(!accesses.is_empty());
         if demand.locals || demand.window {
             let mut graph = Graph::new(
                 self.flow,
                 &mut blocks,
                 &starts.starts,
                 demand,
-                &self.scalars.homes,
+                &self.definitions.homes,
                 self.cancel,
             )?;
             let facts = extent::derive(&graph, &accesses, self.code, self.constants, self.cancel)?;
-            let joins = self.scalars.resolve(&mut graph, self.cancel)?;
-            self.scalars.finish(&mut blocks, joins, self.cancel)?;
+            let joins = self.definitions.resolve(&mut graph, self.cancel)?;
+            self.definitions.finish(&mut blocks, joins, self.cancel)?;
             for (block, index, fact) in facts {
                 check(self.cancel)?;
                 let JitInstruction::Array { bounds, .. } = &mut blocks[block].instructions[index]
@@ -629,17 +627,12 @@ impl Projection<'_> {
         let operation = &self.flow.operands.operations[index];
         let pc = instruction.start_pc;
         let call = |target| {
-            let result = match operation.write {
-                None => JitSlot::Empty,
-                Some(Slot::Scalar(slot)) => JitSlot::Scalar(slot.into()),
-                Some(Slot::Root(slot)) => JitSlot::Root(slot.into()),
-            };
             JitInstruction::Call(CallSite {
                 pc: pc as u32,
                 self_tail,
                 target,
                 args,
-                result,
+                result: local(operation.write),
             })
         };
         Ok(Some(match (instruction.opcode, instruction.operands) {
@@ -663,12 +656,13 @@ impl Projection<'_> {
                 {
                     JitInstruction::Hash { dst, src, kind }
                 } else {
-                    effect(pc, operation)
+                    effect(pc, operation, args)
                 }
             }
-            (Opcode::MoveRef | Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
-                JitInstruction::CopyRoot { dst: a, src: b }
+            (Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
+                JitInstruction::StageRoot { dst: a, src: b }
             }
+            (Opcode::MoveRef, Operands::Ab { a, b }) => JitInstruction::CopyRoot { dst: a, src: b },
             (
                 opcode @ (Opcode::CallDirect | Opcode::CallHelper),
                 Operands::CallDirect { target, .. },
@@ -698,7 +692,7 @@ impl Projection<'_> {
                 } else if let Some(constructor) = self.managed.constructor(instruction, args) {
                     constructor
                 } else if frame_effect(instruction.opcode) {
-                    effect(pc, operation)
+                    effect(pc, operation, args)
                 } else {
                     return Ok(project_numeric(instruction));
                 }
@@ -766,21 +760,25 @@ fn frame_effect(opcode: Opcode) -> bool {
     )
 }
 
-fn effect(pc: usize, op: &Operation) -> JitInstruction {
-    // Roots already live in Runtime. Preserve gaps between scalar reads
-    // such as the missing first endpoint in an upper-only range.
-    let mut reads = op
-        .reads
-        .into_iter()
-        .filter(|read| !matches!(read, Some(Slot::Root(_))));
-    let inputs = array::from_fn(|_| reads.next().flatten().and_then(Slot::scalar));
-    debug_assert!(reads.flatten().next().is_none());
-    debug_assert!(op.temporary.and_then(Slot::scalar).is_none());
-    JitInstruction::Effect {
-        pc,
-        inputs,
-        output: op.write.and_then(Slot::scalar),
+fn local(slot: Option<Slot>) -> JitSlot {
+    match slot {
+        None => JitSlot::Empty,
+        Some(Slot::Scalar(slot)) => JitSlot::Scalar(slot.into()),
+        Some(Slot::Root(slot)) => JitSlot::Root(slot.into()),
     }
+}
+
+fn effect(pc: usize, op: &Operation, args: CallArgs) -> JitInstruction {
+    JitInstruction::Effect(Box::new(Effect {
+        pc,
+        inputs: op.reads.map(local),
+        temporary: op.temporary.map(|slot| match slot {
+            Slot::Root(slot) => slot.into(),
+            Slot::Scalar(_) => unreachable!("verified array temporary"),
+        }),
+        output: local(op.write),
+        args,
+    }))
 }
 
 fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {

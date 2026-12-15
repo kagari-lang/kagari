@@ -9,12 +9,13 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     program::ModuleRef,
-    program::{CompactModule, CompactProgram, SlotType},
+    program::{CompactModule, CompactProgram},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Operands, ResultSlot},
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     declarations::{
         FnDecl, NativeDeclaration, callable::CallableImplementation, executable::ExecutableModule,
     },

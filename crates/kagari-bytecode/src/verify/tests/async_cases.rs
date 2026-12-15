@@ -1,7 +1,7 @@
 use super::{call_fixture, check, check_body, emit, fixture, with_origin};
 use crate::{
     program::ModuleRef,
-    program::{CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin, SlotBank, SlotType},
+    program::{CompactFunction, CompactProgram, DebugLocal, Origin, PcOrigin},
     verify::{
         VerifyError,
         operands::{Outgoing, Slot},
@@ -10,6 +10,7 @@ use crate::{
 };
 use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     declarations::{TypeDef, TypeDefKind, native::NativeStorageLayout},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem, named::NamedContract,

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
     code::{BodyIndex, CodeLease},

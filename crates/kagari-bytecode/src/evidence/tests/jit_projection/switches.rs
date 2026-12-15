@@ -228,7 +228,7 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
     assert!(matches!(
         &wide.blocks[0].terminator,
         ScalarTerminator::Switch { slot, cases, .. }
-            if wide.scalars.homes[*slot as usize] == 2 && cases == &[(1 << 32, 1), (0, 2), (u64::MAX, 1)]
+            if wide.ssa.homes[*slot as usize] == Home::Scalar(2) && cases == &[(1 << 32, 1), (0, 2), (u64::MAX, 1)]
     ));
 }
 
@@ -308,15 +308,15 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
                 index,
                 bounds,
                 ..
-            } => Some((receiver, index, bounds)),
+            } => Some((body.ssa.homes[receiver as usize], index, bounds)),
             _ => None,
         })
         .collect::<Vec<_>>();
     // Only a miss can fail the second read. Only key 8 can fail the third.
     let [
-        (0, first, ArrayBounds::InRange),
-        (0, second, ArrayBounds::Exact(2)),
-        (1, last, ArrayBounds::Exact(1)),
+        (Home::Root(0), first, ArrayBounds::InRange),
+        (Home::Root(0), second, ArrayBounds::Exact(2)),
+        (Home::Root(1), last, ArrayBounds::Exact(1)),
     ] = accesses[..]
     else {
         panic!("unexpected array accesses {accesses:?}");

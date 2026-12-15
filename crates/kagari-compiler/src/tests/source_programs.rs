@@ -23,11 +23,12 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{
     artifact::CompactArtifact,
-    program::{CompactProgram, Origin, SlotBank},
+    program::{CompactProgram, Origin},
     verify::{VerifiedCompactProgram, VerifyError},
     word::{Opcode, Operands, encode},
 };
 use kagari_exec::{
+    abi::representation::SlotBank,
     exec_types::{ConcreteFunctionIdentity, GeneratedEntry, PublicItem},
     ids::FunctionRef,
 };

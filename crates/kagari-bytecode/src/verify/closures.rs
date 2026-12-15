@@ -2,11 +2,12 @@
 
 use super::{ClosureEntry, VerifyError, require};
 use crate::{
-    program::{CompactFunction, CompactProgram, SlotBank},
+    program::{CompactFunction, CompactProgram},
     word::{Opcode, Operands, decode_at},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
+    abi::representation::SlotBank,
     decode_limits::{MAX_INSTRUCTIONS, MAX_NESTED_RECORDS},
     exec_types::{ClosureKind, GeneratedEntry},
 };

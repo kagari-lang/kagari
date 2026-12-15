@@ -26,13 +26,6 @@ impl Slot {
             Self::Scalar((index - roots) as u16)
         }
     }
-
-    pub(crate) fn scalar(self) -> Option<u32> {
-        match self {
-            Self::Root(_) => None,
-            Self::Scalar(index) => Some(index.into()),
-        }
-    }
 }
 
 /// A consumer retires the entire window, even with no arguments.

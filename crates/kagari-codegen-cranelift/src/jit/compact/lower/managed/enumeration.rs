@@ -38,7 +38,7 @@ impl BodyLowering<'_> {
                 let prefix = empty_variant(tag);
                 let word = match payload {
                     EnumPayload::Empty => self.builder.ins().iconst(self.pointer, prefix),
-                    EnumPayload::Root(slot) => self.load_root(inputs.root(slot, 0))?,
+                    EnumPayload::Root(slot) => self.root_input(inputs.sources(), slot, 0)?,
                     EnumPayload::Scalar(scalars) => {
                         let bits = self.argument_bits(self.scalar_input(scalars, 0)?)?;
                         let high = self

@@ -5,7 +5,7 @@ use crate::{
     evidence::project_evidence,
     program::{
         CompactFunction, CompactModule, CompactProgram, ConstantOperand, ModuleRef, Origin,
-        PcOrigin, SlotType, SwitchCase, SwitchTable, TypedConstant,
+        PcOrigin, SwitchCase, SwitchTable, TypedConstant,
     },
     verify::{
         VerifiedCompactProgram,
@@ -21,7 +21,7 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::{
-    abi::representation::ValueType,
+    abi::representation::{SlotType, ValueType},
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,
@@ -30,8 +30,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         BlockParams, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
-        DirectCall, InlineArgs, JitBody, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
-        ScalarSnapshot, ScalarTerminator,
+        DirectCall, Effect, Home, InlineArgs, JitBody, JitInstruction, JitSlot, ScalarCondition,
+        ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -49,7 +49,7 @@ use kagari_types::{
 fn scalar_edges(body: &JitBody) -> Vec<(usize, u32, u32, u32)> {
     let mut edges = Vec::new();
     for (to, block) in body.blocks.iter().enumerate() {
-        let Some(join) = block.parameters.get(&body.scalars.joins) else {
+        let Some(join) = block.parameters.get(&body.ssa.joins) else {
             continue;
         };
         let mut parameters = join.parameters();
@@ -109,7 +109,7 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
         let ops = &projected.blocks[0].instructions;
         let mut expanded = 0;
         let mut private = 0;
-        let args = projected.scalars;
+        let args = projected.ssa;
         assert_eq!(args.operands.len(), 2 * 257);
         // Parameter 1 is unchanged. Each call replaces parameter 0, so its
         // old value and each preceding result must all have distinct IDs.
@@ -146,8 +146,8 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
             }
             let left = args.operands[2 * i];
             let right = args.operands[2 * i + 1];
-            assert_eq!(args.homes[left as usize], 1);
-            assert_eq!(args.homes[right as usize], 0);
+            assert_eq!(args.homes[left as usize], Home::Scalar(1));
+            assert_eq!(args.homes[right as usize], Home::Scalar(0));
             assert_eq!(left, 1);
             assert_eq!(right, if i == 0 { 0 } else { i as u32 + 1 });
             replaced.push(right);
@@ -202,9 +202,9 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
-    let args = body.scalars;
+    let args = body.ssa;
     assert_eq!(args.operands[..], [0, 1]);
-    assert_eq!(args.homes[..], [0, 0, 0]);
+    assert_eq!(args.homes[..], [Home::Scalar(0); 3]);
     assert_eq!(
         body.blocks[0].instructions,
         [
@@ -364,6 +364,34 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     let creator = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
+    assert_eq!((creator.param_count, creator.ref_count), (2, 1));
+    let text = creator.param_count as u32;
+    let [0, updated, 1] = creator.ssa.operands[..] else {
+        panic!("expected the native result in the closure capture");
+    };
+    let JitInstruction::Construct(Constructor { dst: callable, .. }) =
+        creator.blocks[0].instructions[2]
+    else {
+        panic!("expected a closure producer");
+    };
+    let ScalarTerminator::Return {
+        value: JitSlot::Scalar(result),
+        ..
+    } = creator.blocks[0].terminator
+    else {
+        panic!("expected the generated call result");
+    };
+    assert_eq!(creator.ssa.homes.len(), 6);
+    assert_eq!(
+        [0, 1, updated, result].map(|id| creator.ssa.homes[id as usize]),
+        [0, 1, 0, 1].map(Home::Scalar)
+    );
+    assert_ne!(updated, 0);
+    assert_ne!(result, 1);
+    assert_eq!(
+        [text, callable].map(|id| creator.ssa.homes[id as usize]),
+        [Home::Root(0), Home::Root(1)]
+    );
     assert_eq!(
         creator.blocks[0].instructions,
         [
@@ -380,15 +408,15 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                     }
                 },
                 self_tail: false,
-                result: JitSlot::Scalar(2)
+                result: JitSlot::Scalar(updated)
             }),
-            JitInstruction::CopyRoot { dst: 2, src: 0 },
+            JitInstruction::StageRoot { dst: 2, src: text },
             // String storage is opaque, but a closure needs a transitive
             // retention check for any capture graph.
             JitInstruction::Construct(Constructor {
                 pc: 5,
                 requires_host_check: true,
-                dst: 1,
+                dst: callable,
                 kind: ConstructorKind::Closure(FunctionRef::new(1)),
                 args: CallArgs {
                     ref_base: 2,
@@ -404,7 +432,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 pc: 8,
                 target: 1,
                 captures: Some(ClosureInputs {
-                    receiver: 1,
+                    receiver: callable,
                     refs: 1,
                     scalars: 1,
                     dispatch_tag: 0,
@@ -422,17 +450,15 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 ends: [1, 2],
                 consumed: [1, 2],
                 extents: [1, 2],
-                result: JitSlot::Scalar(3),
+                result: JitSlot::Scalar(result),
             })),
         ]
     );
-    let args = creator.scalars;
-    assert_eq!(args.operands[..], [0, 2, 1]);
-    assert_eq!(args.homes[..], [0, 1, 0, 1]);
     let closure = project(&sealed, FunctionRef::new(1), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!(closure.param_count, 2);
+    assert_eq!((closure.param_count, closure.ref_count), (2, 1));
+    assert_eq!(closure.ssa.homes[2], Home::Root(0));
     assert_eq!(closure.slots, [ValueType::I32, ValueType::I64]);
     let [entry, ret, back] = closure.blocks.as_slice() else {
         panic!("capture declarations must not form a projected block");
@@ -461,8 +487,8 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     };
     assert_ne!(lhs, 0);
     assert_ne!(lhs, dst);
-    assert_eq!(closure.scalars.homes[lhs as usize], 0);
-    assert_eq!(closure.scalars.homes[dst as usize], 0);
+    assert_eq!(closure.ssa.homes[lhs as usize], Home::Scalar(0));
+    assert_eq!(closure.ssa.homes[dst as usize], Home::Scalar(0));
     assert_eq!(
         scalar_edges(&closure),
         [(0, 2, lhs, dst), (0, BlockParams::ENTRY, lhs, 0)]
@@ -554,7 +580,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
         panic!("expected folded switch");
     };
-    let args = &body.scalars;
+    let args = &body.ssa;
     let first = 0;
     let other = body
         .blocks
@@ -593,8 +619,8 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         panic!("expected the first call")
     };
     assert_eq!(site.result, JitSlot::Scalar(result));
-    assert_eq!(args.homes[result as usize], 0);
-    assert_eq!(args.homes[input as usize], 0);
+    assert_eq!(args.homes[result as usize], Home::Scalar(0));
+    assert_eq!(args.homes[input as usize], Home::Scalar(0));
     assert_ne!(input, result);
     let ScalarTerminator::Switch { cases, default, .. } = &body.blocks[select.default].terminator
     else {
@@ -612,7 +638,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         .next()
         .unwrap();
     assert_ne!(merged, input);
-    assert_eq!(args.homes[merged as usize], 0);
+    assert_eq!(args.homes[merged as usize], Home::Scalar(0));
     assert_eq!(
         scalar_edges(&body),
         [
@@ -685,13 +711,23 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
-    let args = &projected.scalars;
+    let args = &projected.ssa;
     let [input] = args.operands[..] else {
         panic!("expected one joined scalar");
     };
-    assert_eq!(
-        projected.slots[args.homes[input as usize] as usize],
-        ValueType::Bool
+    let Home::Scalar(slot) = args.homes[input as usize] else {
+        panic!("expected the scalar window's declaration");
+    };
+    assert_eq!(projected.slots[slot as usize], ValueType::Bool);
+    assert_eq!(projected.ref_count, 1);
+    assert!(
+        projected
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .any(|op| matches!(
+                op, JitInstruction::StageRoot {dst:33,src} if *src == projected.param_count as u32
+            ))
     );
     let mut joined = None;
     for block in &projected.blocks {
@@ -740,84 +776,99 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
 }
 
 #[test]
-fn jit_projection_effects_use_locals_not_receivers_metadata_or_windows() {
-    let r = Some(Root(2));
-    let s = Some(Scalar(3));
+fn jit_projection_effects_keep_typed_local_roles_and_missing_inputs() {
+    let root = Some(Root(2));
+    let scalar = Some(Scalar(3));
     let other = Some(Scalar(5));
-    let empty = [None; 2];
+    let r = JitSlot::Root(2);
+    let s = JitSlot::Scalar(3);
+    let t = JitSlot::Scalar(5);
+    let empty = JitSlot::Empty;
     for (opcode, reads, write, inputs, output) in [
         (
             Opcode::HostSetFieldScalar,
-            [r, s, None],
+            [root, scalar, None],
             None,
-            [Some(3), None],
-            None,
+            [r, s, empty],
+            empty,
         ),
         (
             Opcode::HostGetFieldScalar,
-            [r, None, None],
+            [root, None, None],
+            scalar,
+            [r, empty, empty],
             s,
-            empty,
-            Some(3),
         ),
         (
             Opcode::HostSetFieldRef,
-            [r, Some(Root(3)), None],
+            [root, Some(Root(3)), None],
             None,
+            [r, JitSlot::Root(3), empty],
             empty,
-            None,
         ),
         (
             Opcode::HostGetFieldRef,
-            [r, None, None],
+            [root, None, None],
             Some(Root(3)),
-            empty,
-            None,
+            [r, empty, empty],
+            JitSlot::Root(3),
         ),
         (
             Opcode::StoreStaticScalar,
             [other, None, None],
             None,
-            [Some(5), None],
-            None,
+            [t, empty, empty],
+            empty,
         ),
-        (Opcode::LoadStaticScalar, [None; 3], other, empty, Some(5)),
-        (Opcode::StoreStaticRef, [r, None, None], None, empty, None),
+        (Opcode::LoadStaticScalar, [None; 3], other, [empty; 3], t),
+        (
+            Opcode::StoreStaticRef,
+            [root, None, None],
+            None,
+            [r, empty, empty],
+            empty,
+        ),
         (
             Opcode::MakeInterface,
             [Some(Scalar(2)), None, None],
             Some(Root(1)),
-            [Some(2), None],
-            None,
+            [JitSlot::Scalar(2), empty, empty],
+            JitSlot::Root(1),
         ),
         (
             Opcode::MakeInterface,
-            [r, None, None],
+            [root, None, None],
             Some(Root(1)),
-            empty,
-            None,
+            [r, empty, empty],
+            JitSlot::Root(1),
         ),
         (
             Opcode::UpcastInterface,
-            [r, None, None],
+            [root, None, None],
             Some(Root(1)),
-            empty,
-            None,
+            [r, empty, empty],
+            JitSlot::Root(1),
         ),
         (
             Opcode::StringPartsJoin,
-            [r, Some(Root(3)), None],
+            [root, Some(Root(3)), None],
             Some(Root(1)),
-            empty,
-            None,
+            [r, JitSlot::Root(3), empty],
+            JitSlot::Root(1),
         ),
-        (Opcode::MakeRange, [None, s, None], r, [None, Some(3)], None),
+        (
+            Opcode::MakeRange,
+            [None, scalar, None],
+            root,
+            [empty, s, empty],
+            r,
+        ),
         (
             Opcode::ArraySetScalar,
-            [r, s, other],
+            [root, scalar, other],
             None,
-            [Some(3), Some(5)],
-            None,
+            [r, s, t],
+            empty,
         ),
     ] {
         let operation = Operation {
@@ -828,12 +879,14 @@ fn jit_projection_effects_use_locals_not_receivers_metadata_or_windows() {
         };
         assert!(frame_effect(opcode), "{opcode:?}");
         assert_eq!(
-            effect(19, &operation),
-            JitInstruction::Effect {
+            effect(19, &operation, CallArgs::default()),
+            JitInstruction::Effect(Box::new(Effect {
                 pc: 19,
                 inputs,
-                output
-            },
+                temporary: None,
+                output,
+                args: CallArgs::default()
+            })),
             "{opcode:?}"
         );
     }

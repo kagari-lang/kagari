@@ -12,12 +12,13 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::{CompactProgram, SlotType},
+    program::CompactProgram,
     verify::VerifiedCompactProgram,
     wire,
     word::{Opcode, Operands, decode_at},
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         executable::ExecutableModule,

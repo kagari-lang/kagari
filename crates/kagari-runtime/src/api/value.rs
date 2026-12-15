@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-use kagari_bytecode::program::SlotBank;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{
     language::binding::future_declaration,
     scalar::BuiltinType,

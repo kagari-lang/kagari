@@ -45,11 +45,11 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn stage_root(&mut self, dst: u32) -> Result<(), BackendCompileError> {
-        if self.region.is_some() || dst < self.outgoing_refs.start {
-            return Ok(());
-        }
-        if dst >= self.outgoing_refs.end {
+        if !self.outgoing_refs.contains(&dst) {
             return Err(internal_error("invalid outgoing root destination"));
+        }
+        if self.region.is_some() {
+            return Ok(());
         }
         self.initialize_to(dst)?;
         self.staged_end = self.staged_end.max(dst + 1);

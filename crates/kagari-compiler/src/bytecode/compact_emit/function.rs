@@ -25,10 +25,11 @@ use crate::bytecode::compact_emit::{
 use kagari_base::{cancellation::CancellationToken, span::Span};
 use kagari_bytecode::{
     program::ConstantOperand,
-    program::{CompactFunction, FuncDebugInfo, SlotBank, SlotType, TypedConstant},
+    program::{CompactFunction, FuncDebugInfo, TypedConstant},
     word::{AggregateMember, MAX_BANK, Opcode, Operands, numeric::NumericOp},
 };
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     builtin_bridges::RuntimePrimitive,
     call_contracts::interface::InterfaceCallContract,
     exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, bridges::ProtocolHelper},

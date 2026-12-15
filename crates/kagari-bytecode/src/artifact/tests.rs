@@ -4,9 +4,7 @@ use crate::{
     evidence::project_evidence,
     program::ConstantOperand,
     program::ModuleRef,
-    program::{
-        CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, SlotType, TypedConstant,
-    },
+    program::{CompactFunction, CompactModule, CompactProgram, Origin, PcOrigin, TypedConstant},
     source_package::SourcePackageError,
     verify::{VerifiedCompactProgram, VerifyError},
     wire::{
@@ -21,6 +19,7 @@ use kagari_base::{
     span::Span,
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     declarations::{FnDecl, NativeDeclaration, callable::CallableImplementation},
     exec_types::{
         ClosureKind, ConcreteFunctionIdentity, GeneratedEntry,

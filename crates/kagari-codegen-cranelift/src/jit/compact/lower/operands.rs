@@ -22,7 +22,7 @@ impl BodyLowering<'_> {
         if count == 0 {
             return Ok(0..0);
         }
-        let ssa = &self.flow.body.scalars;
+        let ssa = &self.flow.body.ssa;
         let first = snapshot.first as usize;
         let end = first
             .checked_add(count)
@@ -35,7 +35,7 @@ impl BodyLowering<'_> {
         &mut self,
         operand: usize,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        self.read(self.flow.body.scalars.operands[operand])
+        self.read(self.flow.body.ssa.operands[operand])
     }
 
     pub(super) fn argument_bits(
@@ -96,7 +96,7 @@ impl BodyLowering<'_> {
         let Some(first) = a.or(b) else { return Ok(()) };
         // Pending ranges are ordered by physical bank coordinate. Their
         // definition IDs follow evaluation order and need not be monotonic.
-        let input = |id| Ok::<_, BackendCompileError>((self.flow.home(id)?, id));
+        let input = |id| Ok::<_, BackendCompileError>((self.flow.scalar_home(id)?, id));
         let mut pair = [input(first)?, input(b.unwrap_or(first))?];
         pair.sort_unstable();
         let bank = self.scalar_bank();

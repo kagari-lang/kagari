@@ -1,6 +1,7 @@
 use std::{iter, sync::Arc};
 
-use kagari_bytecode::{program::SlotBank, word::Opcode};
+use kagari_bytecode::word::Opcode;
+use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{scalar::BuiltinType, ty::TyKind};
 use thiserror::Error;
 

@@ -4,10 +4,10 @@
 use std::slice;
 
 use kagari_bytecode::{
-    program::{DebugLocal, Origin, SlotBank},
+    program::{DebugLocal, Origin},
     word::Opcode,
 };
-use kagari_exec::exec_types::ConcreteFunctionIdentity;
+use kagari_exec::{abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},

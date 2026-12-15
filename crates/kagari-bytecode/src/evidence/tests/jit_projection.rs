@@ -11,9 +11,7 @@ use crate::{
         },
         scalar::ProjectionError,
     },
-    program::{
-        CompactProgram, ConstantOperand, ModuleRef, Origin, PcOrigin, SlotType, TypedConstant,
-    },
+    program::{CompactProgram, ConstantOperand, ModuleRef, Origin, PcOrigin, TypedConstant},
     verify::VerifiedCompactProgram,
     word::{
         Opcode, Operands, ResultSlot, encode,
@@ -23,13 +21,16 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
-    abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{SlotType, ValueType},
+    },
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, JitBody, JitInstruction, JitSlot, ScalarCondition,
-        ScalarOperand, ScalarSnapshot, ScalarTerminator,
+        CallArgs, CallSite, CallTarget, Effect, Home, JitBody, JitInstruction, JitSlot,
+        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     numeric_exec::{
         NumericConversion,
@@ -52,7 +53,10 @@ use kagari_types::{
 
 // Different definitions may share a recovery slot, never an SSA identity.
 fn definitions<const N: usize>(body: &JitBody, mut ids: [u32; N], homes: [u16; N]) {
-    assert_eq!(ids.map(|id| body.scalars.homes[id as usize]), homes);
+    assert_eq!(
+        ids.map(|id| body.ssa.homes[id as usize]),
+        homes.map(Home::Scalar)
+    );
     ids.sort_unstable();
     assert!(ids.windows(2).all(|pair| pair[0] != pair[1]), "{ids:?}");
 }
@@ -62,7 +66,7 @@ fn definitions<const N: usize>(body: &JitBody, mut ids: [u32; N], homes: [u16; N
 fn bindings(body: &JitBody) -> Vec<(usize, u32, u32, u32)> {
     let mut result = Vec::new();
     for (to, block) in body.blocks.iter().enumerate() {
-        let Some(join) = block.parameters.get(&body.scalars.joins) else {
+        let Some(join) = block.parameters.get(&body.ssa.joins) else {
             continue;
         };
         for &from in join.predecessors() {
@@ -411,7 +415,7 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
-    let [argument] = body.scalars.operands[..] else {
+    let [argument] = body.ssa.operands[..] else {
         panic!("expected the direct call result as the only helper argument");
     };
     let ScalarTerminator::Return {
@@ -444,43 +448,57 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
     let mixed = project(&program, FunctionRef::new(1), Canonical, &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!(mixed.scalars, body.scalars);
-    assert_eq!(
-        mixed.blocks[0].instructions,
-        [
-            JitInstruction::Literal {
-                pc: 0,
-                owner: 0,
-                dst: 0,
-                index: 0,
-            },
-            JitInstruction::Constant {
-                dst: argument,
-                bits: 7
-            },
-            JitInstruction::Call(CallSite {
-                pc: 3,
-                target: CallTarget::Helper(2),
-                args: CallArgs {
+    let [argument] = mixed.ssa.operands[..] else {
+        panic!("expected the same single scalar operand alongside the live root");
+    };
+    let [
+        JitInstruction::Literal {
+            pc: 0,
+            owner: 0,
+            dst: text,
+            index: 0,
+        },
+        JitInstruction::Constant {
+            dst: source,
+            bits: 7,
+        },
+        JitInstruction::Call(CallSite {
+            pc: 3,
+            target: CallTarget::Helper(2),
+            args:
+                CallArgs {
                     ref_base: 0,
                     roots: 0,
-                    scalars: ScalarSnapshot {
-                        first: 0,
-                        base: 2,
-                        count: 1
-                    }
+                    scalars:
+                        ScalarSnapshot {
+                            first: 0,
+                            base: 2,
+                            count: 1,
+                        },
                 },
-                self_tail: false,
-                result: JitSlot::Scalar(result)
-            }),
-        ]
+            self_tail: false,
+            result: JitSlot::Scalar(hash_result),
+        }),
+    ] = mixed.blocks[0].instructions[..]
+    else {
+        panic!("expected the managed helper call");
+    };
+    assert_eq!(mixed.ssa.homes[text as usize], Home::Root(0));
+    assert_eq!(argument, source);
+    definitions(&mixed, [source, hash_result], [0, 1]);
+    assert!(
+        matches!(mixed.blocks[0].terminator, ScalarTerminator::Return { value: JitSlot::Scalar(id), .. } if id == source)
     );
     let hash = project(&program, FunctionRef::new(2), Canonical, &cancel)
         .unwrap()
         .unwrap();
     assert_eq!(
         hash.blocks[0].instructions,
-        [effect(0, [Some(0), None], Some(1))]
+        [effect(
+            0,
+            [JitSlot::Scalar(0), JitSlot::Empty, JitSlot::Empty],
+            JitSlot::Scalar(1)
+        )]
     );
     let optimized = project(&program, FunctionRef::new(2), Inline, &cancel)
         .unwrap()
@@ -561,7 +579,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         panic!("expected the fallback return");
     };
     definitions(&body, [0, 1, result], [0, 1, 1]);
-    assert_eq!(body.scalars.operands[..], [0, 1]);
+    assert_eq!(body.ssa.operands[..], [0, 1]);
     assert_eq!(
         recursive.instructions,
         [JitInstruction::Call(CallSite {
@@ -618,7 +636,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
             }
         }
     );
-    assert_eq!(body.scalars.operands[..], [0, 1]);
+    assert_eq!(body.ssa.operands[..], [0, 1]);
     assert!(matches!(
         recursive.terminator,
         ScalarTerminator::Jump {
@@ -997,7 +1015,7 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
     // The poll block merges the unmodified index with the step's exit.
     let carried = back
         .parameters
-        .get(&body.scalars.joins)
+        .get(&body.ssa.joins)
         .expect("loop latch")
         .parameters()
         .next()
@@ -1128,8 +1146,14 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
     assert!(matches!(exit.terminator, ScalarTerminator::Trap { pc: 8 }));
 }
 
-fn effect(pc: usize, inputs: [Option<u32>; 2], output: Option<u32>) -> JitInstruction {
-    JitInstruction::Effect { pc, inputs, output }
+fn effect(pc: usize, inputs: [JitSlot; 3], output: JitSlot) -> JitInstruction {
+    JitInstruction::Effect(Box::new(Effect {
+        pc,
+        inputs,
+        temporary: None,
+        output,
+        args: CallArgs::default(),
+    }))
 }
 
 fn add_hash_contract(program: &mut CompactProgram) {

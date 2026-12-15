@@ -7,7 +7,8 @@
 
 use std::{slice, sync::Arc};
 
-use kagari_bytecode::{program::SlotBank, verify::ParkLiveness};
+use kagari_bytecode::verify::ParkLiveness;
+use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
     code::CodeLease,

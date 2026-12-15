@@ -33,7 +33,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_bytecode::{
-    program::{CompactProgram, Origin, SlotBank, SlotType},
+    program::{CompactProgram, Origin},
     verify::VerifiedCompactProgram,
     wire,
     word::{Opcode, Operands, ResultSlot},
@@ -48,7 +48,10 @@ use kagari_compiler::{
 
 use kagari_bytecode::program::ModuleRef;
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
+    abi::{
+        native_call::EXECUTION_CANCELLATION,
+        representation::{SlotBank, SlotType},
+    },
     declarations::{
         FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
         host::{

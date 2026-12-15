@@ -7,10 +7,11 @@ use std::{
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_bytecode::{
     program::ConstantOperand,
-    program::{CompactProgram, SlotType, TypedConstant},
+    program::{CompactProgram, TypedConstant},
     word::{Opcode, Operands, ResultSlot},
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     exec_types::{
         ClosureKind, GeneratedEntry,
         named::{NamedContract, NamedDeclaration},

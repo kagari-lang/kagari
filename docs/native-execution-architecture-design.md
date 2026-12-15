@@ -1415,7 +1415,7 @@ callee must see (7, 9) on a private entry and on recovery. The previous
 projection dropped the move origin. A nonadjacent move wrote memory
 unconditionally, even when the private callee accepted two registers.
 
-The first executable [NativeSsa](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
+The first executable [NativeSsa](../crates/kagari-bytecode/src/native/ssa/definitions.rs)
 slice gave surviving scalar-only moves an original word PC and a
 typed definition. [Executable scalar definitions](#na01-executable-scalar-definitions)
 now eliminate the move itself. The call reads an ordered range of definitions.
@@ -1625,7 +1625,7 @@ and discard an unused move without dropping its source expression.
 verified ordinal and whether expansion consumed a complete adjacent
 group. [Local and window definitions](../crates/kagari-bytecode/src/native/ssa.rs)
 share the same search over actual writes and predecessor exits.
-[Resolve](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
+[Resolve](../crates/kagari-bytecode/src/native/ssa/definitions.rs)
 the original ordered operands over those edges with explicit switch
 redirections. The compiler no longer reconstructs the CFG and the
 effects of consumption from transformed instructions. A position
@@ -1699,7 +1699,7 @@ In the [staged call](#na01-scalar-argument-definitions), move 0 and
 move 2 define different values of the same local. The caller previously
 retained separate tables from PC to value and from PC to operand range.
 Both private admission and recovery searched by origin to find already
-known inputs. During [projection](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
+known inputs. During [projection](../crates/kagari-bytecode/src/native/ssa/definitions.rs)
 number surviving definitions densely and attach the first operand
 directly to each [scalar snapshot](../crates/kagari-exec/src/jit.rs).
 The same ordered range supplies register arguments and the contiguous
@@ -1818,7 +1818,7 @@ The earlier projector kept separate local lists for expansion and
 private calls. The last ordinary call used evaluated IDs. This made
 physical placement determine which values the optimizer could see.
 
-[Assign](../crates/kagari-bytecode/src/native/ssa/scalars.rs) one
+[Assign](../crates/kagari-bytecode/src/native/ssa/definitions.rs) one
 ordered range before choosing a plan. A complete group of scalar
 moves in the same block can still use its typed locals. Number a local
 definition on demand, invalidate it on its verified write **after**
@@ -2094,7 +2094,7 @@ range owned by the projected body. No for the separate Cranelift table of
 outgoing offsets, now removed. A mixed call that stages 7, overwrites
 the source with 9 and allocates before calling needs 7 on every exit.
 An adjacent input can use the same local definition until that write.
-Otherwise the [verified graph](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
+Otherwise the [verified graph](../crates/kagari-bytecode/src/native/ssa/definitions.rs)
 supplies a distinct capture or a parameter from the actual predecessors.
 A root interleaved with these moves must remain visible at collection.
 The projection join test now distinguishes both predecessor values and
@@ -2441,6 +2441,63 @@ Runtime and 13 SDK cases. Repeated projection, SDK and stripped controls
 after writing handles directly. Selection, precise faults, long chains
 and staging kept their oracles. Structure, fmt, workspace Clippy, links
 and diff checks passed. Windows execution and full matrices remain in CI.
+
+### NA01 local reference definitions
+
+**Decision from scratch.** Yes to a single definition space and a
+separate choice of physical locations. When a closure is read before
+a call overwrites the same local, every dispatch arm must use the old
+receiver and define the same new result. A loop can merge either result
+with the original input. A later collection may change the carrier
+without changing the logical definition. As in LLVM 18.1.8
+[statepoints](https://releases.llvm.org/18.1.8/docs/Statepoints.html),
+no earlier machine pointer can be used after a relocation. Kagari
+currently publishes and refreshes the actor's own banks, including
+pending callers. A reference parameter therefore has one collector
+home on all incoming paths. Keep addresses out of edge arguments.
+[LLVM deployment](llvm-aot-design.md#roots-and-managed-objects)
+has the same obligation.
+
+[Exec](../crates/kagari-exec/src/abi/representation.rs) owns the exact
+value and cell declarations for both artifacts and projected bodies.
+Keep one type per original local and a bank and index per definition.
+Use the same [solver](../crates/kagari-bytecode/src/native/ssa/joins.rs)
+for references and scalars. A local copy defines a new value. An
+outgoing copy still protects its evaluated source in the actual window.
+Keep root reads, missing inputs and the intermediate array of a fused
+string join in the effect. Boxing the 64-byte description keeps the
+instruction at 40 bytes. Count both banks in tier preparation and
+compute the existing scalar expansion cost once per target.
+
+**Evidence.** Same [projection protocol](#na01-shared-projected-definitions)
+and NA00 machine, four alternating pairs against caaeddb82. Storage
+took 12.52 → 14.37 us and Havlak 200.10 → 251.92 us. The 193-site and
+128-diamond projections stayed within 2%. The 14 AWFY projections
+retained 984,571 → 1,058,193 bytes. Havlak's increase of 11,618 bytes
+includes 6,048 for 378 exact declarations, 1,788 for 447 reference
+definitions and 1,182 for wider scalar homes. Nine new reference
+parameters have 18 inputs. The wide scalar case grows by 66,118 bytes,
+including two additional bytes per definition. Keep these costs open.
+An array use still walks the original definitions even though the
+final operands now identify both inputs. Replace that second analysis
+before tuning storage. Root windows still need explicit use IDs and
+shared replay ownership.
+
+Both [repeat loops](#na01-full-width-array-bounds) matched every arm64
+byte, including the 380-byte kernels. The 92-byte hand-CLIF control
+forwards the stored value. Kagari still computes the payload address
+three times and reloads. The 193-site kernel was also byte-identical
+with 15,001 private entries. No execution speedup claimed.
+
+**Checks.** Passed 18 projection cases, 18 Cranelift plus six cancellation
+cases, 18 Runtime plus two collection and interpolation cases, 34 SDK
+cases and three SDK cancellation cases. Exercised temporary and final definitions across a backedge,
+a mixed entry with a high physical root, deferred arguments, reentry
+and retained selection. Stripped controls kept all four bounds fault
+PCs, switch, staging and long-chain oracles. Bounce, Storage and Havlak
+returned 1 with full observed JIT coverage. Structure, fmt, workspace
+Clippy, links and diff checks passed. Full and Windows execution remain
+in CI.
 
 ### Evidence at each checkpoint
 

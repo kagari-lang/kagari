@@ -1,7 +1,7 @@
 //! Prepare the element bank and result contract for a concrete Core array operation.
 
-use kagari_bytecode::program::SlotBank;
 use kagari_exec::{
+    abi::representation::SlotBank,
     declarations::native::{BufferMethod, is_buffer_declaration},
     heap::ArrayKind,
     native_import::{NativeImport, callables::NativeCallableApplication},

@@ -3,6 +3,7 @@
 use crate::word::CompactOp;
 use kagari_base::identity::ModuleIdentity;
 use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
     call_contracts::interface::InterfaceCallContract,
     declarations::{TypeDeclaration, host::HostFieldRef},
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication, ModuleContract},
@@ -14,12 +15,7 @@ use kagari_exec::{
     statics::StaticDescriptor,
     updates::UpdateEvidence,
 };
-use kagari_types::{
-    arithmetic::OverflowPolicy,
-    callable::Signature,
-    scalar::BuiltinType,
-    ty::{Ty, TyKind},
-};
+use kagari_types::{arithmetic::OverflowPolicy, callable::Signature, scalar::BuiltinType};
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{Hash, Hasher},
@@ -124,54 +120,6 @@ impl CompactFunction {
             }
         }
         counts
-    }
-}
-
-/// Local value or heap cell with its exact semantic value/payload type.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum SlotType {
-    Value(Ty),
-    Cell(Ty),
-}
-
-impl SlotType {
-    pub fn semantic_type(&self) -> &Ty {
-        match self {
-            Self::Value(ty) | Self::Cell(ty) => ty,
-        }
-    }
-
-    pub(super) fn array_element(&self) -> Option<&Ty> {
-        match self {
-            Self::Value(ty) if let TyKind::Array(element) = ty.kind() => Some(element),
-            _ => None,
-        }
-    }
-
-    pub fn bank(&self) -> SlotBank {
-        match self {
-            Self::Value(ty) => SlotBank::for_value(ty),
-            Self::Cell(_) => SlotBank::Ref,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SlotBank {
-    Ref,
-    Scalar,
-}
-
-impl SlotBank {
-    /// Classifies semantic values for the dual-bank frame ABI. Unit can occupy
-    /// a scalar slot even though a Unit return has no destination. Non-builtin
-    /// values use the managed bank, including enums the runtime stores inline.
-    /// Classification does not establish executability or object allocation.
-    pub fn for_value(ty: &Ty) -> Self {
-        match ty.kind() {
-            TyKind::Builtin(builtin) if *builtin != BuiltinType::String => Self::Scalar,
-            _ => Self::Ref,
-        }
     }
 }
 

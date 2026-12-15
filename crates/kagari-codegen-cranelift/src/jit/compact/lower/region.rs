@@ -130,7 +130,8 @@ impl<'a> BodyLowering<'a> {
             if let Some(&word) = ref_prefix.get(index) {
                 self.builder.def_var(v, word);
             } else if let Some(&src) = site.sources.get(index - ref_prefix.len()) {
-                let word = self.load_root(src)?;
+                let src = self.flow.root(src)?;
+                let word = self.load_root_at(src)?;
                 self.builder.def_var(v, word);
                 if let Some(&count) = self.array_lengths.get(&src) {
                     // Give each explicit parameter an independent length.

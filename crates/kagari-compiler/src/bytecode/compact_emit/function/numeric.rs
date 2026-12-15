@@ -1,14 +1,12 @@
 use super::Lowering;
 use crate::bytecode::compact_emit::{EmitError, slots::Slot};
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    program::SlotType,
-    word::{
-        Opcode, Operands,
-        numeric::{NumericBinaryOp, NumericOp},
-    },
+use kagari_bytecode::word::{
+    Opcode, Operands,
+    numeric::{NumericBinaryOp, NumericOp},
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     numeric_exec::NumericOperation,
     operations::{BinaryOp, UnaryOp, object_identity_type},
 };

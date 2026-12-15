@@ -2,11 +2,14 @@
 
 use super::Checker;
 use crate::{
-    program::{CompactFunction, SlotBank, SlotType},
+    program::CompactFunction,
     verify::{Budget, VerifyError, require},
     word::{DecodedInstruction, MAX_FUNCTION_WORDS, decode_at, is_switch_type},
 };
-use kagari_exec::decode_limits::MAX_TABLE_RECORDS;
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    decode_limits::MAX_TABLE_RECORDS,
+};
 use kagari_types::ty::TyKind;
 use std::collections::HashSet;
 

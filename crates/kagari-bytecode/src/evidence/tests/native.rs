@@ -2,7 +2,7 @@ use super::{add_body, emit, module, program};
 use crate::{
     evidence::project_evidence,
     program::ModuleRef,
-    program::{CompactModule, CompactProgram, SlotType},
+    program::{CompactModule, CompactProgram},
     verify::{VerifiedCompactProgram, VerifyError},
     wire,
     word::{Opcode, Operands, ResultSlot},
@@ -12,6 +12,7 @@ use kagari_base::{
     identity::{DefinitionKind, definition::DefinitionId},
 };
 use kagari_exec::{
+    abi::representation::SlotType,
     declarations::{FnDecl, NativeDeclaration, TraitDef, callable::CallableImplementation},
     effects::EffectSet,
     exec_types::{

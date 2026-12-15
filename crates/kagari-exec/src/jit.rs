@@ -7,7 +7,10 @@ use std::{
 };
 
 use crate::{
-    abi::{native::NativeCodeOwner, representation::ValueType},
+    abi::{
+        native::NativeCodeOwner,
+        representation::{SlotType, ValueType},
+    },
     decode_limits::MAX_INSTRUCTIONS,
     heap::ArrayKind,
     ids::FunctionRef,
@@ -18,8 +21,8 @@ use crate::{
 };
 
 /// One projected synchronous body. Every root read requires initialized storage.
-/// The scalar ingress prefix contains captures followed by parameters, excluding
-/// references owned by Runtime.
+/// In each bank ingress contains captures followed by parameters.
+/// Runtime owns all physical roots, including uninitialized locals.
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBody {
     /// The policy of the verified program, shared by every body in this image.
@@ -30,13 +33,15 @@ pub struct JitBody {
     pub param_count: usize,
     /// Complete local root prefix, excluding the overlapping outgoing window.
     /// Even unused words are initialized. Verification establishes live reads.
-    pub local_refs: usize,
+    pub refs: Box<[SlotType]>,
+    /// Initialized reference ingress count, including captures.
+    pub ref_count: usize,
     /// Full outgoing root window immediately after the locals. Every
     /// consuming operation retires this suffix, including unused arguments.
     pub outgoing_refs: usize,
     pub outgoing_scalars: usize,
     /// Local definitions, typed edge arguments and evaluated call operands.
-    pub scalars: ScalarSsa,
+    pub ssa: NativeSsa,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<JitBlock>,
 }
@@ -45,27 +50,33 @@ impl JitBody {
     /// Runtime borrows the caller's banks when the body has any roots.
     /// Root-free calls can instead supply a private scalar snapshot.
     pub fn banked(&self) -> bool {
-        self.local_refs != 0 || self.outgoing_refs != 0
+        !self.refs.is_empty() || self.outgoing_refs != 0
     }
 }
 
-/// Scalar fields in operations and terminators name definitions. The
-/// first `param_count` definitions are the original ingress parameters.
-/// An outgoing scalar move aliases its input, even across a local overwrite.
-/// Window bases and counts remain physical adapter coordinates.
+/// A declaration within the defining body. A scalar indexes `slots`,
+/// a root indexes `refs`. A home is not a stable heap address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Home {
+    Scalar(u16),
+    Root(u16),
+}
+
+/// Local operands in operations and terminators name definitions.
+/// The first `param_count` definitions are scalar ingress, followed by
+/// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct ScalarSsa {
-    /// Each ID indexes a local declaration in `JitBody::slots` for its
-    /// carrier and recovery offset. A window join uses a representative
-    /// declaration for its type only. Its adapter offset belongs to the use.
-    pub homes: Box<[u16]>,
+pub struct NativeSsa {
+    /// A local declaration supplies a definition's type and recovery
+    /// offset. For a scalar window join only the type is relevant.
+    pub homes: Box<[Home]>,
     /// Value IDs in declaration order for each snapshot.
     pub operands: Box<[u32]>,
     /// Only destinations with nontrivial parameters need an entry.
     pub joins: Box<[Join]>,
 }
 
-/// A body-local index into `ScalarSsa::joins`. The default is empty.
+/// A body-local index into `NativeSsa::joins`. The default is empty.
 /// Each projected block owns its handle, including block zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockParams(u32);
@@ -241,9 +252,13 @@ pub enum JitInstruction {
         layout: FieldLayout,
         transfer: Transfer,
     },
-    /// Copy a local to a local or outgoing argument. Only this projection can
-    /// leave a newly staged argument live after a successful instruction.
+    /// Define a new local reference from the current value of another.
     CopyRoot {
+        dst: u32,
+        src: u32,
+    },
+    /// Publish a reference definition to an absolute outgoing root slot.
+    StageRoot {
         dst: u32,
         src: u32,
     },
@@ -267,13 +282,20 @@ pub enum JitInstruction {
     Construct(Constructor),
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
-    /// Run a verified operation against Runtime-owned roots. Marshal only the
-    /// scalar locals that the operation reads or writes.
-    Effect {
-        pc: usize,
-        inputs: [Option<u32>; 2],
-        output: Option<u32>,
-    },
+    /// Runtime executes the verified operation at its original PC.
+    Effect(Box<Effect>),
+}
+
+/// Local uses retain their verified positions, including absent range
+/// endpoints. A successful operation may define a temporary array
+/// before its final result. Runtime owns both writes to root storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effect {
+    pub pc: usize,
+    pub inputs: [JitSlot; 3],
+    pub temporary: Option<u32>,
+    pub output: JitSlot,
+    pub args: CallArgs,
 }
 
 impl JitInstruction {
@@ -292,7 +314,7 @@ impl JitInstruction {
         let slots = scratch.get_mut(..count)?;
         slots.fill(u32::MAX);
         for op in &block[block.len().checked_sub(count)?..] {
-            let JitInstruction::CopyRoot { dst, src } = *op else {
+            let JitInstruction::StageRoot { dst, src } = *op else {
                 return None;
             };
             let slot = slots.get_mut(dst.checked_sub(base)? as usize)?;
@@ -306,7 +328,7 @@ impl JitInstruction {
 }
 
 /// A verified constructor before Runtime supplies its image-specific header.
-/// The destination is a root local. The PC identifies the original operation
+/// The destination is a root definition. The PC identifies the original operation
 /// on a miss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Constructor {
@@ -384,7 +406,7 @@ pub struct ClosureInputs {
     pub dispatch_tag: u16,
 }
 
-/// Zero or one projected result, either a scalar definition or a root home.
+/// Zero or one projected result, a scalar or reference definition.
 /// Calls name a caller destination. Returns and payloads name a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JitSlot {
@@ -402,9 +424,9 @@ pub enum CallTarget {
     Helper(u32),
     /// Import index in the caller's module.
     Native(u32),
-    /// Root slot containing the closure and its selected body.
+    /// Reference definition containing the closure and its selected body.
     Closure(u32),
-    /// Root slot and caller-local interface contract.
+    /// Reference definition and caller-local interface contract.
     Interface { receiver: u32, contract: u32 },
 }
 
@@ -497,6 +519,7 @@ pub enum FieldShape {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnumPayload {
     Empty,
+    /// Absolute outgoing slot of a published reference.
     Root(u32),
     Scalar(ScalarSnapshot),
 }
@@ -538,7 +561,7 @@ pub enum TagStorage {
     Direct(u16),
 }
 
-/// Ordinary transfers name scalar definitions or root homes. A substituted
+/// Ordinary transfers name scalar or reference definitions. A substituted
 /// setter instead names the corresponding callee parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transfer {

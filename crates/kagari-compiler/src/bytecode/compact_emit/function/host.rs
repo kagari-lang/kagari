@@ -1,11 +1,11 @@
 use super::Lowering;
 use crate::bytecode::compact_emit::{EmitError, function_error};
 use kagari_base::span::Span;
-use kagari_bytecode::{
-    program::{SlotBank, SlotType},
-    word::{Opcode, Operands},
+use kagari_bytecode::word::{Opcode, Operands};
+use kagari_exec::{
+    abi::representation::{SlotBank, SlotType},
+    declarations::host::HostFieldRef,
 };
-use kagari_exec::declarations::host::HostFieldRef;
 use kagari_mir::instruction::MirValue;
 use kagari_types::ty::TyKind;
 
