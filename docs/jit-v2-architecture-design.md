@@ -4941,3 +4941,41 @@ eight SDK and three cancellation cases covered the changed contracts.
 Reran affected cases after the repairs. Formatting including the
 fixture, structure, workspace Clippy and diff checks passed. Other
 architectures and broader integration remain for CI.
+
+### JV99 Test private return and publication together
+
+When a child returns, its original terminal still carries an exact PC
+and status. The [caller](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+can only reuse a saved bank after success without publication.
+Use JV25's private 64-bit convention and JV93's logical bound.
+Every pending child consumed one credit, at most 32767 since entry.
+A stateful transfer consumes the whole chain. A subsequent sibling
+restores zero in that case. Thus decrementing the unsigned pending
+word either leaves the high half clear or sets every high bit on zero.
+Extract the high half of terminal OR this difference. A failure or a
+published success takes the original callback with the unmodified
+terminal. Only private success uses the decrement to restore the bank.
+For example a pending failure at PC zero still takes the callback.
+No new sentinel, count field, admission rule or observable timing
+of publication. This internal subtraction is independent of script
+integer policy.
+
+JV98 machine and release build, stock backend, checked, same warm
+KBC. In Towers the first child return lost CMP and CSET. SUB, ORR,
+LSR and CBNZ replace the two tests and separate decrement. Its
+outer recursive body shrank 1804 → 1768 B. Three JV30 pairs of
+full 1+3 Queens, Permute, List, Towers, Bounce, Storage, Richards,
+DeltaBlue, CD and Havlak gave geometric mean 0.999, with unchanged
+counts and all entries native. Five further 3+5 pairs of the first
+five gave 0.998, 0.993, 1.002, 0.988 and 0.988. Towers 0.984 on
+the first pass. Bounce 1.022 then 0.969–1.073. Four JV38 pairs on
+the decoder, two iterator forms, rotating receiver, paired and
+indexed updates and a scalar call gave 0.982–1.004. Their combined
+median preparation 85.12 → 85.79 ms and code 145984 → 144720 B.
+Keep the smaller shared path. No general throughput claim.
+
+Backend return, pending trap, capacity and poll checks passed in
+both configurations. SDK selection exercised delayed publication,
+collection, late failure, guard cleanup, depth and recovery, eight
+plain and five cancellable. Structure, formatting, workspace Clippy
+and diff passed. CI retains other targets and broader integration.

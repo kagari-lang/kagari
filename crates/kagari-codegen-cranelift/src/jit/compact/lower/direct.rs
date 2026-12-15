@@ -279,15 +279,12 @@ impl BodyLowering<'_> {
         let count = self.builder.ins().iadd_imm_u(count, 1);
         self.builder.ins().store(flags, count, self.vmctx, offset);
         let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
-        // A stateful transfer consumes the entire pending chain. A
-        // later nested call restores zero before returning here.
-        let published = self.builder.ins().icmp_imm_u(IntCC::Equal, pending, 0);
-        let published = self.builder.ins().uextend(types::I32, published);
-        // This private call links to an exact generated body. Only its
-        // verified Returns produce a zero status. On any other exit,
-        // Runtime owns publication of the failure, even for a low PC of 0.
-        let status = abi::status(&mut self.builder, terminal);
-        let finish = self.builder.ins().bor(status, published);
+        // Every pending entry consumed one logical credit (at most 15 bits).
+        // A stateful transfer consumed the chain, so only publication makes
+        // the decrement underflow into the status half of the private word.
+        let previous = self.builder.ins().iadd_imm_s(pending, -1);
+        let state = self.builder.ins().bor(terminal, previous);
+        let finish = abi::status(&mut self.builder, state);
         let ordinary = self.builder.create_block();
         let publish = self.builder.create_block();
         self.builder.set_cold_block(publish);
@@ -306,7 +303,6 @@ impl BodyLowering<'_> {
 
         self.builder.switch_to_block(ordinary);
         // Only this edge guarantees the caller root base is still live.
-        let previous = self.builder.ins().iadd_imm_s(pending, -1);
         self.set_banks(site, previous, roots);
         if let JitSlot::Root(dst) = site.result {
             self.store_root(dst, bits)?;
