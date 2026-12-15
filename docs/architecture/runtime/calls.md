@@ -69,10 +69,17 @@ index is meaningful only within the pinned image.
 Host schema registration creates an empty [store](../../../crates/kagari-runtime/src/host/store.rs).
 Only outer ingress issues new handles. Revocation leaves a slot behind,
 so an empty slot vector rules out even stale proxies throughout a drive.
-This permits reservations and linked Buffer operations before first use.
-Once a handle has been issued, those operations take Runtime's checked
-route. In particular a Buffer reference write must check both transparent
-storage and hidden capabilities reachable through a closure.
+Use that fact only where a guard replaces an actual Host check.
+[Tail plans](../../../crates/kagari-bytecode/src/verify/layout.rs) classify
+the concrete fields of a struct and each variant independently. A reference
+array uses its verified element type. The
+[carrier rule](../../../crates/kagari-exec/src/abi/representation.rs)
+excludes a Host proxy and a transparent tuple in ordinary storage. For
+example, an array of players defined as script structs can use a
+reservation even after a Host call. An array of Host players still needs
+the original storage check. Never infer transitive safety from the
+outer type. A closure with captured edges or a Buffer receiving a new
+edge needs the stronger exclusion or the full retention walk.
 
 `through(callback, value)` in the same fixture can see either a
 scalar capture or both an array and a scalar. Projection indexes
@@ -107,8 +114,9 @@ For a generated closure capturing `x`, each execution must create a
 distinct object, even if its first consumer never calls it. The linker
 combines the exact body and the allocator class into a request local to
 the pinned image. Only the [heap](../../../crates/kagari-runtime/src/heap/storage.rs)
-interprets it. Older images, issued handles, observed execution and
-cancellable capture walks keep the ordinary constructor.
+interprets it. Older images, observation and cancellable capture walks
+keep the ordinary constructor. After handle issuance this also applies
+to closures capturing references.
 
 ```mermaid
 flowchart LR
@@ -425,13 +433,15 @@ can return a root or commit a Unit operation without publishing pending
 callers. The linker requires a sealed adapter and a direct result without
 an interface conversion. It stores the installed slot in the JIT projection. No
 function name or provider address is a proof. Like other installed
-primitives this requires the current image, no execution cancellation
-or observations, and unrestricted storage.
+primitives this requires the current image, no execution cancellation,
+no exclusions or observation and no sticky reentry failure. A move
+between Buffer positions reuses already admitted elements. An edit
+that imports a new edge must keep the storage and parking guards.
 
 ```mermaid
 flowchart LR
     L[Linked invoker and direct result] --> J[Image-local leaf slot]
-    J --> A{Active invocation and eligible storage}
+    J --> A{Eligible invocation and operation}
     A -->|Yes| R[Read current staged inputs]
     R --> B{All checks passed without GC}
     B -->|Yes| S[Root a result or commit a Unit operation]

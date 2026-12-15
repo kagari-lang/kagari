@@ -480,6 +480,10 @@ impl<'a> BodyLowering<'a> {
                 self.prepare_outgoing()?;
                 self.call_with_banks(pc, scalar_result)?;
             }
+            JitInstruction::Construct { pc, .. } => {
+                self.prepare_outgoing()?;
+                self.effect(pc, [None, None], None)?;
+            }
             JitInstruction::Effect { pc, inputs, output } => {
                 self.prepare_outgoing()?;
                 self.effect(pc, inputs, output)?;

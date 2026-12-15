@@ -213,7 +213,12 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
             },
             JitInstruction::CopyRoot { dst: 2, src: 0 },
             JitInstruction::StageBank { dst: 2, src: 0 },
-            effect(5, None, None),
+            // String storage is opaque, but a closure needs a transitive
+            // retention check for any capture graph.
+            JitInstruction::Construct {
+                pc: 5,
+                requires_host_check: true,
+            },
             JitInstruction::StageBank { dst: 2, src: 1 },
             JitInstruction::CallWithBanks {
                 pc: 8,
@@ -351,6 +356,13 @@ fn jit_binds_only_the_direct_single_writer_across_back_edges_and_temporaries() {
     let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
         .unwrap()
         .unwrap();
+    assert!(matches!(
+        body.blocks[0].instructions.first(),
+        Some(JitInstruction::Construct {
+            pc: 0,
+            requires_host_check: false,
+        })
+    ));
     let bindings = body
         .blocks
         .iter()

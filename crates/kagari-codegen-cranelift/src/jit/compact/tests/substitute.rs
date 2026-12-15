@@ -637,6 +637,75 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
 }
 
 #[test]
+fn installed_buffer_checks_retention_before_committing_a_reference() {
+    let mut owner = host_module();
+    let [entry] = compile(
+        &mut owner,
+        [JitBody {
+            overflow: Default::default(),
+            slots: vec![U64],
+            param_count: 1,
+            local_refs: 2,
+            outgoing_refs: 2,
+            outgoing_scalars: 1,
+            blocks: vec![JitBlock {
+                staged_entry: 0,
+                instructions: vec![
+                    CopyRoot { src: 0, dst: 2 },
+                    StageBank { dst: 1, src: 0 },
+                    CopyRoot { src: 1, dst: 3 },
+                    Primitive {
+                        pc: 3,
+                        kind: InstalledOp::Write(ArrayKind::Ref),
+                        receiver: 2,
+                        scalar_base: 1,
+                    },
+                ],
+                terminator: Return {
+                    pc: 5,
+                    value: JitSlot::Scalar(0),
+                },
+            }],
+        }],
+    );
+    let header = ((ArrayKind::Ref as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+    let mut empty = header;
+    let child = ptr::from_mut(&mut empty).cast::<c_void>();
+    for clear in [false, true] {
+        let mut object = [header | (1u64 << 32), 0];
+        let receiver = object.as_mut_ptr().cast();
+        let mut roots = [receiver, child, ptr::null_mut(), ptr::null_mut()];
+        let mut scalars = [0, UNWRITTEN];
+        let mut banks = JitBanks {
+            roots: roots.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+            ..JitBanks::default()
+        };
+        let mut context = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        context.installed_primitives = 1;
+        context.no_host_handles = u8::from(clear);
+        let result = invoke_native(entry, &[0], context);
+        if clear {
+            assert_eq!(result, (JIT_STATUS_OK, 0));
+            assert_eq!(object[1], child.addr() as u64);
+            assert_eq!(roots[2..], [ptr::null_mut(); 2]);
+        } else {
+            // Even on a hit for all other guards the canonical adapter must
+            // see both original inputs and an unchanged destination.
+            assert_eq!(result, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN));
+            assert_eq!(object[1], 0);
+            assert_eq!(scalars[1], 0);
+            assert_eq!(roots[2..], [receiver, child]);
+        }
+    }
+}
+
+#[test]
 fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
     // Source match emits variant tests. A verified source-free caller may
     // instead request the u32 ordinal without selecting any variant first.

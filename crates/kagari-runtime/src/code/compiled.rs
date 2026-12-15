@@ -228,7 +228,15 @@ impl NativeDispatch {
                                     slot: wire.index(),
                                     dst: wire.a(),
                                 };
-                            } else if let Some(plan) = allocation(bodies, prepared, pc, wire) {
+                            }
+                        }
+                        JitInstruction::Construct {
+                            pc,
+                            requires_host_check,
+                        } => {
+                            if let Some(plan) =
+                                allocation(bodies, prepared, pc, requires_host_check)
+                            {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
                         }
@@ -350,8 +358,9 @@ fn allocation(
     bodies: &[PreparedFunc],
     body: &PreparedFunc,
     pc: usize,
-    op: PreparedInstruction,
+    requires_host_check: bool,
 ) -> Option<Allocation> {
+    let op = body.instruction(pc);
     let (counts, bases, dst, tail) = match op.opcode() {
         Opcode::MakeStruct | Opcode::MakeEnum => {
             let (tag, counts) = match body.aggregate_site(op.extension().bits()) {
@@ -396,6 +405,7 @@ fn allocation(
     let (request, header) = GcHeap::native_layout(tail, counts)?;
     Some(Allocation {
         pc,
+        requires_host_check: requires_host_check && counts[0] != 0,
         header,
         request,
         counts: counts.map(|n| n as u8),

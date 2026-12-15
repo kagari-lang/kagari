@@ -23,8 +23,8 @@ packed reads, Buffer reads and writes, and width-specific square roots.
 Only the exact active unobserved installation without exclusions, sticky
 failure or execution cancellation may take that route. It requires no
 spare Script frame. Where a store bypasses the Host retention checks,
-Runtime must exclude reachable Host proxies. Registering a schema alone
-creates none. On a failed guard,
+the verified input and activation must rule out a violation. Registering
+a schema alone creates no proxies. On a failed guard,
 call the original operation at the same word PC and preserve its outgoing
 arguments. Keep other providers and result adapters behind Runtime.
 
@@ -394,6 +394,13 @@ Generated code must initialize the complete header and both typed tails,
 publish the result and retire outgoing roots before any possible transfer
 or failure. This requires the active installation, no observation, proof
 that the stored edges need no Host check, and space for all metadata.
+For ordinary struct, variant and array construction, the verified
+incoming types can prove that no Host proxy or transparent tuple can
+reach the storage check. Apply that proof to the selected variant only.
+It cannot replace a transitive capture or parking check. Runtime may
+instead exclude all issued handles for the duration of the activation.
+Scalar-only construction, sealed reads and moves of elements already
+in Buffer storage require no such exclusion.
 The linker can encode a struct's [inline allocation epoch](../architecture/runtime.md#values-and-roots)
 in the initialized header. Overflowing epochs use the ordinary struct
 allocator. Reference arrays and boxed variants never require this record.

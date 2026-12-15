@@ -1285,6 +1285,70 @@ builds. A separate diagnostic Clippy run, workspace Clippy, structure,
 formatting, local links and diff checks passed. The measurements use
 default cancellation only. Full suites and other platforms remain with CI.
 
+### Host history and typed storage checks
+
+At `a4247bae6`, the [game control](#stateful-game-tick-and-sensitivity-to-past-host-use)
+shows why installation identity, invocation state and storage permission
+must stay separate. Once a handle existed the installation withheld the
+reservation leaf and all installed primitives. Even the length of a script
+array went through Runtime. The restriction was stronger than the actual
+[storage checks](../crates/kagari-runtime/src/vm/host.rs).
+
+Use the [verified tail](../crates/kagari-bytecode/src/verify/layout.rs)
+to classify struct fields and each variant while assigning their banks.
+For a reference array use the destination's element type, independently
+checked for both a local run and an outgoing window. Apply the same
+[carrier rule](../crates/kagari-exec/src/abi/representation.rs) as field
+stores. Projection keeps one bit on the selected constructor until the
+[linker](../crates/kagari-runtime/src/code/compiled.rs) supplies the exact
+allocation. A zero-length reference input needs no graph walk. The
+ordinary construction case never uses transitive opacity. In particular
+a captured root and a new reference in a Buffer always require the
+activation's stronger exclusion or the full retention check. Revocation
+does not reset this proof. These are product, installation and activation
+facts respectively. They do not change KBC or introduce a per-call
+permission lookup. The [execution contract](spec/jit.md#non-collecting-reservation)
+applies to either native backend.
+
+In the same eight-actor environment compare `a4247bae6` with only this
+change. Keep the game driver's 128 players, seed, warmups, samples,
+per-round checks and fresh processes. Run four alternating forward and
+reverse orders over mode and build. Check all scores and final states
+against Rust. A second source control adds `val owner: Player` as the
+first field of `Update`, constructs it with `owner: p` and uses
+`update.owner` as the destination of both writes. This preserves a real
+reference edge even if later passes replace scalar-only returns.
+The independent observed probes of this shape still executed 66,048
+native frames and zero interpreter frames.
+
+| Operation | Before / after p50 ns | Before / after p99 ns | Paired p50 ratio and range |
+|---|---:|---:|---:|
+| Registered only | 14,833 / 15,104.5 | 32,042 / 32,458 | 1.0183 (1.0084–1.0336) |
+| After scope | 163,062.5 / 14,979.5 | 178,666.5 / 32,333 | 0.0919 (0.0916–0.0922) |
+| Scoped callbacks | 166,395.5 / 18,083.5 | 181,583.5 / 34,854 | 0.1084 (0.1082–0.1169) |
+| Owner, registered only | 16,542 / 16,687 | 34,208.5 / 34,395.5 | 1.0076 (1.0000–1.0277) |
+| Owner, after scope | 170,437.5 / 16,645.5 | 186,603.5 / 34,041.5 | 0.0977 (0.0975–0.0982) |
+
+The scalar route after scope now makes 405,222 JIT entries instead of
+25,363,464. The scoped route drops from 25,560,080 to 601,118. A separate
+first prototype guarded *every* nonempty reference constructor even when
+the inputs were statically opaque. It recovered scalar-only allocations,
+but still introduced a redundant guard on every Storage array. Three
+full pairs for that version gave 1.016 for Storage and 1.008 for CD.
+The small registered-only increase above needs integrated remeasurement.
+No time difference between scoped and unscoped rows isolates just the
+cost of an SDK callback.
+
+Projection checks distinguish array element opacity from capture.
+An installed Buffer write with a present child, in-range index and
+permitted primitives still reaches the original adapter before mutation
+when the Host exclusion is absent. The same operation with that exclusion
+commits and clears its roots. Existing SDK tests check rejected direct
+Host inputs at their original array and struct PCs, retained caller
+values, vacancy, post-commit recovery, reentry, pending roots and
+cancellation. These selected tests, structure, formatting, workspace
+Clippy and diff checks passed. Full CI and platform matrices remain open.
+
 ## Current design boundaries
 
 The interpreter is Tier 0. Eager and [background](spec/jit.md#optional-background-compilation)

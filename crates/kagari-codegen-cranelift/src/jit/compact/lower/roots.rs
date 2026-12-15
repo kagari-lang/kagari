@@ -81,6 +81,7 @@ impl BodyLowering<'_> {
                     | JitInstruction::Dispatch(_)
                     | JitInstruction::Inline(_)
                     | JitInstruction::Allocate(_)
+                    | JitInstruction::Construct { .. }
                     | JitInstruction::Primitive { .. }
                     | JitInstruction::Enum {
                         operation: EnumOp::Construct { .. },

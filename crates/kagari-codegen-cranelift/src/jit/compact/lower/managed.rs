@@ -534,6 +534,16 @@ impl BodyLowering<'_> {
         })
     }
 
+    pub(super) fn require_no_host_handles(&mut self, miss: ir::Block) {
+        let absent = self.builder.ins().load(
+            types::I8,
+            MemFlagsData::trusted(),
+            self.vmctx,
+            offset_of!(JitVmCtx, no_host_handles) as i32,
+        );
+        self.require(absent, miss);
+    }
+
     pub(super) fn primitive(
         &mut self,
         pc: usize,
@@ -621,8 +631,9 @@ impl BodyLowering<'_> {
                     InstalledOp::Write(element) => {
                         let base = self.element(ptr, position, length, element, miss);
                         if element == ArrayKind::Ref {
-                            // Admission excludes any reachable Host proxy.
-                            // Storage and parking checks are both vacuous.
+                            // This one operation imports a new edge into a
+                            // Buffer. Preserve both storage and parking checks.
+                            self.require_no_host_handles(miss);
                             self.store_edge(inputs.root(receiver, 1), base, 0, miss)?;
                         } else {
                             let bits = self.input_scalar(inputs, &mut bank, index, 1)?;

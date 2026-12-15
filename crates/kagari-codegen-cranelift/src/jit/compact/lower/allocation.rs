@@ -19,6 +19,9 @@ impl BodyLowering<'_> {
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
         let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, reserve, 0);
         self.require(enabled, miss);
+        if plan.requires_host_check {
+            self.require_no_host_handles(miss);
+        }
         for i in 0..plan.counts[0] {
             let word = self.load_root(inputs.root(plan.bases[0], i))?;
             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);

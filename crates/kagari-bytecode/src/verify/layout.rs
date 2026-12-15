@@ -2,6 +2,7 @@
 //! by native projection and relocation. Neither offsets nor storage choices
 //! cross the wire.
 use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_exec::abi::representation::opaque_storage_reference;
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -89,6 +90,10 @@ pub fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
 #[derive(Debug)]
 pub struct TailPlan {
     pub counts: [usize; 2],
+    /// A struct or variant with these fields can store every incoming
+    /// edge without inspecting Host handles. This says nothing about
+    /// transitive edges, parking or closure capture.
+    pub(crate) opaque_inputs: bool,
     fields: Vec<(SlotBank, u32)>,
 }
 
@@ -98,13 +103,21 @@ impl TailPlan {
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         let mut counts = [0; 2];
+        let mut opaque_inputs = true;
         let mut fields = Vec::with_capacity(types.len());
         for ty in types {
             cancel.check()?;
             let (bank, index) = field_position(&mut counts, ty);
+            if bank == SlotBank::Ref {
+                opaque_inputs &= opaque_storage_reference(ty);
+            }
             fields.push((bank, u32::try_from(index).expect("admitted field count")));
         }
-        Ok(Self { counts, fields })
+        Ok(Self {
+            counts,
+            fields,
+            opaque_inputs,
+        })
     }
 
     pub fn field(&self, ordinal: u32) -> Option<(SlotBank, usize)> {

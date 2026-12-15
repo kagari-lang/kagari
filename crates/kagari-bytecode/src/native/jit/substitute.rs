@@ -279,7 +279,10 @@ impl Projection<'_> {
         let [
             ..,
             JitInstruction::StageBank { dst: stage, src },
-            JitInstruction::Effect { pc, .. },
+            JitInstruction::Construct {
+                pc,
+                requires_host_check: false,
+            },
         ] = before
         else {
             return None;

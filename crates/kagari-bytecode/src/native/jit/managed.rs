@@ -34,6 +34,39 @@ impl<'a> Layouts<'a> {
         }
     }
 
+    /// Called after immediate and direct enum representations have been
+    /// selected. Consume the exact types verified for this window before
+    /// relocation replaces the layout with an offset or a pair of counts.
+    pub(super) fn constructor(&self, op: DecodedInstruction) -> Option<JitInstruction> {
+        let requires_host_check = match (op.opcode, op.operands) {
+            (Opcode::MakeStruct, Operands::Construct { layout, .. }) => {
+                !self.module.structures[layout as usize].opaque_inputs
+            }
+            (
+                Opcode::MakeEnum,
+                Operands::Construct {
+                    layout,
+                    variant: Some(tag),
+                    ..
+                },
+            ) => !self.module.enums[layout as usize].variants[tag as usize].opaque_inputs,
+            (Opcode::MakeArrayRef, Operands::MakeArray { dst, .. }) => {
+                let element = self.function.refs[dst as usize]
+                    .array_element()
+                    .expect("verified array");
+                !opaque_storage_reference(element)
+            }
+            // A capture requires *transitive* retention checks even if
+            // the outer carrier is opaque to ordinary storage checks.
+            (Opcode::MakeClosure, Operands::MakeClosure { .. }) => true,
+            _ => return None,
+        };
+        Some(JitInstruction::Construct {
+            pc: op.start_pc,
+            requires_host_check,
+        })
+    }
+
     pub(super) fn project(
         &mut self,
         op: DecodedInstruction,

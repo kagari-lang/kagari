@@ -223,14 +223,12 @@ impl Execution<'_> {
             && state.exclusions.is_empty()
             && self.scratch.reentry_failure.is_none()
             && self.observation.is_none();
-        // Script calls do not authorize Host operations. Constructors and
-        // Buffer stores can retain references without a Runtime check only
-        // when no Host capability could have reached this actor's heap.
-        let unrestricted_storage = active
-            && self
-                .host
-                .as_ref()
-                .is_none_or(|host| !host.has_issued_handles());
+        // Only retention of new edges needs the stronger proof. The first
+        // handle can be issued only outside this synchronous activation.
+        let no_host_handles = self
+            .host
+            .as_ref()
+            .is_none_or(|host| !host.has_issued_handles());
         let (depth, slots, refs) = if active
             && self.scratch.admits(
                 [self.scratch.refs.len(), self.scratch.scalars.len()],
@@ -265,7 +263,8 @@ impl Execution<'_> {
         );
         context.constants = constants;
         context.constant_owner = constant_owner;
-        if unrestricted_storage {
+        if active {
+            context.no_host_handles = u8::from(no_host_handles);
             context.reserve = Some(reserve);
             context.native_leaf = Some(native_leaf);
         }
@@ -273,7 +272,7 @@ impl Execution<'_> {
         // An explicitly polled scalar leaf needs logical space only.
         // All other calls retain Runtime's cancellation boundaries.
         let stack_credit = if active && !EXECUTION_CANCELLATION {
-            context.installed_primitives = u8::from(unrestricted_storage);
+            context.installed_primitives = 1;
             let largest = lease
                 .compiled
                 .image(frame.body, publication)
@@ -537,8 +536,9 @@ impl Invocation<'_, '_> {
 unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     // SAFETY: the running invocation lends its allocator exclusively.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    // SAFETY: admission pins this image and excludes Host capabilities.
-    // The caller completes the object before any transfer or safepoint.
+    // SAFETY: admission pins this image. Generated code proves storage
+    // by type or excludes Host handles, including for captures. It
+    // completes initialization before any transfer or safepoint.
     let slot = leaf(state, |e, _| unsafe {
         e.heap.reserve_native(request, &e.image.code)
     });

@@ -748,6 +748,8 @@ impl Projection<'_> {
             _ => {
                 if let Some(access) = self.managed.project(instruction, self.cancel)? {
                     access
+                } else if let Some(constructor) = self.managed.constructor(instruction) {
+                    constructor
                 } else if let Some(effect) = project_effect(instruction) {
                     effect
                 } else {
@@ -878,7 +880,6 @@ fn project_effect(instruction: DecodedInstruction) -> Option<JitInstruction> {
             Operands::Index { .. },
         )
         | (Opcode::HostGetFieldRef | Opcode::HostSetFieldRef, Operands::Field { .. })
-        | (Opcode::MakeClosure, Operands::MakeClosure { .. })
         | (
             Opcode::MakeInterface,
             Operands::MakeInterface {
@@ -888,8 +889,7 @@ fn project_effect(instruction: DecodedInstruction) -> Option<JitInstruction> {
         )
         | (Opcode::StrConcatN, Operands::StrConcatN { .. })
         | (Opcode::StringPartsJoin, Operands::Abc { .. })
-        | (Opcode::MakeArrayScalar | Opcode::MakeArrayRef, Operands::MakeArray { .. })
-        | (Opcode::MakeStruct | Opcode::MakeEnum, Operands::Construct { .. })
+        | (Opcode::MakeArrayScalar, Operands::MakeArray { .. })
         | (Opcode::MakeTuple, Operands::MakeTuple { .. })
         | (Opcode::GetTupleFieldRef, Operands::TupleField { .. })
         | (Opcode::GetStructFieldRef | Opcode::GetEnumPayloadRef, Operands::AggregateRead { .. })

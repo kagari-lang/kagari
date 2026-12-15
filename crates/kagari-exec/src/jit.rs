@@ -165,6 +165,12 @@ pub enum JitInstruction {
         receiver: u32,
         scalar_base: u32,
     },
+    /// Run the original constructor at this PC unless the linker supplies
+    /// a reservation. Only the verifier can rule out a Host storage check.
+    Construct {
+        pc: usize,
+        requires_host_check: bool,
+    },
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
     /// Run a verified operation against Runtime-owned roots. Marshal only the
@@ -222,6 +228,8 @@ impl JitInstruction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Allocation {
     pub pc: usize,
+    /// A hit requires the activation to exclude Host capabilities.
+    pub requires_host_check: bool,
     pub header: u64,
     pub request: u32,
     pub counts: [u8; 2],
@@ -728,6 +736,10 @@ pub struct JitVmCtx {
     /// The exact installation is active and its sealed Native operations
     /// can skip the callback even with no spare Script frames.
     pub installed_primitives: u8,
+    /// No Host capability has been issued in this actor. Required when
+    /// a constructor lacks an opaque-input proof or a Buffer accepts
+    /// a new reference. Read-only operations need no such proof.
+    pub no_host_handles: u8,
     /// Wire module of the outer invocation's immutable constants.
     /// A direct child requiring literals must check this actual owner.
     pub constant_owner: u32,
@@ -762,6 +774,7 @@ impl JitVmCtx {
             return_pc: usize::MAX,
             capacity: JitCapacity::available(0, 0, [0, 0]),
             installed_primitives: 0,
+            no_host_handles: 0,
             constant_owner: u32::MAX,
             reserve: None,
             native_leaf: None,
