@@ -6,7 +6,10 @@ use super::{
 };
 use crate::{
     internal_error,
-    jit::compact::{check_cancel, plan::inline_ends},
+    jit::compact::{
+        check_cancel,
+        plan::{InlineLoop, inline_ends},
+    },
 };
 use cranelift_codegen::ir::{
     self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC, types,
@@ -20,7 +23,7 @@ use kagari_exec::{
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
         InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity, JitInstruction,
-        JitVmCtx, PollSite,
+        JitVmCtx, PollSite, ScalarTerminator,
     },
 };
 use std::mem::{offset_of, size_of};
@@ -191,6 +194,11 @@ impl BodyLowering<'_> {
         site: &InlineCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        let miss = self.try_inline(site)?;
+        self.recover(miss, |this| this.original_call(site, cancel))
+    }
+
+    fn try_inline(&mut self, site: &InlineCall) -> Result<ir::Block, BackendCompileError> {
         if site.depth == 0 {
             return Err(internal_error("missing Compact JIT inline depth"));
         }
@@ -222,12 +230,20 @@ impl BodyLowering<'_> {
             }
             InlineArgs::Banks(args) => self.bank_value(site, args, miss)?,
         }
-        self.recover(miss, |this| match &site.args {
+        Ok(miss)
+    }
+
+    fn original_call(
+        &mut self,
+        site: &InlineCall,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        match &site.args {
             InlineArgs::Snapshot { sources, count } => {
                 for (index, &src) in sources[..usize::from(*count)].iter().enumerate() {
-                    this.stage(index as u32, u32::from(src))?;
+                    self.stage(index as u32, u32::from(src))?;
                 }
-                this.call(
+                self.call(
                     site.pc as usize,
                     0,
                     usize::from(*count),
@@ -238,18 +254,86 @@ impl BodyLowering<'_> {
             }
             InlineArgs::Banks(args) => {
                 if let InlineBody::Fresh { pc, stage, src, .. } = site.body {
-                    this.stage_bank(stage, src)?;
-                    this.effect(pc as usize, [None, None], None)?;
+                    self.stage_bank(stage, src)?;
+                    self.effect(pc as usize, [None, None], None)?;
                 }
-                this.stage_sources(
+                self.stage_sources(
                     &args.sources,
                     args.root_sources,
                     [args.ref_base, args.scalar_base],
                     None,
                 )?;
-                this.call_with_banks(site.pc as usize, site.result())
+                self.call_with_banks(site.pc as usize, site.result())
             }
-        })
+        }
+    }
+
+    // Successful inline results stay on their own back edge. The first
+    // miss transfers at the call, with the current prefix already complete.
+    pub(super) fn inline_loop(
+        &mut self,
+        body: &JitBody,
+        head: usize,
+        path: InlineLoop<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let InlineLoop {
+            before,
+            site,
+            after,
+            latch,
+        } = path;
+        let locals = body.local_refs;
+        let block = &body.blocks[head];
+        self.instructions(before, locals, cancel)?;
+        let miss = self.try_inline(site)?;
+        self.instructions(after, locals, cancel)?;
+        self.terminator(&block.terminator, cancel)?;
+
+        // Enter at the call, not at the start of its iteration. Prepare
+        // before staging. The callback owns its original poll and PC.
+        self.builder.switch_to_block(miss);
+        self.prepare_outgoing()?;
+        self.original_call(site, cancel)?;
+        self.instructions(after, locals, cancel)?;
+        let restart = if before.is_empty() {
+            miss
+        } else {
+            self.miss_block()
+        };
+        let end = if let Some(index) = latch {
+            let end = &body.blocks[index];
+            let taken = self.miss_block();
+            self.redirect(&block.terminator, index, taken, cancel)?;
+            self.builder.switch_to_block(taken);
+            self.instructions(&end.instructions, locals, cancel)?;
+            end
+        } else {
+            block
+        };
+        self.redirect(&end.terminator, head, restart, cancel)?;
+        if restart != miss {
+            self.builder.switch_to_block(restart);
+            self.instructions(before, locals, cancel)?;
+            self.builder.ins().jump(miss, &[]);
+        }
+        Ok(())
+    }
+
+    // Reuse the normal latch lowering, including increment checks and
+    // the exact back-edge cancellation site. Only its successor changes.
+    fn redirect(
+        &mut self,
+        end: &ScalarTerminator,
+        index: usize,
+        to: ir::Block,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let original = self.blocks[index];
+        self.blocks[index] = to;
+        let result = self.terminator(end, cancel);
+        self.blocks[index] = original;
+        result
     }
 
     pub(super) fn stage_sources(

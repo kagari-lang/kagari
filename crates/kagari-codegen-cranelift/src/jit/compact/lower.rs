@@ -13,7 +13,7 @@ use self::{
 };
 use super::{
     abi, check_cancel,
-    plan::{self, Expansion, Inputs, Plan},
+    plan::{self, Expansion, InlineLoop, Inputs, Plan},
 };
 use crate::internal_error;
 use cranelift_codegen::{
@@ -292,13 +292,15 @@ impl BodyLowering<'_> {
         // Back edges and self-tail restarts bypass these ingress loads.
         let entry = self.block(0)?;
         self.builder.ins().jump(entry, &[]);
+        let mut recovery_budget = plan::REGION_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
             self.builder.switch_to_block(self.blocks[index]);
-            for (instruction, inputs) in plan::instructions(&block.instructions, body.local_refs) {
-                check_cancel(cancel)?;
-                self.instruction(instruction, &inputs, cancel)?;
+            if let Some(path) = InlineLoop::select(body, index, &mut recovery_budget) {
+                self.inline_loop(body, index, path, cancel)?;
+                continue;
             }
+            self.instructions(&block.instructions, body.local_refs, cancel)?;
             self.terminator(&block.terminator, cancel)?;
         }
         self.builder.switch_to_block(self.error);
@@ -340,6 +342,19 @@ impl BodyLowering<'_> {
             }
         };
         self.unpack_scalar(ty, bits)
+    }
+
+    fn instructions(
+        &mut self,
+        ops: &[JitInstruction],
+        locals: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        for (instruction, inputs) in plan::instructions(ops, locals) {
+            check_cancel(cancel)?;
+            self.instruction(instruction, &inputs, cancel)?;
+        }
+        Ok(())
     }
 
     fn instruction(

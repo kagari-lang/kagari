@@ -4139,3 +4139,87 @@ unsigned multiples with independent Rust, interpreter and JIT results.
 Nine range tests, three SDK tests and two with cancellation, fixture
 format and local gates passed. Net +48 production lines. Next isolate
 unrestricted callback results flowing back into ordinary loops.
+
+### JV85 Isolate scalar loop recovery
+
+In [the source forms](../benchmarks/suites/matched/source_forms.kgr)
+the same recurrence runs directly, through a helper, through a concrete
+generic or through a known interface. Each already takes one warm
+entry. The helper still passed every result through a join with
+the ordinary callback. An old closure can receive an arbitrary value
+from the new implementation. The old modulo 251 cannot bound that
+value. This forced checked multiplication, bias and sum on the next
+trip. The interface also packed a live i32 as a bank word and immediately
+narrowed it again.
+
+[LLVM 20.1.8 loop unswitching](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Scalar/SimpleLoopUnswitch.cpp#L3272-L3288)
+prices duplication to separate paths on invariant decisions. Our
+admission is invariant, but arithmetic can fail on any iteration.
+Keep those guards. [The call plan](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+selects a single scalar substitution with only scalar operations around
+it and a fused or separate polled back edge. Cap copied instructions
+and terminators per function at REGION_BUDGET. The plan borrows the
+verified operations only during lowering. The runtime protocol and
+image metadata stay unchanged.
+
+```text
+prefix -> guarded calculation -> suffix -> latch -> prefix or shared exit
+              | first miss
+              v
+          original call -> suffix -> latch -> cold prefix or shared exit
+              ^                                    |
+              +------------------------------------+
+```
+
+Enter the single recovery call at its original PC, after the prefix.
+Rebuild arguments and refresh roots through the usual protocol.
+Later cold iterations return to this call after executing their own
+prefix. Both paths use the ordinary checked latch and cancellation
+polls. External entries keep their blocks. FunctionBuilder merges the
+live values at exits. On the warm SSA graph JV64 now proves [0,250]
+and the sum fits through the last update. AArch64 uses MADD, UDIV
+and MSUB. The cold sum retains its own overflow exit. Keep a deferred
+local with a matching carrier in SSA. Only actual bank words, stores
+or a carrier change need conversion. This removes one SXTW per
+interface iteration.
+
+JV38 forms on JV08 hardware and toolchain, release checked, source,
+stdlib and JIT. Serial fresh processes, setup and warmup separate.
+Paired ratios use each run, times are medians in µs.
+
+| Change vs JV84 | Helper | Exact interface | Generic |
+|---|---:|---:|---:|
+| Split only, 4 pairs | 0.853 | 0.890 | 1.001 |
+| Carrier only, 4 | 1.002 | 0.941 | 1.000 |
+| Both, 5 | 24.375 → 20.333 | 25.209 → 20.417 | 20.416 → 20.333 |
+| Both wrapping, 4 | 0.999 | 0.906 | 1.001 |
+
+The combined checked ratios were 0.834 and 0.810. Direct and field
+both took 20.333. Compare to JV80's 18.578 in a new paired calibration
+before claiming the narrow interface margin. Aggregate preparation
+23.82 → 23.78 ms, code 47808 → 47872 bytes. The original calls
+control took 6.46 → 6.42 µs. Its separate emitted callee grew by
+48 bytes, preparation 652 → 683 µs. Only the main expansion runs
+warm. Three paired full AWFY rounds (2 warm, 4 measured, checked,
+warm KBC) on the combined prototype gave 1.003 overall. Bounce
+1.024 and JSON 1.007 repeated at 0.986 and 0.997 on the final
+organization (5 pairs of 2+5). No consistent algorithm gain.
+
+Reject a preheader hoist on top of the split (1.015 helper and
+1.034 interface). Also reject copying field accesses and multi-block
+prefixes around expanded Direct calls. Single update 0.960 but
+paired update 1.061 and +560 code bytes across the five controls.
+Keep field and array dependencies as a separate problem.
+
+The retained loop fixture first needed its PartialOrd import.
+On reload the old loop still runs twice, now seeing 1499999999
+and 1499999998. Assert four native entries and the old caller's
+second-add overflow PC. The new closure runs once. Inspecting
+the dump confirmed the first increment precedes admission, one
+callback, a checked cold sum and a separate back edge. The SDK
+calls control expected two warm entries even on unmodified JV84.
+Its main expands run and mix. Require exactly one, or two when
+cancellation keeps the polled loop physical. Cold still takes 130.
+Eleven focused SDK cases and five with cancellation, fixture
+format and local gates passed after the import review. Net +155
+production lines. Full tests and other targets remain CI scope.

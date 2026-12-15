@@ -69,11 +69,10 @@ fn benchmark_calls_enter_natively_and_inline_only_without_observation() {
             let before = actor.jit_entries();
             let result = actor.run_entry(&cancel).unwrap();
             assert_eq!(result.scalar::<i32>(), Some(expected));
-            assert_eq!(
-                actor.jit_entries() - before,
-                2,
-                "only main and run remain after warming the mix call window"
-            );
+            // The warmed main expands run and its mix calls. With cancellation
+            // run keeps its loop polls and mix retains its inline call poll.
+            let physical = if EXECUTION_CANCELLATION { 2 } else { 1 };
+            assert_eq!(actor.jit_entries() - before, physical, "{name}");
         }
     }
 

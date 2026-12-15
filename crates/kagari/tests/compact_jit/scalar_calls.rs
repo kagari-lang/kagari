@@ -1,12 +1,15 @@
-use super::{compile, function_ref, link_jit, opcode_pc, release_lowering};
+use super::{compile, function_ref, instructions, link_jit, opcode_pc, release_lowering};
 use kagari::engine::{
     core_engine,
     source::{SourceSession, prepare},
     with_jit,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
+use kagari_bytecode::{
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands},
+};
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_runtime::{
     compact::{DriveStatus, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -95,6 +98,22 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let product = prepare(&checked, &lowering).unwrap();
     let overflow_pc = opcode_pc(&product, "combine", Opcode::AddI32);
     let call_pc = opcode_pc(&product, "through", Opcode::CallDirect);
+    let loop_body = instructions(&product, "make_loop")
+        .iter()
+        .find_map(|op| match op.operands {
+            Operands::MakeClosure { target, .. } => Some(FunctionRef::new(target as usize)),
+            _ => None,
+        })
+        .unwrap();
+    let retained = product.function(loop_body).unwrap().identity.clone();
+    let sum_pc = product
+        .instructions(loop_body)
+        .unwrap()
+        .iter()
+        .skip_while(|op| op.opcode != Opcode::CallDirect)
+        .find(|op| op.opcode == Opcode::AddI32)
+        .unwrap()
+        .start_pc;
     let identity = |name| {
         product
             .function(function_ref(&product, name))
@@ -181,6 +200,12 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
 
+    // Warm a pinned two-trip loop with a bounded scalar result.
+    let saved_loop = program.bind::<(), i32>("saved_loop").unwrap();
+    let mut reader = program.runtime(Default::default());
+    assert_eq!(reader.call_with_cancel(saved_loop, (), &cancel).unwrap(), 3);
+    assert_eq!(reader.call_with_cancel(saved_loop, (), &cancel).unwrap(), 3);
+
     let stale = program.prepare_update(draft, &cancel).unwrap();
     let replacement = session
         .check_file_replacement(&checked, URI.into(), RELOAD_V2.into(), &cancel)
@@ -208,6 +233,25 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
     assert_eq!(pinned.jit_entries() - before, 3);
+
+    // Both iterations of the old loop call the new helper. Each result
+    // fits, their sum overflows. Replaying the first increment would exit
+    // after only one call, as would incorrectly replacing the old loop.
+    assert_eq!(
+        fresh.call_with_cancel(saved_loop, (), &cancel).unwrap(),
+        1_499_999_999
+    );
+    let before = reader.jit_entries();
+    let trap = reader
+        .call_with_cancel(saved_loop, (), &cancel)
+        .unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(trap.to_string(), "integer overflow");
+    let at = trap.location().unwrap();
+    assert_eq!(at.function(), &retained);
+    assert_eq!(at.word_pc(), sum_pc);
+    // Wrapper, retained closure and two current helper calls.
+    assert_eq!(reader.jit_entries() - before, 4);
 
     assert_eq!(
         program.publish(stale).unwrap_err().kind(),

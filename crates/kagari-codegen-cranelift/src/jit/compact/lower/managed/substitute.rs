@@ -5,6 +5,7 @@ use crate::internal_error;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
+    abi::representation::ValueType,
     heap,
     jit::{BankArgs, FieldShape, InlineBody, InlineCall, Prefix, Transfer},
 };
@@ -71,7 +72,7 @@ impl BodyLowering<'_> {
                     let index = src
                         .try_into()
                         .map_err(|_| internal_error("invalid store source"))?;
-                    let bits = self.bank_parameter(args, index, miss)?;
+                    let bits = self.bank_parameter(args, index, miss, ValueType::U64)?;
                     // Last fallible guard precedes this sole visible effect.
                     self.payload_store(object, offset, bits);
                 }
@@ -87,8 +88,7 @@ impl BodyLowering<'_> {
                     .types
                     .get(usize::from(index))
                     .ok_or_else(|| internal_error("unknown bank argument"))?;
-                let bits = this.bank_parameter(args, index, miss)?;
-                Ok((ty, this.unpack_scalar(ty, bits)?))
+                Ok((ty, this.bank_parameter(args, index, miss, ty)?))
             })?;
             let result = site
                 .result()
@@ -98,23 +98,27 @@ impl BodyLowering<'_> {
         self.retire_inline()
     }
 
+    // Stores request the packed U64 carrier. Inline arithmetic requests
+    // the parameter type, so deferred locals can stay in their SSA form.
     fn bank_parameter(
         &mut self,
         args: &BankArgs,
         index: u16,
         miss: ir::Block,
+        ty: ValueType,
     ) -> Result<ir::Value, BackendCompileError> {
         let hidden = match args.prefix {
             Prefix::Closure { receiver, scalars } => {
                 if index < u16::from(scalars) {
                     // The exact constructor has only scalar captures.
                     let ptr = self.load_root(receiver)?;
-                    return Ok(self.builder.ins().load(
+                    let bits = self.builder.ins().load(
                         types::I64,
                         MemFlagsData::trusted(),
                         ptr,
                         heap::HEADER + 8 * i32::from(index),
-                    ));
+                    );
+                    return self.unpack_scalar(ty, bits);
                 }
                 u32::from(scalars)
             }
@@ -123,21 +127,28 @@ impl BodyLowering<'_> {
                 scalar: true,
             } => {
                 if index == 0 {
-                    return self.interface_receiver(receiver, true, miss);
+                    let bits = self.interface_receiver(receiver, true, miss)?;
+                    return self.unpack_scalar(ty, bits);
                 }
                 1
             }
             _ => 0,
         };
         let index = u32::from(index) - hidden;
-        if !args.sources.is_empty() {
+        let bits = if args.sources.is_empty() {
+            self.load_staged(&mut None, args.scalar_base + index)?
+        } else {
             let slot = args
                 .sources
                 .get(usize::from(args.root_sources) + index as usize)
                 .ok_or_else(|| internal_error("invalid scalar argument"))?;
-            return self.read_bits(*slot);
-        }
-        self.load_staged(&mut None, args.scalar_base + index)
+            let (actual, value) = self.read(*slot)?;
+            if actual == ty {
+                return Ok(value);
+            }
+            self.pack_scalar(actual, value)
+        };
+        self.unpack_scalar(ty, bits)
     }
 
     fn interface_receiver(

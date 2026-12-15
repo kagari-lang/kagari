@@ -1,3 +1,5 @@
+use core::cmp::PartialOrd;
+
 fn callee(first: i32, second: i32, third: i32, fourth: i32) -> i32 {
     first * 1000 + second * 100 + third * 10 - fourth
 }
@@ -35,6 +37,28 @@ static val SAVED: fn(i32, i32) -> i32 = create();
 
 pub fn saved(left: i32, right: i32) -> i32 {
     SAVED(left, right)
+}
+
+fn score(value: i32) -> i32 {
+    1500000000 - value
+}
+
+fn make_loop() -> fn() -> i32 {
+    || {
+        var total = 0;
+        var i = 0;
+        while i < 1 {
+            i += 1;
+            total += score(i);
+        }
+        total
+    }
+}
+
+static val LOOP: fn() -> i32 = make_loop();
+
+pub fn saved_loop() -> i32 {
+    LOOP()
 }
 
 fn main() -> i32 {

@@ -322,6 +322,71 @@ pub(super) fn inline_ends(site: &InlineCall) -> [u32; 2] {
     [refs.into(), site.slots.into()]
 }
 
+/// A successful fallback can return a value outside the inline computation's
+/// range. Isolate the rest of that loop when only scalar work would be copied.
+pub(super) struct InlineLoop<'a> {
+    pub(super) before: &'a [JitInstruction],
+    pub(super) site: &'a InlineCall,
+    pub(super) after: &'a [JitInstruction],
+    pub(super) latch: Option<usize>,
+}
+
+impl<'a> InlineLoop<'a> {
+    pub(super) fn select(body: &'a JitBody, head: usize, budget: &mut usize) -> Option<Self> {
+        let block = &body.blocks[head];
+        let ops = &block.instructions;
+        let mut left = budget.checked_sub(ops.len() + 1)?;
+        let scalar = |op: &JitInstruction| {
+            matches!(
+                op,
+                JitInstruction::Constant { .. }
+                    | JitInstruction::Copy { .. }
+                    | JitInstruction::Numeric { .. }
+            )
+        };
+        let back = |i: usize| {
+            matches!(
+                body.blocks.get(i).map(|b| &b.terminator),
+                Some(ScalarTerminator::Jump { target, poll: Some(_) }) if *target == head
+            )
+        };
+        // A fused increment or a separate, polled latch. Keep every
+        // other entry and exit on the original blocks.
+        let latch = match block.terminator {
+            ScalarTerminator::ForLoop { back, exit, .. } if back == head && exit != head => None,
+            ScalarTerminator::Branch { yes, no, .. } => {
+                let index = match (back(yes), back(no)) {
+                    (true, false) => yes,
+                    (false, true) => no,
+                    _ => return None,
+                };
+                let end = &body.blocks[index];
+                left = left.checked_sub(end.instructions.len() + 1)?;
+                if !end.instructions.iter().all(scalar) {
+                    return None;
+                }
+                Some(index)
+            }
+            _ => return None,
+        };
+        let index = ops.iter().position(|op| !scalar(op))?;
+        let JitInstruction::Inline(site) = &ops[index] else {
+            return None;
+        };
+        let after = &ops[index + 1..];
+        if !matches!(site.body, InlineBody::Scalar { .. }) || !after.iter().all(scalar) {
+            return None;
+        }
+        *budget = left;
+        Some(Self {
+            before: &ops[..index],
+            site,
+            after,
+            latch,
+        })
+    }
+}
+
 /// Extra logical capacity needed to bypass a chain of calls. On any
 /// miss the caller still owns the unmodified machine route.
 pub(super) struct PartialExpansion {
