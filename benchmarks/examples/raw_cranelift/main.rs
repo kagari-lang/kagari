@@ -15,7 +15,7 @@ use kagari_codegen_cranelift::dump::Recording;
 use kagari_exec::heap::{self, ArrayKind};
 use std::{collections::HashMap, env, hint::black_box, mem, ptr, time::Instant};
 
-const CASES: [(&str, i32, i32); 39] = [
+const CASES: [(&str, i32, i32); 51] = [
     ("arithmetic", 50000, 2398830),
     ("branches", 30000, 775385),
     ("calls", 10000, 8283268),
@@ -57,6 +57,18 @@ const CASES: [(&str, i32, i32); 39] = [
     ("switch_call_bounded", 50003, 712529),
     ("switch_dispatch_bounded", 50003, 712529),
     ("nested_loop_bounded", 3127, 1149080),
+    ("delta_call", 50003, 99614),
+    ("delta_call_bounded", 50003, 99614),
+    ("delta_flat", 50003, 99614),
+    ("delta_flat_bounded", 50003, 99614),
+    ("delta_scalarized", 50003, 99614),
+    ("delta_scalarized_bounded", 50003, 99614),
+    ("delta_pair", 50003, 93363),
+    ("delta_pair_bounded", 50003, 93363),
+    ("delta_pair_flat", 50003, 93363),
+    ("delta_pair_flat_bounded", 50003, 93363),
+    ("delta_pair_scalarized", 50003, 93363),
+    ("delta_pair_scalarized_bounded", 50003, 93363),
 ];
 
 // The private bounded entries are called only with 0..=n. The original
@@ -72,6 +84,13 @@ fn checked_domain(name: &str, n: i32) -> &str {
         "forms_specialized" => i32::MAX / 250,
         "switch_call" | "switch_dispatch" => i32::MAX / 29,
         "nested_loop" => i32::MAX / (16 * (31 + 15)),
+        // Distances are in 0..=255. The last sample is in -128..=127.
+        "delta_call"
+        | "delta_flat"
+        | "delta_scalarized"
+        | "delta_pair"
+        | "delta_pair_flat"
+        | "delta_pair_scalarized" => (i32::MAX - 127) / 255,
         // Every result in the recursion tree is at most 2^n.
         _ if kernels::recursion_depth(kernel).is_some() => 30,
         _ => unreachable!(),
@@ -145,6 +164,10 @@ fn compile<const LATCH: bool>(
         "switch_step",
         "switch_step_table",
         "switch_step_bounded",
+        "delta_step",
+        "delta_step_bounded",
+        "delta_pair_step",
+        "delta_pair_step_bounded",
     ]
     .into_iter()
     .chain(CASES.map(|case| case.0))
@@ -155,14 +178,16 @@ fn compile<const LATCH: bool>(
         let mut ctx = module.make_context();
         let sig = &mut ctx.func.signature;
         let pointer = module.target_config().pointer_type();
-        sig.params.push(AbiParam::new(if READERS.contains(&name) {
-            pointer
-        } else {
-            I32
-        }));
+        sig.params.push(AbiParam::new(
+            if READERS.contains(&name) || name == "delta_pair_step" {
+                pointer
+            } else {
+                I32
+            },
+        ));
         if matches!(name, "switch_step" | "switch_step_table") {
             sig.params.push(AbiParam::new(I32));
-        } else if name == "array_ref_rw" {
+        } else if matches!(name, "array_ref_rw" | "delta_pair" | "delta_pair_flat") {
             sig.params.extend([AbiParam::new(pointer); 2]);
         } else if name == "map_expanded" {
             sig.params
@@ -171,6 +196,10 @@ fn compile<const LATCH: bool>(
             name,
             "array_i32_rw"
                 | "array_i32_rw_proven"
+                | "delta_step"
+                | "delta_pair_step"
+                | "delta_call"
+                | "delta_flat"
                 | "vec_expanded_reserved"
                 | "struct_field_flat_rw"
                 | "struct_field_rw"
@@ -184,6 +213,10 @@ fn compile<const LATCH: bool>(
         let id = module.declare_function(label, Linkage::Local, sig).unwrap();
         let callee = match label {
             "switch_call_bounded" => Some(ids["switch_step_bounded"]),
+            "delta_call" => Some(ids["delta_step"]),
+            "delta_call_bounded" => Some(ids["delta_step_bounded"]),
+            "delta_pair" => Some(ids["delta_pair_step"]),
+            "delta_pair_bounded" => Some(ids["delta_pair_step_bounded"]),
             "calls" => Some(ids["mix"]),
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
@@ -221,6 +254,24 @@ fn oracle(name: &str, n: i32) -> i32 {
         "switch_dispatch" | "switch_call" | "switch_dispatch_table" | "switch_call_table" => {
             let scores = [7, 19, 3, 29, 11, 23, 5, 17];
             return (0..n).map(|i| scores[(i % 8) as usize]).sum();
+        }
+        "delta_call"
+        | "delta_flat"
+        | "delta_scalarized"
+        | "delta_pair"
+        | "delta_pair_flat"
+        | "delta_pair_scalarized" => {
+            let paired = name.starts_with("delta_pair");
+            let (mut previous, mut total) = (0, 0);
+            for i in 0..n {
+                let sample = i % 256 - 128;
+                // A rebase updates the baseline without recording movement.
+                if !paired || i % 8 != 2 {
+                    total += (sample - previous).abs();
+                }
+                previous = sample;
+            }
+            return total + previous;
         }
         "nested_loop" => {
             return (0..n)
@@ -277,6 +328,12 @@ fn oracle(name: &str, n: i32) -> i32 {
 
 fn measure((name, n, expected): (&str, i32, i32), check: bool, mut run: impl FnMut(i32) -> i32) {
     let kernel = checked_domain(name, n);
+    if kernel.starts_with("delta_") {
+        // Cross a signed reset, the subsequent rebase and its next step.
+        for input in [255, 256, 257, 259, 260] {
+            assert_eq!(run(input), oracle(kernel, input), "{name}({input})");
+        }
+    }
     for input in [0, 1, 2, 3, 7, n / 2, n - 1, n] {
         assert_eq!(run(input), oracle(kernel, input), "{name}({input})");
     }
@@ -454,6 +511,44 @@ fn main() {
                     ring.swap(i, 8);
                 }
                 assert_eq!(edges.tail, ring[..8]);
+            }
+            "delta_call"
+            | "delta_call_bounded"
+            | "delta_flat"
+            | "delta_flat_bounded"
+            | "delta_pair"
+            | "delta_pair_bounded"
+            | "delta_pair_flat"
+            | "delta_pair_flat_bounded" => {
+                let cell = || Cell {
+                    header: u64::from(heap::STRUCT) | (1 << 48),
+                    tail: 0,
+                };
+                let mut state = cell();
+                let last = case.1 - 1;
+                if kernel.starts_with("delta_pair") {
+                    let f: unsafe extern "C" fn(i32, *mut Cell, *mut Cell) -> i32 =
+                        unsafe { mem::transmute(ptr) };
+                    let mut staging = cell();
+                    measure(case, check, |n| {
+                        state.tail = 0;
+                        staging.tail = 0;
+                        unsafe { f(n, &mut state, &mut staging) }
+                    });
+                    // A final rebase leaves the staging field one sample behind.
+                    let staged = last - i32::from(last % 8 == 2);
+                    assert_eq!(staging.tail, i64::from(staged % 256 - 128));
+                    assert_eq!(staging.header, cell().header);
+                } else {
+                    let f: unsafe extern "C" fn(i32, *mut Cell) -> i32 =
+                        unsafe { mem::transmute(ptr) };
+                    measure(case, check, |n| {
+                        state.tail = 0;
+                        unsafe { f(n, &mut state) }
+                    });
+                }
+                assert_eq!(state.tail, i64::from(last % 256 - 128));
+                assert_eq!(state.header, cell().header);
             }
             "struct_field_rw" => {
                 let f: unsafe extern "C" fn(i32, *const Wrapper) -> i32 =

@@ -20,7 +20,8 @@ class BenchmarkCliTests(unittest.TestCase):
             for suite in ("awfy", "matched", "micro", "embedding", "runtime", "stdlib", "frontend"):
                 self.assertIn(f"{suite}:", output.getvalue())
             bench.main(["list", "micro"])
-            self.assertIn("calls: tail_recursion, call_one_arg_scalar", output.getvalue())
+            self.assertIn("calls: switch_call, delta_call, delta_pair, tail_recursion, call_one_arg_scalar",
+                          output.getvalue())
 
     def test_awfy_owns_options_and_exit_status_but_not_sampling(self):
         awfy = Mock()

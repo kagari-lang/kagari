@@ -1,7 +1,7 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. An unexpected
 //! checked overflow stops the process. There is no Runtime trap adapter.
-use super::{BUCKETS, Edges, Method, READERS, Wrapper};
+use super::{BUCKETS, Cell, Edges, Method, READERS, Wrapper};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
     condcodes::IntCC,
@@ -400,6 +400,89 @@ fn map<const CHECKED: bool, const LATCH: bool>(b: &mut FunctionBuilder, args: &[
     sum
 }
 
+fn delta<const CHECKED: bool>(b: &mut FunctionBuilder, sample: Value, previous: Value) -> Value {
+    if !CHECKED {
+        // Only signed-byte inputs reach this private kernel. The difference
+        // is in -255..=255, so abs cannot overflow even at the reset.
+        let difference = b.ins().isub(sample, previous);
+        return b.ins().iabs(difference);
+    }
+    let hi = b.ins().smax(sample, previous);
+    let lo = b.ins().smin(sample, previous);
+    let (value, overflow) = b.ins().ssub_overflow(hi, lo);
+    b.ins().trapnz(overflow, TrapCode::INTEGER_OVERFLOW);
+    value
+}
+
+const SAMPLE: i32 = offset_of!(Cell, tail) as i32;
+
+fn store_sample(b: &mut FunctionBuilder, state: Value, sample: Value) {
+    let word = b.ins().sextend(I64, sample);
+    b.ins().store(MemFlagsData::trusted(), word, state, SAMPLE);
+}
+
+fn delta_step<const CHECKED: bool>(b: &mut FunctionBuilder, sample: Value, state: Value) -> Value {
+    let previous = field(b, state, SAMPLE);
+    store_sample(b, state, sample);
+    delta::<CHECKED>(b, sample, previous)
+}
+
+fn rebase(b: &mut FunctionBuilder, i: Value) -> Value {
+    let phase = b.ins().band_imm_u(i, 7);
+    b.ins().icmp_imm_u(IntCC::Equal, phase, 2)
+}
+
+fn deltas<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    args: &[Value],
+    target: Option<FuncRef>,
+    paired: bool,
+) -> Value {
+    let n = args[0];
+    let zero = b.ins().iconst(I32, 0);
+    let sample = |b: &mut FunctionBuilder, i| {
+        let byte = b.ins().band_imm_u(i, 255);
+        b.ins().iadd_imm_s(byte, -128)
+    };
+    let [sum, last] = if let Some(&ptr) = args.get(1) {
+        let [sum] = counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
+            let current = sample(b, i);
+            let input = if paired {
+                let reset = rebase(b, i);
+                let source = b.ins().select(reset, ptr, args[2]);
+                store_sample(b, source, current);
+                source
+            } else {
+                current
+            };
+            let distance = match target {
+                Some(f) => {
+                    let call = b.ins().call(f, &[input, ptr]);
+                    b.inst_results(call)[0]
+                }
+                // Inline forwarding keeps the just-stored sample but must
+                // load the baseline after the potentially aliasing store.
+                None => delta_step::<CHECKED>(b, current, ptr),
+            };
+            [add::<CHECKED>(b, sum, distance)]
+        });
+        [sum, field(b, ptr, SAMPLE)]
+    } else {
+        counted::<LATCH, _>(b, n, [zero, zero], |b, i, [sum, previous]| {
+            let current = sample(b, i);
+            let previous = if paired {
+                let reset = rebase(b, i);
+                b.ins().select(reset, current, previous)
+            } else {
+                previous
+            };
+            let distance = delta::<CHECKED>(b, current, previous);
+            [add::<CHECKED>(b, sum, distance), current]
+        })
+    };
+    add::<CHECKED>(b, sum, last)
+}
+
 // Isolate the dispatch itself from the direct-call protocol.
 fn switch_table<const CHECKED: bool>(b: &mut FunctionBuilder, sum: Value, i: Value) -> Value {
     let index = b.ins().band_imm_u(i, 7);
@@ -498,6 +581,17 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
                 offset_of!(Wrapper, tail) as i32,
             );
             return fields::<CHECKED, LATCH>(b, n, Some(pair));
+        }
+        "delta_step" => return delta_step::<CHECKED>(b, args[0], args[1]),
+        "delta_pair_step" => {
+            let current = field(b, args[0], SAMPLE);
+            return delta_step::<CHECKED>(b, current, args[1]);
+        }
+        "delta_call" | "delta_flat" | "delta_scalarized" => {
+            return deltas::<CHECKED, LATCH>(b, args, target, false);
+        }
+        "delta_pair" | "delta_pair_flat" | "delta_pair_scalarized" => {
+            return deltas::<CHECKED, LATCH>(b, args, target, true);
         }
         "switch_step" => return switch_step::<CHECKED>(b, args[0], args[1]),
         "switch_step_table" => return switch_table::<CHECKED>(b, args[0], args[1]),

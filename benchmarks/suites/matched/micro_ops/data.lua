@@ -168,7 +168,50 @@ local function result_chain()
     return sum
 end
 
+local function sample_delta(sample, state)
+    local previous = state.value
+    state.value = sample
+    if sample < previous then
+        return previous - sample
+    end
+    return sample - previous
+end
+
+local function delta_call()
+    local state = {value = 0}
+    local i, sum = 0, 0
+    while i < N do
+        sum = sum + sample_delta((i & 255) - 128, state)
+        i = i + 1
+    end
+    return sum + state.value
+end
+
+local function pair_delta(input, state)
+    local sample = input.value
+    local previous = state.value
+    state.value = sample
+    if sample < previous then
+        return previous - sample
+    end
+    return sample - previous
+end
+
+local function delta_pair()
+    local state, staging = {value = 0}, {value = 0}
+    local i, sum = 0, 0
+    while i < N do
+        local input = (i & 7) == 2 and state or staging
+        input.value = (i & 255) - 128
+        sum = sum + pair_delta(input, state)
+        i = i + 1
+    end
+    return sum + state.value
+end
+
 return {
+    delta_call = delta_call,
+    delta_pair = delta_pair,
     array_i32_rw = array_i32_rw,
     array_ref_rw = array_ref_rw,
     struct_field_flat_rw = struct_field_flat_rw,

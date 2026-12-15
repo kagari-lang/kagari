@@ -31,8 +31,8 @@ SEQUENCE_CASES = ("array_index", "buffer_read", "vec_index", "vec_get", "vec_ite
                   "vec_push_pop", "array_push_pop")
 MICRO_GROUPS = {
     "dispatch": ("switch_dispatch", "nested_loop"),
-    "calls": ("switch_call", "tail_recursion", "call_one_arg_scalar", "call_multi_arg_scalar",
-              "call_one_arg_ref", "call_multi_arg_ref"),
+    "calls": ("switch_call", "delta_call", "delta_pair", "tail_recursion", "call_one_arg_scalar",
+              "call_multi_arg_scalar", "call_one_arg_ref", "call_multi_arg_ref"),
     "aggregate": ("array_i32_rw", "array_ref_rw", "array_ref_rw_host", "struct_field_flat_rw",
                   "struct_field_rw"),
     "enum": ("enum_match", "enum_construct_match", "option_chain", "result_chain"),

@@ -215,13 +215,37 @@ Reverse case order on alternating rounds. Verify input, checksum and
 policy for every alternative. For each workload use one implementation
 and level with the lowest median across the run. Report the median and
 range of same-round JIT/reference ratios. Find all candidate times,
-phase medians, text sizes and switch call counts in `results.json`.
+phase medians, text sizes and entry counts in `results.json`.
+
+Use the fastest called, inline or scalarized control for removable
+calls, including `switch_call` and `delta_call`. The latter measures
+absolute changes in a repeating signed-byte ramp. Its helper stores
+the sample before a potentially trapping subtraction. `delta_pair`
+also rebases the stream at indices 2, 10, 18 and so on. At each rebase
+the producer writes directly to the baseline Cell, so the two arguments
+alias and the change is zero. Otherwise it writes to a separate input
+Cell. Both physical controls use the same header and sign-extended
+field, with the same ordered writes. The bounded versions use the
+signed-byte range and check the trip limit before timing.
 
 The diagnostic geometric mean gives each row with a limit one vote.
-It is withheld if the ordinary call no longer has a plausible execution
-count. Confirm the actual machine edge and exclude Runtime transfers in
-a separate diagnostic run. A folded call belongs with removable calls
-and requires another surviving call to cover the ordinary-call target.
+Only a surviving `delta_pair` receives the ordinary-call allowance
+against its fastest actual call. The `delta_pair/inline` row compares
+those same JIT samples with inline and scalarized versions. If the
+entry count is inconsistent with a surviving call, compare against
+all variants at the removable-call limit and withhold the mean.
+The direct, helper, field and captured-cell forms use the same
+recurrence as the concrete generic and known interface rows. Keep
+their costs visible without weighting that recurrence four more times.
+
+Counts are a screen. Confirm the actual machine edge with a separate
+[diagnostic worker](#inspect-jit-code), `--check --micro-ops`,
+`--only=delta_pair`, `--fixture-evidence` and the timed KBC and policy.
+Check the planned and emitted call to the two-root field update in
+the loop. The warmed `OUTER_DIRECT_ENTRIES` must be 50,003 or 50,004
+including a possible wrapper, and exactly one less than the matching
+unobserved JIT count. If this call folds, find a surviving ordinary
+call before claiming that target.
 The raw workers have no actor, quota, collection or reload behavior.
 Account separately for those differences even on equivalent payloads.
 

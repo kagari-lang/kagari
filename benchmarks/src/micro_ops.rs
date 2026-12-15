@@ -133,6 +133,10 @@ const CASES: &[Case] = &[
     Case::new("call_one_arg_ref", CONTROL, |n| 13 * n),
     Case::new("call_multi_arg_ref", CONTROL, |n| 13 * n),
     Case::new("nested_loop", CONTROL, nested_score).with_size(3127),
+    Case::new("delta_call", DATA, delta_score),
+    // Rebase at 2, 10, ... before measuring. Each suppresses exactly
+    // one rising step, never the initial value or a 127 to -128 reset.
+    Case::new("delta_pair", DATA, |n| delta_score(n) - (n + 5) / 8),
     Case::new("array_i32_rw", DATA, array_score),
     Case::new("array_ref_rw", DATA, ref_array_score),
     Case::new("array_ref_rw_host", DATA, ref_array_score),
@@ -196,6 +200,13 @@ fn switch_score(n: i32) -> i32 {
 
 fn nested_score(n: i32) -> i32 {
     120 * n + 16 * (0..n).map(|row| row % 32).sum::<i32>()
+}
+
+fn delta_score(n: i32) -> i32 {
+    // Including the final sample, each rising step contributes two.
+    // The initial value and each 127 to -128 transition cancel out.
+    let steps = (n - 1).max(0);
+    2 * (steps - steps / 256)
 }
 
 fn array_score(n: i32) -> i32 {

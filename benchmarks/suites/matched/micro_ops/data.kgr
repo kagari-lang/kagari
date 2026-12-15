@@ -174,3 +174,51 @@ pub fn result_chain() -> i32 {
     }
     sum
 }
+
+fn sample_delta(sample: i32, state: Cell) -> i32 {
+    val previous = state.value;
+    state.value = sample;
+    if sample < previous {
+        return previous - sample;
+    }
+    sample - previous
+}
+
+pub fn delta_call() -> i32 {
+    val state = Cell { value: 0 };
+    var sum = 0;
+    var i = 0;
+    while i < N {
+        sum += sample_delta((i & 255) - 128, state);
+        i += 1;
+    }
+    sum + state.value
+}
+
+fn pair_delta(input: Cell, state: Cell) -> i32 {
+    val sample = input.value;
+    val previous = state.value;
+    state.value = sample;
+    if sample < previous {
+        return previous - sample;
+    }
+    sample - previous
+}
+
+pub fn delta_pair() -> i32 {
+    val state = Cell { value: 0 };
+    val staging = Cell { value: 0 };
+    var sum = 0;
+    var i = 0;
+    while i < N {
+        val input = if (i & 7) == 2 {
+            state
+        } else {
+            staging
+        };
+        input.value = (i & 255) - 128;
+        sum += pair_delta(input, state);
+        i += 1;
+    }
+    sum + state.value
+}

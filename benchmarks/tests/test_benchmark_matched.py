@@ -300,12 +300,29 @@ class MatchedHarnessTests(unittest.TestCase):
         contracts = {("execute", name): (250, 42, None) for name in ("script", "plain", "bounded")}
         with patch.object(jit_reference, "CASES", {"script": (1.1, ("plain", "bounded"))}), \
                 patch.object(jit_reference, "LEVELS", ("none", "speed")):
-            row, = jit_reference.compare(times, contracts)
+            row, = jit_reference.compare(times, contracts, ordinary=True)
             self.assertEqual(row["reference"], "speed/bounded")
             self.assertEqual(row["ratio"], 1.5)
             contracts["execute", "plain"] = (249, 42, None)
             with self.assertRaisesRegex(EvidenceError, "mismatch for script/plain"):
-                jit_reference.compare(times, contracts)
+                jit_reference.compare(times, contracts, ordinary=True)
+
+    def test_folded_pair_must_face_the_inline_reference(self):
+        cases = {k: jit_reference.CASES[k] for k in ("delta_pair", "delta_pair/inline")}
+        variants = (*cases["delta_pair"][1], *cases["delta_pair/inline"][1])
+        contracts = {("execute", k): (250, 42, None) for k in variants}
+        costs = {("speed", k): 150 for k in variants}
+        costs["jit", "delta_pair"] = 130
+        costs["speed", "delta_pair_bounded"] = 100
+        costs["speed", "delta_pair_scalarized_bounded"] = 50
+        with patch.object(jit_reference, "CASES", cases), patch.object(jit_reference, "LEVELS", ("speed",)):
+            call, inline = jit_reference.compare([costs], contracts, ordinary=True)
+            self.assertEqual((call["ratio"], call["limit"]), (1.30, 1.30))
+            self.assertEqual(inline["jit_ns"], call["jit_ns"])
+            self.assertIsNone(inline["limit"])
+            folded, _ = jit_reference.compare([costs], contracts, ordinary=False)
+            self.assertEqual(folded["reference"], "speed/delta_pair_scalarized_bounded")
+            self.assertEqual((folded["ratio"], folded["limit"]), (2.60, 1.10))
 
     def test_focused_micro_modes_are_explicit_and_interpreter_only(self):
         _, args, _ = parse_args(["--micro-ops", "--group", "enum", "--kagari-only", "--precompile"])

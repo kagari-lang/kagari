@@ -20,9 +20,10 @@ another comparison.
 ## Current performance gaps
 
 Use [JV08](#jv08-starting-controls) for the before comparison and
-[JV45](#jv45-calibrate-the-native-reference) for the raw protocol.
-The JV45 mean of 1.513 missed the required 1.10. Later recursion and
-reference-array trials removed specific costs. Recalibrate against
+[JV45](#jv45-calibrate-the-native-reference) for the raw protocol and
+[JV63](#jv63-separate-call-boundaries) for the expanded controls.
+The JV63 two-round screen at 1.566 misses the required 1.10.
+The JV45 mean of 1.513 used fewer controls. Recalibrate against
 all retained alternatives before scoring. Check the physical call
 and the optimized inline case separately. The full AWFY gates and
 the independent VM regression review remain open. Keep the checked
@@ -3011,3 +3012,49 @@ Preparing the next controls exposed a pre-existing inventory assertion
 in `test_benchmark_cli` that omits the leading switch call. Reproduce
 with `uv run python -m unittest benchmarks.tests.test_benchmark_cli.BenchmarkCliTests.test_inventory_does_not_load_awfy_or_platform_drivers`.
 Update that inventory with the ordinary-call controls in JV63.
+
+### JV63 Separate call boundaries
+
+Extend [JV45](#jv45-calibrate-the-native-reference) from 39 to 51
+CLIF programs. Measure each ramp with checked and independently
+bounded arithmetic at the actual, inline and scalarized boundaries.
+Use the fastest available for each removable call, including the
+switch. Verify the surviving ordinary edge before applying 1.30.
+[The protocol](../benchmarks/README.md#jit-isolation-controls)
+keeps its faster inline alternatives visible. Score each kernel once.
+
+A sample goes from −128 to 127 and repeats. The helper writes the
+baseline before a possibly failing subtraction. Over 50003 inputs,
+the rising steps give twice (50002 − 195) = 99614
+including the last signed sample. Rebasing every eighth input from
+index 2 aliases the arguments 6251 times. Each removes one rising
+distance, leaving 93363. Both modes passed the script, VM, Lua and
+native checks. The physical raw harness checks the headers and final
+fields too. Keep exception PCs, GC and call admission with Kagari.
+
+Two checked rounds, JV45 setup, JV62 production, 15-row diagnostic
+mean 1.566. Both calls to the ramp helpers survived. A separate dump
+using the timed KBC found PC 15 and PC 28 targeting the one- and
+two-root bodies. Both warmed runs counted 50004 direct entries and
+50005 total, including the outer call. Times in µs.
+
+| Kernel | JIT | Best raw | Paired ratio |
+| --- | ---: | ---: | ---: |
+| Branch | 223.69 | 198.64 | 1.126 |
+| Calls | 7.27 | 6.29 | 1.155 |
+| Known interface | 26.19 | 18.86 | 1.388 |
+| Packed array | 26.10 | 22.14 | 1.179 |
+| Shared field | 31.46 | 15.78 | 1.993 |
+| Fibonacci | 15.29 | 15.08 | 1.014 |
+| Switch call | 185.65 | 31.48 | 5.898 |
+| Single sample | 139.40 | 29.34 | 4.750 |
+| Two arguments, called | 157.31 | 51.18 | 3.074 |
+| Same, inline diagnostic | 157.31 | 32.79 | 4.798 |
+
+The physical pair still writes two outgoing roots, records the parent
+PC and switches bank state for a leaf. The single receiver can in
+principle stay in SSA. Even the flat field loop has two taken branches
+and a sign test. Check their costs independently. Repaired the JV62
+inventory assertion. All 40 selected benchmark tests, both sets of 49
+KBC preparations, diagnostic Clippy, fixture formatting and local
+checks passed. Full suites and other platforms remain CI scope.
