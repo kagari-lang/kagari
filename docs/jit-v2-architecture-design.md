@@ -4396,3 +4396,53 @@ initial fixture parsed an adjacent parenthesized expression as a
 call. An explicit else resolved it. Local gates passed on the
 combined tree with ordered element forwarding. Neither change
 affects the interpreter or the product.
+
+### JV91 Read through uncommitted element writes
+
+[JV79](#jv79-delay-dominating-stores-until-success) kept the
+addresses and the stored bits but refused any array read after a
+write. Extend that same dependence rule. As in [LLVM 20.1 MemorySSA](https://releases.llvm.org/20.1.0/docs/MemorySSA.html#the-walker),
+separate potential clobbers from actual overlap. Here only the finite
+ordered prefix is live. A read after k writes consumes k more units of
+the existing expansion budget, even across divergent returns. No new
+IR, ownership, executable evidence or runtime field. The [layout
+and alias proof](architecture/runtime/calls.md#same-image-machine-calls)
+uses a fixed stride for each live allocation. All guards survive.
+For `a[i] = x` followed by `b[j]`, compare full addresses after
+bounds checks. Forward x when they match, even through an alias.
+Test vacancy or extend the raw bits afterwards. A late miss replays
+the original call once, before any physical store.
+
+JV90 setup with `array_i32_rw,array_ref_rw` added. Isolate forwarding
+against JV89 in four pairs. Window 221.31 → 86.92 µs, others within
+1% by paired median. Add JV90 in four more pairs, 86.81 → 75.31 µs.
+Five independent pairs of both changes vs JV89 gave 220.75 → 75.38
+(0.341, range 0.339–0.363), single 0.860, pair 0.846, other three
+0.999–1.000. Aggregate preparation 34.60 → 34.82 ms and native
+text 37884 → 37284 B. In four wrapping pairs window 0.376, others
+0.987–1.001. Four JV30 JIT pairs with 1+3 full samples each, in
+order Queens, Bounce, Storage, JSON, Richards, DeltaBlue, CD and
+Havlak gave 0.998, 1.003, 1.006, 0.990, 1.000, 1.001, 1.003,
+0.997. Storage ranged 1.004–1.018, Havlak 0.935–1.152. No claim
+of broad acceleration. Keep watching allocation-heavy cases.
+
+Separate jit-dump on the same checked KBC. Window at word 28 now
+compares offsets from a common base, selects the matching element,
+then commits on each successful exit. ARM64 CSEL, sign-bit tests and
+a store on each path. Only an initial allocation and a cold miss call
+out. Two warm entries, one direct, down from 50005 and 50004.
+The [driver](../benchmarks/tools/jit_reference.py) already charges
+this against all inline alternatives at 1.10. JV80's 34.93 µs
+scalarized reference suggests about 2.16 times, pending a fresh
+series. Both ordinary sites folded. Restore a separate measured
+physical call before reporting the combined reference mean.
+
+Initial integration missed a type import, the core-only fixture
+needed PartialOrd, and the observed reference leaf entry count
+changed from two to one. Corrected all three. The formatting and
+cancellable routes still take two. Exercise equal addresses, distinct
+arrays and indices, signed bytes, a newly filled reference slot and
+late vacancy and full-width index errors with exact state and PC.
+The selected 14 normal and eight cancellation SDK cases passed,
+including source-free wrapping in the normal set. Fixture format
+and local gates passed for JV90–91. Exhaustive testing stays in CI. Net +31 production lines across both changes.

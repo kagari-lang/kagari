@@ -44,17 +44,18 @@ impl<'a> BodyLowering<'a> {
         }
     }
 
-    // Every field is an aligned word at a positive displacement. Array
-    // stores use the full element address and zero displacement. Later
-    // writes win even when two SSA parameters name the same object.
-    pub(super) fn field_word(&mut self, base: ir::Value, offset: i32) -> ir::Value {
+    // Fields use positive word offsets. Elements use their checked
+    // address and offset zero. A live array has one fixed stride, so
+    // distinct elements never partially overlap. Select raw bits in
+    // store order before extending a packed value or testing vacancy.
+    pub(super) fn payload_load(&mut self, ty: ir::Type, base: ir::Value, offset: i32) -> ir::Value {
         let mut value = self
             .builder
             .ins()
-            .load(types::I64, MemFlagsData::trusted(), base, offset);
+            .load(ty, MemFlagsData::trusted(), base, offset);
         if let Some(region) = &self.region {
             for &(previous, at, bits) in &region.writes {
-                if at == offset {
+                if at == offset && self.builder.func.dfg.value_type(bits) == ty {
                     let same = self.builder.ins().icmp(IntCC::Equal, previous, base);
                     value = self.builder.ins().select(same, bits, value);
                 }

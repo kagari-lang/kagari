@@ -136,7 +136,14 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         let returned = actor
             .call_with_cancel(caller, (&values, &spare, 4, mixed), &cancel)
             .unwrap();
-        assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
+        // The ordinary edge can read through its own staged array store.
+        // The mixed route still crosses the formatting helper.
+        let entries = if mixed || EXECUTION_CANCELLATION {
+            2
+        } else {
+            1
+        };
+        assert_eq!(actor.jit_entries() - before, entries, "mixed={mixed}");
         assert_eq!(
             actor.call_with_cancel(read, (&returned,), &cancel).unwrap(),
             expected
@@ -161,7 +168,7 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
             let other = actor
                 .call_with_cancel(caller, (&values, &spare, -4, false), &cancel)
                 .unwrap();
-            assert_eq!(actor.jit_entries() - before, 2);
+            assert_eq!(actor.jit_entries() - before, entries);
             assert_eq!(
                 actor.call_with_cancel(read, (&other,), &cancel).unwrap(),
                 40
@@ -837,6 +844,11 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
     let product = compile(MIXED_URI, MIXED, &cancel);
     let write = opcode_pc(&product, "store_item", Opcode::CallNative);
     let read = opcode_pc(&product, "filled_at", Opcode::CallNative);
+    let staged_read = instructions(&product, "staged_slot")
+        .iter()
+        .rfind(|op| op.opcode == Opcode::CallNative)
+        .unwrap()
+        .start_pc;
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let peek = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
@@ -884,6 +896,24 @@ fn nested_terminal_buffer_store_cannot_replay_after_a_parent_miss() {
             saved
         );
     }
+
+    // Inside one region a staged edge fills the hole before the vacancy
+    // test. Reading the other hole must still replay the increment once.
+    let same = program
+        .bind::<(ArrayRoot<i32>, u64, u64), i32>("fill_and_read")
+        .unwrap();
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(same, (&items, 1, 1)).unwrap(), 5);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
+    );
+    let error = actor.call(same, (&items, 1, 0)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("staged_slot"));
+    assert_eq!(at.word_pc(), staged_read);
+    assert_eq!(actor.call(peek, (&items,)).unwrap(), 6);
 }
 
 #[test]

@@ -142,8 +142,13 @@ Keep back edges requiring cancellation polls out of expansion.
 For a store followed by a branch, prefer committing before a proven
 infallible continuation. Otherwise the outer acyclic expansion can
 retain stores issued in its entry block. This block dominates every
-successor. Carry the same addresses and values through field reads
-and guards. On each successful exit emit the prefix and the exit's
+successor. Keep an ordered list of base, displacement and stored bits.
+Fields have positive word displacements. Each checked array or Buffer
+element supplies its full address with zero displacement. The verified
+layout fixes a single stride for that object. Distinct elements cannot
+partially overlap. Charge each payload read for every pending write,
+then compare bases only for equal displacements and raw widths.
+On each successful exit emit the prefix and the exit's
 own stores in order. Drop the exit-local stores before lowering the
 next block. The plan charges each possible copy, including checked
 Unit stores that emit no data. The lowerer retains only actual writes.

@@ -397,11 +397,11 @@ impl BodyLowering<'_> {
                 return self.fallback(miss, pc, None, transfer);
             }
             Transfer::ReadRoot(dst) => {
-                let value = self.field_word(ptr, offset);
+                let value = self.payload_load(types::I64, ptr, offset);
                 self.store_root(dst, value)?;
             }
             Transfer::ReadScalar(dst) => {
-                let bits = self.field_word(ptr, offset);
+                let bits = self.payload_load(types::I64, ptr, offset);
                 self.write_bits(dst, bits)?;
             }
             Transfer::WriteScalar(src) => {
@@ -578,10 +578,7 @@ impl BodyLowering<'_> {
         Ok(if kind.width() == 0 {
             self.builder.ins().iconst(types::I64, 0)
         } else {
-            let raw =
-                self.builder
-                    .ins()
-                    .load(element_type(kind)?, MemFlagsData::trusted(), base, 0);
+            let raw = self.payload_load(element_type(kind)?, base, 0);
             self.extend_element(kind, raw)
         })
     }

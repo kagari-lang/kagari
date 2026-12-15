@@ -259,6 +259,16 @@ pub fn exchange_slot(items: [i32], index: u64, pick: u64) -> i32 {
     filled_at(Buffer::new(2u64), items, index, pick)
 }
 
+fn staged_slot(storage: Buffer<[i32]>, items: [i32], index: u64, pick: u64) -> i32 {
+    items[0] += 1;
+    storage.write(index, items);
+    storage.read(pick)[0]
+}
+
+pub fn fill_and_read(items: [i32], index: u64, pick: u64) -> i32 {
+    staged_slot(Buffer::new(2u64), items, index, pick)
+}
+
 fn selected(window: Window, items: [i32], index: u64) -> i32 {
     if index >= window_limit(window) {
         items[0] += 10;

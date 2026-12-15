@@ -127,9 +127,12 @@ field, scalar Cell, array and installed Buffer writes using the same
 access and storage checks as the original operations. A nested body
 may do this only when every substituted ancestor returns immediately
 after that call with no staged writes of its own. Preserve the value
-and address at each store. Subsequent field reads observe the
-latest matching write, including through another alias. No read of a
-potentially modified array, managed call, poll or collection can intervene.
+and address at each store. Subsequent field, array and installed Buffer
+element reads observe the latest matching write, including through another
+alias. Check the full index first. Forward the actual stored bits before
+extending a packed element or testing Buffer vacancy. Unit still checks
+bounds and occupies no bytes. No unmodeled reader, managed call, poll or
+collection can intervene.
 Commit the block's writes in program order only if every continuation
 must return without a miss, poll, call or trap. For example, a branch
 selecting a constant scalar store on each arm is safe. If either arm

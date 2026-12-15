@@ -265,6 +265,50 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
 }
 
 #[test]
+fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let read = record_pc(&product, "overlap", Opcode::ArrayGetScalar);
+    let program = link_jit(product, &cancel);
+    let indexed = program.bind::<(bool, u64, u64), i32>("indexed").unwrap();
+    let inspect = program.bind::<(), i32>("inspect").unwrap();
+    let mut actor = program.runtime(RuntimeLimits::default());
+
+    actor.start_backend_observation();
+    assert_eq!(actor.call(indexed, (false, 0, 0)).unwrap(), 2211);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!(counts.interpreted, 0);
+    assert!(counts.jit >= 2);
+    // A signed byte write separates two potentially aliasing word stores.
+    // The helper reads before commitment and the caller checks the actual tail.
+    for (args, seen, first) in [
+        ((true, 0, 0), 17, 17),
+        ((false, 0, 0), 11, 11),
+        ((true, 1, 0), 11, 11),
+        ((true, 1, 1), 17, 11),
+        ((false, 1, 1), 5, 11),
+    ] {
+        let before = actor.jit_entries();
+        assert_eq!(
+            actor.call(indexed, args).unwrap(),
+            (seen + first) * 100 + first
+        );
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION { 2 } else { 1 }
+        );
+    }
+
+    let previous = actor.call(inspect, ()).unwrap();
+    let error = actor.call(indexed, (true, 0, 1u64 << 32)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("overlap"));
+    assert_eq!(at.word_pc(), read);
+    assert_eq!(actor.call(inspect, ()).unwrap(), previous + 1);
+}
+
+#[test]
 fn a_recursive_exit_still_needs_logical_capacity_before_its_write() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);

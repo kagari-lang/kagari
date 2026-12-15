@@ -636,8 +636,16 @@ fn qualify(
                 JitInstruction::Field {
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
+                }
+                | JitInstruction::Array {
+                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                    ..
+                }
+                | JitInstruction::Primitive {
+                    kind: InstalledOp::Scalar(ScalarPrimitive::Read(_), _) | InstalledOp::ReadRoot(_),
+                    ..
                 } => {
-                    // Pay for every potential alias tested by field_word.
+                    // Charge every pending write, even when its width differs.
                     *budget = budget.checked_sub(writes)?;
                     continue;
                 }
@@ -670,16 +678,12 @@ fn qualify(
                     writes += 1;
                     continue;
                 }
-                // Only a field read can resolve aliases with staged writes.
-                // Refuse other heap reads and managed calls after a write.
+                // Calls and other readers could observe stale payloads.
+                // Keep them behind the existing commit boundary.
                 _ if writes != 0 => return None,
                 JitInstruction::Hash { .. }
                 | JitInstruction::Primitive {
-                    kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..) | InstalledOp::ReadRoot(_),
-                    ..
-                }
-                | JitInstruction::Array {
-                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                    kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..),
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {

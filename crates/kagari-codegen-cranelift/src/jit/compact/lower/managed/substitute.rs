@@ -2,7 +2,7 @@
 //! clearing any staged roots and resume at the caller's original call PC.
 use super::{BodyLowering, displacement};
 use crate::internal_error;
-use cranelift_codegen::ir::{self, InstBuilder};
+use cranelift_codegen::ir::{self, InstBuilder, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
@@ -65,7 +65,7 @@ impl BodyLowering<'_> {
             };
             match transfer {
                 Transfer::ReadScalar(dst) => {
-                    let bits = self.field_word(object, offset);
+                    let bits = self.payload_load(types::I64, object, offset);
                     self.write_bits(dst, bits)?;
                 }
                 Transfer::WriteScalar(src) => {

@@ -1,4 +1,5 @@
 mod records {
+    use core::cmp::PartialOrd;
     pub struct Counter {
         var value: i32,
     }
@@ -31,6 +32,17 @@ mod records {
         }
         slots[index] = other.value;
         other.value += 2;
+    }
+    pub fn overlap(a: [i32], b: [i32], sign: [i8], c: Counter, put: u64, pick: u64) -> i32 {
+        c.value += 1;
+        a[0] = 11;
+        sign[0] = -7i8;
+        b[put] = 17;
+        val seen = a[pick];
+        if sign[0] < 0i8 {
+            return seen + a[0];
+        }
+        seen - a[0]
     }
     pub fn walk(counter: Counter, depth: i32) {
         counter.value += 1;
@@ -85,6 +97,18 @@ pub fn conditional_store(index: u64, alias: bool) -> i32 {
     val slots = [0, 0];
     records::update_then_store(first, other, slots, index);
     slots[1]
+}
+
+pub fn indexed(alias: bool, put: u64, pick: u64) -> i32 {
+    val a = [3, 5];
+    val b = if alias {
+        a
+    } else {
+        [7, 9]
+    };
+    val sign = [0i8];
+    val result = records::overlap(a, b, sign, records::SAVED, put, pick);
+    result * 100 + a[0]
 }
 
 pub fn staged(index: u64, extra: bool) -> i32 {
