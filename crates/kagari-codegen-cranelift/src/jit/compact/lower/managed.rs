@@ -17,7 +17,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, abi, scalar_type};
+use super::{BodyLowering, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -340,7 +340,7 @@ impl BodyLowering<'_> {
         bits: ir::Value,
     ) -> Result<(), BackendCompileError> {
         let (ty, _) = self.flow.value(dst)?;
-        let value = self.unpack_scalar(ty, bits)?;
+        let value = abi::unpack_scalar(&mut self.builder, ty, bits)?;
         self.write(dst, ty, value)
     }
 
@@ -592,7 +592,7 @@ impl BodyLowering<'_> {
         dst: u32,
     ) -> Result<(), BackendCompileError> {
         let (ty, _) = self.flow.value(dst)?;
-        let register = scalar_type(ty)?;
+        let register = abi::scalar_type(ty)?;
         let value = if kind.width() == 0 {
             self.builder.ins().iconst(register, 0)
         } else {

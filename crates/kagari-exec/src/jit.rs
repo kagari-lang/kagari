@@ -903,8 +903,8 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 /// The scalar base stays at the last published frame. Pending children share
 /// the published outgoing start as raw storage. Locals and staged scalars
 /// stay in SSA until a consumer needs them. Every call consumes the
-/// caller's entire outgoing window. A child must read its full argument
-/// prefix before writing the next stage. Only publication changes lengths.
+/// caller's entire outgoing window. A private child receives typed scalar
+/// arguments independently of this stage. Only publication changes lengths.
 /// A root is an opaque pointer-sized word, including inline enum data.
 /// Only generated code between helpers may use these exclusive projections.
 /// Stateful callbacks renew all bases before resuming native code, including

@@ -241,8 +241,8 @@ a later operand overwrites the source. Preserve the selected value
 through joins. All scalar call plans use the same ordered definition
 IDs as ordinary scalar operations. An outgoing move aliases the evaluated
 definition, regardless of intervening work. An expansion or private
-register entry can take the values directly. A pointer
-entry needs contiguous words. The Runtime path receives the original
+machine entry takes the typed values directly, including stack arguments.
+The C adapter reads contiguous words. The Runtime path receives the original
 call-site word PC and a native-stack scalar snapshot, including when
 private admission fails. For calls in bodies with reference slots or
 outgoing reference windows, generated code stages the roots and

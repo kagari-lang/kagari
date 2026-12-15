@@ -193,8 +193,9 @@ The value word can hold scalar bits, a copy of a still rooted
 reference or zero for Unit. A child never publishes a PC for its
 caller. A C adapter publishes its own PC only on success and can
 write only a scalar to the output pointer.
-Wider inputs and loop parameters use a bank pointer instead of scalar
-words. No private signature crosses an image or AOT boundary.
+Each scalar parameter uses its Compact register type, including for
+looping bodies. The platform assigns registers and outgoing stack
+locations. No private signature crosses an image or AOT boundary.
 
 Before entering code, check the final frame size including the adapter
 and reserve helper headroom on the embedding thread's stack. The
@@ -351,13 +352,12 @@ always retire the full window logically.
 Scalar locals are SSA values. In any body, a scalar argument can
 outlive the local value it captured. A move of 7 followed by a write
 of 9 to the source still passes 7. Each predecessor supplies its own
-evaluated value at a join. Materialize the selected inputs on the
-pointer or Runtime edge, including a private capacity miss.
-
-An acyclic entry accepts up to three
-scalar words in registers, or two with Windows fastcall. Wider entries
-and loops read the full prefix from the supplied snapshot or bank
-before reusing storage. Each [consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
+evaluated value at a join. Materialize the selected inputs for Runtime,
+including on a private capacity miss. The C adapter reads canonical
+words before entering the core. A private edge and an expansion
+[bind the same typed definitions](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs).
+Only the capture prefix needs unpacking at that edge.
+Each [consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
 retires the whole outgoing window, including arguments outside the call's
 actual range. A non-consuming effect can intervene. For example, a
 caller can stage its second argument, allocate an array, then stage
@@ -381,7 +381,7 @@ A miss cannot reach the success join. Unit carries no result word.
 For [scalar snapshots](../../spec/codegen-backend.md), one ordered
 range identifies the evaluated operands. Each expanded body owns its
 value IDs. Restore the caller's table before publishing its result.
-A pointer entry and an uncommitted miss use the same checked spill.
+An uncommitted miss uses the original checked spill.
 
 For a complete adjacent sequence of outgoing root copies, the
 [argument proof](../../../crates/kagari-exec/src/jit.rs)

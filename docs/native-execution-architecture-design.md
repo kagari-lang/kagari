@@ -2790,6 +2790,51 @@ and Host reentry passed locally. The [Windows object and JIT test](../crates/kag
 now crosses the loop threshold and checks the sixth page. Its execution
 and the full matrix remain with CI.
 
+### NA02 typed scalar operands
+
+From scratch the callee's verified slot prefix determines the machine
+signature. Loop shape has no role in argument representation. Use the
+[target ABI](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+for registers and outgoing stack slots. The [executable limit](../crates/kagari-exec/src/decode_limits.rs)
+of 4,096 inputs including captures fits Cranelift's block parameter
+indices with context and credit. The 65,535-slot bank ceiling is a
+separate storage bound. Private and expanded calls share ordered SSA
+operands. Unpack closure fields and C ingress once. Keep rooted handoff,
+the two result words and actual Runtime materialization on a miss.
+
+The [542-argument test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/calls.rs)
+exposed both a stage write and missing outgoing stack arguments on the
+former route. It checks both entries, a permuted NaN payload, negative
+zero, signed input and Boolean selection beyond the register banks.
+Locally 13 backend cases, three cancellation cases, the wide call with
+diagnostic counts and with explicit backend credit under cancellation,
+12 SDK cases and a source-free provider/root return passed. Structure,
+formatting, workspace Clippy, links and diff passed. Windows stack
+assignment, full matrices and platform timing remain open.
+
+Same M1 Max, Rust 1.100 and release protocol as physical storage
+admission. Six alternating process pairs against `dfac72b8f`, two warm
+and five measured samples, 10 ms batches except unbatched 26/27.
+Checked VM and JIT totals and diagnostic private routes were unchanged
+on all seven controls. 26/27 measured 30.51/30.24 ms. Hot-last 128/129
+were 9.47/9.46 µs. Hot-first 128/129 fell from 64.49/100.68 to
+55.40/63.07 µs. The three i32 arguments now arrive in W2–W4 without
+the three word stores and loads. Hand CLIF on the same checked step
+and cold arms, six reversing processes as above, took 39.6 µs staged,
+37.2 µs typed with pending publication, 18.6 µs with credit and packed
+status alone and 14.0 µs with only the typed computation and status.
+
+Site 193 regressed from 15.31 to 23.41 µs (1.529× paired). Child
+instructions match. The parent now keeps both the typed increment
+and its sign extension for cold replay across the call, alongside
+two stack addresses. The loop spills the result at SP+24 and reloads
+it each iteration. Hand CLIF with 192 cold checked branches, typed
+arguments, context, credit guard and packed results takes 14.04 µs
+without this spill, but has no Runtime recovery. Register allocation
+chooses the spill. Materialization for an unexposed arithmetic child
+first enters at private admission. Remove that obligation at its
+owner and remeasure both layouts. Keep these gaps open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

@@ -1,7 +1,7 @@
 //! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
 use super::{
-    BodyLowering, Ingress, abi,
+    BodyLowering, abi,
     numeric::{Exit, Operand},
 };
 use crate::{
@@ -355,7 +355,7 @@ impl BodyLowering<'_> {
             let value = match step {
                 Step::Constant { ty, bits } => {
                     let bits = self.builder.ins().iconst(types::I64, bits as i64);
-                    (ty, self.unpack_scalar(ty, bits)?)
+                    (ty, abi::unpack_scalar(&mut self.builder, ty, bits)?)
                 }
                 Step::Numeric { op, lhs, rhs } => {
                     let lhs = Operand::Value(resolve(self, &values, lhs)?);
@@ -474,7 +474,7 @@ impl BodyLowering<'_> {
         for index in 0..self.calls.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
-            let value = self.parameter(Ingress::Bank(args), index, ty)?;
+            let value = abi::load_parameter(&mut self.builder, args, index, ty)?;
             self.builder.def_var(var, value);
         }
         self.entry()?;

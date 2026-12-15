@@ -1,7 +1,7 @@
 //! Read live receivers from rooted outgoing windows. Misses occur before
 //! clearing any staged roots and resume at the caller's original call PC.
 use super::{BodyLowering, displacement};
-use crate::internal_error;
+use crate::{internal_error, jit::compact::abi};
 use cranelift_codegen::ir::{self, InstBuilder, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
@@ -119,7 +119,7 @@ impl BodyLowering<'_> {
             Some((receiver, count)) if index < u16::from(count) => {
                 let owner = self.load_root(receiver)?;
                 let bits = self.prefix_word(owner, index);
-                return self.unpack_scalar(ty, bits);
+                return abi::unpack_scalar(&mut self.builder, ty, bits);
             }
             Some((_, count)) => index - u16::from(count),
             None => index,
@@ -130,6 +130,6 @@ impl BodyLowering<'_> {
             return Ok(value);
         }
         let bits = self.pack_scalar(actual, value);
-        self.unpack_scalar(ty, bits)
+        abi::unpack_scalar(&mut self.builder, ty, bits)
     }
 }

@@ -221,7 +221,7 @@ impl BodyLowering<'_> {
         }
         self.require(ready, miss);
         let credit = self.builder.ins().iadd_imm_s(available, -(cost as i64));
-        let frame = self.child_inputs(site, credit, target, cancel)?;
+        let frame = self.child_inputs(site, credit, cancel)?;
         if target.exposure == FrameExposure::DuringCall {
             self.push_child(site, frame.top);
         }
@@ -322,7 +322,6 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         credit: ir::Value,
-        target: abi::Target,
         cancel: &CancellationToken,
     ) -> Result<Child, BackendCompileError> {
         // Keep the caller's rooted receiver current for fault recovery.
@@ -338,8 +337,22 @@ impl BodyLowering<'_> {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
         };
-        self.populate_roots(site, top, &captured_refs, cancel)?;
-        let inputs = self.scalar_inputs(site, credit, target, &captured_scalars, cancel)?;
+        let body = self
+            .bodies
+            .get(site.target)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| internal_error("unknown direct target"))?;
+        let root_count = if EXECUTION_CANCELLATION {
+            usize::from(site.extents[0])
+        } else {
+            body.refs.len()
+        };
+        self.populate_roots(site, top, root_count, &captured_refs, cancel)?;
+        let mut inputs = abi::inputs(body, self.vmctx, credit);
+        self.bind_scalars(site, body, &captured_scalars, |_, _, value| {
+            inputs.push(value);
+            Ok(())
+        })?;
         Ok(Child { roots, top, inputs })
     }
 
@@ -361,19 +374,10 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         top: ir::Value,
+        roots: usize,
         captures: &[ir::Value],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let body = self
-            .bodies
-            .get(site.target)
-            .and_then(Option::as_ref)
-            .ok_or_else(|| internal_error("unknown direct target"))?;
-        let roots = if EXECUTION_CANCELLATION {
-            usize::from(site.extents[0])
-        } else {
-            body.refs.len()
-        };
         let users = usize::from(site.args.roots);
         let args = users + captures.len();
         if args > roots || roots > usize::from(site.extents[0]) {
@@ -395,47 +399,6 @@ impl BodyLowering<'_> {
             self.store_word(top, (captures.len() + i) as u32, word)?;
         }
         clear_words(&mut self.builder, top, args as u32..roots as u32)
-    }
-
-    // A pointer entry reads its complete prefix before reusing the
-    // admitted raw stage. A register entry needs no physical snapshot.
-    fn scalar_inputs(
-        &mut self,
-        site: &DirectCall,
-        credit: ir::Value,
-        target: abi::Target,
-        captures: &[ir::Value],
-        cancel: &CancellationToken,
-    ) -> Result<Vec<ir::Value>, BackendCompileError> {
-        let mut inputs = target.inputs(self.vmctx, credit);
-        let operands = self.arguments(site.args.scalars)?;
-        let arity = captures.len() + operands.len();
-        if arity > usize::from(site.extents[1]) {
-            return Err(internal_error("invalid direct scalar window"));
-        }
-        if let Some(n) = target.words {
-            if usize::from(n) != arity {
-                return Err(internal_error("inconsistent direct scalar arity"));
-            }
-            inputs.extend_from_slice(captures);
-            for operand in operands {
-                check_cancel(cancel)?;
-                inputs.push(self.argument_bits(operand)?);
-            }
-        } else {
-            let stage = self.scalar_stage();
-            inputs.push(stage);
-            for (i, &word) in captures.iter().enumerate() {
-                check_cancel(cancel)?;
-                self.store_word(stage, i as u32, word)?;
-            }
-            for (i, operand) in operands.enumerate() {
-                check_cancel(cancel)?;
-                let bits = self.argument_bits(operand)?;
-                self.store_word(stage, (captures.len() + i) as u32, bits)?;
-            }
-        }
-        Ok(inputs)
     }
 
     fn set_banks(&mut self, site: &DirectCall, pending: ir::Value, roots: ir::Value) {

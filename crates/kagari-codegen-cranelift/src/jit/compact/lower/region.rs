@@ -120,7 +120,6 @@ impl<'a> BodyLowering<'a> {
             writes: Vec::new(),
             miss,
         };
-        let mut snapshot = self.arguments(site.args.scalars)?;
         let (ref_prefix, scalar_prefix) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
@@ -145,22 +144,11 @@ impl<'a> BodyLowering<'a> {
             root_vars.insert(index as u32, v);
         }
         let flow = Flow::new(&mut self.builder, body, cancel)?;
-        for index in 0..body.param_count {
-            let (ty, var) = flow.value(index as u32)?;
-            let value = if let Some(&bits) = scalar_prefix.get(index) {
-                self.unpack_scalar(ty, bits)?
-            } else {
-                let operand = snapshot
-                    .next()
-                    .ok_or_else(|| internal_error("missing expanded scalar parameter"))?;
-                let (actual, value) = self.argument(operand)?;
-                if actual != ty {
-                    return Err(internal_error("mismatched expanded parameter type"));
-                }
-                value
-            };
-            self.builder.def_var(var, value);
-        }
+        self.bind_scalars(site, body, &scalar_prefix, |builder, index, value| {
+            let (_, var) = flow.value(index)?;
+            builder.def_var(var, value);
+            Ok(())
+        })?;
         let destination = match site.result {
             JitSlot::Empty => Destination::Unit,
             JitSlot::Scalar(dst) => {
