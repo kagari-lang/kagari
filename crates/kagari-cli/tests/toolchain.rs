@@ -17,6 +17,7 @@ use kagari_stdlib::{io, portable};
 use std::fs;
 
 mod contracts;
+mod libraries;
 mod managed;
 mod support;
 mod ui;

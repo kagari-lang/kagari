@@ -20,8 +20,9 @@ resolution, filesystem boundaries, output defaults and execution commands.
 implicit libraries. It follows declared modules within the parent directory
 of the input. `--single-file` reads only the named source. Without an explicit
 `--name`, this mode has the same identity and stripped output as `kg build FILE`.
-For other roots the compiler derives identity from the physical source origin
-and the logical name, defaulting to the input stem.
+Library roots always have a name. For named and module tree roots the
+compiler derives identity from the physical source origin and the logical
+name, defaulting to the input stem.
 
 ```sh
 kgc main.kgr --kind app --std io --emit kapp,mir,dep-info --out-dir build
@@ -51,6 +52,38 @@ kgc standalone.kgr --single-file --profile release --overflow-checks on
   and rejects ambiguous filenames, including control characters and wildcard
   syntax. Embedded providers, absent candidates and unreferenced files do
   not appear. An external build rule must detect new module candidates.
+
+### Library units
+
+Use a [compiler pair](artifacts.md#compiler-inputs) to build another root
+without the upstream source tree. For example, after the first two commands
+the server needs only its own sources and the two unit directories.
+
+```sh
+kgc rules/src/lib.kgr --name rules --kind lib --emit unit,dep-info --out-dir build/rules
+kgc combat/src/lib.kgr --name combat --kind lib --extern formula=build/rules --out-dir build/combat
+kgc server.kgr --extern combat=build/combat --dep-unit build/rules --out-dir build/server
+```
+
+- `--kind lib` writes `unit.kmeta` and `unit.kimpl` in `--out-dir`, defaulting
+  to `NAME.unit` beside the source. Select `unit` (default), `metadata` or
+  `dep-info` with `--emit`. A unit already includes metadata. Metadata alone
+  defaults to `NAME.kmeta` and supports `-o`. A library has no MIR or
+  `--strip-debug` output option.
+- Repeat `--extern ALIAS=DIR` for direct imports. Supply the rest of the
+  selected closure once per package using `--dep-unit DIR`. Only combat sees
+  `formula` above. Supply the same Std selection, effective overflow policy
+  and any required [Host aliases and contracts](#host-contract-inputs).
+  Missing, duplicate, unrelated or conflicting units fail the request.
+- The compiler reads the two fixed members of each explicit directory.
+  Paths must be stable during acquisition. Links, reparse points and
+  non-regular members are rejected. A depfile includes both member paths,
+  contract files and actual root sources. It omits the library's original
+  source paths. Even an incremental hit requires the current inputs.
+- A package with companions writes each `dep-DIGEST.kbc` beside the root.
+  Use `--out-dir` for multi-file output. Companions are replaced before
+  their root. Pass each reported dependency to `kg run` with `--dep`.
+  An application combines its selected suppliers into one file.
 
 ## Script integer overflow
 
@@ -143,7 +176,9 @@ Use `--incremental` to opt in for release or `--no-incremental` to force
 compilation. Both paths publish managed outputs. For explicit files use
 `kgc --incremental DIR` to cache successful products under
 `DIR/kagari/standalone/`. The default `--no-incremental` bypasses that store.
-Dep-info is regenerated for the requested destinations. Oversized products
+Hits recheck complete library pairs or executable graphs and regenerate
+dep-info for the current inputs and destinations. Metadata and dep-info
+without another product bypass this cache. Oversized products
 can still be written without entering the standalone cache.
 
 Every request repeats discovery and matches captured content, provider
@@ -470,8 +505,9 @@ Run clears the display before executing and leaves program streams alone.
 JSON output is newline-delimited objects on stdout, ending with one summary.
 A build emits sorted diagnostics, then one `artifact` per available product
 in context and path order. Each has a `context` (package name, explicit root
-name or standalone file), `kind` (`kbc`, `kapp`, `mir`, `dep-info` or `aot`),
-`path` and ordered `dependencies` containing paths. A failed replacement
+name or standalone file), `kind` (`kbc`, `kapp`, `unit`, `metadata`,
+`mir`, `dep-info` or `aot`), `path` and ordered `dependencies` containing paths.
+A `unit` reports its metadata path with the implementation as its dependency. A failed replacement
 never advertises the failed destination or its previous contents. Already
 published products remain visible even if a later output fails.
 Every diagnostic includes `slug`, which is null for lints and operational

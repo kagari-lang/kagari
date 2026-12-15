@@ -11,7 +11,8 @@ use self::manifest::{Generation, Owner};
 use crate::{
     CliError,
     args::{ProjectArgs, ScriptBuild},
-    project::{locate, output::Delivery, package_error},
+    delivery::Delivery,
+    project::{locate, package_error},
     publication::Staged,
     report::product::Product,
     storage::{Store, directory, file},

@@ -450,6 +450,26 @@ The observer can cancel through the request token. Independent drivers may
 call a shared observer concurrently. Checked modules and artifacts retain no
 observer or workspace progress state.
 
+### Independent libraries
+
+Use [StandaloneCapture](../../crates/kagari/src/engine/source/standalone.rs)
+with a named producer and call `compile_library(overflow, cancel)`. Transfer
+the two buffers returned by `LibraryUnit::into_parts`. The consumer supplies
+its own providers and calls `LibraryUnit::from_bytes` on the pair. Add each
+unit to [LibraryInputs](../../crates/kagari/src/engine/source/units.rs)
+with `insert(Some(alias), unit)` for a direct import or `insert(None, unit)`
+for a transitive supplier. Call `with_libraries(inputs, overflow, cancel)`
+on the consumer capture before fingerprinting and compilation. The effective
+overflow policy must also match at lowering.
+
+Pair decoding checks framing and identity. Compilation independently checks
+the [records](artifacts.md#compiler-inputs) with the supplied providers.
+Imported documents have generated locations and are read-only. The caller
+owns acquisition and may relocate the pair without changing the supplier.
+The `interface()` digest describes checked declarations and template
+dependencies after verification. Use the complete capture fingerprint
+and output settings for product reuse.
+
 ## Direct source preparation
 
 The `source` feature enables `Engine::builder().with_overflow_checks(bool)`.

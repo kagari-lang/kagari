@@ -1,7 +1,7 @@
 //! Only content digests select managed files. Recorded paths are checked
 //! against that derivation and never joined to a filesystem root directly.
 use super::{digest, failure, json, valid_digest};
-use crate::{CliError, project::output::Delivery, report::product::Product};
+use crate::{CliError, delivery::Delivery, report::product::Product};
 use kagari_base::decode_limits::bounded_vec;
 use kagari_bytecode::{
     artifact::{ArtifactKind, MAX_DEPENDENCIES},

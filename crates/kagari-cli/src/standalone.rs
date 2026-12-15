@@ -1,25 +1,25 @@
 //! Explicit compilation requests shared by kgc and the kg build FILE shortcut.
 mod cache;
 mod dep_info;
+mod libraries;
+mod products;
 
-use self::cache::Cache;
+use self::{
+    cache::Cache,
+    libraries::Libraries,
+    products::{Emit, Products},
+};
 use std::{
     collections::BTreeMap,
     env,
-    ffi::OsStr,
-    fs,
     path::{Path, PathBuf},
-    slice,
 };
 
 use clap::{Parser, ValueEnum};
-use kagari::{
-    engine::source::{
-        SourceSession,
-        driver::Driver,
-        standalone::{SourceMode, Standalone},
-    },
-    error::EmbeddingError,
+use kagari::engine::source::{
+    ArtifactOptions, SourceSession,
+    driver::Driver,
+    standalone::{SourceMode, Standalone},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
@@ -29,10 +29,10 @@ use crate::{
     CliError,
     args::{OutputOptions, ScriptBuild, file_path},
     contracts::Contracts,
+    delivery::Delivery,
     embedding_error,
     progress::{Request, Unit},
-    publication::Staged,
-    report::{MessageFormat, Report, product::Product},
+    report::{MessageFormat, Report},
 };
 
 #[derive(Parser)]
@@ -53,9 +53,9 @@ struct Compiler {
     #[arg(long)]
     name: Option<String>,
 
-    /// Select a package or a self-contained application.
-    #[arg(long, default_value = "pkg", value_name = "pkg|app", value_parser = kind)]
-    kind: ArtifactKind,
+    /// Select a reusable library unit, package, or self-contained application.
+    #[arg(long, value_enum, default_value = "pkg")]
+    kind: Kind,
 
     /// Select all, none, or comma-separated Std groups. Core and Alloc remain.
     #[arg(long = "std", default_value = "all", value_name = "all|none|LIST", value_parser = groups)]
@@ -64,7 +64,11 @@ struct Compiler {
     #[command(flatten)]
     contracts: Contracts,
 
-    /// Select the output files. Defaults to kbc for pkg and kapp for app.
+    #[command(flatten)]
+    libraries: Libraries,
+
+    /// Defaults to unit for lib, kbc for pkg and kapp for app.
+    /// A unit includes metadata. Metadata alone cannot satisfy --extern.
     #[arg(long, value_enum, value_delimiter = ',')]
     emit: Vec<Emit>,
 
@@ -72,11 +76,13 @@ struct Compiler {
     #[arg(short, long, conflicts_with = "out_dir", value_parser = file_path())]
     output: Option<PathBuf>,
 
-    /// Create outputs in this directory. Defaults to the source directory.
+    /// Create outputs here. A library unit defaults to <name>.unit under the
+    /// source directory. Other outputs default to the source directory.
     #[arg(long)]
     out_dir: Option<PathBuf>,
 
-    /// Reuse exact standalone products under DIR/kagari/standalone.
+    /// Reuse verified products under DIR/kagari/standalone.
+    /// Metadata or dep-info alone always requires fresh compilation.
     #[arg(long, value_name = "DIR", conflicts_with = "no_incremental")]
     incremental: Option<PathBuf>,
 
@@ -95,11 +101,28 @@ struct Compiler {
     diagnostics: OutputOptions,
 }
 
-fn kind(name: &str) -> Result<ArtifactKind, &'static str> {
-    match name {
-        "pkg" => Ok(ArtifactKind::Package),
-        "app" => Ok(ArtifactKind::Application),
-        _ => Err("expected pkg or app"),
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Kind {
+    Lib,
+    Pkg,
+    App,
+}
+
+impl Kind {
+    fn artifact(self) -> Option<ArtifactKind> {
+        match self {
+            Self::Lib => None,
+            Self::Pkg => Some(ArtifactKind::Package),
+            Self::App => Some(ArtifactKind::Application),
+        }
+    }
+
+    fn primary(self) -> Emit {
+        match self {
+            Self::Lib => Emit::Unit,
+            Self::Pkg => Emit::Kbc,
+            Self::App => Emit::Kapp,
+        }
     }
 }
 
@@ -116,25 +139,6 @@ fn groups(value: &str) -> Result<Selection, String> {
                     .ok_or_else(|| format!("unknown Std group {name:?}"))
             })
             .collect(),
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
-enum Emit {
-    Kbc,
-    Kapp,
-    Mir,
-    DepInfo,
-}
-
-impl Emit {
-    fn extension(self) -> &'static str {
-        match self {
-            Self::Kbc => "kbc",
-            Self::Kapp => "kapp",
-            Self::Mir => "mir",
-            Self::DepInfo => "d",
-        }
     }
 }
 
@@ -156,11 +160,15 @@ pub(super) fn single_file(
 ) -> Result<(), CliError> {
     Compiler {
         source,
-        kind,
+        kind: match kind {
+            ArtifactKind::Package => Kind::Pkg,
+            ArtifactKind::Application => Kind::App,
+        },
         single_file: true,
         name: None,
         providers: Selection::all(),
         contracts: Contracts::default(),
+        libraries: Libraries::default(),
         emit: Vec::new(),
         output: Some(output),
         out_dir: None,
@@ -174,69 +182,6 @@ pub(super) fn single_file(
 }
 
 impl Compiler {
-    fn outputs(&self) -> Result<BTreeMap<Emit, PathBuf>, CliError> {
-        if !self.contracts.is_empty() && self.kind == ArtifactKind::Application {
-            return Err(CliError::message(
-                2,
-                "--host-contract requires --kind pkg. Load the package in a configured embedding host.",
-            ));
-        }
-        if self.source.extension() != Some(OsStr::new("kgr")) {
-            return Err(CliError::message(2, "expected a .kgr source file"));
-        }
-        let binary = match self.kind {
-            ArtifactKind::Package => Emit::Kbc,
-            ArtifactKind::Application => Emit::Kapp,
-        };
-        let requested = if self.emit.is_empty() {
-            slice::from_ref(&binary)
-        } else {
-            &self.emit
-        };
-        if self.output.is_some() && requested.len() != 1 {
-            return Err(CliError::message(2, "-o requires exactly one output"));
-        }
-        let stem = self
-            .name
-            .as_deref()
-            .map(OsStr::new)
-            .or_else(|| self.source.file_stem())
-            .ok_or_else(|| CliError::message(2, "missing root name"))?;
-        if !matches!(Path::new(stem).file_name(), Some(name) if name == stem) {
-            return Err(CliError::message(2, "expected a simple root name"));
-        }
-        let dir = self
-            .out_dir
-            .as_deref()
-            .unwrap_or_else(|| self.source.parent().unwrap_or(Path::new(".")));
-        let mut paths = BTreeMap::new();
-        for &output in requested {
-            if matches!(output, Emit::Kbc | Emit::Kapp) && output != binary {
-                let kind = if binary == Emit::Kbc { "pkg" } else { "app" };
-                return Err(CliError::message(
-                    2,
-                    format!("--emit {} conflicts with --kind {kind}", output.extension()),
-                ));
-            }
-            let path = self.output.clone().unwrap_or_else(|| {
-                let mut filename = stem.to_owned();
-                filename.push(".");
-                filename.push(output.extension());
-                dir.join(filename)
-            });
-            if path.extension() != Some(OsStr::new(output.extension())) {
-                return Err(CliError::message(
-                    2,
-                    format!("expected a .{} output path", output.extension()),
-                ));
-            }
-            if paths.insert(output, path).is_some() {
-                return Err(CliError::message(2, "duplicate output in --emit"));
-            }
-        }
-        Ok(paths)
-    }
-
     fn run(&self) -> Result<(), CliError> {
         let paths = self.outputs()?;
         let request = Request::new("Building", self.diagnostics);
@@ -248,9 +193,9 @@ impl Compiler {
         let unit = request.unit(0, &context);
         let mut report = Report::new("build");
         let result = self.compile(&unit, &paths, &request.cancel);
-        let reused = result.as_ref().is_ok_and(|(_, hit)| *hit);
-        let result = result.and_then(|(products, _)| {
-            self.publish(&paths, products, &request.cancel, &context, &mut report)
+        let reused = result.as_ref().is_ok_and(|products| products.reused);
+        let result = result.and_then(|products| {
+            products.publish(self, &paths, &request.cancel, &context, &mut report)
         });
         if reused {
             unit.fresh();
@@ -272,55 +217,72 @@ impl Compiler {
         unit: &Unit<'_>,
         paths: &BTreeMap<Emit, PathBuf>,
         cancel: &CancellationToken,
-    ) -> Result<(BTreeMap<Emit, Vec<u8>>, bool), CliError> {
+    ) -> Result<Products, CliError> {
         let mode = if self.single_file {
             SourceMode::SingleFile
         } else {
             SourceMode::ModuleTree
+        };
+        let name = if self.kind == Kind::Lib {
+            Some(
+                self.stem()?
+                    .to_str()
+                    .ok_or_else(|| CliError::message(2, "expected a UTF-8 library name"))?,
+            )
+        } else {
+            self.name.as_deref()
         };
         let mut session = SourceSession::with_std_modules(None, self.providers.iter(), cancel)
             .map_err(embedding_error)?;
         let contracts = self
             .contracts
             .bind(&mut session, Path::new("."), None, cancel)?;
-        let driver = unit.capture_driver();
-        let capture = driver
-            .capture_standalone(&session, &self.source, mode, self.name.as_deref(), cancel)
+        let libraries = self.libraries.capture(cancel)?;
+        let options = self.script.options(cancel);
+        let overflow = options.lowering.overflow;
+        let capture = unit
+            .capture_driver()
+            .capture_standalone(&session, &self.source, mode, name, cancel)
+            .and_then(|capture| capture.with_libraries(libraries.inputs, overflow, cancel))
             .map_err(embedding_error)?;
-        let cache = if let Some(dir) = &self.incremental {
+        let mut inputs = capture.inputs().to_vec();
+        inputs.extend(contracts);
+        inputs.extend(libraries.files);
+
+        let cache = if let Some(dir) = &self.incremental
+            && paths.keys().any(|slot| slot.cacheable())
+        {
             let fingerprint = capture.fingerprint(cancel).map_err(embedding_error)?;
             Some(Cache::open(dir, self, &fingerprint, paths, cancel)?)
         } else {
             None
         };
-        let dep_info = if paths.contains_key(&Emit::DepInfo) {
-            let targets = paths.values().cloned().collect::<Vec<_>>();
-            let inputs = capture.inputs().iter().chain(&contracts);
-            Some(dep_info::render(&targets, inputs, cancel)?)
-        } else {
-            None
-        };
         let cached = cache
             .as_ref()
-            .map(|cache| cache.load(cancel))
+            .map(|cache| cache.load(&libraries.names, cancel))
             .transpose()?
             .flatten();
-        let reused = cached.is_some();
-        let mut products = if let Some(products) = cached {
-            products
+        let mut products = if let Some(hit) = cached {
+            hit
         } else {
             let driver = unit.driver();
-            let checked = capture.compile(cancel).map_err(embedding_error)?;
-            let products = self.encode(driver, &checked, paths, cancel)?;
-            if let Some(cache) = cache {
-                cache.publish(&products, cancel)?;
+            if self.kind == Kind::Lib {
+                let library = capture
+                    .compile_library(overflow, cancel)
+                    .map_err(embedding_error)?;
+                Products::library(paths, library)
+            } else {
+                let checked = capture.compile(cancel).map_err(embedding_error)?;
+                self.encode(driver, &checked, paths, &libraries.names, &options)?
             }
-            products
         };
-        if let Some(bytes) = dep_info {
-            products.insert(Emit::DepInfo, bytes);
+        products.complete(self, paths, &inputs, cancel)?;
+        if !products.reused
+            && let Some(cache) = cache
+        {
+            cache.publish(&products, cancel)?;
         }
-        Ok((products, reused))
+        Ok(products)
     }
 
     fn encode(
@@ -328,79 +290,39 @@ impl Compiler {
         driver: Driver<'_>,
         capture: &Standalone,
         paths: &BTreeMap<Emit, PathBuf>,
-        cancel: &CancellationToken,
-    ) -> Result<BTreeMap<Emit, Vec<u8>>, CliError> {
-        let mut products = BTreeMap::new();
+        names: &BTreeMap<String, String>,
+        options: &ArtifactOptions,
+    ) -> Result<Products, CliError> {
+        let mut products = Products::default();
         if paths.keys().any(|output| *output != Emit::DepInfo) {
-            let options = self.script.options(cancel);
+            let cancel = &options.lowering.cancel;
             let lowered = driver
                 .lower(&capture.checked, &options.lowering)
                 .map_err(embedding_error)?;
             if paths.contains_key(&Emit::Mir) {
-                products.insert(
+                products.files.insert(
                     Emit::Mir,
                     lowered.render_mir().map_err(embedding_error)?.into_bytes(),
                 );
             }
-            if paths.contains_key(&Emit::Kbc) || paths.contains_key(&Emit::Kapp) {
+            let output = self.kind.primary();
+            if let Some(path) = paths.get(&output)
+                && let Some(kind) = self.kind.artifact()
+            {
                 let artifact = lowered
                     .into_artifact(!self.single_file && !self.strip_debug)
                     .map_err(embedding_error)?;
-                let (output, bytes) = match self.kind {
-                    ArtifactKind::Package => (Emit::Kbc, artifact.to_bytes(cancel)),
-                    ArtifactKind::Application => {
-                        (Emit::Kapp, artifact.to_application_bytes(cancel))
-                    }
-                };
-                let bytes = bytes.map_err(|error| {
-                    if cancel.check().is_err() {
-                        embedding_error(EmbeddingError::Cancelled)
-                    } else {
-                        CliError::message(1, error.to_string())
-                    }
-                })?;
-                products.insert(output, bytes);
+                let delivery = Delivery::encode(
+                    &artifact,
+                    kind,
+                    capture.checked.module_identity().package(),
+                    names,
+                    cancel,
+                )?;
+                delivery.verify(kind, cancel)?;
+                products.add_delivery(output, path, delivery);
             }
         }
-
         Ok(products)
-    }
-
-    // Complete checking and staging before the first file replacement.
-    fn publish(
-        &self,
-        paths: &BTreeMap<Emit, PathBuf>,
-        products: BTreeMap<Emit, Vec<u8>>,
-        cancel: &CancellationToken,
-        context: &str,
-        report: &mut Report,
-    ) -> Result<(), CliError> {
-        cancel
-            .check()
-            .map_err(|_| embedding_error(EmbeddingError::Cancelled))?;
-        if let Some(directory) = &self.out_dir {
-            fs::create_dir_all(directory).map_err(|error| {
-                CliError::message(1, format!("cannot create {}: {error}", directory.display()))
-            })?;
-        }
-        let mut prepared = Vec::new();
-        for (output, bytes) in products {
-            let path = &paths[&output];
-            prepared.push((output, path, Staged::write(path, &bytes)?));
-        }
-        cancel
-            .check()
-            .map_err(|_| embedding_error(EmbeddingError::Cancelled))?;
-        for (output, path, staged) in prepared {
-            staged.replace(path)?;
-            let kind = match output {
-                Emit::DepInfo => "dep-info",
-                _ => output.extension(),
-            };
-            report
-                .products
-                .push(Product::standalone(context, kind, path));
-        }
-        Ok(())
     }
 }

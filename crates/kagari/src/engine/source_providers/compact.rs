@@ -30,6 +30,7 @@ impl SourceProviders {
             generated: Default::default(),
             explicit: Default::default(),
             contracts: Default::default(),
+            platform: None,
             aliases: Default::default(),
             prelude: None,
         };

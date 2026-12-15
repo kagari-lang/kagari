@@ -5,7 +5,7 @@ use super::{
     manifest::{Entry, Generation},
     read, revision_checked,
 };
-use crate::{CliError, project::output::Delivery, storage::directory};
+use crate::{CliError, delivery::Delivery, storage::directory};
 use kagari_base::cancellation::CancellationToken;
 use std::path::Path;
 

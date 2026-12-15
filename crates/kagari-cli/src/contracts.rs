@@ -1,4 +1,4 @@
-//! Explicit declaration inputs shared by project commands and kgc.
+//! Explicit provider inputs and bounded reads shared by project commands and kgc.
 
 use crate::{CliError, embedding_error};
 use clap::Args;
@@ -21,9 +21,9 @@ pub(crate) struct Contracts {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Binding {
-    alias: String,
-    path: PathBuf,
+pub(super) struct Binding {
+    pub alias: String,
+    pub path: PathBuf,
 }
 
 impl FromStr for Binding {
@@ -106,13 +106,15 @@ impl Contracts {
                     format!("Host contract {path:?} is outside --input-root"),
                 ));
             }
-            let contract = read(&path, cancel).map_err(|error| {
-                if error.is_cancelled() {
-                    embedding_error(EmbeddingError::Cancelled)
-                } else {
-                    failure(error.to_string())
-                }
-            })?;
+            let contract = read(&path, HostContract::MAX_BYTES, cancel)
+                .and_then(|bytes| HostContract::from_bytes(&bytes, cancel))
+                .map_err(|error| {
+                    if error.is_cancelled() {
+                        embedding_error(EmbeddingError::Cancelled)
+                    } else {
+                        failure(error.to_string())
+                    }
+                })?;
             session
                 .bind_host_contract(&binding.alias, contract, cancel)
                 .map_err(embedding_error)?;
@@ -122,18 +124,25 @@ impl Contracts {
     }
 }
 
-fn read(path: &Path, cancel: &CancellationToken) -> Result<HostContract, Error> {
+pub(super) fn read(
+    path: &Path,
+    limit: usize,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, Error> {
     if !fs::metadata(path)?.is_file() {
         return Err(Error::Configuration("expected a regular file".into()));
     }
-    let mut file = File::open(path)?.take(HostContract::MAX_BYTES as u64 + 1);
+    let mut file = File::open(path)?.take(limit as u64 + 1);
     let mut bytes = Vec::new();
     let mut chunk = [0; 16 * 1024];
     loop {
         cancel.check()?;
         let len = file.read(&mut chunk)?;
         if len == 0 {
-            return HostContract::from_bytes(&bytes, cancel);
+            return Ok(bytes);
+        }
+        if len > limit - bytes.len() {
+            return Err(Error::Configuration(format!("input exceeds {limit} bytes")));
         }
         bytes.extend_from_slice(&chunk[..len]);
     }

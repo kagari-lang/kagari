@@ -2,8 +2,9 @@ use super::{MANIFEST, Target, clean, digest};
 use crate::{
     args::ScriptBuild,
     compact::{export_artifact, source_session},
+    delivery::Delivery,
     progress::Request,
-    project::{Acquisition, output::Delivery, tests::fixture},
+    project::{Acquisition, tests::fixture},
 };
 use kagari::engine::source::driver::Driver;
 use kagari_base::cancellation::CancellationToken;
@@ -22,7 +23,7 @@ fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() 
     let script = ScriptBuild::default();
     let artifact = export_artifact(Driver::default(), &checked, script, cancel).unwrap();
     let kind = ArtifactKind::Package;
-    let encode = || Delivery::encode(inputs, &artifact, kind, cancel).unwrap();
+    let encode = || Delivery::project(inputs, &artifact, kind, cancel).unwrap();
     let target = Target::open(&workspace, None, script).unwrap();
     let begin = || target.begin(inputs.root(), kind, cancel).unwrap();
     let old = begin();

@@ -4,7 +4,7 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        source::{CheckedModule, analysis_error, inputs::CheckedInputs},
+        source::{CheckedModule, analysis_error, inputs::CheckedInputs, units::LibraryContext},
         source_providers::ProviderSelection,
     },
     error::EmbeddingError,
@@ -31,8 +31,10 @@ impl SourceAnalysis {
         root: FileId,
         provenance: Option<PackageBuildInput>,
         source_providers: ProviderSelection,
+        libraries: Option<LibraryContext>,
     ) -> CompileResult<Self> {
-        let inputs = CheckedInputs::capture(&snapshot, root, provenance, source_providers)?;
+        let inputs =
+            CheckedInputs::capture(&snapshot, root, provenance, source_providers, libraries)?;
         Ok(Self {
             snapshot,
             root,

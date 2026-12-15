@@ -243,10 +243,9 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   cover stable codes, source revisions and recovery. See [CLI output](spec/toolchain-tools.md#output-contracts)
   for progress, error limits, products and deterministic JSON reports.
 - [Incremental builds, target layout and the kgc compiler](incremental-build-and-target-layout-design.md)
-  proposes a shared driver, atomic publication under `target/kagari/` and
-  cross-process reuse of complete roots. Later phases cover independent library
-  units, explicit Host contracts, package scheduling and reuse of checked bodies
-  and MIR. The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler) is available. IB04 is active. See the [shared sequence and acceptance
+  covers package scheduling (IB05) and reuse of checked bodies and MIR (IB06).
+  The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler)
+  accepts library units and Host contracts. See the [shared sequence and acceptance
   scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
   for the interop, diagnostics and build plans.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):

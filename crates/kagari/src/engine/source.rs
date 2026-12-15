@@ -10,6 +10,7 @@ pub(crate) mod inputs;
 pub mod observer;
 pub(crate) mod replay;
 pub mod standalone;
+pub mod units;
 
 #[cfg(feature = "stdlib")]
 pub use exports::standard;
@@ -474,6 +475,6 @@ impl SourceSession {
         cancel: &CancellationToken,
     ) -> CompileResult<SourceAnalysis> {
         let (snapshot, providers) = self.analyze_inputs(source, false, driver, cancel)?;
-        SourceAnalysis::capture(snapshot, file, None, providers)
+        SourceAnalysis::capture(snapshot, file, None, providers, None)
     }
 }

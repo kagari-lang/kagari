@@ -1,6 +1,6 @@
 # Incremental builds, target layout and the kgc compiler
 
-> **Active in the joint rollout.** IB01–IB03 passed focused local acceptance. IB04 is active. The
+> **Active in the joint rollout.** IB01–IB04 passed focused local acceptance. IB05 is active. The
 > [roadmap](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
 > owns scheduling. The [package](spec/packages.md#build-inputs-and-updates),
 > [loading](spec/module-loading.md#cli-loading) and
@@ -152,7 +152,7 @@ the effective interface. When the compiler cannot prove independence, rebuild.
 | `.kapp` | Verified `KAPP` application with its script dependencies and a valid entry, subject to the standard installation contract |
 
 A library compile produces a **unit** pairing metadata and implementation
-records. Define the pair's physical encoding in IB04. Bind both parts to one
+records. The [pair format](spec/artifacts.md#compiler-inputs) binds both parts to one
 selection, compiler configuration and dependency inventory. The unit must
 identify the exact records by digest and support bounded decoding, identity
 resolution and validation before use. An interface hash alone cannot validate
@@ -675,7 +675,30 @@ the generation. Using `award-wide.kgr` published a new product. Focused
 analyzer tests covered rescans, stale overlays, cross-package imports,
 unrelated roots and scoped edits. A projection now returns a typed error to
 distinguish conflicting Host evidence. Local gates passed. CI owns the full
-workspace. Independent library units remain in IB04.
+workspace.
+
+**Library acceptance.** Like [rustc monomorphization](https://rustc-dev-guide.rust-lang.org/backend/monomorph.html)
+the consumer closes new concrete demands. Unlike a trusted compiler cache,
+the [library pair](spec/artifacts.md#compiler-inputs) crosses an untrusted
+input boundary. The consumer pays for reconstruction and checking of
+structural records before relying on any projected fact. This avoids a
+second verifier for open generics. The interface conservatively includes
+nonlocal declarations, all templates, provider and dependency interfaces.
+The exact key also covers ordinary implementations. Named roots now use
+the script package identity namespace so each supplier can be split by
+the existing archive writer. Rebuild previous named standalone products.
+
+The [process chain](../crates/kagari-cli/tests/libraries.rs) removes both
+upstream source files. A package with two companions prints `score=42`.
+A second root requests `f64` through a private generic helper and its
+application prints `double=3.5`. Tests reject direct private access, missing
+or hidden transitive dependencies, mixed revisions, bare companions and
+mismatched options. They cover metadata-only output, cache recovery,
+relocation and depfiles. A separate Host library calls a real Rust method
+through a stripped package and rejects a changed contract. Focused SDK
+and compiler checks cover forged trees, resealed metadata, policy pinning,
+ordinary edits, re-exports and template changes. Local gates passed. CI
+retains the wider feature, workspace and platform checks.
 
 ### IB05 — Package reuse and scheduling
 

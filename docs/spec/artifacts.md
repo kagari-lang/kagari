@@ -28,6 +28,37 @@ generic applications. A deployment that requires a custom game-server service
 uses a root package linked in the configured host. See
 [loading](module-loading.md) and [embedding](embedding-api.md).
 
+## Compiler inputs
+
+A [library unit](toolchain-tools.md#library-units) has two compiler inputs.
+Neither can be installed. An executable companion cannot substitute for them.
+
+- [Metadata](../../crates/kagari-compiler/src/source/unit.rs) records the
+  producer selection, compiler contract, analysis and provider environment,
+  policy, exact import edges, portable declarations, public names, template
+  evidence and symbolic implementation dependencies. Ordinary helper bodies
+  can change without changing the interface digest.
+- [Implementation records](../../crates/kagari/src/engine/source/units/syntax.rs)
+  encode physical module identities and ordered grammar trees, including
+  private helpers, literal spellings and significant attribute text.
+  Recipients can reconstruct program logic. Treat both files as sensitive.
+- The [pair format](../../crates/kagari/src/engine/source/units/wire.rs)
+  binds the implementation payload digest into metadata and the complete
+  metadata digest into the implementation header. A reader bounds frames
+  and checks compiler identity, canonical order, ownership and the entire
+  dependency inventory. It never opens recorded origins. The explicit
+  closure allows at most 256 units, 128 MiB of paired files and 64 MiB of
+  reconstructed documents including their virtual names.
+
+Digests establish consistency only. For compilation the consumer rebuilds
+read-only syntax under each original owner, checks canonical grammar and
+recomputes the semantic projection against current declarations. Any
+mismatch rejects the input. The normal program planner closes the current
+root's concrete demands, including private templates and Host conversions.
+For example, a new root can specialize a public generic for `f64` even if
+the first root needed only `i32`. Access to its private helper remains
+restricted. Runtime verification and loading are unchanged.
+
 ## Current executable contract
 
 The [envelope](../../crates/kagari-bytecode/src/artifact/framing.rs) starts

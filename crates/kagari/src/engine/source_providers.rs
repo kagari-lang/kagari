@@ -49,7 +49,9 @@ pub(super) struct InstalledBundle {
     // Explicit aliases only apply to the selected root. Both binding paths
     // retain policy even when the declaration has no visible fields.
     pub(super) explicit: BTreeMap<String, PackageId>,
-    contracts: BTreeSet<[u8; 32]>,
+    pub(super) contracts: BTreeSet<[u8; 32]>,
+    // Freeze the underlying installation before adding explicit Host inputs.
+    platform: Option<[u8; 32]>,
     pub(super) prelude: Option<ModuleIdentity>,
 }
 
@@ -107,13 +109,9 @@ impl SourceProviders {
         evidence: Vec<ExecutableModule>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
-        self.merge(
-            source,
-            evidence,
-            self.bundled.clone(),
-            self.demands.clone(),
-            cancel,
-        )
+        let mut bundle = self.bundled.clone();
+        bundle.platform = None;
+        self.merge(source, evidence, bundle, self.demands.clone(), cancel)
     }
 
     pub(super) fn install(
@@ -192,11 +190,20 @@ impl SourceProviders {
         bundle
             .generated
             .extend(source.files().map(|file| file.module_identity().clone()));
+        bundle.platform.get_or_insert(self.fingerprint);
         bundle.explicit.insert(alias.into(), selected.clone());
         bundle.contracts.insert(contract.fingerprint());
         demands.extend(self.demands.iter().cloned());
         demands.sort_by(|a, b| (&a.owner, &a.field).cmp(&(&b.owner, &b.field)));
         self.merge(source, evidence, bundle, demands.into(), cancel)
+    }
+
+    pub(super) fn unit_platform(&self) -> [u8; 32] {
+        self.bundled.platform.unwrap_or(self.fingerprint)
+    }
+
+    pub(super) fn library_defaults(&self) -> &InstalledBundle {
+        &self.bundled
     }
 
     pub(super) fn host_declarations(

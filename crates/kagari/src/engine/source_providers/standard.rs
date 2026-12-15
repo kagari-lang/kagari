@@ -12,6 +12,7 @@ impl InstalledBundle {
             generated: Default::default(),
             explicit: Default::default(),
             contracts: Default::default(),
+            platform: None,
             aliases: documents::library().aliases(),
             prelude: documents::library()
                 .offered_preludes()

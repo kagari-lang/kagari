@@ -1,18 +1,16 @@
 //! Project commands reuse package acquisition and the SDK compilation pipeline.
 
-mod output;
 mod store;
 #[cfg(test)]
 mod tests;
 
-use self::{
-    output::Delivery,
-    store::{Published, Target},
-};
+use self::store::{Published, Target};
 use crate::{
     CliError,
     args::{OutputOptions, ProjectAction, ProjectArgs},
-    compact, embedding_error,
+    compact,
+    delivery::Delivery,
+    embedding_error,
     progress::{Request, Unit},
     report::Report,
     toolchain::Toolchain,
@@ -164,7 +162,7 @@ fn run_from(
                 ));
             }
             let artifact = compact::export_artifact(driver, &checked, args.script, cancel)?;
-            Delivery::encode(inputs, &artifact, kind, cancel)
+            Delivery::project(inputs, &artifact, kind, cancel)
         })
     });
     Ok(())

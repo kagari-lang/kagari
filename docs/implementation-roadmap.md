@@ -1940,17 +1940,17 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-IB04 is active. The [embedding API](spec/embedding-api.md) owns Value,
+IB05 is active. The [embedding API](spec/embedding-api.md) owns Value,
 Native and Host behavior. [Source diagnostics](spec/error-reporting.md#source-tool-diagnostics)
 and [CLI output](spec/toolchain-tools.md#output-contracts) define the current
 reporting contracts. The [incremental build plan](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
 owns the remaining phases. JIT optimization has a separate owner.
 
 [Exact build reuse](spec/toolchain-tools.md#exact-build-reuse) applies to
-verified deliveries. SDK callers retain their own source contracts. IB04 →
-IB05 → IB06 exchange library units and Host contracts, schedule participating
-dependencies, then persist selected checked bodies and MIR. Verify blocked
-dependency reporting with the IB05 scheduler.
+verified deliveries. The [explicit compiler](spec/toolchain-tools.md#library-units)
+and SDK exchange library units and Host contracts. SDK callers retain
+their own source contracts. IB05 schedules participating dependencies and
+reports blocked roots. IB06 persists selected checked bodies and MIR.
 
 ### Joint acceptance
 

@@ -7,6 +7,7 @@ use super::{
     discovery::{self, Sources, display_name},
     driver::Driver,
     inputs::{copy_source_text, source_error},
+    units::{LibraryInputs, LibraryUnit, Selection},
 };
 use crate::{
     CompileResult,
@@ -24,6 +25,7 @@ use kagari_source::{
     identity::FileId,
     source_database::{CapturedSource, SourceSnapshot, normalize_source_name},
 };
+use kagari_types::arithmetic::OverflowPolicy;
 use std::path::{Path, PathBuf};
 
 /// Which files an explicit source request may read.
@@ -56,6 +58,8 @@ pub struct StandaloneCapture<'a> {
     providers: ProviderSelection,
     root: FileId,
     environment: String,
+    selection: Option<Selection>,
+    libraries: LibraryInputs,
 }
 
 impl SourceSession {
@@ -167,6 +171,8 @@ impl<'a> Driver<'a> {
             providers,
             root,
             environment,
+            selection: capture.selection,
+            libraries: LibraryInputs::default(),
         })
     }
 }
@@ -187,6 +193,7 @@ impl StandaloneCapture<'_> {
         hash.update(self.session.source_providers.fingerprint());
         field(&mut hash, COMPILER_FINGERPRINT);
         field(&mut hash, &self.environment);
+        self.libraries.fingerprint(&mut hash, cancel)?;
         hash.update(&[match self.mode {
             SourceMode::SingleFile => 0,
             SourceMode::ModuleTree => 1,
@@ -220,6 +227,57 @@ impl StandaloneCapture<'_> {
         Ok(hash.finalize().to_hex().to_string())
     }
 
+    /// Attach an explicit library closure. Verifies the inventory, rejects
+    /// conflicting selections and adds aliases only to the declaring importers.
+    /// The receiving compiler rechecks imported implementations during analysis.
+    pub fn with_libraries(
+        mut self,
+        inputs: LibraryInputs,
+        overflow: OverflowPolicy,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Self> {
+        self.validate(cancel)?;
+        if !self.libraries.is_empty() {
+            return Err(source_error("library graph already attached"));
+        }
+        if !inputs.is_empty() {
+            let root = self
+                .authored
+                .file(self.root)
+                .ok_or_else(|| source_error("missing standalone root"))?;
+            self.prepared = inputs.assemble(
+                self.prepared,
+                root.module_identity().package(),
+                &self.providers,
+                &self.environment,
+                overflow,
+                cancel,
+            )?;
+            self.libraries = inputs;
+        }
+        Ok(self)
+    }
+
+    /// Produce a checked library pair for a named input. A loose single file
+    /// needs an explicit name. Returns ordinary source or unit validation errors.
+    pub fn compile_library(
+        self,
+        overflow: OverflowPolicy,
+        cancel: &CancellationToken,
+    ) -> CompileResult<LibraryUnit> {
+        self.validate(cancel)?;
+        let selection = self
+            .selection
+            .clone()
+            .ok_or_else(|| source_error("a library requires a named source root"))?;
+        let header =
+            self.libraries
+                .header(selection, &self.providers, &self.environment, overflow)?;
+        let authored = self.authored.clone();
+        let checked = self.compile(cancel)?.checked;
+        LibraryUnit::emit(header, &authored, &checked, cancel)
+    }
+
     /// Check the frozen sources without reopening files or replacing newer
     /// session documents. Fails on changed limits, cancellation or source errors.
     pub fn compile(self, cancel: &CancellationToken) -> CompileResult<Standalone> {
@@ -234,7 +292,14 @@ impl StandaloneCapture<'_> {
     fn analyze(self, cancel: &CancellationToken) -> CompileResult<(SourceAnalysis, Vec<PathBuf>)> {
         self.validate(cancel)?;
         let snapshot = self.driver.snapshot(self.session, self.prepared, cancel)?;
-        let analysis = SourceAnalysis::capture(snapshot, self.root, None, self.providers)?;
+        self.libraries.verify(&snapshot, &self.providers, cancel)?;
+        let analysis = SourceAnalysis::capture(
+            snapshot,
+            self.root,
+            None,
+            self.providers,
+            self.libraries.context(),
+        )?;
         Ok((analysis, self.inputs))
     }
 
@@ -263,6 +328,7 @@ fn field(hash: &mut Hasher, text: &str) {
 
 struct Capture {
     root: ModuleIdentity,
+    selection: Option<Selection>,
     documents: Vec<CapturedSource>,
     inputs: Vec<PathBuf>,
 }
@@ -294,6 +360,7 @@ fn single(path: &Path, name: Option<&str>, cancel: &CancellationToken) -> Compil
     let text =
         String::from_utf8(bytes).map_err(|error| input_error(format!("invalid UTF-8: {error}")))?;
     Ok(Capture {
+        selection: name.map(|name| Selection::new(name, origin)),
         documents: vec![CapturedSource {
             key: key.clone(),
             display_name: key,
@@ -329,6 +396,7 @@ fn modules(
     discovery::validate([&discovery], cancel)?;
     let tree = discovery.into_complete()?;
     let root = named_root(&tree.files[entry].origin, name)?;
+    let selection = Some(Selection::new(name, &tree.files[entry].origin));
     let mut documents = Vec::with_capacity(tree.modules.len());
     let mut inputs = Vec::with_capacity(tree.files.len());
     for (segments, location) in tree.modules {
@@ -345,6 +413,7 @@ fn modules(
     }
     inputs.sort_unstable();
     Ok(Capture {
+        selection,
         root,
         documents,
         inputs,
@@ -357,7 +426,7 @@ fn utf8(path: &Path) -> CompileResult<&str> {
         .ok_or_else(|| source_error("non-UTF-8 source path"))
 }
 
-fn named_root(origin: &str, name: &str) -> CompileResult<ModuleIdentity> {
+pub(super) fn named_root(origin: &str, name: &str) -> CompileResult<ModuleIdentity> {
     if matches!(name, "" | "." | "..")
         || name.contains(['/', '\\'])
         || name.chars().any(char::is_control)
@@ -369,7 +438,7 @@ fn named_root(origin: &str, name: &str) -> CompileResult<ModuleIdentity> {
     field(&mut hash, &origin);
     field(&mut hash, name);
     Ok(ModuleIdentity::root(format!(
-        "source-standalone:{}",
+        "source-package:{}",
         hash.finalize().to_hex()
     )))
 }

@@ -706,6 +706,7 @@ name = "kagari-compiler"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "blake3",
  "kagari-base",
  "kagari-bytecode",
  "kagari-core-image",
@@ -721,6 +722,7 @@ dependencies = [
  "kagari-syntax",
  "kagari-types",
  "rstest",
+ "serde",
  "smallvec",
  "thiserror",
 ]

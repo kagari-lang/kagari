@@ -198,12 +198,12 @@ fn entry(path: &Path) -> Result<Option<FileType>, CliError> {
 }
 
 #[cfg(windows)]
-fn link(metadata: &Metadata) -> bool {
+pub(super) fn link(metadata: &Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
 #[cfg(not(windows))]
-fn link(metadata: &Metadata) -> bool {
+pub(super) fn link(metadata: &Metadata) -> bool {
     metadata.is_symlink()
 }
 

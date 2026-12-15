@@ -6,7 +6,7 @@ use crate::{
         packages::PackageBuildInput,
         source::{
             CheckedModule, analysis::SourceAnalysis, analysis_error, is_foundation_file,
-            is_foundation_package,
+            is_foundation_package, units::LibraryContext,
         },
         source_providers::ProviderSelection,
     },
@@ -33,6 +33,7 @@ pub(crate) struct CheckedInputs {
     environment: Arc<AnalysisInputs>,
     pub(super) source_providers: ProviderSelection,
     root: ModuleIdentity,
+    pub(super) libraries: Option<LibraryContext>,
     provenance: Option<PackageBuildInput>,
     edited: bool,
     compiler_contract: &'static str,
@@ -73,6 +74,7 @@ impl CheckedInputs {
         root: FileId,
         provenance: Option<PackageBuildInput>,
         source_providers: ProviderSelection,
+        libraries: Option<LibraryContext>,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
             .module(root)
@@ -83,6 +85,7 @@ impl CheckedInputs {
             source_providers,
             root: root.source().module_identity().clone(),
             provenance,
+            libraries,
             edited: false,
             compiler_contract: COMPILER_FINGERPRINT,
         }))
@@ -118,9 +121,13 @@ impl CheckedInputs {
 
     pub(super) fn diagnostic_source(&self, file: &SourceFile) -> DiagnosticSource {
         if self
-            .source_providers
-            .providers
-            .is_generated(file.module_identity())
+            .libraries
+            .as_ref()
+            .is_some_and(|units| units.contains(file.module_identity().package()))
+            || self
+                .source_providers
+                .providers
+                .is_generated(file.module_identity())
         {
             DiagnosticSource::Generated
         } else if self.is_foundation_document(file)
@@ -134,6 +141,10 @@ impl CheckedInputs {
 
     fn is_foundation_document(&self, file: &SourceFile) -> bool {
         is_foundation_file(file)
+            || self
+                .libraries
+                .as_ref()
+                .is_some_and(|units| units.contains(file.module_identity().package()))
             || is_foundation_package(file.module_identity().package())
             || self
                 .source_providers
@@ -288,6 +299,7 @@ impl CheckedInputs {
             source_providers: self.source_providers.clone(),
             root: self.root.clone(),
             provenance: self.provenance.clone(),
+            libraries: self.libraries.clone(),
             edited: self.edited || !edits.is_empty(),
             compiler_contract: self.compiler_contract,
         }))
@@ -590,7 +602,7 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-        let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
+        let analysis = SourceAnalysis::capture(snapshot, file, None, providers, None).unwrap();
         let environment = analysis.inputs().environment().clone();
         session.set_const_limits(Default::default());
         session.set_parse_limits(Default::default());

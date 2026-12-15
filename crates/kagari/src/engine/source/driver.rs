@@ -127,7 +127,7 @@ impl<'a> Driver<'a> {
         // change session settings for a later request.
         let provenance = PackageBuildInput::capture(session, inputs, cancel)?;
         let (snapshot, providers) = session.analyze_inputs(source, true, self, cancel)?;
-        SourceAnalysis::capture(snapshot, file, Some(provenance), providers)
+        SourceAnalysis::capture(snapshot, file, Some(provenance), providers, None)
     }
 
     /// Require a fully checked graph before lowering or exporting the package.

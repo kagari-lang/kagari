@@ -25,6 +25,9 @@ pub(super) fn lower_mir(
     retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
     observer: Option<&dyn CompileObserver>,
 ) -> CompileResult<VerifiedMirProgram> {
+    if let Some(libraries) = &checked.inputs().libraries {
+        libraries.check_policy(options.overflow)?;
+    }
     let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
     let hook = notify.as_ref().map(|f| f as &dyn Fn());
     lower_program_observed(compilation, options, retained, hook).map_err(|error| match error {

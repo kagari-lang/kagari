@@ -1,0 +1,6 @@
+use std::io::println;
+
+fn main() {
+    val score = rules::calculate(3.5);
+    println("double={score}");
+}

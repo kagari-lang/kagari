@@ -1,7 +1,7 @@
 //! An external contract supplies compiler inputs but no executable callbacks.
 
 use crate::{support::Project, ui::wire};
-use kagari::{Engine, Executable};
+use kagari::{ArtifactInput, Engine, Executable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_source::declaration_tree;
 use std::fs;
@@ -76,11 +76,46 @@ fn host_contract_drives_source_checks_reuse_and_runtime_admission() -> kagari::R
         "{rule}"
     );
 
+    // A library records its own Host inputs. The consumer must supply
+    // compatible evidence even with a fully populated executable cache.
+    let library = project.kgc(&["src/lib.kgr", BINDING, "--kind=lib", "--out-dir=lib"]);
+    assert!(library.status.success(), "{library:?}");
+    project.write("caller.kgr", include_str!("fixtures/units/caller.kgr"));
+    let caller = [
+        "caller.kgr",
+        "--extern=rules=lib",
+        BINDING,
+        "--strip-debug",
+        "--incremental=cache",
+        "--message-format=json",
+    ];
+    let linked = wire::report(&project.kgc(&caller), "build", [1, 0, 0]);
+    let [root] = linked.artifacts.as_slice() else {
+        panic!("{linked:?}")
+    };
+    let [dep] = root.dependencies.as_slice() else {
+        panic!("{root:?}")
+    };
+    let bytes = fs::read(project.0.join(dep))?;
+    let program = engine
+        .load(ArtifactInput::file(&project.0.join(&root.path)).with_dependencies(&[&bytes]))?;
+    assert_eq!(
+        program.actor().call(program.bind::<(), i32>("main")?, ())?,
+        42
+    );
+
     // Neither cache may hide a changed signature at the same path.
     let wide = Engine::builder()
         .module("game", |m| m.func("score", |_: i64| 0i32))?
         .build()?;
     fs::write(&contract, wide.host_contract().unwrap().to_bytes(&cancel)?)?;
+    let stale = project.kgc(&caller);
+    assert_eq!(stale.status.code(), Some(1), "{stale:?}");
+    assert!(
+        String::from_utf8_lossy(&stale.stdout)
+            .contains("incompatible compiler options or providers"),
+        "{stale:?}"
+    );
     for output in [project.run(&build), project.kgc(&compile)] {
         let failed = wire::report(&output, "build", [0, 1, 0]);
         assert!(failed.artifacts.is_empty());

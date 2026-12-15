@@ -77,7 +77,7 @@ impl Toolchain {
         domain: &'static str,
         package: &str,
         script: ScriptBuild,
-        kind: ArtifactKind,
+        format: &'static str,
         retain_source: bool,
         cancel: &CancellationToken,
     ) -> Hasher {
@@ -87,7 +87,7 @@ impl Toolchain {
             Profile::Dev => "dev",
             Profile::Release => "release",
         };
-        for value in [consts::ARCH, consts::OS, package, profile, kind.extension()] {
+        for value in [consts::ARCH, consts::OS, package, profile, format] {
             field(&mut hash, value);
         }
         let options = script.options(cancel);
@@ -112,7 +112,7 @@ impl Toolchain {
             "kagari CLI project build input v1",
             package,
             script,
-            kind,
+            kind.extension(),
             script.options(cancel).retain_source,
             cancel,
         );

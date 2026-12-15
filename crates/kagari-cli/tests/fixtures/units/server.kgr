@@ -1,0 +1,6 @@
+use std::io::println;
+
+fn main() {
+    val score = combat::score();
+    println("score={score}");
+}
