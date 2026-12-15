@@ -582,6 +582,12 @@ const _: () = assert!(size_of::<CallFrame>() == 24);
 enum FaultOrigin {
     Instruction,
     ForLoopBackEdge,
+    /// The published frame is still at its call. The active image owns
+    /// the scalar child's instruction until the execution boundary exits.
+    PrivateScalar {
+        body: BodyIndex,
+        word: u32,
+    },
 }
 
 const DESTINATION_BITS: u32 = 30;
@@ -913,20 +919,19 @@ impl<'a> Execution<'a> {
     fn location(&self, fault_origin: FaultOrigin) -> Option<Location> {
         let frame = *self.scratch.frames.last()?;
         let image = self.frame_lease(frame);
-        let body = self.body(frame);
-        let pc = body.word_pc(frame.pc);
-        let origin_pc = match fault_origin {
-            FaultOrigin::Instruction => pc,
-            // The offset word carries the original JumpBack poll's origin.
-            FaultOrigin::ForLoopBackEdge => body.record(frame.pc).next_pc(pc) - 1,
-        };
-        Some(Location::at(
-            image,
-            frame.body,
-            pc,
-            origin_pc,
-            frame.tail_calls_elided(),
-        ))
+        Some(match fault_origin {
+            FaultOrigin::Instruction => Location::frame(image, frame),
+            FaultOrigin::ForLoopBackEdge => {
+                let body = self.body(frame);
+                let pc = body.word_pc(frame.pc);
+                // The offset word carries the original JumpBack poll's origin.
+                let origin_pc = body.record(frame.pc).next_pc(pc) - 1;
+                Location::at(image, frame.body, pc, origin_pc, frame.tail_calls_elided())
+            }
+            FaultOrigin::PrivateScalar { body, word } => {
+                Location::at(image, body, word as usize, word as usize, false)
+            }
+        })
     }
 }
 

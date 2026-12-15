@@ -25,13 +25,20 @@ use std::mem::offset_of;
 #[derive(Clone, Copy)]
 pub(super) struct Target {
     pub(super) id: FuncId,
-    pub(super) exposure: FrameExposure,
+    exposure: FrameExposure,
     pub(super) literals: Option<u32>,
 }
 
-pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: ir::Value) -> Vec<ir::Value> {
+impl Target {
+    pub(super) fn framed(self) -> bool {
+        self.exposure == FrameExposure::DuringCall
+    }
+}
+
+pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: Option<ir::Value>) -> Vec<ir::Value> {
     let mut values = Vec::with_capacity(2 + body.param_count);
-    values.extend([ctx, credit]);
+    values.push(ctx);
+    values.extend(credit);
     values
 }
 
@@ -107,7 +114,10 @@ pub(super) fn declare_core(
         .ok_or_else(|| internal_error("Compact JIT parameters exceed slot count"))?;
     let mut sig = module.make_signature();
     let ptr = module.target_config().pointer_type();
-    sig.params.extend([ptr, types::I64].map(AbiParam::new));
+    sig.params.push(AbiParam::new(ptr));
+    if exposure == FrameExposure::DuringCall {
+        sig.params.push(AbiParam::new(types::I64));
+    }
     for &ty in params {
         check_cancel(cancel)?;
         sig.params.push(AbiParam::new(scalar_type(ty)?));
@@ -192,7 +202,7 @@ pub(super) fn adapter(
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
-    let available = credit(&mut b, ctx);
+    let available = core.framed().then(|| credit(&mut b, ctx));
     let mut inputs = inputs(body, ctx, available);
     for (index, &ty) in body.slots[..body.param_count].iter().enumerate() {
         check_cancel(cancel)?;

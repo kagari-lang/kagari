@@ -93,18 +93,18 @@ pub(super) fn define_linked(
     builder.append_block_params_for_function_params(prologue);
     builder.switch_to_block(prologue);
     let vmctx = builder.block_params(prologue)[0];
-    let (ingress, out, credit) = if declared.is_some() {
+    let (ingress, out, credit) = if let Some(core) = declared {
         (
             Ingress::Scalars(prologue),
             None,
-            builder.block_params(prologue)[1],
+            core.framed().then(|| builder.block_params(prologue)[1]),
         )
     } else {
         let params = builder.block_params(prologue);
         (
             Ingress::Bank(params[1]),
             Some(params[2]),
-            abi::credit(&mut builder, vmctx),
+            Some(abi::credit(&mut builder, vmctx)),
         )
     };
     let error = builder.create_block();
@@ -281,7 +281,10 @@ impl<'a> BodyLowering<'a> {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
             let value = match ingress {
-                Ingress::Scalars(block) => self.builder.block_params(block)[index + 2],
+                Ingress::Scalars(block) => {
+                    let params = self.builder.block_params(block);
+                    params[params.len() - body.param_count + index]
+                }
                 Ingress::Bank(args) => abi::load_parameter(&mut self.builder, args, index, ty)?,
             };
             self.builder.def_var(var, value);

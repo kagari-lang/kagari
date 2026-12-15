@@ -424,7 +424,7 @@ impl BodyLowering<'_> {
         let frames = b.ins().iadd_imm_u(nested, 1);
         let unit = JitCapacity::demand(0, 1, [0, 0]).expect("one machine frame");
         let demand = b.ins().imul_imm_u(frames, unit as i64);
-        let balance = b.ins().isub(self.calls.credit, demand);
+        let balance = b.ins().isub(self.calls.credit()?, demand);
         let fits = call::fits(b, balance);
         let ready = b.ins().band(covered, fits);
         b.ins().brif(ready, fast, &[], ordinary, &[]);

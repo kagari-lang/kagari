@@ -2835,6 +2835,52 @@ chooses the spill. Materialization for an unexposed arithmetic child
 first enters at private admission. Remove that obligation at its
 owner and remeasure both layouts. Keep these gaps open.
 
+### NA02 unframed scalar leaves
+
+From scratch a terminal arithmetic fault needs a location. Keeping
+the leaf's scalar bank and a frame slot available throughout execution
+served no other purpose. As in the [HotSpot study](jit-v2-architecture-design.md#hotspot),
+use the absence of safepoints only for the exact installed body.
+Kagari also excludes roots, pending transfers and enabled polls.
+The [exposure proof](../crates/kagari-codegen/src/compact.rs)
+now selects machine-only admission for such a child. No credit argument,
+bank setup, pending PC or caller publication is required on success.
+The invocation context still supplies stateless helper addresses.
+
+On failure, the [unused result](../crates/kagari-exec/src/jit.rs)
+identifies the parent call word and exact selected body. The status
+already carries the trap and child word. Publish pending ancestors,
+keep the physical caller at its call and resolve the child against
+the same lease. No repeat call or closure lookup. The earlier NA01
+failure-only frame requirement is superseded. Calls with a possible
+stateful miss still require full admission.
+
+The two-call reproduction previously replayed argument 41 at PC 8
+when the middle caller occupied the last frame. Now it returns 42 or
+reports overflow at leaf word 13 with only the middle caller pending.
+A real machine shortfall still recovers 41. The wide call also passes
+with zero spare bank words. A [Runtime test](../crates/kagari-runtime/src/vm/jit/direct.rs)
+checks body 0 at stable slot 1 after renumbering. A temporary SDK
+probe with 192 checked increments and a final division, only the
+caller's storage and two counted native entries reported the exact
+child division by zero and returned 194 on retry with (4, 2).
+Focused callback, root handoff, cancellation, reentry, reload, fault
+and pending cleanup tests passed with separate diagnostic sampling.
+Structure, formatting, workspace Clippy, links and diff passed.
+Platform and exhaustive coverage remain with CI.
+
+Same six-pair procedure against `ea6f9257b`. Checked counts on all
+seven cases and private routes held. Site 193 keeps 15,001 private
+entries without publication. Removing the child credit and displacement
+freed enough registers to eliminate the SP+24 spill. 23.55 → 14.18 µs,
+0.602× paired (0.574–0.603), against 14.03 µs for hand CLIF with the
+same machine guard, context, typed operands and packed result, without
+Runtime recovery. 26/27 measured 29.82/30.23 ms, hot-last 128/129
+9.49/9.50 µs and hot-first 55.75/63.87 µs. Hot-first machine bytes
+were unchanged. Its inline checked operations can replay a Runtime
+call. The verified expression discarded the inner fault location
+before native planning. Address that loss and current binding next.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

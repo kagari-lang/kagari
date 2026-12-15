@@ -874,6 +874,34 @@ impl ScalarTrap {
 
 const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
 
+/// Origin of a scalar trap in a private child with no physical frame.
+/// The status already carries the child's faulting word. Its unused
+/// result carries the current image's body index and the caller's word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JitTrapOrigin {
+    pub body: u32,
+    pub caller_pc: u32,
+}
+
+impl JitTrapOrigin {
+    /// Reserve zero for a trap in the materialized frame. Verified word
+    /// starts are below MAX_INSTRUCTIONS, so both indices can start at zero.
+    pub fn encode(body: usize, caller_pc: usize) -> Option<u64> {
+        let body = u32::try_from(body).ok()?;
+        let pc = u32::try_from(caller_pc).ok()?;
+        ((u64::from(body) << 32) | u64::from(pc)).checked_add(1)
+    }
+
+    /// Return the selected child and parent call site for an unframed trap.
+    pub fn decode(result: u64) -> Option<Self> {
+        let bits = result.checked_sub(1)?;
+        Some(Self {
+            body: (bits >> 32) as u32,
+            caller_pc: bits as u32,
+        })
+    }
+}
+
 /// Outcome of a successful in-place self-tail call. It does not publish a result.
 /// This confirms the active body and marks this frame for traces. Its certified
 /// scalar self-tail sites may reuse that decision until this frame exits.
@@ -999,10 +1027,11 @@ pub struct JitVmCtx {
     /// Diagnostic child count for this invocation. The context layout is
     /// identical across builds. Ordinary code leaves this field untouched.
     pub direct_entries: u64,
-    /// Complete a published child or propagate its error. The control
-    /// word holds either the return PC or a nonzero status in the high
-    /// half. Only a scalar result supplies the second word. Like call
-    /// and effect, this must contain any unwind.
+    /// Complete a published child or propagate a fault. On success the
+    /// control word holds the return PC and the result carries scalar
+    /// bits or zero. On failure the high control half holds the status.
+    /// For a scalar trap the result then carries a [JitTrapOrigin] or
+    /// zero for a physical frame. This callback must contain any unwind.
     pub finish: Option<unsafe extern "C" fn(*mut c_void, u64, u64) -> i32>,
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
     /// string index selects the live, leased slot at byte eight.

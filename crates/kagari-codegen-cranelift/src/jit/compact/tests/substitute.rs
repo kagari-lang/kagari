@@ -7,7 +7,7 @@ use kagari_exec::{
     jit::{
         DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
         JitInstruction::{Direct, Enum, Equal, Inline, Literal, Primitive},
-        ScalarPrimitive, TagStorage,
+        JitTrapOrigin, ScalarPrimitive, TagStorage,
     },
 };
 
@@ -387,6 +387,16 @@ unsafe extern "C" fn stop(_: *mut c_void, control: u64, _: u64) -> i32 {
 struct Recovery {
     banks: JitBanks,
     argument: Option<(usize, u64)>,
+    origin: Option<JitTrapOrigin>,
+}
+
+unsafe extern "C" fn record_trap(runtime: *mut c_void, control: u64, result: u64) -> i32 {
+    // SAFETY: both callers in this test lend the same Recovery.
+    let recovery = unsafe { &mut *runtime.cast::<Recovery>() };
+    if let Some(origin) = JitTrapOrigin::decode(result) {
+        recovery.origin = Some(origin);
+    }
+    (control >> 32) as i32
 }
 
 unsafe extern "C" fn record_miss(
@@ -404,7 +414,7 @@ unsafe extern "C" fn record_miss(
 }
 
 #[test]
-fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
+fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     let body = |instructions: Vec<_>, outgoing_scalars, pc| {
         // Each operation defines a new value in the same physical local.
         let result = instructions.len() as u32;
@@ -486,10 +496,11 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             &CancellationToken::default(),
         )
         .unwrap();
-    for (input, depth) in [(41, 2), (i32::MAX, 2), (41, 1)] {
+    for (input, machine) in [(41, 2), (i32::MAX, 2), (41, 1)] {
         let mut sites = [u32::MAX; 2];
         let mut scalars = [input as u64, 0, 0];
         let mut recovery = Recovery {
+            origin: None,
             argument: None,
             banks: JitBanks {
                 sites: sites.as_mut_ptr(),
@@ -504,14 +515,15 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             record_miss,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(depth, 2, [0, 2]);
-        ctx.finish = Some(stop);
+        ctx.capacity = JitCapacity::available(1, machine, [0, 2]);
+        ctx.finish = Some(record_trap);
         let mut out = UNWRITTEN;
         let entry = image.entry(0).unwrap();
-        // SAFETY: both child windows and PCs fit, and no body reads roots.
+        // SAFETY: one PC and the middle caller's window fit. The leaf
+        // receives no publication space. Neither child reads roots.
         let status = unsafe { entry.invoke(&mut ctx, scalars.as_ptr(), &mut out) };
         let banks = recovery.banks;
-        if depth == 1 {
+        if machine == 1 {
             // Exhaustion at the inner edge recovers the original argument,
             // even though each caller has since overwritten its local.
             assert_eq!(ctx.direct_entries, counted_private(1));
@@ -526,7 +538,14 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
         if input == i32::MAX {
             assert_eq!(status, ScalarTrap::Overflow.status(13).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
-            assert_eq!((banks.pending, sites), (2, [3, 8]));
+            assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
+            assert_eq!(
+                recovery.origin,
+                Some(JitTrapOrigin {
+                    body: 2,
+                    caller_pc: 8
+                })
+            );
         } else {
             assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, 5, 42));
             assert_eq!((banks.pending, sites), (0, [3, u32::MAX]));

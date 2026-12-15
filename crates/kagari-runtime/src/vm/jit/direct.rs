@@ -4,14 +4,15 @@ use super::{Invocation, scalar_trap};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use crate::{
+    code::BodyIndex,
     heap::GcSlot,
-    vm::{CallFrame, Execution, Fault, call::CallHandoff},
+    vm::{CallFrame, Execution, Fault, FaultOrigin, call::CallHandoff},
 };
 use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{ScalarTrap, ScalarWindow},
+    jit::{JitTrapOrigin, ScalarTrap, ScalarWindow},
 };
 use std::{ffi::c_void, mem::MaybeUninit};
 
@@ -164,17 +165,22 @@ unsafe fn publish_scalars(
 /// Complete a previously materialized child or record an exact trap.
 ///
 /// # Safety
-/// The caller passes its active invocation with either a live pending
-/// call or a published child frame and the exact child control word.
+/// The caller passes its active invocation and the exact child control
+/// word. A trap without a child frame names the selected same-image body
+/// and its caller's word. All pending ancestors are ready for publication.
 pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, result: u64) -> i32 {
     // SAFETY: generated code releases the invocation for this callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.finishes += 1);
-    state.helper(|e, _| {
+    state.helper(|e, origin| {
         let status = (control >> 32) as i32;
         if let Some((trap, word)) = ScalarTrap::from_status(status) {
-            e.advance(word);
+            if let Some(site) = JitTrapOrigin::decode(result) {
+                *origin = private_trap(e, site, word)?;
+            } else {
+                e.advance(word);
+            }
             return Err(scalar_trap(trap));
         }
         if status != JIT_STATUS_OK {
@@ -192,9 +198,99 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
     })
 }
 
+/// The helper has published the caller. Keep its PC at the call and
+/// resolve the selected child's dense index in that same lease.
+fn private_trap(
+    e: &mut Execution<'_>,
+    site: JitTrapOrigin,
+    word: usize,
+) -> Result<FaultOrigin, Fault> {
+    let caller = e.scratch.frames.last_mut().ok_or(Fault::InvalidEntry)?;
+    let owner = &e.image.code;
+    let body = BodyIndex::new(site.body);
+    let (pc, call) = owner
+        .body(caller.body)
+        .and_then(|from| from.checked_instruction(site.caller_pc as usize))
+        .ok_or(Fault::InvalidEntry)?;
+    if caller.image != 0
+        || !matches!(call.opcode(), Opcode::CallDirect | Opcode::CallClosure)
+        || owner
+            .body(body)
+            .and_then(|f| f.checked_instruction(word))
+            .is_none()
+    {
+        return Err(Fault::InvalidEntry);
+    }
+    caller.pc = pc;
+    Ok(FaultOrigin::PrivateScalar {
+        body,
+        word: word as u32,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{ScalarWindow, publish_scalars};
+    use std::ptr;
+
+    use kagari_base::cancellation::CancellationToken;
+    use kagari_bytecode::word::{Opcode, Operands, encode};
+    use kagari_exec::abi::native_call::JIT_STATUS_ENGINE_FAULT;
+
+    use super::{JitTrapOrigin, ScalarTrap, ScalarWindow, finish, publish_scalars};
+    use crate::{
+        code::{
+            StagedProgram,
+            tests::{calling_product, i32_constant, verify, wire_draft},
+        },
+        vm::{
+            Fault, RuntimeLimits, Vm,
+            jit::{Invocation, Stopped},
+        },
+    };
+
+    #[test]
+    fn private_trap_uses_the_renumbered_body_and_keeps_the_caller_live() {
+        let cancel = CancellationToken::default();
+        let first = calling_product(i32_constant(0), false);
+        let first = StagedProgram::link(verify(first), &cancel).unwrap();
+        // The helper moves from body 1 to 0, retaining slot 1. Its trap
+        // follows two wide instructions and is beyond the caller's end.
+        let mut next = calling_product(i32_constant(1), true);
+        let helper = next.functions[0].identity.clone();
+        next.functions[0].words[4] = encode(Opcode::Trap, Operands::None).unwrap().as_words()[0];
+        let next = first
+            .prepare_successor(&cancel, |_| Ok(wire_draft(next)))
+            .unwrap();
+        assert_eq!(next.function_ref(&helper).unwrap().index(), 1);
+        let entry = next.image.entry().unwrap();
+        let mut vm = Vm::dedicated(next.image, RuntimeLimits::default());
+        vm.with_execution([0, 1], &cancel, |execution| {
+            execution.enter(entry, &[]).unwrap();
+            let caller = execution.scratch.frames[0];
+            let mut state = Invocation {
+                banks: execution.jit_banks(),
+                execution,
+                stopped: None,
+            };
+            let control = (ScalarTrap::Trap.status(4).unwrap() as u64) << 32;
+            let site = JitTrapOrigin::encode(0, 0).unwrap();
+            // SAFETY: the exact active caller is published and the helper
+            // traps at its verified word without borrowing any storage.
+            let status = unsafe { finish(ptr::from_mut(&mut state).cast(), control, site) };
+            assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
+            let Some(Stopped::Fault(Fault::Trap, origin)) = state.stopped else {
+                panic!("expected the private child's trap");
+            };
+            let location = execution.location(origin).unwrap();
+            assert_eq!(*location.function, helper);
+            assert_eq!(
+                (location.image_id, location.pc),
+                (execution.image.image_id(), 4)
+            );
+            assert_eq!(execution.scratch.frames, [caller]);
+            assert_eq!(execution.scratch.scalars.len(), 1);
+        });
+    }
 
     #[test]
     fn publication_moves_overlapping_inputs_before_initializing_gaps() {
