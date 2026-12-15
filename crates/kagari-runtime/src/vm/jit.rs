@@ -347,14 +347,13 @@ impl Execution<'_> {
         pc: usize,
         result: u64,
     ) -> Result<Returned, Fault> {
-        let frame = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-        let ty = &body.signature.result;
-        // Return origins are mandatory. Their verified keys establish an
-        // instruction start, unlike the repeated records of a Wide return.
-        if body.symbols.origin(pc).is_none() {
+        let Some(frame) = self.scratch.frames.last_mut() else {
             return Err(Fault::InvalidEntry);
-        }
-        let instruction = body.instruction(pc);
+        };
+        let Some((site, instruction)) = body.checked_instruction(pc) else {
+            return Err(Fault::InvalidEntry);
+        };
+        let ty = &body.signature.result;
         let expected = if SlotBank::for_value(ty) == SlotBank::Ref {
             Opcode::ReturnRef
         } else if matches!(ty.kind(), TyKind::Builtin(BuiltinType::Unit)) {
@@ -365,7 +364,10 @@ impl Execution<'_> {
         if instruction.opcode() != expected {
             return Err(Fault::InvalidEntry);
         }
-        self.advance(pc);
+        // Verification requires an origin at every Return. An exact start
+        // and opcode prove membership without searching the debug table.
+        debug_assert!(body.symbols.origin(pc).is_some());
+        frame.pc = site;
         if expected == Opcode::ReturnRef {
             let slot = self.scratch.refs[frame.ref_base as usize + instruction.a() as usize];
             return Ok(Returned::Ref(slot));

@@ -3726,3 +3726,39 @@ Source inequality selected StringEq followed by Not. Assert the verified
 comparison and the actual result. Four SDK, two cancellation and three
 Runtime cases passed, plus fixture format, wasm32 Exec check and local
 gates. Net +11 production lines. Windows object execution remains CI.
+
+### JV77 Resolve successful returns once
+
+A Wide return at word 2 and its payload at 3 used to select the same
+record. [JV44](#jv44-give-the-callee-its-own-return-source) searched
+origins to distinguish them, then mapped the PC twice. Now resolve
+the actual word in the selected [instruction index](../crates/kagari-runtime/src/code/control.rs)
+once. Require a marked start, in-range record and matching return
+opcode. In an all-single-word body require a lossless word conversion
+and record bound. Every return has a [mandatory origin](../crates/kagari-bytecode/src/verify/structure/ops.rs).
+Publish its ordinal before validating the value. Keep a debug assertion,
+the actual root, original failure ordering and all frame handoffs.
+
+Full checked AWFY, M1 Max release, four interleaved pairs 1+3 against
+JV76, all native. Sample fresh uninstrumented processes for five seconds
+as in JV67. Counts from separate TLS probes on the second invocation
+agreed with JV75 on all three chains and entry totals.
+
+| Workload | ms | Paired ratio (range) | Published frames | Stacks with finish |
+|---|---:|---:|---:|---:|
+| JSON | 173.73 → 161.20 | 0.930 (0.911–0.956) | 916823 | 13.40 → 9.84% |
+| Havlak | 181.49 → 182.12 | 1.000 (0.971–1.013) | 275592 | 4.47 → 3.11% |
+| Storage | 182.93 → 182.07 | 0.995 (0.983–1.009) | 310001 | 5.21 → 3.28% |
+
+Reject separate publication changes. Converting failure once removed
+eight Fault drop sites in the publisher, but paired with this change
+JSON improved only 0.9% while Storage and Havlak regressed 1.7% and
+2.0% over three pairs. Carrying the previous body also failed to help.
+Havlak MakeStruct added 220658 frames on 12301 callbacks. At dfs
+3416 depleted pages accounted for 199383, six pressure misses for 29.
+In JSON the remaining 300 byte leaves match the non-singleton batches.
+Investigate the 449200 ordering calls that published 509802 children.
+
+Two verifier, seven Runtime, seven SDK and three cancellation cases
+passed including Wide payloads, a high word that would wrap, retained
+code, reentry and GC. Local gates passed. Net +16 production lines.

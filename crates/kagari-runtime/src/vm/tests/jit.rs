@@ -577,6 +577,30 @@ fn native_return_pc_rejects_unset_non_return_and_wide_payload_words() {
 }
 
 #[test]
+fn native_return_pc_cannot_wrap_to_a_single_word_body() {
+    let cancel = CancellationToken::default();
+    let (draft, target) = scalar_fixture();
+    let staged = StagedProgram::link(verify(draft), &cancel).unwrap();
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    vm.with_execution([0, 1], &cancel, |execution| {
+        execution.enter(target, &[Argument::Scalar(37)]).unwrap();
+        let admitted = *execution.scratch.frames.last().unwrap();
+        let lease = execution.frame_lease(admitted).clone();
+        let body = lease.body(admitted.body).unwrap();
+        // Single-word bodies omit the start bitmap. Neither an out-of-bounds
+        // record nor a high word narrowing to the real return can be accepted.
+        for pc in [1, usize::try_from(1_u64 << 32).unwrap_or(usize::MAX)] {
+            assert!(matches!(
+                execution.return_from_jit(body, pc, 37),
+                Err(Fault::InvalidEntry)
+            ));
+            assert_eq!(*execution.scratch.frames.last().unwrap(), admitted);
+        }
+    });
+    assert_vm_idle(&vm, 0);
+}
+
+#[test]
 fn native_scalar_return_records_its_pc_without_checking_cancellation() {
     let cancel = CancellationToken::default();
     let (draft, target) = scalar_fixture();

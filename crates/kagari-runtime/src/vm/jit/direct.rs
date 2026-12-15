@@ -133,8 +133,12 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
         }
-        let child = *e.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-        let body = e.image.code.body(child.body).ok_or(Fault::InvalidEntry)?;
+        let Some(&child) = e.scratch.frames.last() else {
+            return Err(Fault::InvalidEntry);
+        };
+        let Some(body) = e.image.code.body(child.body) else {
+            return Err(Fault::InvalidEntry);
+        };
         let value = e.return_from_jit(body, control as u32 as usize, result)?;
         e.return_to_caller(child, value)?;
         Ok(JIT_STATUS_OK)

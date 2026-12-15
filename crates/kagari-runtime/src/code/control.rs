@@ -65,11 +65,17 @@ impl Starts {
     }
 
     fn start(&self, word: usize) -> ExecPc {
-        assert!(
-            self.0.is_empty() || self.0[word / 32].starts & (1 << (word % 32)) != 0,
-            "verified instruction start"
-        );
-        self.containing(word)
+        self.try_start(word).expect("verified instruction start")
+    }
+
+    // A single-word projection has no bitmap. Its caller must still check
+    // the record count when accepting an externally supplied PC.
+    fn try_start(&self, word: usize) -> Option<ExecPc> {
+        if self.0.is_empty() {
+            return Some(ExecPc(u32::try_from(word).ok()?));
+        }
+        let block = self.0.get(word / 32)?;
+        (block.starts & (1 << (word % 32)) != 0).then(|| self.containing(word))
     }
 
     fn word(&self, pc: ExecPc) -> usize {
@@ -258,6 +264,15 @@ impl PreparedFunc {
     /// Import a verified word start from the external execution projection.
     pub(crate) fn exec_pc(&self, word: usize) -> ExecPc {
         self.projection.start(word)
+    }
+
+    /// Validate an external word before using the selected body's record.
+    pub(crate) fn checked_instruction(
+        &self,
+        word: usize,
+    ) -> Option<(ExecPc, &PreparedInstruction)> {
+        let pc = self.projection.starts.try_start(word)?;
+        Some((pc, self.projection.records.get(pc.0 as usize)?))
     }
 
     /// Lookup by original word, including interior origin keys. This does not

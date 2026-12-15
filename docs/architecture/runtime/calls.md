@@ -325,8 +325,11 @@ depth and protect the returned word at its destination. Clear outgoing
 roots unless the caller itself remains pending with a private suffix.
 On publication or failure the completion callback
 receives the control word and only a scalar result, zero otherwise.
-For a published reference, Runtime validates the actual PC, origin
-and opcode and reads the original root from Scratch. A numerical
+Runtime resolves the actual return word once in the selected body's
+[instruction index](../../../crates/kagari-runtime/src/code/control.rs).
+An in-range start with the expected return opcode already has a
+mandatory verified origin. Publish that ordinal and read any reference
+from its original root in Scratch. A numerical
 trap instead publishes pending frames and advances
 to the failing instruction. Earlier writes are final. Each invocation
 contains failures inside Rust callbacks. A stopped chain unwinds with
