@@ -1,18 +1,28 @@
 use super::*;
+use crate::jit::compact::plan::REGION_BUDGET;
 use kagari_exec::{
     heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
     jit::{
         DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
         JitInstruction::{Direct, Enum, Equal, Inline, Literal, Primitive},
-        ScalarPrimitive,
-        ScalarValue::{Captured, Local},
-        TagStorage,
+        ScalarPrimitive, TagStorage,
     },
 };
 
 #[test]
 fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
+    let sum = |result| InlineBody::Scalar {
+        result,
+        value: ScalarExpr::Single(Step::Numeric {
+            op: ScalarOperation::Integer {
+                domain: IntegerType::I32,
+                op: IntegerBinaryOp::Add,
+            },
+            lhs: Input::Param(0),
+            rhs: Some(Right::Input(Input::Param(1))),
+        }),
+    };
     let site = InlineCall {
         target: CallTarget::Current(0),
         pc: 42,
@@ -23,17 +33,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
         }),
         depth: 1,
         slots: 3,
-        body: InlineBody::Scalar {
-            result: 0,
-            value: ScalarExpr::Single(Step::Numeric {
-                op: ScalarOperation::Integer {
-                    domain: IntegerType::I32,
-                    op: IntegerBinaryOp::Add,
-                },
-                lhs: Input::Param(0),
-                rhs: Some(Right::Input(Input::Param(1))),
-            }),
-        },
+        body: sum(5),
     };
     // The caller grants three slots. A different snapshot starting one
     // word later must still replay its own arguments on a capacity miss.
@@ -45,6 +45,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             count: 3,
         }),
         slots: 4,
+        body: sum(3),
         ..site.clone()
     };
     let mut owner = host_module();
@@ -52,11 +53,11 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
         &mut owner,
         [JitBody {
             // The second branch overwrites slot one before its call.
-            arguments: Some(Box::new(ScalarArguments {
-                values: vec![Local(0), Local(1), Local(2), Local(1)],
-                operands: vec![0, 1, 2, 0, 3, 2],
-                transfers: vec![],
-            })),
+            scalars: ScalarSsa {
+                homes: Box::new([0, 1, 2, 0, 1, 0, 0]),
+                operands: Box::new([0, 1, 2, 0, 4, 2]),
+                transfers: Box::new([]),
+            },
             overflow: Default::default(),
             slots: vec![I32; 3],
             param_count: 3,
@@ -81,13 +82,13 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
                     instructions: vec![Inline(Box::new(larger))],
                     terminator: Return {
                         pc: 41,
-                        value: JitSlot::Scalar(0),
+                        value: JitSlot::Scalar(3),
                     },
                 },
                 JitBlock {
                     staged_entry: 0,
                     instructions: vec![
-                        Constant { dst: 1, bits: 4 },
+                        Constant { dst: 4, bits: 4 },
                         Inline(Box::new(site)),
                         Numeric {
                             pc: 43,
@@ -95,14 +96,14 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
                                 domain: IntegerType::I32,
                                 op: IntegerBinaryOp::Sub,
                             },
-                            dst: 0,
-                            lhs: Slot(0),
+                            dst: 6,
+                            lhs: Slot(5),
                             rhs: Some(Immediate(1)),
                         },
                     ],
                     terminator: Return {
                         pc: 44,
-                        value: JitSlot::Scalar(0),
+                        value: JitSlot::Scalar(6),
                     },
                 },
             ],
@@ -158,7 +159,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
-        arguments: None,
+        scalars: scalars(&[0]),
         overflow: Default::default(),
         slots: vec![Bool],
         param_count: 1,
@@ -226,11 +227,11 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 1 });
         }
         JitBody {
-            arguments: Some(Box::new(ScalarArguments {
-                values: vec![Local(0)],
-                operands: vec![0],
-                transfers: vec![],
-            })),
+            scalars: ScalarSsa {
+                homes: Box::new([0]),
+                operands: Box::new([0]),
+                transfers: Box::new([]),
+            },
             overflow: Default::default(),
             slots: vec![Bool],
             param_count: 0,
@@ -359,15 +360,19 @@ unsafe extern "C" fn record_miss(
 
 #[test]
 fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
-    let body = |instructions, outgoing_scalars, pc| {
+    let body = |instructions: Vec<_>, outgoing_scalars, pc| {
+        // Each operation defines a new value in the same physical local.
+        let result = instructions.len() as u32;
         Some(JitBody {
-            arguments: (outgoing_scalars != 0).then(|| {
-                Box::new(ScalarArguments {
-                    values: vec![Captured(I32)],
-                    operands: vec![0],
-                    transfers: vec![],
-                })
-            }),
+            scalars: ScalarSsa {
+                homes: vec![0; instructions.len() + 1].into_boxed_slice(),
+                operands: if outgoing_scalars == 0 {
+                    Box::new([])
+                } else {
+                    Box::new([0])
+                },
+                transfers: Box::new([]),
+            },
             overflow: Default::default(),
             slots: vec![I32],
             param_count: 1,
@@ -379,27 +384,21 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
                 instructions,
                 terminator: Return {
                     pc,
-                    value: JitSlot::Scalar(0),
+                    value: JitSlot::Scalar(result),
                 },
             }],
         })
     };
-    // Overwrite the source after staging. Both calls need the original
-    // snapshot, so neither can be expanded from adjacent argument copies.
+    // Both calls use the original argument after overwriting its home.
     let caller = |pc, target, words| {
         body(
             vec![
-                Stage {
-                    pc: pc - 2,
-                    value: 0,
-                    src: 0,
-                },
-                Constant { dst: 0, bits: 0 },
+                Constant { dst: 1, bits: 0 },
                 Direct(Box::new(DirectCall {
                     captures: None,
                     pc,
                     target,
-                    result: JitSlot::Scalar(0),
+                    result: JitSlot::Scalar(2),
                     args: CallArgs {
                         ref_base: 0,
                         roots: 0,
@@ -419,20 +418,20 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             pc + 2,
         )
     };
-    let leaf = body(
-        vec![Numeric {
-            pc: 13,
-            op: ScalarOperation::Integer {
-                domain: IntegerType::I32,
-                op: IntegerBinaryOp::Add,
-            },
-            dst: 0,
-            lhs: Slot(0),
-            rhs: Some(Immediate(1)),
-        }],
-        0,
-        14,
-    );
+    // Exceed the expansion budget without enlarging either frame.
+    // The copies preserve the result and keep both machine edges observable.
+    let mut leaf = vec![Numeric {
+        pc: 13,
+        op: ScalarOperation::Integer {
+            domain: IntegerType::I32,
+            op: IntegerBinaryOp::Add,
+        },
+        dst: 1,
+        lhs: Slot(0),
+        rhs: Some(Immediate(1)),
+    }];
+    leaf.extend((1..=REGION_BUDGET as u32).map(|src| Copy { src, dst: src + 1 }));
+    let leaf = body(leaf, 0, 14 + REGION_BUDGET);
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
@@ -523,7 +522,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
         Some(JitBody {
-            arguments: None,
+            scalars: ScalarSsa::default(),
             overflow: Default::default(),
             slots: vec![],
             param_count: 0,
@@ -576,6 +575,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     )
     .unwrap();
     trapping.slots = vec![Bool];
+    trapping.scalars = scalars(&[0]);
     trapping.blocks.extend([
         JitBlock {
             staged_entry: 0,
@@ -599,6 +599,10 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     dirty.extend((1..40).map(|dst| CopyRoot { src: 0, dst }));
     let mut outer = body(33, 1, vec![call(3, 1, [33, 2], 1, 2)], done()).unwrap();
     outer.slots = vec![I32; 2];
+    outer.scalars = ScalarSsa {
+        transfers: loop_inputs(0),
+        ..scalars(&[0, 1, 0, 0])
+    };
     outer.param_count = 2;
     outer.blocks.insert(
         0,
@@ -608,7 +612,8 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             terminator: ForLoop {
                 predicate: LoopPredicate::Less,
                 pc: 1,
-                index: 0,
+                index: 2,
+                next: 3,
                 limit: 1,
                 step: 1,
                 back: 0,
@@ -759,11 +764,11 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: Some(Box::new(ScalarArguments {
-                values: vec![Local(0)],
-                operands: vec![0],
-                transfers: vec![],
-            })),
+            scalars: ScalarSsa {
+                homes: Box::new([0, 1]),
+                operands: Box::new([0]),
+                transfers: Box::new([]),
+            },
             overflow: Default::default(),
             slots: vec![U64, I32],
             param_count: 1,
@@ -842,11 +847,11 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: Some(Box::new(ScalarArguments {
-                values: vec![Local(0)],
-                operands: vec![0],
-                transfers: vec![],
-            })),
+            scalars: ScalarSsa {
+                homes: Box::new([0]),
+                operands: Box::new([0]),
+                transfers: Box::new([]),
+            },
             overflow: Default::default(),
             slots: vec![U64],
             param_count: 1,
@@ -929,7 +934,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             TagStorage::Immediate,
         ]
         .map(|storage| JitBody {
-            arguments: None,
+            scalars: scalars(&[0]),
             overflow: Default::default(),
             slots: vec![I64],
             param_count: 0,

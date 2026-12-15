@@ -114,7 +114,7 @@ impl BodyLowering<'_> {
         }
         let capacity = self.calls.outgoing_scalars;
         let base = usize::from(snapshot.base)
-            .checked_sub(self.slots.len())
+            .checked_sub(self.flow.body.slots.len())
             .filter(|&base| base + usize::from(snapshot.count) <= capacity)
             .ok_or_else(|| internal_error("invalid Compact JIT scalar call window"))?;
         let operands = self.arguments(snapshot)?;
@@ -282,51 +282,38 @@ impl BodyLowering<'_> {
         self.prepare_outgoing()?;
         self.original_call(site, cancel)?;
         self.instructions(after, locals, cancel)?;
-        let restart = if before.is_empty() {
-            miss
-        } else {
-            self.miss_block()
-        };
         let end = if let Some(index) = latch {
             let end = &body.blocks[index];
-            let taken = self.miss_block();
-            self.redirect(head, &block.terminator, index, taken, cancel)?;
-            self.builder.switch_to_block(taken);
+            self.redirect(head, &block.terminator, index, cancel)?;
             self.instructions(&end.instructions, locals, cancel)?;
             end
         } else {
             block
         };
-        self.redirect(
-            latch.unwrap_or(head),
-            &end.terminator,
-            head,
-            restart,
-            cancel,
-        )?;
-        if restart != miss {
-            self.builder.switch_to_block(restart);
-            self.instructions(before, locals, cancel)?;
-            self.builder.ins().jump(miss, &[]);
-        }
+        self.redirect(latch.unwrap_or(head), &end.terminator, head, cancel)?;
+        self.instructions(before, locals, cancel)?;
+        self.builder.ins().jump(miss, &[]);
         Ok(())
     }
 
-    // Reuse the normal latch lowering, including increment checks and
-    // the exact back-edge cancellation site. Only its successor changes.
+    // Reuse the normal branch and its poll. The clone takes exactly the
+    // original parameters. Even an empty prefix must bind them before
+    // joining the first miss, which already has the current iteration.
     fn redirect(
         &mut self,
         from: usize,
         end: &ScalarTerminator,
         index: usize,
-        to: ir::Block,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        let clone = self.flow.create_block(&mut self.builder, index, cancel)?;
+        self.builder.set_cold_block(clone);
         let original = self.flow.blocks[index];
-        self.flow.blocks[index] = to;
+        self.flow.blocks[index] = clone;
         let result = self.terminator(from, end, cancel);
         self.flow.blocks[index] = original;
-        result
+        result?;
+        self.flow.enter(&mut self.builder, index, clone, cancel)
     }
 
     pub(super) fn stage_sources(
@@ -489,12 +476,11 @@ impl BodyLowering<'_> {
         // effect stages its own inputs before exposing them to Runtime.
         for index in 0..self.calls.param_count {
             check_cancel(cancel)?;
-            let (ty, var) = self.slots[index];
+            let (ty, var) = self.flow.value(index as u32)?;
             let value = self.parameter(Ingress::Bank(args), index, ty)?;
             self.builder.def_var(var, value);
         }
-        let entry = self.flow.block(0)?;
-        self.builder.ins().jump(entry, &[]);
+        self.entry()?;
         self.builder.switch_to_block(ordinary);
         Ok(status)
     }

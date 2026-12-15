@@ -632,7 +632,7 @@ mod native_return {
     use kagari_exec::{
         abi::{native::NativeCodeOwner, native_call::JIT_STATUS_OK, representation::ValueType},
         jit::{
-            JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
+            JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx, ScalarSsa,
             ScalarTerminator,
         },
     };
@@ -664,7 +664,10 @@ mod native_return {
         ) -> Result<JitImage, JitPreparationError> {
             let projected = bodies[0].as_ref();
             let expected = JitBody {
-                arguments: None,
+                scalars: ScalarSsa {
+                    homes: Box::new([0]),
+                    ..ScalarSsa::default()
+                },
                 overflow: Default::default(),
                 slots: vec![ValueType::I32],
                 param_count: 0,

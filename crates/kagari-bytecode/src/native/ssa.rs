@@ -2,8 +2,10 @@
 //! Identities are scoped to this compilation unit. A declaration supplies
 //! the exact Value or Cell type, independent of the reaching definition.
 
-pub(super) mod arguments;
 pub(super) mod extent;
+mod joins;
+mod rename;
+pub(super) mod scalars;
 
 use super::{check, scalar::ProjectionError};
 use crate::verify::{
@@ -14,8 +16,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitBlock, ScalarTerminator};
 use std::ops::Range;
 
-/// Window coordinates are independent of locals. A move has its own
-/// definition at the instant its input is evaluated.
+/// Window positions are independent of locals. A move binds the
+/// evaluated definition even if its source is later overwritten.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Place {
     Local(Slot),
@@ -31,14 +33,14 @@ enum Value {
     Temporary(usize),
     Parameter(usize, Place),
     /// The lookup result exists only on a successful selection edge.
-    Selected(usize),
+    Selected(usize, u32),
 }
 
-/// Original decoded operations and a slice of the shared predecessor
+/// Original definitions and a slice of the shared predecessor
 /// table. The exit identifies the last nontrivial block on a chain.
 #[derive(Clone, Default)]
 struct Node {
-    ops: Range<u32>,
+    writes: Range<u32>,
     incoming: Range<u32>,
     exit: u32,
 }
@@ -97,6 +99,7 @@ pub(super) struct Graph<'a> {
     flow: &'a VerifiedFlow,
     blocks: &'a [JitBlock],
     starts: &'a [Option<usize>],
+    homes: &'a [u16],
     nodes: Vec<Node>,
     incoming: Vec<u32>,
     writes: Vec<(Place, u32)>,
@@ -108,42 +111,44 @@ impl<'a> Graph<'a> {
         blocks: &'a [JitBlock],
         starts: &'a [Option<usize>],
         demand: Demand,
+        homes: &'a [u16],
         cancel: &CancellationToken,
     ) -> Result<Self, ProjectionError> {
         let mut nodes = vec![Node::default(); blocks.len()];
         let incoming = predecessors(blocks, &mut nodes, cancel)?;
         // Synthetic control blocks have no decoded operations. Eliminated
         // rows contribute only the definition on the selection's hit edge.
-        for (source, &start) in starts.iter().enumerate() {
-            check(cancel)?;
-            if let Some(index) = start {
-                let ops = flow.operations(source);
-                nodes[index].ops = ops.start as u32..ops.end as u32;
-            }
-        }
         let mut writes = Vec::new();
-        for block in 0..nodes.len() {
+        for (source, &index) in starts.iter().enumerate() {
             check(cancel)?;
+            let Some(block) = index else { continue };
             let start = writes.len();
-            for at in nodes[block].ops.clone() {
+            for at in flow.operations(source) {
                 check(cancel)?;
-                let op = &flow.operands.operations[at as usize];
+                let op = &flow.operands.operations[at];
                 if demand.locals {
                     for slot in [op.temporary, op.write].into_iter().flatten() {
-                        writes.push((Place::Local(slot), at));
+                        writes.push((Place::Local(slot), at as u32));
                     }
                 }
                 if demand.window
                     && let Outgoing::Move(slot) = op.outgoing
                 {
-                    writes.push((Place::Window(slot), at));
+                    writes.push((Place::Window(slot), at as u32));
                 }
             }
+            // Each lookup knows its block. Keep only that block's
+            // definitions in the search, including on a loop backedge.
+            writes[start..].sort_unstable();
+            nodes[block].writes = start as u32..writes.len() as u32;
+        }
+        for block in 0..nodes.len() {
+            check(cancel)?;
             // An incoming selection may define a local on just one edge.
             // Entry has an implicit ABI predecessor even with a backedge.
             nodes[block].exit = match nodes[block].predecessors(&incoming) {
                 &[pred]
-                    if start == writes.len()
+                    if nodes[block].writes.start == nodes[block].writes.end
                         && (pred as usize) < block
                         && !matches!(
                             blocks[pred as usize].terminator,
@@ -155,11 +160,11 @@ impl<'a> Graph<'a> {
                 _ => block as u32,
             };
         }
-        writes.sort_unstable();
         Ok(Self {
             flow,
             blocks,
             starts,
+            homes,
             nodes,
             incoming,
             writes,
@@ -182,12 +187,11 @@ impl<'a> Graph<'a> {
     }
 
     fn before(&self, block: usize, end: usize, slot: Place) -> Value {
-        let at = self
-            .writes
-            .partition_point(|&item| item < (slot, end as u32));
-        if let Some(&(place, ordinal)) = self.writes[..at].last()
+        let range = &self.nodes[block].writes;
+        let writes = &self.writes[range.start as usize..range.end as usize];
+        let at = writes.partition_point(|&item| item < (slot, end as u32));
+        if let Some(&(place, ordinal)) = writes[..at].last()
             && place == slot
-            && ordinal >= self.nodes[block].ops.start
         {
             let ordinal = ordinal as usize;
             let op = &self.flow.operands.operations[ordinal];
@@ -203,7 +207,7 @@ impl<'a> Graph<'a> {
 
     fn exit(&self, predecessor: usize, slot: Place) -> Value {
         let owner = self.nodes[predecessor].exit as usize;
-        self.before(owner, self.nodes[owner].ops.end as usize, slot)
+        self.before(owner, u32::MAX as usize, slot)
     }
 
     /// ABI ingress is an extra predecessor of block zero. Polling a
@@ -212,16 +216,24 @@ impl<'a> Graph<'a> {
         (block == 0)
             .then_some(Value::Ingress(slot))
             .into_iter()
-            .chain(self.predecessors(block).iter().map(move |&pred| {
-                let pred = pred as usize;
-                if let Place::Local(Slot::Scalar(local)) = slot
-                    && let ScalarTerminator::Select(table) = &self.blocks[pred].terminator
-                    && table.target == block
-                    && table.dst.contains(&u32::from(local))
-                {
-                    return Value::Selected(pred);
-                }
-                self.exit(pred, slot)
-            }))
+            .chain(
+                self.predecessors(block)
+                    .iter()
+                    .map(move |&pred| self.input(pred as usize, block, slot)),
+            )
+    }
+
+    fn input(&self, pred: usize, block: usize, slot: Place) -> Value {
+        if let Place::Local(Slot::Scalar(local)) = slot
+            && let ScalarTerminator::Select(table) = &self.blocks[pred].terminator
+            && table.target == block
+            && let Some(&id) = table
+                .dst
+                .iter()
+                .find(|&&id| self.homes[id as usize] == local)
+        {
+            return Value::Selected(pred, id);
+        }
+        self.exit(pred, slot)
     }
 }

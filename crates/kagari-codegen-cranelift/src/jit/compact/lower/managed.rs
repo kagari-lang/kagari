@@ -65,11 +65,14 @@ impl BodyLowering<'_> {
         self.resume(status)?;
         if let Some(dst) = output {
             // A successful stateful helper has published every pending frame.
+            let home = u32::from(self.flow.home(dst)?);
             let base = self.physical_scalars();
-            let bits =
-                self.builder
-                    .ins()
-                    .load(types::I64, MemFlagsData::trusted(), base, offset(dst, 8)?);
+            let bits = self.builder.ins().load(
+                types::I64,
+                MemFlagsData::trusted(),
+                base,
+                offset(home, 8)?,
+            );
             self.write_bits(dst, bits)?;
         }
         Ok(())
@@ -276,7 +279,7 @@ impl BodyLowering<'_> {
         dst: u32,
         bits: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        let (ty, _) = self.slot(dst)?;
+        let (ty, _) = self.flow.value(dst)?;
         let value = self.unpack_scalar(ty, bits)?;
         self.write(dst, ty, value)
     }
@@ -526,7 +529,7 @@ impl BodyLowering<'_> {
         kind: ArrayKind,
         dst: u32,
     ) -> Result<(), BackendCompileError> {
-        let (ty, _) = self.slot(dst)?;
+        let (ty, _) = self.flow.value(dst)?;
         let register = scalar_type(ty)?;
         let value = if kind.width() == 0 {
             self.builder.ins().iconst(register, 0)

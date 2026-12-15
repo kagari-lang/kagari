@@ -10,7 +10,7 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
-        JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx,
+        JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx, ScalarSsa,
         ScalarTerminator,
     },
 };
@@ -79,6 +79,13 @@ fn image(
         .unwrap();
         assert_eq!((projected.param_count, projected.outgoing_scalars), (0, 0));
         assert_eq!(projected.slots, [ValueType::I32]);
+        assert_eq!(
+            projected.scalars,
+            ScalarSsa {
+                homes: Box::new([0]),
+                ..ScalarSsa::default()
+            }
+        );
         assert_eq!(
             projected.blocks,
             [JitBlock {

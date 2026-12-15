@@ -80,7 +80,6 @@ impl FrameExposure {
             | JitInstruction::Array { .. }
             | JitInstruction::Field { .. }
             | JitInstruction::CopyRoot { .. }
-            | JitInstruction::Stage { .. }
             | JitInstruction::Call(_)
             | JitInstruction::Direct(_)
             | JitInstruction::Dispatch(_)

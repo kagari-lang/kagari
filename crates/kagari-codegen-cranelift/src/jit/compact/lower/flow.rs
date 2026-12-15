@@ -3,19 +3,21 @@
 use super::{BodyLowering, scalar_type};
 use crate::{internal_error, jit::compact::check_cancel};
 use cranelift_codegen::ir::{self, InstBuilder};
-use cranelift_frontend::FunctionBuilder;
+use cranelift_frontend::{FunctionBuilder, Variable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{JitBody, ScalarArguments, ScalarValue},
+    jit::{EdgeArgument, JitBody},
 };
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 
 pub(super) struct Flow<'a> {
     pub(super) blocks: Vec<ir::Block>,
-    pub(super) arguments: Option<&'a ScalarArguments>,
-    values: BTreeMap<usize, ir::Value>,
+    pub(super) body: &'a JitBody,
+    values: Vec<(ValueType, Variable)>,
+    // Borrow the first incoming edge's ordered parameter list at each join.
+    parameters: BTreeMap<usize, &'a [EdgeArgument]>,
 }
 
 impl<'a> Flow<'a> {
@@ -24,33 +26,78 @@ impl<'a> Flow<'a> {
         body: &'a JitBody,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
-        let mut blocks = Vec::with_capacity(body.blocks.len());
-        for _ in &body.blocks {
+        let mut values = Vec::with_capacity(body.scalars.homes.len());
+        for &home in &body.scalars.homes {
             check_cancel(cancel)?;
-            blocks.push(builder.create_block());
+            let ty = *body
+                .slots
+                .get(usize::from(home))
+                .ok_or_else(|| internal_error("unknown scalar home"))?;
+            values.push((ty, builder.declare_var(scalar_type(ty)?)));
         }
-        let arguments = body.arguments.as_deref();
-        let mut values = BTreeMap::new();
-        // Declare explicit parameters while the blocks are pristine.
-        // Every incoming edge names the same parameters in the same order.
-        if let Some(ssa) = arguments {
-            for input in &ssa.transfers {
+        let mut parameters = BTreeMap::new();
+        for edge in body
+            .scalars
+            .transfers
+            .chunk_by(|a, b| a.from == b.from && a.to == b.to)
+        {
+            check_cancel(cancel)?;
+            let to = edge[0].to as usize;
+            if to >= body.blocks.len() {
+                return Err(internal_error("unknown parameter block"));
+            }
+            parameters.entry(to).or_insert(edge);
+        }
+        let mut flow = Self {
+            blocks: Vec::with_capacity(body.blocks.len()),
+            body,
+            values,
+            parameters,
+        };
+        for index in 0..body.blocks.len() {
+            check_cancel(cancel)?;
+            let block = flow.create_block(builder, index, cancel)?;
+            flow.blocks.push(block);
+        }
+        Ok(flow)
+    }
+
+    pub(super) fn create_block(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        index: usize,
+        cancel: &CancellationToken,
+    ) -> Result<ir::Block, BackendCompileError> {
+        let block = builder.create_block();
+        if let Some(&inputs) = self.parameters.get(&index) {
+            for input in inputs {
                 check_cancel(cancel)?;
-                let id = input.parameter as usize;
-                if let Entry::Vacant(entry) = values.entry(id) {
-                    let ty = capture_type(ssa, id)?;
-                    let block = *blocks
-                        .get(input.to as usize)
-                        .ok_or_else(|| internal_error("unknown parameter block"))?;
-                    entry.insert(builder.append_block_param(block, scalar_type(ty)?));
-                }
+                let (ty, _) = self.value(input.parameter)?;
+                builder.append_block_param(block, scalar_type(ty)?);
             }
         }
-        Ok(Self {
-            blocks,
-            arguments,
-            values,
-        })
+        Ok(block)
+    }
+
+    // The same definition can be lowered in a successful inline loop
+    // and its slow clone. Each entry binds the simultaneous arguments
+    // before either copy reads any definition.
+    pub(super) fn enter(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        index: usize,
+        block: ir::Block,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        builder.switch_to_block(block);
+        if let Some(&inputs) = self.parameters.get(&index) {
+            for (i, input) in inputs.iter().enumerate() {
+                check_cancel(cancel)?;
+                let (_, var) = self.value(input.parameter)?;
+                builder.def_var(var, builder.block_params(block)[i]);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn block(&self, index: usize) -> Result<ir::Block, BackendCompileError> {
@@ -60,19 +107,21 @@ impl<'a> Flow<'a> {
             .ok_or_else(|| internal_error("unknown Compact JIT block target"))
     }
 
-    pub(super) fn value(&self, id: usize) -> Result<ir::Value, BackendCompileError> {
+    pub(super) fn value(&self, id: u32) -> Result<(ValueType, Variable), BackendCompileError> {
         self.values
-            .get(&id)
+            .get(id as usize)
             .copied()
             .ok_or_else(|| internal_error("missing scalar definition"))
     }
-}
 
-fn capture_type(ssa: &ScalarArguments, id: usize) -> Result<ValueType, BackendCompileError> {
-    let Some(&ScalarValue::Captured(ty)) = ssa.values.get(id) else {
-        return Err(internal_error("unknown captured scalar"));
-    };
-    Ok(ty)
+    pub(super) fn home(&self, id: u32) -> Result<u16, BackendCompileError> {
+        self.body
+            .scalars
+            .homes
+            .get(id as usize)
+            .copied()
+            .ok_or_else(|| internal_error("missing scalar home"))
+    }
 }
 
 pub(super) struct Edge {
@@ -105,36 +154,23 @@ impl Edge {
 }
 
 impl BodyLowering<'_> {
-    pub(super) fn capture_argument(
-        &mut self,
-        id: usize,
-        src: u32,
-    ) -> Result<(), BackendCompileError> {
-        let ssa = self
-            .flow
-            .arguments
-            .ok_or_else(|| internal_error("missing scalar arguments"))?;
-        let ty = capture_type(ssa, id)?;
-        let value = self.read_as(src, ty)?;
-        self.flow.values.insert(id, value);
+    pub(super) fn entry(&mut self) -> Result<(), BackendCompileError> {
+        self.edge(EdgeArgument::ENTRY as usize, 0)?
+            .jump(&mut self.builder);
         Ok(())
     }
 
-    pub(super) fn edge(&self, from: usize, to: usize) -> Result<Edge, BackendCompileError> {
+    pub(super) fn edge(&mut self, from: usize, to: usize) -> Result<Edge, BackendCompileError> {
         let mut edge = Edge::plain(self.flow.block(to)?);
-        if let Some(ssa) = self.flow.arguments {
-            let key = (from as u32, to as u32);
-            let start = ssa
-                .transfers
-                .partition_point(|input| (input.from, input.to) < key);
-            for input in &ssa.transfers[start..] {
-                if (input.from, input.to) != key {
-                    break;
-                }
-                check_cancel(self.cancel)?;
-                edge.args
-                    .push(self.flow.value(input.value as usize)?.into());
+        let key = (from as u32, to as u32);
+        let inputs = &self.flow.body.scalars.transfers;
+        let start = inputs.partition_point(|input| (input.from, input.to) < key);
+        for input in &inputs[start..] {
+            if (input.from, input.to) != key {
+                break;
             }
+            check_cancel(self.cancel)?;
+            edge.args.push(self.read(input.value)?.1.into());
         }
         Ok(edge)
     }

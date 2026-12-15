@@ -6,12 +6,11 @@ use kagari_exec::{
     abi::representation::ValueType::F64,
     jit::{
         CallArgs, CallSite, CallTarget, JitBlock, JitBody,
-        JitInstruction::{Call, Numeric, Stage},
-        JitSlot, ScalarArguments,
+        JitInstruction::{Call, Numeric},
+        JitSlot,
         ScalarOperand::Slot,
-        ScalarSnapshot,
+        ScalarSnapshot, ScalarSsa,
         ScalarTerminator::Return,
-        ScalarValue,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
 };
@@ -30,11 +29,11 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
 
     let bodies = [
         Some(JitBody {
-            arguments: Some(Box::new(ScalarArguments {
-                values: vec![ScalarValue::Captured(F64)],
-                operands: vec![0],
-                transfers: vec![],
-            })),
+            scalars: ScalarSsa {
+                homes: Box::new([0, 1, 0]),
+                operands: Box::new([2]),
+                transfers: Box::new([]),
+            },
             overflow: Default::default(),
             slots: vec![F64, F64],
             param_count: 2,
@@ -47,16 +46,11 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                     Numeric {
                         pc: 5,
                         op: ScalarOperation::FloatRem(FloatType::F64),
-                        dst: 0,
+                        dst: 2,
                         lhs: Slot(0),
                         rhs: Some(Slot(1)),
                     },
                     // Escaping the high end of the stage area requires a real large frame.
-                    Stage {
-                        pc: 8,
-                        value: 0,
-                        src: 0,
-                    },
                     Call(CallSite {
                         pc: 9,
                         target: CallTarget::Native(0),
@@ -81,7 +75,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
         None,
         Some(JitBody {
-            arguments: None,
+            scalars: ScalarSsa::default(),
             overflow: Default::default(),
             slots: Vec::new(),
             param_count: 0,

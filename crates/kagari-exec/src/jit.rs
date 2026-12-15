@@ -24,6 +24,7 @@ use crate::{
 pub struct JitBody {
     /// The policy of the verified program, shared by every body in this image.
     pub overflow: OverflowPolicy,
+    /// Physical scalar layout, including the types of SSA definition homes.
     pub slots: Vec<ValueType>,
     /// Number of initialized scalar ingress slots (including closure captures).
     pub param_count: usize,
@@ -34,8 +35,8 @@ pub struct JitBody {
     /// consuming operation retires this suffix, including unused arguments.
     pub outgoing_refs: usize,
     pub outgoing_scalars: usize,
-    /// Evaluated scalar inputs to calls and constructors, including private expansions.
-    pub arguments: Option<Box<ScalarArguments>>,
+    /// Local definitions, typed edge arguments and evaluated call operands.
+    pub scalars: ScalarSsa,
     /// Reachable blocks only. Block zero is the first instruction, not the ABI prologue.
     pub blocks: Vec<JitBlock>,
 }
@@ -48,26 +49,20 @@ impl JitBody {
     }
 }
 
-/// Evaluated inputs in one body. Value IDs index `values`. Moves carry
-/// their definition and each consumer indexes `operands` directly.
-/// Physical window offsets belong to the recovery adapter.
+/// Scalar fields in operations and terminators name definitions. The
+/// first `param_count` definitions are the original ingress parameters.
+/// An outgoing scalar move aliases its input, even across a local overwrite.
+/// Window bases and counts remain physical adapter coordinates.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct ScalarArguments {
-    pub values: Vec<ScalarValue>,
+pub struct ScalarSsa {
+    /// Each ID indexes a local declaration in `JitBody::slots` for its
+    /// carrier and recovery offset. A window join uses a representative
+    /// declaration for its type only. Its adapter offset belongs to the use.
+    pub homes: Box<[u16]>,
     /// Value IDs in declaration order for each snapshot.
-    pub operands: Vec<u32>,
+    pub operands: Box<[u32]>,
     /// Incoming arguments in edge and parameter order.
-    pub transfers: Vec<EdgeArgument>,
-}
-
-impl ScalarArguments {
-    /// Return the current local only when it still holds this exact input.
-    pub fn local(&self, operand: usize) -> Option<u32> {
-        match self.values.get(*self.operands.get(operand)? as usize)? {
-            ScalarValue::Local(slot) => Some(u32::from(*slot)),
-            ScalarValue::Captured(_) => None,
-        }
-    }
+    pub transfers: Box<[EdgeArgument]>,
 }
 
 /// One simultaneous input to a typed block parameter. Block and value
@@ -81,14 +76,10 @@ pub struct EdgeArgument {
     pub value: u32,
 }
 
-/// How to read one definition in its owning body. Different definitions
-/// of the same local have distinct IDs even when they reuse a register.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScalarValue {
-    /// Every use has the same reaching definition in this typed local.
-    Local(u16),
-    /// An evaluated move or block parameter independent of current locals.
-    Captured(ValueType),
+impl EdgeArgument {
+    /// The implicit ABI predecessor of block zero. Self-tail restarts
+    /// supply the same arguments from the new parallel assignment.
+    pub const ENTRY: u32 = u32::MAX;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -193,12 +184,6 @@ pub enum JitInstruction {
     /// leave a newly staged argument live after a successful instruction.
     CopyRoot {
         dst: u32,
-        src: u32,
-    },
-    /// Capture the local in a body-local SSA value at the original PC.
-    Stage {
-        pc: usize,
-        value: usize,
         src: u32,
     },
     /// An ordinary verified call, independent of private entry or expansion.
@@ -338,7 +323,7 @@ pub struct ClosureInputs {
     pub dispatch_tag: u16,
 }
 
-/// Zero or one word in a projected frame, indexed within its bank.
+/// Zero or one projected result, either a scalar definition or a root home.
 /// Calls name a caller destination. Returns and payloads name a source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JitSlot {
@@ -492,7 +477,8 @@ pub enum TagStorage {
     Direct(u16),
 }
 
-/// Each payload names a local in the corresponding bank.
+/// Ordinary transfers name scalar definitions or root homes. A substituted
+/// setter instead names the corresponding callee parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transfer {
     ReadScalar(u32),
@@ -641,8 +627,10 @@ pub enum ScalarTerminator {
     Select(Box<Selection>),
     ForLoop {
         predicate: LoopPredicate,
-        pc: usize,
+        pc: u32,
         index: u32,
+        /// Successful step result on both successors.
+        next: u32,
         limit: u32,
         step: i32,
         back: usize,

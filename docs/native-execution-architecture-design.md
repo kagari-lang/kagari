@@ -1415,9 +1415,10 @@ callee must see (7, 9) on a private entry and on recovery. The previous
 projection dropped the move origin. A nonadjacent move wrote memory
 unconditionally, even when the private callee accepted two registers.
 
-The first executable [NativeSsa](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
-slice gives surviving scalar-only moves an original word PC and a
-typed definition. The call reads an ordered range of definitions.
+The first executable [NativeSsa](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
+slice gave surviving scalar-only moves an original word PC and a
+typed definition. [Executable scalar definitions](#na01-executable-scalar-definitions)
+now eliminate the move itself. The call reads an ordered range of definitions.
 A merge of different reaching values receives a parameter and inputs
 from its predecessors. Like the [Cranelift frontend](#na01-array-use-facts),
 resolve demanded inputs iteratively. Compact verification has already
@@ -1624,7 +1625,7 @@ and discard an unused move without dropping its source expression.
 verified ordinal and whether expansion consumed a complete adjacent
 group. [Local and window definitions](../crates/kagari-bytecode/src/native/ssa.rs)
 share the same search over actual writes and predecessor exits.
-[Resolve](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
+[Resolve](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
 the original ordered operands over those edges with explicit switch
 redirections. The compiler no longer reconstructs the CFG and the
 effects of consumption from transformed instructions. A position
@@ -1698,7 +1699,7 @@ In the [staged call](#na01-scalar-argument-definitions), move 0 and
 move 2 define different values of the same local. The caller previously
 retained separate tables from PC to value and from PC to operand range.
 Both private admission and recovery searched by origin to find already
-known inputs. During [projection](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
+known inputs. During [projection](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
 number surviving definitions densely and attach the first operand
 directly to each [scalar snapshot](../crates/kagari-exec/src/jit.rs).
 The same ordered range supplies register arguments and the contiguous
@@ -1817,7 +1818,7 @@ The earlier projector kept separate local lists for expansion and
 private calls. The last ordinary call used evaluated IDs. This made
 physical placement determine which values the optimizer could see.
 
-[Assign](../crates/kagari-bytecode/src/native/ssa/arguments.rs) one
+[Assign](../crates/kagari-bytecode/src/native/ssa/scalars.rs) one
 ordered range before choosing a plan. A complete group of scalar
 moves in the same block can still use its typed locals. Number a local
 definition on demand, invalidate it on its verified write **after**
@@ -2093,7 +2094,7 @@ range owned by the projected body. No for the separate Cranelift table of
 outgoing offsets, now removed. A mixed call that stages 7, overwrites
 the source with 9 and allocates before calling needs 7 on every exit.
 An adjacent input can use the same local definition until that write.
-Otherwise the [verified graph](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
+Otherwise the [verified graph](../crates/kagari-bytecode/src/native/ssa/scalars.rs)
 supplies a distinct capture or a parameter from the actual predecessors.
 A root interleaved with these moves must remain visible at collection.
 The projection join test now distinguishes both predecessor values and
@@ -2306,6 +2307,93 @@ cancellation cases. Four stripped long chains and four staged controls
 passed. Structure, fmt, workspace Clippy, links and diff checks passed.
 Full suites, Windows objects and platform matrices stay in CI. Next use
 the same definitions for executable local values including cyclic joins.
+
+### NA01 executable scalar definitions
+
+**From scratch.** Yes to a definition for every scalar result, an alias
+for an evaluated argument, and an explicit home for recovery. No to a
+second scalar evaluation model for adjacent moves. For example, the
+two operands of a call can be different definitions of slot zero.
+Even after a third write, both expansion and recovery can use the two
+original IDs. Removed Stage, the captured/local distinction and the
+adjacency scan. Root publication and verified window retirement still
+apply. [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/flow.rs)
+binds typed block inputs per instance, including slow loop clones.
+It still uses frontend variables across backend-created branches.
+A helper uses the original physical homes in bank order, including when
+they are the reverse of definition order. It reacquires the result bank
+after a relocating callback. Block zero takes parallel inputs from the
+ABI or self-tail restart. A normal backedge cannot reload a capture.
+
+[Go's forward references](#na01-explicit-scalar-edge-arguments) let a
+block issue its first read before the predecessor state exists. Here
+the sources can also be a folded selection or a successful loop step.
+Use the [projected graph](../crates/kagari-bytecode/src/native/ssa.rs)
+and [resolve](../crates/kagari-bytecode/src/native/ssa/joins.rs)
+one demanded position at a time. All incoming edges are already known.
+Moving read discovery into the projection changed visit order and the
+existing two-backedge test detected a redundant parameter for the
+unchanged limit. A single self-input check is order dependent. Apply
+the single-external-value rule from [Braun et al., CC 2013, section 3.2](https://pp.ipd.kit.edu/uploads/publikationen/braun13cc.pdf)
+while closing each strongly connected component without Rust recursion.
+The limit retains its one ID. The checked step and original index still
+merge separately at the poll block and header. This does not recursively
+minimize nested components with multiple external values.
+
+**Execution and cost.** Compared to 2bb6a2128 on the same NA00 machine
+and [projection protocol](#na01-shared-projected-definitions). The
+[hand-CLIF control](../benchmarks/examples/raw_cranelift/kernels.rs)
+with 192 cold diamonds and one surviving call builds the joins directly.
+Its checked SpeedAndSize latch uses 387 CLIF blocks and 6,220 arm64
+bytes. The JIT still has 1,487 blocks, one call and 19,592 bytes in the
+kernel. All kernel bytes matched the previous projection. The same
+[context, admission, count and status costs](#na01-ordinary-calls)
+remain. Separate diagnostics counted 15,001 private entries. In the
+overwrite and join controls the six warm private calls now expand.
+The folded switch went from twelve to one. The two-level failure
+test keeps both machine edges observable with a leaf larger than the
+expansion budget. It still checks both fault PCs, pending storage,
+success and the admission miss after an operand overwrite.
+
+The initial 193-site projection rose from 47 to 282 us. Timing
+individual phases in an isolated bytecode build attributed about
+186 us to the predecessor walk. Every lookup searched all writes
+despite knowing its block. Index each block's own range and group
+unresolved reads by position during projection. With cyclic resolution
+and immutable output slices, four fresh alternating pairs gave the
+following preparation medians. Requested bytes include projection only.
+
+| Stripped input | Projection and drop, us | Retained bytes | Peak bytes |
+| --- | ---: | ---: | ---: |
+| 193 sites | 45.29 → 104.85 | 120,012 → 125,302 | 125,369 → 191,471 |
+| Rare 64 | 22.14 → 35.57 | 53,424 → 51,628 | 64,768 → 66,452 |
+| Storage | 9.76 → 12.32 | 13,977 → 13,941 | 14,073 → 14,339 |
+| Havlak | 111.05 → 193.04 | 165,365 → 163,231 | 166,133 → 164,637 |
+| 128 inputs, 32,768 jumps | 1,538 → 1,471 | 4,731,139 → 4,720,899 | 7,614,355 → 7,740,259 |
+
+Across 14 AWFY artifacts retained bytes rose from 970,769 to 981,395.
+The fused step keeps its verified word PC in u32 so its new result ID
+does not widen every block. Preparation is still a regression. The
+193-site kernel now retains 390 edge records. Each repeats source,
+destination and parameter. The backend finds the same parameter order
+again, then declares frontend variables for every SSA definition. Wide
+joins can multiply edge storage by every live position before tier
+accounting. Next remove repeated edge structure and global sorting,
+measure the true shape of large joins and keep projection cancellable.
+Reference SSA, operation origins and explicit effect exits remain open.
+
+**Checks.** Passed 18 bytecode projection, 18 Cranelift, four targeted
+cancellation, 18 Runtime and 13 SDK cases. The effect test now uses
+both a private call and standalone execution. The self-tail test
+also crosses a normal backedge. Split array tests at their semantic
+boundary after the structure checker reported 1,207 effective lines.
+The two moved tests, structure, fmt, workspace Clippy, links and diff
+checks passed. Stripped VM and JIT controls kept both original bounds
+faults (PC 11 and PC 16), the combined selection results and faults,
+and the four long-chain and four staging oracles. Bounce, Storage and
+Havlak artifacts returned 1 with full observed JIT coverage. This is
+a correctness sample, not an updated scorecard. The Windows object
+fixture was migrated. Its execution and full matrices remain in CI.
 
 ### Evidence at each checkpoint
 

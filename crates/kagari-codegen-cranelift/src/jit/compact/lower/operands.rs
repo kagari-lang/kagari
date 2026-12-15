@@ -9,7 +9,7 @@ use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{JitBanks, ScalarSnapshot, ScalarValue, ScalarWindow},
+    jit::{JitBanks, ScalarSnapshot, ScalarWindow},
 };
 use std::{mem::offset_of, ops::Range};
 
@@ -22,10 +22,7 @@ impl BodyLowering<'_> {
         if count == 0 {
             return Ok(0..0);
         }
-        let ssa = self
-            .flow
-            .arguments
-            .ok_or_else(|| internal_error("missing scalar arguments"))?;
+        let ssa = &self.flow.body.scalars;
         let first = snapshot.first as usize;
         let end = first
             .checked_add(count)
@@ -38,12 +35,7 @@ impl BodyLowering<'_> {
         &mut self,
         operand: usize,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
-        let ssa = self.flow.arguments.expect("resolved scalar arguments");
-        let id = ssa.operands[operand] as usize;
-        match ssa.values[id] {
-            ScalarValue::Local(slot) => self.read(u32::from(slot)),
-            ScalarValue::Captured(ty) => Ok((ty, self.flow.value(id)?)),
-        }
+        self.read(self.flow.body.scalars.operands[operand])
     }
 
     pub(super) fn argument_bits(
@@ -102,24 +94,26 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let [a, b] = inputs;
         let Some(first) = a.or(b) else { return Ok(()) };
-        let second = b.unwrap_or(first);
+        // Pending ranges are ordered by physical bank coordinate. Their
+        // definition IDs follow evaluation order and need not be monotonic.
+        let input = |id| Ok::<_, BackendCompileError>((self.flow.home(id)?, id));
+        let mut pair = [input(first)?, input(b.unwrap_or(first))?];
+        pair.sort_unstable();
         let bank = self.scalar_bank();
         let mut ranges = [ScalarWindow::default(); 2];
-        for (i, slot) in [first.min(second), first.max(second)]
-            .into_iter()
-            .enumerate()
-        {
-            if i == 1 && first == second {
+        for (i, (home, id)) in pair.into_iter().enumerate() {
+            if i == 1 && pair[0].0 == home {
                 break;
             }
-            let bits = self.read_bits(slot)?;
-            self.builder
-                .ins()
-                .store(MemFlagsData::trusted(), bits, bank, offset(slot, 8)?);
+            let bits = self.read_bits(id)?;
+            self.builder.ins().store(
+                MemFlagsData::trusted(),
+                bits,
+                bank,
+                offset(u32::from(home), 8)?,
+            );
             ranges[i] = ScalarWindow {
-                base: slot
-                    .try_into()
-                    .map_err(|_| internal_error("invalid scalar effect index"))?,
+                base: home,
                 count: 1,
             };
         }

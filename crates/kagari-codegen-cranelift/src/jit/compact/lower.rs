@@ -136,7 +136,6 @@ pub(super) fn define_linked(
         staged_end: 0,
         builder,
         overflow: body.overflow,
-        slots: Vec::with_capacity(body.slots.len()),
         vmctx,
         pointer,
         runtime,
@@ -248,7 +247,6 @@ struct BodyLowering<'a> {
     flow: Flow<'a>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
-    slots: Vec<(ValueType, Variable)>,
     root_base: Variable,
     root_vars: BTreeMap<u32, Variable>,
     outgoing_refs: Range<u32>,
@@ -296,27 +294,24 @@ impl<'a> BodyLowering<'a> {
                 .insert(slot, self.builder.declare_var(self.pointer));
         });
         self.refresh_roots()?;
-        for (index, &ty) in body.slots.iter().enumerate() {
+        for index in 0..body.param_count {
             check_cancel(cancel)?;
-            let var = self.builder.declare_var(scalar_type(ty)?);
-            self.slots.push((ty, var));
-            if index < body.param_count {
-                let value = self.parameter(ingress, index, ty)?;
-                self.builder.def_var(var, value);
-            }
+            let (ty, var) = self.flow.value(index as u32)?;
+            let value = self.parameter(ingress, index, ty)?;
+            self.builder.def_var(var, value);
         }
         if let Some(kernel) = kernel {
             self.enter_tree(kernel)?;
         }
         // The ABI arguments may point into Scratch, which helpers can grow.
         // Back edges and self-tail restarts bypass these ingress loads.
-        let entry = self.flow.block(0)?;
-        self.builder.ins().jump(entry, &[]);
+        self.entry()?;
         let mut recovery_budget = plan::REGION_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
             self.copies = plan.delayed_copies(index);
-            self.builder.switch_to_block(self.flow.blocks[index]);
+            self.flow
+                .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             self.staged_end = self.staged_limit(block.staged_entry)?;
             let outgoing = self.successor_limit(body, &block.terminator, cancel)?;
             if self.direct_heap
@@ -394,7 +389,7 @@ impl<'a> BodyLowering<'a> {
     ) -> Result<(), BackendCompileError> {
         match *instruction {
             JitInstruction::Constant { dst, bits } => {
-                let (ty, _) = self.slot(dst)?;
+                let (ty, _) = self.flow.value(dst)?;
                 if (ty == ValueType::Unit && bits != 0) || (ty == ValueType::Bool && bits > 1) {
                     return Err(internal_error("invalid Compact JIT scalar constant"));
                 }
@@ -453,7 +448,6 @@ impl<'a> BodyLowering<'a> {
                 transfer,
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
-            JitInstruction::Stage { value, src, .. } => self.capture_argument(value, src)?,
             JitInstruction::Call(site) => {
                 self.prepare_outgoing()?;
                 self.replay(
@@ -517,8 +511,10 @@ impl<'a> BodyLowering<'a> {
                 let default = edges.target(self, from, select.default)?;
                 let (module, tables) = self.tables;
                 let value = tables.read(module, &mut self.builder, select, key, default, cancel)?;
-                for slot in select.dst {
-                    self.write(slot, ValueType::I32, value)?;
+                let [first, second] = select.dst;
+                self.write(first, ValueType::I32, value)?;
+                if first != second {
+                    self.write(second, ValueType::I32, value)?;
                 }
                 self.edge(from, select.target)?.jump(&mut self.builder);
                 edges.finish(self)?;
@@ -527,12 +523,14 @@ impl<'a> BodyLowering<'a> {
                 predicate,
                 pc,
                 index,
+                next,
                 limit,
                 step,
                 back,
                 exit,
             } => {
-                let again = self.loop_step(pc, index, limit, step, predicate)?;
+                let pc = pc as usize;
+                let again = self.loop_step(pc, index, next, limit, step, predicate)?;
                 // Both edges observe the committed increment. Only the
                 // taken backedge has a cancellation site.
                 let back = self.edge(from, back)?;
@@ -632,6 +630,7 @@ impl<'a> BodyLowering<'a> {
         &mut self,
         pc: usize,
         index: u32,
+        dst: u32,
         limit: u32,
         step: i32,
         predicate: LoopPredicate,
@@ -648,7 +647,7 @@ impl<'a> BodyLowering<'a> {
             value,
             step,
         )?;
-        self.write(index, ty, next)?;
+        self.write(dst, ty, next)?;
         let limit = self.read_as(limit, ty)?;
         let condition = match predicate {
             LoopPredicate::Less => IntCC::SignedLessThan,
@@ -779,16 +778,9 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
-    fn slot(&self, index: u32) -> Result<(ValueType, Variable), BackendCompileError> {
-        self.slots
-            .get(index as usize)
-            .copied()
-            .ok_or_else(|| internal_error("unknown Compact JIT scalar slot"))
-    }
-
     fn read(&mut self, index: u32) -> Result<(ValueType, ir::Value), BackendCompileError> {
         // Definite initialization on reachable paths is proved by Compact verification.
-        let (ty, var) = self.slot(index)?;
+        let (ty, var) = self.flow.value(index)?;
         Ok((ty, self.builder.use_var(var)))
     }
 
@@ -799,7 +791,7 @@ impl<'a> BodyLowering<'a> {
     ) -> Result<ir::Value, BackendCompileError> {
         let (ty, value) = self.read(index)?;
         if ty != expected {
-            return Err(internal_error("mismatched Compact JIT operand slot type"));
+            return Err(internal_error("mismatched Compact JIT operand type"));
         }
         Ok(value)
     }
@@ -810,11 +802,9 @@ impl<'a> BodyLowering<'a> {
         ty: ValueType,
         value: ir::Value,
     ) -> Result<(), BackendCompileError> {
-        let (slot_ty, var) = self.slot(index)?;
+        let (slot_ty, var) = self.flow.value(index)?;
         if slot_ty != ty {
-            return Err(internal_error(
-                "mismatched Compact JIT destination slot type",
-            ));
+            return Err(internal_error("mismatched Compact JIT destination type"));
         }
         self.builder
             .try_def_var(var, value)

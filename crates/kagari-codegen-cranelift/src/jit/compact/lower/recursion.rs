@@ -23,8 +23,8 @@ use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
-        JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarArguments,
-        ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End,
+        JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx, ScalarCondition,
+        ScalarOperand as Arg, ScalarTerminator as End,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
@@ -32,13 +32,13 @@ use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::mem::offset_of;
 
 // Compile-time storage for the scalar recurrence proof.
-const SCALAR_SLOTS: usize = 32;
+const SCALAR_DEFS: usize = 32;
 
 struct Tree<'a> {
     cut: i32,
     leaf: Option<i32>,
     ops: &'a [Op],
-    arguments: &'a ScalarArguments,
+    operands: &'a [u32],
     slot: u32,
     children: usize,
 }
@@ -52,22 +52,41 @@ struct Admission {
     slot: u32,
 }
 
+// A shared return can name a parameter rather than the value supplied
+// by either arm. Follow just the edge traversed by this straight-line arm.
+fn incoming(body: &JitBody, from: usize, to: usize, id: u32) -> u32 {
+    let edges = &body.scalars.transfers;
+    match edges.binary_search_by_key(&(from as u32, to as u32, id), |edge| {
+        (edge.from, edge.to, edge.parameter)
+    }) {
+        Ok(i) => edges[i].value,
+        Err(_) => id,
+    }
+}
+
 fn arm(body: &JitBody, index: usize) -> Option<(&[Op], u32, usize)> {
     let block = body.blocks.get(index)?;
-    let end = match block.terminator {
+    let (end, target) = match block.terminator {
         End::Jump { target, poll: None } => {
             let suffix = body.blocks.get(target)?;
-            suffix.instructions.is_empty().then_some(suffix)?
+            suffix
+                .instructions
+                .is_empty()
+                .then_some((suffix, Some(target)))?
         }
-        _ => block,
+        _ => (block, None),
     };
-    match end.terminator {
-        End::Return {
-            pc,
-            value: JitSlot::Scalar(slot),
-        } => Some((&block.instructions, slot, pc)),
-        _ => None,
+    let End::Return {
+        pc,
+        value: JitSlot::Scalar(mut slot),
+    } = end.terminator
+    else {
+        return None;
+    };
+    if let Some(target) = target {
+        slot = incoming(body, index, target, slot);
     }
+    Some((&block.instructions, incoming(body, 0, index, slot), pc))
 }
 
 fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usize)> {
@@ -76,9 +95,13 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
         || body.param_count != 1
         || body.local_refs != 0
         || body.outgoing_refs != 0
-        || body.slots.len() > SCALAR_SLOTS
+        || body.scalars.homes.len() > SCALAR_DEFS
         || body.blocks.len() > 4
-        || body.slots.iter().any(|&t| t != ValueType::I32)
+        || body
+            .scalars
+            .homes
+            .iter()
+            .any(|&home| body.slots.get(usize::from(home)) != Some(&ValueType::I32))
     {
         return None;
     }
@@ -147,7 +170,7 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission, usi
         cut,
         leaf,
         ops,
-        arguments: body.arguments.as_deref()?,
+        operands: &body.scalars.operands,
         slot,
         children,
     };
@@ -180,7 +203,7 @@ enum Step<T> {
 impl Tree<'_> {
     // Both proof and emission consume exactly these definitions in order.
     fn fold<T: Copy>(&self, input: T, mut apply: impl FnMut(Step<T>) -> Option<T>) -> Option<T> {
-        let mut values = [None; SCALAR_SLOTS];
+        let mut values = [None; SCALAR_DEFS];
         values[0] = Some(input);
         for op in self.ops {
             let get = |s: u32| *values.get(s as usize)?;
@@ -207,7 +230,7 @@ impl Tree<'_> {
                 }
                 Op::Direct(ref site) => match site.result {
                     JitSlot::Scalar(dst) => {
-                        let src = self.arguments.local(site.args.scalars.first as usize)?;
+                        let src = *self.operands.get(site.args.scalars.first as usize)?;
                         (dst, apply(Step::Child(get(src)?))?)
                     }
                     _ => return None,

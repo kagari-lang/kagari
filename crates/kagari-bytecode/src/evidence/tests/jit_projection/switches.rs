@@ -76,27 +76,30 @@ fn jit_projection_preserves_dense_and_sparse_switch_carriers() {
         let [entry, default, case] = body.blocks.as_slice() else {
             panic!("expected entry and two distinct destinations");
         };
-        assert!(
-            matches!(&entry.terminator, ScalarTerminator::Switch { slot: 0, cases, default: 1 } if cases.as_slice() == expected)
-        );
-        assert!(matches!(
-            default.terminator,
-            ScalarTerminator::Trap { pc: 4 }
+        let [JitInstruction::Constant { dst: key, .. }] = entry.instructions[..] else {
+            panic!("expected one selector");
+        };
+        assert!(matches!(&entry.terminator,
+            ScalarTerminator::Switch { slot, cases, default: 1 } if *slot == key && cases.as_slice() == expected
         ));
-        assert!(matches!(
-            case.instructions.as_slice(),
-            [JitInstruction::Constant {
-                dst: 1,
-                bits: 0x1_f980
-            }]
-        ));
-        assert!(matches!(
+        assert_eq!(default.terminator, ScalarTerminator::Trap { pc: 4 });
+        let [
+            JitInstruction::Constant {
+                dst: output,
+                bits: 0x1_f980,
+            },
+        ] = case.instructions[..]
+        else {
+            panic!("expected one character result");
+        };
+        definitions(&body, [key, output], [0, 1]);
+        assert_eq!(
             case.terminator,
             ScalarTerminator::Return {
                 pc: 3,
-                value: JitSlot::Scalar(1)
+                value: JitSlot::Scalar(output)
             }
-        ));
+        );
     }
 }
 
@@ -157,19 +160,49 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
     let ScalarTerminator::Select(s) = &head.terminator else {
         panic!("expected a dense selection");
     };
-    assert_eq!((s.slot, s.low, s.dst), (0, -1, [0, 1]));
+    assert_eq!(s.low, -1);
     assert_eq!((s.target, s.default), (2, 1));
     assert_eq!(s.site, (0, 2));
     assert_eq!(&*s.values, &[7, -9, -9]);
-    assert!(matches!(
-        shared.instructions.as_slice(),
-        [JitInstruction::Constant { dst: 0, bits }, JitInstruction::Copy { dst: 1, src: 0 }]
-            if *bits == (-9i64 as u64)
-    ));
-    assert!(matches!(
+    let [
+        JitInstruction::Constant {
+            dst: fallback,
+            bits,
+        },
+        JitInstruction::Copy { dst: copy, src },
+    ] = shared.instructions[..]
+    else {
+        panic!("expected the unselected default row");
+    };
+    assert_eq!((bits, src), ((-9i64) as u64, fallback));
+    let [
+        JitInstruction::Numeric {
+            dst: sum,
+            lhs: ScalarOperand::Slot(left),
+            rhs: Some(ScalarOperand::Slot(right)),
+            ..
+        },
+    ] = join.instructions[..]
+    else {
+        panic!("expected the selected pair at the join");
+    };
+    definitions(
+        &body,
+        [s.slot, s.dst[0], s.dst[1], fallback, copy, left, right, sum],
+        [0, 0, 1, 0, 1, 0, 1, 1],
+    );
+    assert_eq!(body.scalars.transfers.len(), 4);
+    for (id, hit, miss) in [(left, s.dst[0], fallback), (right, s.dst[1], copy)] {
+        assert!(body.scalars.transfers.contains(&edge(0, 2, id, hit)));
+        assert!(body.scalars.transfers.contains(&edge(1, 2, id, miss)));
+    }
+    assert_eq!(
         join.terminator,
-        ScalarTerminator::Return { pc: 9, .. }
-    ));
+        ScalarTerminator::Return {
+            pc: 9,
+            value: JitSlot::Scalar(sum)
+        }
+    );
     let gap = project(&program, FunctionRef::new(1), Inline, &cancel)
         .unwrap()
         .unwrap();
@@ -179,7 +212,7 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
     assert_eq!((s.low, &*s.values), (-1, &[7, -9, -9][..]));
     assert!(matches!(
         &gap.blocks[s.default].terminator,
-        ScalarTerminator::Switch { slot: 0, cases, default: 1 } if cases == &[(2, 1)]
+        ScalarTerminator::Switch { slot, cases, default: 1 } if *slot == s.slot && cases == &[(2, 1)]
     ));
     let incompatible = project(&program, FunctionRef::new(2), Inline, &cancel)
         .unwrap()
@@ -193,8 +226,8 @@ fn a_dense_selection_preserves_both_writes_and_a_shared_default_arm() {
         .unwrap();
     assert!(matches!(
         &wide.blocks[0].terminator,
-        ScalarTerminator::Switch { slot: 2, cases, .. }
-            if cases == &[(1 << 32, 1), (0, 2), (u64::MAX, 1)]
+        ScalarTerminator::Switch { slot, cases, .. }
+            if wide.scalars.homes[*slot as usize] == 2 && cases == &[(1 << 32, 1), (0, 2), (u64::MAX, 1)]
     ));
 }
 
@@ -261,10 +294,9 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
     let body = project(&program, FunctionRef::new(0), Inline, &cancel)
         .unwrap()
         .unwrap();
-    assert!(matches!(
-        body.blocks[0].terminator,
-        ScalarTerminator::Select(_)
-    ));
+    let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
+        panic!("expected one folded selection");
+    };
     let accesses = body
         .blocks
         .iter()
@@ -280,12 +312,18 @@ fn jit_projection_merges_selected_and_unchanged_indices_at_the_same_join() {
         })
         .collect::<Vec<_>>();
     // Only a miss can fail the second read. Only key 8 can fail the third.
-    assert_eq!(
-        accesses,
-        [
-            (0, 1, ArrayBounds::InRange),
-            (0, 2, ArrayBounds::Exact(2)),
-            (1, 1, ArrayBounds::Exact(1)),
-        ]
+    let [
+        (0, first, ArrayBounds::InRange),
+        (0, second, ArrayBounds::Exact(2)),
+        (1, last, ArrayBounds::Exact(1)),
+    ] = accesses[..]
+    else {
+        panic!("unexpected array accesses {accesses:?}");
+    };
+    assert_eq!(last, first);
+    definitions(
+        &body,
+        [select.dst[0], select.dst[1], first, second],
+        [1, 2, 1, 2],
     );
 }

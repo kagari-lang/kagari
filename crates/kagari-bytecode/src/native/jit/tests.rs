@@ -1,3 +1,5 @@
+mod arrays;
+
 use super::{CallPolicy, effect, frame_effect, project};
 use crate::{
     evidence::project_evidence,
@@ -12,10 +14,7 @@ use crate::{
             Slot::{Root, Scalar},
         },
     },
-    word::{
-        Opcode, Operands, ResultSlot, encode,
-        numeric::{NumericBinaryOp, NumericOp},
-    },
+    word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_base::{
     cancellation::CancellationToken,
@@ -30,9 +29,9 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        ArrayBounds, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
-        DirectCall, EdgeArgument, InlineArgs, JitInstruction, JitSlot, ScalarOperand,
-        ScalarSnapshot, ScalarTerminator, ScalarValue,
+        CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind, DirectCall,
+        EdgeArgument, InlineArgs, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
+        ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
@@ -40,7 +39,7 @@ use kagari_exec::{
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
-    scalar::BuiltinType::{Bool, I32, I64, String, U64},
+    scalar::BuiltinType::{Bool, I32, I64, String},
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
@@ -88,7 +87,7 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
         let ops = &projected.blocks[0].instructions;
         let mut expanded = 0;
         let mut private = 0;
-        let args = projected.arguments.unwrap();
+        let args = projected.scalars;
         assert_eq!(args.operands.len(), 2 * 257);
         // Parameter 1 is unchanged. Each call replaces parameter 0, so its
         // old value and each preceding result must all have distinct IDs.
@@ -110,7 +109,7 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
                     assert_eq!(site.pc, i * 4 + 2);
                     assert!(site.sources.is_empty());
                     assert_eq!(site.ends, [0, if i == 256 { 32770 } else { 2 }]);
-                    assert_eq!(site.result, JitSlot::Scalar(0));
+                    assert_eq!(site.result, JitSlot::Scalar(i as u32 + 2));
                     assert_eq!(
                         site.args,
                         CallArgs {
@@ -125,15 +124,16 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
             }
             let left = args.operands[2 * i];
             let right = args.operands[2 * i + 1];
-            assert_eq!(args.values[left as usize], ScalarValue::Local(1));
-            assert_eq!(args.values[right as usize], ScalarValue::Local(0));
-            assert_eq!(left, args.operands[0]);
+            assert_eq!(args.homes[left as usize], 1);
+            assert_eq!(args.homes[right as usize], 0);
+            assert_eq!(left, 1);
+            assert_eq!(right, if i == 0 { 0 } else { i as u32 + 1 });
             replaced.push(right);
         }
         replaced.sort_unstable();
         replaced.dedup();
         assert_eq!(replaced.len(), 257);
-        assert_eq!(args.values.len(), 258);
+        assert_eq!(args.homes.len(), 259);
         match policy {
             CallPolicy::Canonical => assert_eq!(expanded, 0),
             CallPolicy::Inline => assert!(expanded > 0 && expanded < 256),
@@ -180,12 +180,9 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         .unwrap()
         .unwrap();
     assert_eq!(body.outgoing_scalars, 2);
-    let args = body.arguments.unwrap();
-    assert_eq!(args.operands, [0, 1]);
-    assert_eq!(
-        args.values,
-        [ScalarValue::Local(0), ScalarValue::Captured(ValueType::I32)]
-    );
+    let args = body.scalars;
+    assert_eq!(args.operands[..], [0, 1]);
+    assert_eq!(args.homes[..], [0, 0, 0]);
     assert_eq!(
         body.blocks[0].instructions,
         [
@@ -202,13 +199,8 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
                     }
                 },
                 self_tail: false,
-                result: JitSlot::Scalar(0)
+                result: JitSlot::Scalar(1)
             }),
-            JitInstruction::Stage {
-                pc: 3,
-                value: 1,
-                src: 0
-            },
             JitInstruction::Call(CallSite {
                 pc: 4,
                 target: CallTarget::Current(0),
@@ -222,7 +214,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
                     }
                 },
                 self_tail: true,
-                result: JitSlot::Scalar(0)
+                result: JitSlot::Scalar(2)
             }),
         ]
     );
@@ -230,7 +222,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
         body.blocks[0].terminator,
         ScalarTerminator::Return {
             pc: 6,
-            value: JitSlot::Scalar(0)
+            value: JitSlot::Scalar(2)
         }
     );
 }
@@ -366,7 +358,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                     }
                 },
                 self_tail: false,
-                result: JitSlot::Scalar(0)
+                result: JitSlot::Scalar(2)
             }),
             JitInstruction::CopyRoot { dst: 2, src: 0 },
             // String storage is opaque, but a closure needs a transitive
@@ -408,20 +400,13 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 ends: [1, 2],
                 consumed: [1, 2],
                 extents: [1, 2],
-                result: JitSlot::Scalar(1),
+                result: JitSlot::Scalar(3),
             })),
         ]
     );
-    let args = creator.arguments.unwrap();
-    assert_eq!(args.operands, [0, 1, 2]);
-    assert_eq!(
-        args.values,
-        [
-            ScalarValue::Local(0),
-            ScalarValue::Local(0),
-            ScalarValue::Local(1)
-        ]
-    );
+    let args = creator.scalars;
+    assert_eq!(args.operands[..], [0, 2, 1]);
+    assert_eq!(args.homes[..], [0, 1, 0, 1]);
     let closure = project(&sealed, FunctionRef::new(1), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
@@ -431,16 +416,47 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         panic!("capture declarations must not form a projected block");
     };
     assert!(entry.instructions.is_empty());
-    assert!(matches!(
-        entry.terminator,
-        ScalarTerminator::Branch { yes: 1, no: 2, .. }
-    ));
+    let ScalarTerminator::Branch {
+        condition:
+            ScalarCondition::LessI32 {
+                lhs,
+                rhs: ScalarOperand::Immediate(0),
+            },
+        yes: 1,
+        no: 2,
+    } = entry.terminator
+    else {
+        panic!("expected the loop header to test the updated capture")
+    };
+    let [
+        JitInstruction::Constant {
+            dst,
+            bits: u64::MAX,
+        },
+    ] = back.instructions[..]
+    else {
+        panic!("expected the replacement capture")
+    };
+    assert_ne!(lhs, 0);
+    assert_ne!(lhs, dst);
+    assert_eq!(closure.scalars.homes[lhs as usize], 0);
+    assert_eq!(closure.scalars.homes[dst as usize], 0);
     assert_eq!(
-        back.instructions,
-        [JitInstruction::Constant {
-            dst: 0,
-            bits: u64::MAX
-        }]
+        closure.scalars.transfers[..],
+        [
+            EdgeArgument {
+                from: 2,
+                to: 0,
+                parameter: lhs,
+                value: dst
+            },
+            EdgeArgument {
+                from: EdgeArgument::ENTRY,
+                to: 0,
+                parameter: lhs,
+                value: 0
+            },
+        ]
     );
     assert_eq!(
         back.terminator,
@@ -529,20 +545,17 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     let ScalarTerminator::Select(select) = &body.blocks[0].terminator else {
         panic!("expected folded switch");
     };
-    let args = body.arguments.unwrap();
-    let capture = |pc| {
-        body.blocks
-            .iter()
-            .flat_map(|block| &block.instructions)
-            .find_map(|op| match *op {
-                JitInstruction::Stage {
-                    pc: origin, value, ..
-                } if pc == origin => Some(value as u32),
-                _ => None,
-            })
-            .expect("original or replacement argument")
-    };
-    let (first, other) = (capture(0), capture(3));
+    let args = body.scalars;
+    let first = 0;
+    let other = body
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .find_map(|op| match *op {
+            JitInstruction::Constant { bits: 23, dst } => Some(dst),
+            _ => None,
+        })
+        .expect("replacement scalar");
     assert_ne!(first, other);
     assert!(matches!(
         body.blocks[select.target].instructions.as_slice(),
@@ -567,11 +580,13 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
     let [input, result] = args.operands[..] else {
         panic!("expected the staged input followed by the local result")
     };
-    assert_eq!(args.values[result as usize], ScalarValue::Local(0));
-    assert_eq!(
-        args.values[input as usize],
-        ScalarValue::Captured(ValueType::I32)
-    );
+    let JitInstruction::Call(site) = &body.blocks[select.target].instructions[1] else {
+        panic!("expected the first call")
+    };
+    assert_eq!(site.result, JitSlot::Scalar(result));
+    assert_eq!(args.homes[result as usize], 0);
+    assert_eq!(args.homes[input as usize], 0);
+    assert_ne!(input, result);
     let ScalarTerminator::Switch { cases, default, .. } = &body.blocks[select.default].terminator
     else {
         panic!("expected residual switch");
@@ -587,10 +602,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         .expect("the default merges two different arguments")
         .parameter;
     assert_ne!(merged, input);
-    assert_eq!(
-        args.values[merged as usize],
-        ScalarValue::Captured(ValueType::I32)
-    );
+    assert_eq!(args.homes[merged as usize], 0);
     let edge = |from: usize, to: usize, parameter, value| EdgeArgument {
         from: from as u32,
         to: to as u32,
@@ -598,7 +610,7 @@ fn jit_projection_supplies_staged_values_on_folded_and_residual_switch_edges() {
         value,
     };
     assert_eq!(
-        args.transfers,
+        args.transfers[..],
         [
             edge(0, select.target, input, first),
             edge(*default, select.target, input, merged),
@@ -669,22 +681,16 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
-    let args = projected.arguments.unwrap();
+    let args = projected.scalars;
     let [input] = args.operands[..] else {
         panic!("expected one joined scalar");
     };
     assert_eq!(
-        args.values[input as usize],
-        ScalarValue::Captured(ValueType::Bool)
+        projected.slots[args.homes[input as usize] as usize],
+        ValueType::Bool
     );
-    let mut joined = false;
-    let mut seen = Vec::new();
-    for (index, block) in projected.blocks.iter().enumerate() {
-        for op in &block.instructions {
-            if let JitInstruction::Stage { pc, value, src } = *op {
-                seen.push((pc, src, index, value));
-            }
-        }
+    let mut joined = None;
+    for block in &projected.blocks {
         if matches!(
             block.instructions.first(),
             Some(JitInstruction::Call(CallSite {
@@ -698,257 +704,38 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
             }))
         ) {
             assert_eq!(block.staged_entry, 33);
-            joined = true;
+            let JitInstruction::Call(call) = &block.instructions[0] else {
+                unreachable!()
+            };
+            let ScalarTerminator::Jump { target, .. } = block.terminator else {
+                panic!("missing jump")
+            };
+            joined = Some((target, call.scalar_result().unwrap()));
         } else {
             assert_eq!(block.staged_entry, 0);
         }
     }
-    assert!(joined);
-    let [(5, 0, left, a), (7, 1, right, b)] = seen[..] else {
-        panic!("expected both scalar moves");
-    };
+    let (left, a) = joined.expect("the first call defines the conditional scalar");
+    let b = 1;
     assert_ne!(a, b);
-    let ScalarTerminator::Branch { yes, no, .. } = projected.blocks[left].terminator else {
+    let ScalarTerminator::Branch {
+        condition: ScalarCondition::Truthy(flag),
+        yes,
+        no: right,
+    } = projected.blocks[left].terminator
+    else {
         panic!("expected conditional replacement")
     };
-    assert_eq!(no, right);
-    let edge = |from: usize, value: usize| EdgeArgument {
+    assert_eq!(flag, a);
+    assert_ne!(input, a);
+    assert_ne!(input, b);
+    let edge = |from: usize, value: u32| EdgeArgument {
         from: from as u32,
         to: yes as u32,
         parameter: input,
-        value: value as u32,
+        value,
     };
-    assert_eq!(args.transfers, [edge(left, a), edge(right, b)]);
-}
-
-#[test]
-fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
-    let text = Ty::builtin(String);
-    let array = Ty::array(Box::new(text.clone()));
-    let mut fixture = Fixture::new();
-    let mut body = fixture.script(
-        1,
-        "read",
-        vec![
-            array.clone(),
-            text.clone(),
-            Ty::builtin(I32),
-            Ty::builtin(Bool),
-        ],
-        text.clone(),
-    );
-    body.refs = vec![SlotType::Value(array); 8];
-    body.refs[1] = SlotType::Value(text);
-    body.scalars = [I32, Bool, U64, U64]
-        .map(|ty| SlotType::Value(Ty::builtin(ty)))
-        .into();
-    fixture.0.modules[1].constants.push(TypedConstant {
-        ty: U64,
-        value: ConstantOperand::U64(65_537),
-    });
-    // r0 is an incoming parameter. r6 starts empty before concatenation.
-    for (dst, base, count) in [(0, 1, 1), (2, 1, 1), (6, 0, 0), (7, 0, 0)] {
-        body.emit(
-            Opcode::MakeArrayRef,
-            Operands::MakeArray { dst, base, count },
-        );
-    }
-    // Capture the count by value and overwrite its source. The second
-    // count has identical low 16 bits but cannot use the narrow proof.
-    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 1 });
-    body.emit(Opcode::MoveScalar, Operands::Ab { a: 3, b: 2 });
-    body.emit(Opcode::LoadConst, Operands::Index { reg: 2, index: 0 });
-    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 3, b: 1, c: 3 });
-    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 4, b: 1, c: 2 });
-    body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 4 });
-    body.emit(Opcode::ArrayGetRef, Operands::Abc { a: 5, b: 0, c: 1 });
-    body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 3 });
-    // The fused operation overwrites r6 before it produces the string.
-    body.emit(
-        Opcode::StrConcatN,
-        Operands::StrConcatN {
-            dst: 1,
-            base: 1,
-            array: 6,
-            count: 1,
-        },
-    );
-    for a in [0, 2, 5, 6, 3, 0] {
-        body.emit(Opcode::ArrayGetRef, Operands::Abc { a, b: 0, c: 1 });
-    }
-    body.emit(
-        Opcode::JumpIfTrue,
-        Operands::Branch {
-            condition: 1,
-            offset: 4,
-        },
-    );
-    body.emit(Opcode::MoveRef, Operands::Ab { a: 3, b: 2 });
-    body.emit(Opcode::MoveRef, Operands::Ab { a: 0, b: 7 });
-    body.emit(Opcode::JumpBack, Operands::Jump { offset: -5 });
-    body.emit(Opcode::ReturnRef, Operands::A { a: 1 });
-    // A dead write must not disqualify r2.
-    body.emit(Opcode::MoveRef, Operands::Ab { a: 2, b: 4 });
-    body.emit(Opcode::ReturnRef, Operands::A { a: 1 });
-    fixture.body(body, vec![]);
-    let cancel = CancellationToken::default();
-    let sealed = fixture.seal(&cancel);
-    let code = sealed.instructions(FunctionRef::new(0)).unwrap();
-    let ordinal = code
-        .iter()
-        .position(|op| op.opcode == Opcode::StrConcatN)
-        .unwrap();
-    let op = &sealed.flow(FunctionRef::new(0)).operands.operations[ordinal];
-    assert_eq!(op.outgoing, Outgoing::LocalRefs(1..2));
-    assert_eq!((op.temporary, op.write), (Some(Root(6)), Some(Root(1))));
-    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        body.blocks[0].instructions.first(),
-        Some(JitInstruction::Construct(Constructor {
-            pc: 0,
-            requires_host_check: false,
-            dst: 0,
-            kind: ConstructorKind::RefArray,
-            args: CallArgs {
-                ref_base: 1,
-                roots: 1,
-                scalars: ScalarSnapshot {
-                    first: 0,
-                    base: 0,
-                    count: 0
-                }
-            },
-        }))
-    ));
-    let concat = code[ordinal].start_pc;
-    assert!(
-        body.blocks[0]
-            .instructions
-            .contains(&JitInstruction::Effect {
-                pc: concat,
-                inputs: [None, None],
-                output: None
-            })
-    );
-    let bindings = body
-        .blocks
-        .iter()
-        .flat_map(|b| &b.instructions)
-        .filter_map(|op| match op {
-            JitInstruction::BindArrayLength { root, length } => Some((*root, *length)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(bindings, [(2, ScalarOperand::Immediate(1))]);
-    // r0 is overwritten before its first read. At its second use the
-    // back edge can supply an empty array. Both inputs of r3 have one
-    // element. r5 changes from the wide to the short copy. r6 takes
-    // the temporary made by StrConcatN.
-    let uses = body
-        .blocks
-        .iter()
-        .flat_map(|block| &block.instructions)
-        .filter_map(|op| match op {
-            JitInstruction::Array {
-                receiver, bounds, ..
-            } => Some((*receiver, *bounds)),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        uses,
-        [
-            (5, ArrayBounds::Dynamic),
-            (0, ArrayBounds::Exact(1)),
-            (2, ArrayBounds::Exact(1)),
-            (5, ArrayBounds::Exact(1)),
-            (6, ArrayBounds::Exact(1)),
-            (3, ArrayBounds::Exact(1)),
-            (0, ArrayBounds::Dynamic)
-        ]
-    );
-    let canonical = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
-        .unwrap()
-        .unwrap();
-    assert_eq!(canonical, body);
-}
-
-#[test]
-fn jit_projection_proves_only_indices_below_every_incoming_length() {
-    let mut fixture = Fixture::new();
-    let ty = Ty::builtin(I32);
-    let mut body = fixture.script(0, "lookup", vec![ty.clone(), Ty::builtin(Bool)], ty.clone());
-    body.refs = vec![SlotType::Value(Ty::array(Box::new(ty)))];
-    body.scalars = [I32, Bool, U64, I32, I32, I32]
-        .map(|ty| SlotType::Value(Ty::builtin(ty)))
-        .into();
-    let mask = NumericOp::Binary {
-        op: NumericBinaryOp::BitAnd,
-        input: I32,
-        rhs: I32,
-    };
-    let array = Operands::Abc { a: 0, b: 0, c: 2 };
-    let read = Operands::Abc { a: 0, b: 4, c: 5 };
-    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 9 });
-    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 3, imm: 7 });
-    body.emit(Opcode::ArrayRepeatScalar, array);
-    // Both masks fit the initial allocation. Only 7 & i is safe
-    // after replacement. With i = 8, the first read must still trap.
-    let head = body.words.len() as i64;
-    body.emit(
-        Opcode::NumericBinaryImm,
-        Operands::NumericImm {
-            dst: 4,
-            lhs: 0,
-            imm: 8,
-            op: mask,
-        },
-    );
-    body.emit(Opcode::ArrayGetScalar, read);
-    body.emit(
-        Opcode::NumericBinary,
-        Operands::Numeric {
-            dst: 4,
-            lhs: 3,
-            rhs: Some(0),
-            op: mask,
-        },
-    );
-    body.emit(Opcode::ArrayGetScalar, read);
-    body.emit(
-        Opcode::JumpIfTrue,
-        Operands::Branch {
-            condition: 1,
-            offset: 4,
-        },
-    );
-    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 8 });
-    body.emit(Opcode::ArrayRepeatScalar, array);
-    body.emit(
-        Opcode::JumpBack,
-        Operands::Jump {
-            offset: head - body.words.len() as i64,
-        },
-    );
-    body.emit(Opcode::ReturnScalar, Operands::A { a: 5 });
-    fixture.body(body, vec![]);
-    let cancel = CancellationToken::default();
-    let sealed = fixture.seal(&cancel);
-    let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
-        .unwrap()
-        .unwrap();
-    let bounds = body
-        .blocks
-        .iter()
-        .flat_map(|block| &block.instructions)
-        .filter_map(|op| match op {
-            JitInstruction::Array { bounds, .. } => Some(*bounds),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(bounds, [ArrayBounds::Dynamic, ArrayBounds::InRange]);
+    assert_eq!(args.transfers[..], [edge(left, a), edge(right, b)]);
 }
 
 #[test]

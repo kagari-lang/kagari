@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::{Demand, Graph, arguments::Sites as ArgumentSites, extent},
+    ssa::{Graph, extent, scalars::Scalars},
 };
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
@@ -163,7 +163,7 @@ fn project_with(
         .constants;
     let code = program.instructions(id).ok_or_else(invalid)?;
     let mut projection = Projection {
-        arguments: ArgumentSites::default(),
+        scalars: Scalars::new(flow, slots.len()),
         flow,
         targets,
         calls,
@@ -183,7 +183,7 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
-        arguments: projection.arguments.output,
+        scalars: projection.scalars.into_ssa(),
         overflow: program.program().overflow,
         slots,
         param_count,
@@ -226,7 +226,7 @@ impl BlockStarts {
 }
 
 struct Projection<'a> {
-    arguments: ArgumentSites,
+    scalars: Scalars,
     flow: &'a VerifiedFlow,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
@@ -275,9 +275,11 @@ impl Projection<'_> {
         let mut budget = Budget::new();
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
+            self.scalars.enter(blocks.len());
             let block = match item {
                 Pending::Source(index) => index,
-                Pending::Residual(block) => {
+                Pending::Residual(mut block) => {
+                    self.scalars.terminator(&mut block.terminator);
                     blocks.push(*block);
                     continue;
                 }
@@ -287,7 +289,6 @@ impl Projection<'_> {
             let range = self.flow.operations(block);
             let edges = self.flow.successors(block);
             let end = range.end - 1;
-            self.arguments.enter();
             let explicit = self.terminator(self.code[end], edges, &mut starts)?;
             let limit = if explicit.is_some() { end } else { range.end };
             for index in range.start..limit {
@@ -298,61 +299,58 @@ impl Projection<'_> {
                         .self_tail_calls
                         .binary_search_by_key(&instruction.start_pc, |site| site.call_pc)
                         .is_ok();
-                let (args, adjacent) = self.arguments.consume(
-                    self.flow,
-                    index,
-                    self.slots.len(),
-                    self_tail,
-                    &mut instructions,
-                    self.cancel,
-                )?;
-                let Some(projected) = self.instruction(index, args, self_tail)? else {
+                self.scalars.at(index);
+                if instruction.opcode == Opcode::MoveToOutScalar {
+                    self.scalars.stage(self.flow);
+                    continue;
+                }
+                let args = self.scalars.consume(self.flow, self.cancel)?;
+                let Some(mut projected) = self.instruction(index, args, self_tail)? else {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {
-                    let (op, deferred) =
-                        self.plan_call(index, call, &instructions, adjacent, &mut budget);
+                    let (op, deferred) = self.plan_call(index, call, &instructions, &mut budget);
                     instructions.truncate(instructions.len() - deferred);
-                    instructions.push(op);
-                } else {
-                    match projected {
-                        JitInstruction::Stage { .. } => self.arguments.stages += 1,
-                        JitInstruction::Array { .. } if self.flow.creates_arrays => {
-                            accesses.push(extent::Access {
-                                at: index,
-                                instruction: instructions.len(),
-                            });
-                        }
-                        _ => {}
-                    }
-                    instructions.push(projected);
-                    if let Some(binding) = self.binding(instruction) {
-                        instructions.push(binding);
-                    }
+                    projected = op;
                 }
-                self.arguments
-                    .written(self.flow.operands.operations[index].write);
+                if matches!(projected, JitInstruction::Array { .. }) && self.flow.creates_arrays {
+                    accesses.push(extent::Access {
+                        at: index,
+                        instruction: instructions.len(),
+                    });
+                }
+                self.scalars.instruction(&mut projected);
+                instructions.push(projected);
+                if let Some(mut binding) = self.binding(instruction) {
+                    self.scalars.instruction(&mut binding);
+                    instructions.push(binding);
+                }
             }
-            let terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
+            self.scalars.at(end);
+            let mut terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
                 target: starts.include(edges[0] as usize),
                 poll: None,
             });
+            self.scalars.terminator(&mut terminator);
             blocks.push(JitBlock {
                 staged_entry,
                 instructions,
                 terminator,
             });
         }
-        // Both consumers use the final edges and the original verified
-        // operations. Apply bounds before discarding any unused stages.
-        let demand = Demand {
-            locals: !accesses.is_empty(),
-            window: self.arguments.needs_graph(),
-        };
-        let captures = if demand.locals || demand.window {
-            let graph = Graph::new(self.flow, &blocks, &starts.starts, demand, self.cancel)?;
-            let captures = self.arguments.resolve(&graph, self.slots, self.cancel)?;
+        let demand = self.scalars.demand(!accesses.is_empty());
+        if demand.locals || demand.window {
+            let graph = Graph::new(
+                self.flow,
+                &blocks,
+                &starts.starts,
+                demand,
+                &self.scalars.homes,
+                self.cancel,
+            )?;
             let facts = extent::derive(&graph, &accesses, self.code, self.constants, self.cancel)?;
+            let joins = self.scalars.resolve(&graph, self.cancel)?;
+            self.scalars.finish(&mut blocks, joins, self.cancel)?;
             for (block, index, fact) in facts {
                 check(self.cancel)?;
                 let JitInstruction::Array { bounds, .. } = &mut blocks[block].instructions[index]
@@ -361,11 +359,7 @@ impl Projection<'_> {
                 };
                 *bounds = fact;
             }
-            captures
-        } else {
-            HashMap::new()
-        };
-        self.arguments.assign(&mut blocks, &captures, self.cancel)?;
+        }
         Ok(Some(blocks))
     }
 
@@ -443,8 +437,9 @@ impl Projection<'_> {
                     .loop_control()
                     .ok_or(ProjectionError::Function(self.id))?
                     .1,
-                pc,
+                pc: pc as u32,
                 index,
+                next: index,
                 limit,
                 step,
                 back: starts.include(edges[1] as usize),
@@ -669,13 +664,6 @@ impl Projection<'_> {
                     effect(pc, operation)
                 }
             }
-            // The original ordinal is the definition identity until
-            // argument projection assigns dense value IDs.
-            (Opcode::MoveToOutScalar, Operands::Ab { b, .. }) => JitInstruction::Stage {
-                pc,
-                value: index,
-                src: b,
-            },
             (Opcode::MoveRef | Opcode::MoveToOutRef, Operands::Ab { a, b }) => {
                 JitInstruction::CopyRoot { dst: a, src: b }
             }

@@ -1,10 +1,10 @@
 //! Snapshot, bank renewal and restart behavior at the callback ABI.
 use super::*;
 use kagari_exec::jit::{
-    CallSite, Constructor, ConstructorKind, DirectCall, EdgeArgument,
+    CallSite, Constructor, ConstructorKind, DirectCall,
     JitInstruction::{Call, Construct, Direct},
     ScalarTerminator::Select,
-    ScalarValue, Selection,
+    ScalarWindow, Selection,
 };
 
 #[repr(C)]
@@ -12,21 +12,31 @@ struct EffectTrace {
     banks: JitBanks,
     next: *mut u64,
     visits: Vec<(usize, [u64; 2])>,
+    publications: Vec<(usize, [ScalarWindow; 2])>,
     stop_at: Option<usize>,
     reply: u64,
 }
 
 unsafe extern "C" fn trace_effect(runtime: *mut c_void, pc: usize) -> i32 {
-    // SAFETY: this test lends one trace and two disjoint, initialized
-    // two-slot scalar windows for the complete native invocation.
+    // SAFETY: this test lends one trace and initialized two-word windows
+    // for the published frame and any pending child through return.
     let trace = unsafe { &mut *runtime.cast::<EffectTrace>() };
-    let values = unsafe { trace.banks.scalars.cast::<[u64; 2]>().read() };
+    let pending = mem::take(&mut trace.banks.pending);
+    let ranges = mem::take(&mut trace.banks.inputs);
+    trace.publications.push((pending, ranges));
+    let bank = if pending == 0 {
+        trace.banks.scalars
+    } else {
+        trace.banks.staged
+    };
+    let values = unsafe { bank.cast::<[u64; 2]>().read() };
     trace.visits.push((pc, values));
     if trace.stop_at == Some(pc) {
         return JIT_STATUS_CANCELLED;
     }
     if pc == 10 {
         trace.banks.scalars = trace.next;
+        trace.banks.staged = trace.next.wrapping_add(2);
         // SAFETY: slot one is the projected output in the refreshed bank.
         unsafe { trace.next.add(1).write(trace.reply) };
     }
@@ -62,19 +72,15 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let mut owner = host_module();
     let call_pc = 37;
     let pair_pc = 46;
-    let edge = |from, to, parameter, value| EdgeArgument {
-        from,
-        to,
-        parameter,
-        value,
-    };
-    let stage = |pc, value, src| Stage { pc, value, src };
-    let consume = |pc: usize, target, first, base| JitBlock {
+    let consume = |pc: usize, target, first, base, dst: u32| JitBlock {
         staged_entry: 0,
         instructions: vec![
             // Neither integer can be reconstructed from the current locals.
-            Constant { dst: 0, bits: 19 },
-            Constant { dst: 3, bits: 20 },
+            Constant { dst, bits: 19 },
+            Constant {
+                dst: dst + 1,
+                bits: 20,
+            },
             Call(CallSite {
                 pc: pc as u32,
                 target: CallTarget::Native(target),
@@ -88,34 +94,32 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                     },
                 },
                 self_tail: false,
-                result: JitSlot::Scalar(1),
+                result: JitSlot::Scalar(dst + 2),
             }),
         ],
         terminator: Return {
             pc: pc + 4,
-            value: JitSlot::Scalar(1),
+            value: JitSlot::Scalar(dst + 2),
         },
     };
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: Some(Box::new(ScalarArguments {
-                values: [I32, I32, I32, I32, F64, Bool, I32, I32, I32]
-                    .map(ScalarValue::Captured)
-                    .into(),
+            scalars: ScalarSsa {
+                homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1]),
                 // Block 5 consumes the last three words of [i, j, f, b].
                 // Block 6 needs both integers, staged in opposite orders.
-                transfers: vec![
-                    edge(1, 5, 6, 1),
-                    edge(2, 5, 6, 2),
-                    edge(2, 6, 7, 3),
-                    edge(2, 6, 8, 2),
-                    edge(3, 6, 7, 0),
-                    edge(3, 6, 8, 1),
-                    edge(4, 5, 6, 1),
-                ],
-                operands: vec![6, 4, 5, 7, 8, 4],
-            })),
+                transfers: Box::new([
+                    edge(1, 5, 7, 0),
+                    edge(2, 5, 7, 3),
+                    edge(2, 6, 8, 0),
+                    edge(2, 6, 9, 3),
+                    edge(3, 6, 8, 3),
+                    edge(3, 6, 9, 0),
+                    edge(4, 5, 7, 0),
+                ]),
+                operands: Box::new([7, 1, 2, 8, 9, 1]),
+            },
             overflow: Default::default(),
             slots: vec![I32, F64, Bool, I32],
             param_count: 3,
@@ -125,11 +129,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
             blocks: vec![
                 JitBlock {
                     staged_entry: 0,
-                    instructions: vec![
-                        Constant { dst: 3, bits: 23 },
-                        stage(10, 4, 1),
-                        stage(11, 5, 2),
-                    ],
+                    instructions: vec![Constant { dst: 3, bits: 23 }],
                     terminator: Branch {
                         condition: Truthy(2),
                         yes: 1,
@@ -138,12 +138,12 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                 },
                 JitBlock {
                     staged_entry: 0,
-                    instructions: vec![stage(13, 0, 3), stage(14, 1, 0)],
+                    instructions: vec![],
                     // A hit overwrites the selector after staging it.
                     terminator: Select(Box::new(Selection {
                         slot: 0,
                         low: -17,
-                        dst: [0, 0],
+                        dst: [4, 5],
                         target: 5,
                         default: 3,
                         site: (0, 15),
@@ -152,7 +152,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                 },
                 JitBlock {
                     staged_entry: 0,
-                    instructions: vec![stage(24, 2, 3), stage(25, 3, 0)],
+                    instructions: vec![],
                     terminator: Branch {
                         condition: LessI32 {
                             lhs: 0,
@@ -174,14 +174,14 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                 },
                 JitBlock {
                     staged_entry: 0,
-                    instructions: vec![Constant { dst: 0, bits: 13 }],
+                    instructions: vec![Constant { dst: 6, bits: 13 }],
                     terminator: Jump {
                         target: 5,
                         poll: None,
                     },
                 },
-                consume(call_pc, 0, 0, 5),
-                consume(pair_pc, 1, 3, 4),
+                consume(call_pc, 0, 0, 5, 10),
+                consume(pair_pc, 1, 3, 4, 13),
             ],
         }],
     );
@@ -226,43 +226,44 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
 #[test]
 fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
-    let [entry] = compile(
-        &mut owner,
-        [JitBody {
-            arguments: None,
-            overflow: Default::default(),
-            slots: vec![I32, F32],
-            param_count: 2,
-            local_refs: 1,
-            outgoing_refs: 0,
-            outgoing_scalars: 0,
-            blocks: vec![JitBlock {
-                staged_entry: 0,
-                instructions: vec![
-                    Effect {
-                        pc: 10,
-                        inputs: [Some(0), Some(1)],
-                        output: Some(1),
-                    },
-                    Effect {
-                        pc: 20,
-                        inputs: [None, Some(1)],
-                        output: None,
-                    },
-                    // Without relocation there is no static bank to dereference.
-                    StaticRoot {
-                        pc: 21,
-                        slot: None,
-                        dst: 0,
-                    },
-                ],
-                terminator: Return {
-                    pc: 30,
-                    value: JitSlot::Root(0),
+    let child = || JitBody {
+        scalars: scalars(&[0, 1, 1, 0, 1]),
+        overflow: Default::default(),
+        slots: vec![I32, F32],
+        param_count: 2,
+        local_refs: 1,
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        blocks: vec![JitBlock {
+            staged_entry: 0,
+            instructions: vec![
+                // Increasing definition IDs name descending physical homes.
+                Copy { src: 1, dst: 2 },
+                Copy { src: 0, dst: 3 },
+                Effect {
+                    pc: 10,
+                    inputs: [Some(2), Some(3)],
+                    output: Some(4),
                 },
-            }],
+                Effect {
+                    pc: 20,
+                    inputs: [None, Some(4)],
+                    output: None,
+                },
+                // Without relocation there is no static bank to dereference.
+                StaticRoot {
+                    pc: 21,
+                    slot: None,
+                    dst: 0,
+                },
+            ],
+            terminator: Return {
+                pc: 30,
+                value: JitSlot::Root(0),
+            },
         }],
-    );
+    };
+    let [entry] = compile(&mut owner, [child()]);
     let args = [(-17i64) as u64, u64::from((-1.5f32).to_bits())];
     let result = u64::from((-0.0f32).to_bits());
     let expected = [
@@ -271,9 +272,11 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
         (21, [UNWRITTEN, result]),
     ];
     let run = |stop_at| {
-        let mut old = [0u64; 2];
+        // Pad through the largest definition ID so a wrong offset is
+        // observed as a sentinel change, not an out-of-bounds access.
+        let mut old = [UNWRITTEN; 5];
         let mut roots = [ptr::without_provenance_mut(1)];
-        let mut new = [UNWRITTEN; 2];
+        let mut new = [UNWRITTEN; 5];
         let mut trace = EffectTrace {
             banks: JitBanks {
                 sites: ptr::null_mut(),
@@ -283,6 +286,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
             },
             next: new.as_mut_ptr(),
             visits: Vec::new(),
+            publications: Vec::new(),
             stop_at,
             reply: result,
         };
@@ -293,7 +297,15 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
             trace_effect,
         );
         let outcome = invoke_native(entry, &args, context);
-        assert_eq!(old, args);
+        assert_eq!(old[..2], args);
+        assert_eq!(old[2..], [UNWRITTEN; 3]);
+        assert_eq!(new[2..], [UNWRITTEN; 3]);
+        assert!(
+            trace
+                .publications
+                .iter()
+                .all(|&entry| entry == (0, [ScalarWindow::default(); 2]))
+        );
         (outcome, trace.visits)
     };
     let (outcome, visits) = run(None);
@@ -307,6 +319,107 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let (outcome, visits) = run(Some(30));
     assert_eq!(outcome, (JIT_STATUS_OK, UNWRITTEN));
     assert_eq!(visits, expected);
+
+    // A machine caller leaves one child pending until its first effect.
+    // Cancel after relocation so the child cannot complete or be replayed.
+    pending_effects(child(), args, result, &expected[..2]);
+}
+
+fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
+    unsafe extern "C" fn finish(_: *mut c_void, terminal: u64, _: u64) -> i32 {
+        (terminal >> 32) as i32
+    }
+
+    let caller = JitBody {
+        scalars: ScalarSsa {
+            operands: Box::new([0, 1]),
+            ..scalars(&[0, 1])
+        },
+        overflow: Default::default(),
+        slots: vec![I32, F32],
+        param_count: 2,
+        local_refs: 1,
+        outgoing_refs: 0,
+        outgoing_scalars: 2,
+        blocks: vec![JitBlock {
+            staged_entry: 0,
+            instructions: vec![Direct(Box::new(DirectCall {
+                captures: None,
+                pc: 4,
+                target: 0,
+                result: JitSlot::Root(0),
+                args: CallArgs {
+                    ref_base: 1,
+                    roots: 0,
+                    scalars: ScalarSnapshot {
+                        first: 0,
+                        base: 2,
+                        count: 2,
+                    },
+                },
+                sources: Box::new([]),
+                ends: [1, 2],
+                consumed: [1, 2],
+                extents: [1, 2],
+            }))],
+            terminator: Return {
+                pc: 6,
+                value: JitSlot::Root(0),
+            },
+        }],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(child), Some(caller)], &CancellationToken::default())
+        .unwrap();
+    let mut sites = [u32::MAX];
+    let mut roots = [ptr::null_mut(); 2];
+    let mut old = [UNWRITTEN; 7];
+    let mut new = [UNWRITTEN; 5];
+    let mut trace = EffectTrace {
+        banks: JitBanks {
+            sites: sites.as_mut_ptr(),
+            roots: roots.as_mut_ptr(),
+            scalars: old.as_mut_ptr(),
+            staged: old.as_mut_ptr().wrapping_add(2),
+            ..JitBanks::default()
+        },
+        next: new.as_mut_ptr(),
+        visits: Vec::new(),
+        publications: Vec::new(),
+        stop_at: Some(20),
+        reply: result,
+    };
+    let mut ctx = JitVmCtx::new(
+        ptr::from_mut(&mut trace).cast(),
+        unexpected_poll,
+        unexpected_call,
+        trace_effect,
+    );
+    ctx.capacity = JitCapacity::available(1, 1, [1, 2]);
+    ctx.finish = Some(finish);
+    let mut out = UNWRITTEN;
+    let entry = image.entry(1).unwrap();
+    // SAFETY: the caller lends one PC, one root and two scalar words to
+    // its only child. Both scalar windows stay live across relocation.
+    let status = unsafe { entry.invoke(&mut ctx, args.as_ptr(), &mut out) };
+    assert_eq!((status, out), (JIT_STATUS_CANCELLED, UNWRITTEN));
+    assert_eq!((ctx.direct_entries, sites), (1, [4]));
+    assert_eq!(trace.visits, expected);
+    let word = |base| ScalarWindow { base, count: 1 };
+    assert_eq!(
+        trace.publications,
+        [
+            (1, [word(0), word(1)]),
+            (0, [word(1), ScalarWindow::default()]),
+        ]
+    );
+    assert_eq!(old[..2], [UNWRITTEN; 2]);
+    assert_eq!(old[2..4], args);
+    assert_eq!(old[4..], [UNWRITTEN; 3]);
+    assert_eq!(new[2..], [UNWRITTEN; 3]);
+    assert_eq!(trace.banks.pending, 0);
+    assert_eq!(trace.banks.inputs, [ScalarWindow::default(); 2]);
 }
 
 #[test]
@@ -326,11 +439,11 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     }
 
     let body = |mut call: Vec<_>| JitBody {
-        arguments: Some(Box::new(ScalarArguments {
-            values: vec![ScalarValue::Local(2), ScalarValue::Local(2)],
-            operands: vec![0, 1],
-            transfers: vec![],
-        })),
+        scalars: ScalarSsa {
+            homes: Box::new([0, 1, 0, 0, 2, 2]),
+            operands: Box::new([4, 5]),
+            transfers: loop_inputs(0),
+        },
         overflow: Default::default(),
         slots: vec![I32, I32, F64],
         param_count: 2,
@@ -351,7 +464,8 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 terminator: ForLoop {
                     predicate: LoopPredicate::Less,
                     pc: 10,
-                    index: 0,
+                    index: 2,
+                    next: 3,
                     limit: 1,
                     step: 1,
                     back: 0,
@@ -392,7 +506,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 },
                 terminator: Return {
                     pc: 15,
-                    value: JitSlot::Scalar(2),
+                    value: JitSlot::Scalar(5),
                 },
             },
         ],
@@ -409,19 +523,19 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     let native = body(vec![
         CopyRoot { src: 0, dst: 3 },
         CopyRoot { src: 2, dst: 4 },
-        Constant { dst: 2, bits: 31 },
+        Constant { dst: 4, bits: 31 },
         Call(CallSite {
             pc: 12,
             target: CallTarget::Native(0),
             args,
             self_tail: false,
-            result: JitSlot::Scalar(2),
+            result: JitSlot::Scalar(5),
         }),
     ]);
     // The sparse batch has no private entry for the exact target. Replay
     // both banks, including the deferred copy from the loop, at PC 12.
     let missing = body(vec![
-        Constant { dst: 2, bits: 31 },
+        Constant { dst: 4, bits: 31 },
         Direct(Box::new(DirectCall {
             pc: 12,
             target: 2,
@@ -431,7 +545,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             ends: [2, 1],
             consumed: [2, 1],
             extents: [2, 1],
-            result: JitSlot::Scalar(2),
+            result: JitSlot::Scalar(5),
         })),
     ]);
     let image = CraneliftBackend::for_host()
@@ -525,15 +639,18 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let mut owner = host_module();
     let call_pc = 47;
     let fallback_pc = 50;
-    let base_pc = 53;
+    let back_pc = 53;
+    let base_pc = 54;
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            arguments: Some(Box::new(ScalarArguments {
-                values: [F64, F64, I32].map(ScalarValue::Captured).into(),
-                transfers: vec![],
-                operands: vec![0, 1, 2],
-            })),
+            scalars: ScalarSsa {
+                homes: Box::new([0, 1, 2, 2, 2, 0, 2]),
+                // Both the prologue and each restart must feed the new
+                // counter into the same parameter as the ordinary back edge.
+                transfers: Box::new([edge(3, 0, 3, 6), edge(EdgeArgument::ENTRY, 0, 3, 2)]),
+                operands: Box::new([1, 0, 4]),
+            },
             overflow: Default::default(),
             slots: vec![F64, F64, I32],
             param_count: 3,
@@ -546,7 +663,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     instructions: vec![],
                     terminator: Branch {
                         condition: LessI32 {
-                            lhs: 2,
+                            lhs: 3,
                             rhs: Immediate(1),
                         },
                         yes: 2,
@@ -562,24 +679,9 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                                 domain: IntegerType::I32,
                                 op: IntegerBinaryOp::Add,
                             },
-                            dst: 2,
-                            lhs: Slot(2),
+                            dst: 4,
+                            lhs: Slot(3),
                             rhs: Some(Immediate(-1)),
-                        },
-                        Stage {
-                            pc: call_pc - 3,
-                            value: 0,
-                            src: 1,
-                        },
-                        Stage {
-                            pc: call_pc - 2,
-                            value: 1,
-                            src: 0,
-                        },
-                        Stage {
-                            pc: call_pc - 1,
-                            value: 2,
-                            src: 2,
                         },
                         Call(CallSite {
                             pc: call_pc as u32,
@@ -594,12 +696,32 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                                 },
                             },
                             self_tail: true,
-                            result: JitSlot::Scalar(0),
+                            result: JitSlot::Scalar(5),
                         }),
                     ],
                     terminator: Return {
                         pc: fallback_pc,
-                        value: JitSlot::Scalar(0),
+                        value: JitSlot::Scalar(5),
+                    },
+                },
+                JitBlock {
+                    staged_entry: 0,
+                    instructions: vec![],
+                    terminator: Branch {
+                        condition: LessI32 {
+                            lhs: 3,
+                            rhs: Immediate(0),
+                        },
+                        yes: 3,
+                        no: 4,
+                    },
+                },
+                JitBlock {
+                    staged_entry: 0,
+                    instructions: vec![Constant { dst: 6, bits: 1 }],
+                    terminator: Jump {
+                        target: 0,
+                        poll: Some(back_pc),
                     },
                 },
                 JitBlock {
@@ -623,6 +745,17 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     assert_eq!(trace.calls, first);
     let polls = if EXECUTION_CANCELLATION { 3 } else { 1 };
     assert_eq!(trace.polls.sites, vec![called; polls]);
+
+    // A negative input takes the ordinary back edge before restarting once.
+    let (outcome, trace) = invoke_call(entry, &[a, b, u64::MAX], CallReply::Tail, None);
+    assert_eq!(outcome, (JIT_STATUS_OK, b));
+    assert_eq!(trace.calls, [(call_pc, [b, a, 0])]);
+    let sites = if EXECUTION_CANCELLATION {
+        vec![instruction(back_pc), called]
+    } else {
+        vec![called]
+    };
+    assert_eq!(trace.polls.sites, sites);
 
     // If the runtime declines reuse, resume at the original call's fallthrough.
     let result = 3.5f64.to_bits();

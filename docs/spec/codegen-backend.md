@@ -48,18 +48,25 @@ to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original
 Compact word offsets across renumbering.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
-It has no serialization format. Each call or constructor names an ordered
-[operand range](../../crates/kagari-bytecode/src/native/ssa/arguments.rs)
-shared by expansion, private calls, installed primitives and recovery. The first operand
-is independent of the outgoing base. A value ID can name the current
-definition of a typed local for a complete adjacent group, even when
-root moves intervene or the scalar moves occur in another order. Overwriting that local ends this
-definition. A retained argument move keeps its original word PC and
-defines a separate typed capture. Each incoming edge supplies all
-typed parameters of its destination simultaneously, in parameter ID
-order. Use the actual projected predecessor after branch folding,
-including an introduced residual switch. Multiple keys can share that
-edge. Neither lookup depends on the PC.
+It has no serialization format. Scalar operands and destinations name
+body-local SSA definitions. The first `param_count` IDs denote ingress
+in capture and parameter order. A definition's home supplies its
+declared carrier and, for local effects, the physical adapter offset.
+A window parameter takes its type from a representative declaration.
+Use the consumer's actual window offset for publication. Never index
+the physical bank with a definition ID.
+
+Each call or constructor names an ordered
+[operand range](../../crates/kagari-bytecode/src/native/ssa/scalars.rs)
+shared by expansion, private calls, installed primitives and recovery.
+A scalar move into the window aliases its evaluated input. A later
+write creates a new definition. It cannot change the earlier operand.
+Each incoming edge supplies all typed parameters of its destination
+simultaneously in parameter ID order. The ABI and a self-tail restart
+supply block zero's entry arguments. Ordinary backedges supply their
+own values. A successful fused step defines a new index on both exits.
+Use the actual projected predecessor after branch folding, including
+an introduced residual switch. Multiple keys can share that edge.
 These records belong to their body until compilation
 or disposal of a queued input. The tiered worker counts scalar
 definitions, arguments and transfers against its existing work budget.
