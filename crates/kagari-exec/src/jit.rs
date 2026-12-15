@@ -874,9 +874,9 @@ impl ScalarTrap {
 
 const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
 
-/// Origin of a scalar trap in a private child with no physical frame.
-/// The status already carries the child's faulting word. Its unused
-/// result carries the current image's body index and the caller's word.
+/// Origin of a scalar trap in an unframed child or expanded region.
+/// Status carries the innermost faulting word. Pair that body's image-local
+/// index with the call word in the closest physical ancestor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JitTrapOrigin {
     pub body: u32,
@@ -884,20 +884,23 @@ pub struct JitTrapOrigin {
 }
 
 impl JitTrapOrigin {
+    /// Low half of the failure result. Rebase only this lane when an
+    /// unframed child passes an expanded fault to its physical caller.
+    pub const CALLER_MASK: u64 = u32::MAX as u64;
+
     /// Reserve zero for a trap in the materialized frame. Verified word
     /// starts are below MAX_INSTRUCTIONS, so both indices can start at zero.
     pub fn encode(body: usize, caller_pc: usize) -> Option<u64> {
         let body = u32::try_from(body).ok()?;
-        let pc = u32::try_from(caller_pc).ok()?;
-        ((u64::from(body) << 32) | u64::from(pc)).checked_add(1)
+        let pc = u32::try_from(caller_pc).ok()?.checked_add(1)?;
+        Some((u64::from(body) << 32) | u64::from(pc))
     }
 
     /// Return the selected child and parent call site for an unframed trap.
     pub fn decode(result: u64) -> Option<Self> {
-        let bits = result.checked_sub(1)?;
         Some(Self {
-            body: (bits >> 32) as u32,
-            caller_pc: bits as u32,
+            body: (result >> 32) as u32,
+            caller_pc: (result as u32).checked_sub(1)?,
         })
     }
 }
@@ -1060,6 +1063,9 @@ pub struct JitVmCtx {
     /// to signal a committed edit. The leaf cannot collect, reenter or
     /// change the banks, and must never report a miss after a commit.
     pub native_leaf: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> *mut u8>,
+    /// Only on a scalar trap escaping the public entry. Zero names the
+    /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
+    pub trap_origin: u64,
 }
 
 impl JitVmCtx {
@@ -1078,6 +1084,7 @@ impl JitVmCtx {
             rem_f32,
             rem_f64,
             return_pc: usize::MAX,
+            trap_origin: 0,
             capacity: JitCapacity::INACTIVE,
             installed_primitives: 0,
             no_host_handles: 0,
@@ -1203,7 +1210,8 @@ impl JitCode {
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
-    /// The selection must match the context's active capacity. Active
+    /// Initialize the invocation's trap origin to zero. The selection
+    /// must match the context's active capacity. Active
     /// capacity requires a matching current image. Machine calls need
     /// initialized JitBanks with no pending calls, a valid finish callback
     /// and enough space for the stated number of largest machine frames.

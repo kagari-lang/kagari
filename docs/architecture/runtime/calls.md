@@ -169,8 +169,9 @@ A partial expansion keeps its original call.
 Expansion follows verified successors. Charge a multiway switch for
 its keys as well as the dispatch. A fused counted step has the same
 loop and arithmetic obligations as separate add, comparison and jump.
-On overflow before commitment, return to the original call with its
-inputs intact. Only the actual callee can report the failing word PC.
+A speculative region returns to the original call on overflow with its
+inputs intact. A complete scalar region has the original arithmetic
+word and no observable effects to recover. It reports the fault directly.
 Keep back edges requiring cancellation polls out of expansion.
 
 For a store followed by a branch, prefer committing before a proven
@@ -434,8 +435,23 @@ inputs and returns a value or a terminal status. On success the parent
 retains its pending count and banks. On overflow the status carries
 the exact fault and word. The otherwise unused result identifies the
 child body and the parent's call site. Only the pending ancestors need
-publication. An enabled loop poll or a
-call with a stateful miss requires exposure from entry.
+publication. An enabled loop poll or a call with a stateful miss
+requires exposure from entry.
+
+Determine exposure after selecting complete regions and before declaring
+any machine target. Start with local operations. Include the effects
+of every nested expansion. A remaining call has a possible admission
+miss. This order also covers forward calls and recursive groups.
+
+For example, if the middle frame calls an unframed child at word 8
+and the child expands another add at word 14, overflow in that add
+reports its own body and fault word. Replace only the low half of
+the failure result with the encoded call at 8. If the child runs
+through its public adapter, its frame is physical and the call stays
+at 14. A scalar fault has no successful output. A public exit writes
+the origin in the invocation context, leaving the return PC and
+result untouched. An expanded trap first restores the physical
+caller's root state for publication.
 
 The first observable Runtime transition
 [publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)

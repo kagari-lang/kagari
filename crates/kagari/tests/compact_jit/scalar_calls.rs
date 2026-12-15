@@ -60,9 +60,16 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         let error = actor
             .call_with_cancel(caller, (first, second, 0, through_middle), &cancel)
             .unwrap_err();
+        // A complete expansion reports the leaf trap in the same
+        // activation. A poll-aware summary still recovers the call.
+        let fault_entries = if through_middle || EXECUTION_CANCELLATION {
+            2
+        } else {
+            1
+        };
         assert_eq!(
             actor.jit_entries() - before,
-            2,
+            fault_entries,
             "through_middle={through_middle}"
         );
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
@@ -80,7 +87,7 @@ fn scalar_calls_cross_the_interpreter_and_preserve_leaf_traps() {
         );
         assert_eq!(
             actor.jit_entries() - before,
-            if through_middle { 4 } else { 3 },
+            fault_entries + if through_middle { 2 } else { 1 },
             "through_middle={through_middle}"
         );
     }
@@ -153,11 +160,12 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     );
     assert_eq!(actor.jit_entries(), 4);
 
-    // The same overflowing arguments must fail at admission or at the
-    // callee's operation, in that order. A real nested entry warms Scratch.
+    // Observation requires a real child. Without space, admission
+    // fails at the call before the overflowing operation can execute.
     let wrapper = program.bind::<(i32, i32), i32>("through").unwrap();
     let mut shallow = program.runtime(wrapper_only);
     let args = (i32::MAX, 1);
+    shallow.start_backend_observation();
     let denied = shallow
         .call_with_cancel(wrapper, args, &cancel)
         .unwrap_err();
@@ -165,20 +173,38 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let at = denied.location().unwrap();
     assert_eq!(at.function(), &through);
     assert_eq!(at.word_pc(), call_pc);
+    assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(shallow.jit_entries(), 1);
-    // A successful scalar substitution needs only the wrapper's storage.
+
+    // A terminal arithmetic fault needs no storage for an expanded
+    // callee. A poll-aware miss still needs a real child.
+    let fault = shallow
+        .call_with_cancel(wrapper, args, &cancel)
+        .unwrap_err();
+    let at = fault.location().unwrap();
+    if EXECUTION_CANCELLATION {
+        assert_eq!(fault.kind(), RuntimeErrorKind::StackOverflow);
+        assert_eq!((at.function(), at.word_pc()), (&through, call_pc));
+    } else {
+        assert_eq!(fault.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(fault.to_string(), "integer overflow");
+        assert_eq!((at.function(), at.word_pc()), (&combine, overflow_pc));
+    }
+    assert_eq!(shallow.jit_entries(), 2);
     assert_eq!(
         shallow.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
         9
     );
-    assert_eq!(shallow.jit_entries(), 2);
+    assert_eq!(shallow.jit_entries(), 3);
 
     let mut scalar = program.runtime(both);
+    scalar.start_backend_observation();
     let trap = scalar.call_with_cancel(wrapper, args, &cancel).unwrap_err();
     assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
     let at = trap.location().unwrap();
     assert_eq!(at.function(), &combine);
     assert_eq!(at.word_pc(), overflow_pc);
+    assert_eq!(scalar.take_backend_observation().unwrap().jit, 2);
     assert_eq!(scalar.jit_entries(), 2);
     assert_eq!(
         scalar.call_with_cancel(wrapper, (7, 2), &cancel).unwrap(),
@@ -318,12 +344,13 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
             assert_eq!(at.function(), &leaf);
             assert_eq!(at.word_pc(), pc);
         }
-        assert_eq!(actor.jit_entries() - before, 2);
+        let fault_entries = if EXECUTION_CANCELLATION { 2 } else { 1 };
+        assert_eq!(actor.jit_entries() - before, fault_entries);
         assert_eq!(
             actor.call_with_cancel(outer, (-12, 3), &cancel).unwrap(),
             -2
         );
-        assert_eq!(actor.jit_entries() - before, 3);
+        assert_eq!(actor.jit_entries() - before, fault_entries + 1);
     }
 
     let thrice = program.bind::<(i32, i32), i32>("thrice").unwrap();

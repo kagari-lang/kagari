@@ -42,8 +42,9 @@ pub unsafe trait CompactJitCompiler {
 }
 
 /// Whether an installed body needs a physical Runtime frame on private entry.
-/// Accumulate over every reachable operation, including cold continuations,
-/// before choosing expansions. Valid only for this compilation and binding.
+/// Include all reachable operations and cold continuations. For an edge
+/// eliminated by a complete expansion, include its selected effects in
+/// place of the call. Valid only for this compilation and binding.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum FrameExposure {
     /// Only the machine frame is live. A terminal scalar trap carries
@@ -64,7 +65,7 @@ impl FrameExposure {
         }
     }
 
-    /// Include slow paths even for an expanded call or installed primitive.
+    /// A surviving call or installed primitive includes its slow paths.
     /// Floating remainder and scalar hashing use stateless scalar helpers.
     pub fn instruction(&mut self, op: &JitInstruction) {
         match op {

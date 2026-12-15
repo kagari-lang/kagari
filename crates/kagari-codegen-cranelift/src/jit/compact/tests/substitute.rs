@@ -377,15 +377,6 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
 
 // Stop without publishing. This leaves the triggering child's live
 // window untouched for inspection at the first Runtime boundary.
-unsafe extern "C" fn stop(_: *mut c_void, control: u64, _: u64) -> i32 {
-    let status = (control >> 32) as i32;
-    if ScalarTrap::from_status(status).is_some() {
-        status
-    } else {
-        JIT_STATUS_ENGINE_FAULT
-    }
-}
-
 #[repr(C)]
 #[derive(Default)]
 struct Recovery {
@@ -450,57 +441,96 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             }],
         })
     };
+    let call = |pc, target, words| {
+        Direct(Box::new(DirectCall {
+            captures: None,
+            pc,
+            target,
+            result: JitSlot::Scalar(2),
+            args: CallArgs {
+                ref_base: 0,
+                roots: 0,
+                scalars: ScalarSnapshot {
+                    base: 1,
+                    first: 0,
+                    count: 1,
+                },
+            },
+            deferred: false,
+            ends: [0, words],
+            consumed: [0, 1],
+            extents: [0, words as u16],
+        }))
+    };
     // Both calls use the original argument after overwriting its home.
     let caller = |pc, target, words| {
         body(
-            vec![
-                Constant { dst: 1, bits: 0 },
-                Direct(Box::new(DirectCall {
-                    captures: None,
-                    pc,
-                    target,
-                    result: JitSlot::Scalar(2),
-                    args: CallArgs {
-                        ref_base: 0,
-                        roots: 0,
-                        scalars: ScalarSnapshot {
-                            base: 1,
-                            first: 0,
-                            count: 1,
-                        },
-                    },
-                    deferred: false,
-                    ends: [0, words],
-                    consumed: [0, 1],
-                    extents: [0, words as u16],
-                })),
-            ],
+            vec![Constant { dst: 1, bits: 0 }, call(pc, target, words)],
             1,
             pc + 2,
         )
     };
-    // Exceed the expansion budget without enlarging either frame.
-    // The copies preserve the result and keep both machine edges observable.
-    let mut leaf = vec![Numeric {
-        pc: 13,
+    let add = |pc, delta| Numeric {
+        pc,
         op: ScalarOperation::Integer {
             domain: IntegerType::I32,
             op: IntegerBinaryOp::Add,
         },
         dst: 1,
         lhs: Slot(0),
-        rhs: Some(Immediate(1)),
-    }];
-    leaf.extend((1..=REGION_BUDGET as u32).map(|src| Copy { src, dst: src + 1 }));
-    let leaf = body(leaf, 0, 14 + REGION_BUDGET);
+        rhs: Some(Immediate(delta)),
+    };
+    // Only the innermost call expands. The first add can trap in
+    // the machine child or the second inside its expansion. Neither
+    // can publish a frame. The caller PC must still be 8 in both cases.
+    let mut leaf = vec![add(13, 1)];
+    let mut probes = vec![(41, 2), (i32::MAX, 2), (41, 1)];
+    let outgoing = usize::from(!EXECUTION_CANCELLATION);
+    if !EXECUTION_CANCELLATION {
+        leaf.extend([call(14, 3, 1), Copy { src: 1, dst: 3 }]);
+        probes.push((i32::MAX - 1, 2));
+    }
+    leaf.extend((leaf.len() as u32..=REGION_BUDGET as u32).map(|src| Copy { src, dst: src + 1 }));
+    let leaf = body(leaf, outgoing, 17 + REGION_BUDGET);
+    let inner = body(vec![add(21, 2)], 0, 22);
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
-            &[caller(3, 1, 2), caller(8, 2, 1), leaf],
+            &[
+                caller(3, 1, 2),
+                caller(8, 2, 1 + outgoing as u32),
+                leaf,
+                inner,
+            ],
             &CancellationToken::default(),
         )
         .unwrap();
-    for (input, machine) in [(41, 2), (i32::MAX, 2), (41, 1)] {
+    if !EXECUTION_CANCELLATION {
+        // The public adapter reports the same trap relative to its own
+        // physical frame, with no parent available for a finish callback.
+        let mut ctx = JitVmCtx::new(
+            ptr::null_mut(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
+        let mut out = UNWRITTEN;
+        let input = [(i32::MAX - 1) as u64];
+        let code = image.entry(2).unwrap().select(true);
+        // SAFETY: the scalar body has no roots, callbacks or machine calls.
+        let status = unsafe { code.invoke(&mut ctx, input.as_ptr(), &mut out) };
+        assert_eq!(status, ScalarTrap::Overflow.status(21).unwrap());
+        assert_eq!(
+            JitTrapOrigin::decode(ctx.trap_origin),
+            Some(JitTrapOrigin {
+                body: 3,
+                caller_pc: 14
+            })
+        );
+        assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
+    }
+    for (input, machine) in probes {
         let mut sites = [u32::MAX; 2];
         let mut scalars = [input as u64, 0, 0];
         let mut recovery = Recovery {
@@ -543,17 +573,12 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         }
         assert_eq!(recovery.argument, None);
         assert_eq!(ctx.direct_entries, counted_private(2));
-        if input == i32::MAX {
-            assert_eq!(status, ScalarTrap::Overflow.status(13).unwrap());
+        if input != 41 {
+            let (body, word) = if input == i32::MAX { (2, 13) } else { (3, 21) };
+            assert_eq!(status, ScalarTrap::Overflow.status(word).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
             assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
-            assert_eq!(
-                recovery.origin,
-                Some(JitTrapOrigin {
-                    body: 2,
-                    caller_pc: 8
-                })
-            );
+            assert_eq!(recovery.origin, Some(JitTrapOrigin { body, caller_pc: 8 }));
         } else {
             assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, 5, 42));
             assert_eq!((banks.pending, sites), (0, [3, u32::MAX]));
@@ -573,7 +598,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
 
     let call = |pc, target, bases: [u16; 2], locals: u16, outgoing: u16| {
         let words = locals + outgoing;
-        let scalars = u16::from(target == 3);
+        let scalars = u16::from(matches!(target, 3 | 6));
         Direct(Box::new(DirectCall {
             captures: None,
             pc,
@@ -669,6 +694,52 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             terminator: Trap { pc: 17 },
         },
     ]);
+    // With no required poll, the staged arm fails inside an expanded
+    // Unit call. Its parent already has a pending frame. The failure
+    // payload must survive even though no success value would be read.
+    let nested = (!EXECUTION_CANCELLATION).then(|| {
+        trapping.blocks[2].terminator = Branch {
+            condition: Truthy(2),
+            yes: 3,
+            no: 4,
+        };
+        trapping.blocks.extend([
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 33,
+                instructions: vec![call(15, 6, [2, 1], 0, 0)],
+                terminator: done(),
+            },
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 33,
+                instructions: vec![],
+                terminator: Trap { pc: 17 },
+            },
+        ]);
+        let mut child = body(
+            0,
+            0,
+            vec![Constant { dst: 0, bits: 1 }],
+            Branch {
+                condition: Truthy(0),
+                yes: 1,
+                no: 2,
+            },
+        )
+        .unwrap();
+        child.slots = vec![Bool];
+        child.ssa.homes = Box::new([Scalar(0)]);
+        child
+            .blocks
+            .extend([Trap { pc: 21 }, done()].map(|terminator| JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![],
+                terminator,
+            }));
+        child
+    });
     let mut dirty = vec![StaticRoot {
         pc: 11,
         slot: Some(0),
@@ -755,6 +826,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             done(),
         ),
         body(0, 0, vec![call(2, 4, [0, 0], 1, 40)], done()),
+        nested,
     ];
     let image = CraneliftBackend::for_host()
         .unwrap()
@@ -768,7 +840,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         roots[0] = other;
         let mut scalars = [0; 3];
         let mut sites = [u32::MAX; 2];
-        let mut banks = JitBanks {
+        let banks = JitBanks {
             sites: sites.as_mut_ptr(),
             roots: roots.as_mut_ptr(),
             scalars: scalars.as_mut_ptr(),
@@ -777,14 +849,18 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             ..JitBanks::default()
         };
 
+        let mut recovery = Recovery {
+            banks,
+            ..Recovery::default()
+        };
         let mut ctx = JitVmCtx::new(
-            ptr::from_mut(&mut banks).cast(),
+            ptr::from_mut(&mut recovery).cast(),
             back,
             unexpected_call,
             unexpected_effect,
         );
         ctx.capacity = JitCapacity::available(2, 2, [41, 1]);
-        ctx.finish = Some(stop);
+        ctx.finish = Some(record_trap);
         let mut out = UNWRITTEN;
         let entry = image.entry(0).unwrap();
         // SAFETY: both admitted call levels fit. The outer scalar pair, all
@@ -794,7 +870,17 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
                 .select(true)
                 .invoke(&mut ctx, [0, 2].as_ptr(), &mut out)
         };
-        assert_eq!(status, ScalarTrap::Trap.status(17).unwrap());
+        let banks = recovery.banks;
+        let expanded = !EXECUTION_CANCELLATION && second == held;
+        let pc = if expanded { 21 } else { 17 };
+        assert_eq!(status, ScalarTrap::Trap.status(pc).unwrap());
+        assert_eq!(
+            recovery.origin,
+            expanded.then_some(JitTrapOrigin {
+                body: 6,
+                caller_pc: 15
+            })
+        );
         assert_eq!(ctx.direct_entries, counted_private(3));
         assert_eq!(sites, [3, 8]);
         assert_eq!(banks.pending, 2);

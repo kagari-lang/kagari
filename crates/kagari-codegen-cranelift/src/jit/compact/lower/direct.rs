@@ -1,6 +1,6 @@
 //! Same-image calls use machine arguments. Only a child that can expose
 //! its frame borrows the caller's outgoing Scratch area.
-use super::{BodyLowering, call::capacity, check_cancel};
+use super::{BodyLowering, call::capacity, check_cancel, region::Failure};
 use crate::{
     internal_error,
     jit::compact::{
@@ -158,12 +158,15 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         if let Some(parent) = &self.region {
-            return self.expand(site, parent.miss, parent.path, false, cancel);
+            return self.expand(site, parent.failure, parent.path, false, cancel);
         }
         let Some(route) = self.direct_calls.plan.route(site) else {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };
+        if matches!(route, Call::Scalar) {
+            return self.expand_scalar(site, cancel);
+        }
         let miss = self.miss_block();
         let call = |this: &mut Self| {
             if let Some(words) = this.route(site, route, miss, cancel)? {
@@ -173,7 +176,7 @@ impl BodyLowering<'_> {
         };
         if let Call::Machine(_, _, Some(partial)) = route {
             let slow = self.miss_block();
-            self.expand(site, slow, Some(partial), false, cancel)?;
+            self.expand(site, Failure::Replay(slow), Some(partial), false, cancel)?;
             self.recover(slow, call)?;
         } else {
             call(self)?;
@@ -192,8 +195,9 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
         let (target, demand) = match *route {
+            Call::Scalar => return Err(internal_error("scalar expansion in dispatch")),
             Call::Expand { defer_entry } => {
-                self.expand(site, miss, None, defer_entry, cancel)?;
+                self.expand(site, Failure::Replay(miss), None, defer_entry, cancel)?;
                 return Ok(None);
             }
             Call::Machine(target, demand, _) => (target, demand),
@@ -250,6 +254,18 @@ impl BodyLowering<'_> {
         let origin = JitTrapOrigin::encode(site.target, site.pc)
             .ok_or_else(|| internal_error("invalid private trap origin"))?;
         let origin = self.builder.ins().iconst(types::I64, origin as i64);
+        // A nested scalar expansion names its own failing body. The
+        // nearest physical caller is still at this machine call.
+        let nested = self
+            .builder
+            .ins()
+            .band_imm_s(bits, !JitTrapOrigin::CALLER_MASK as i64);
+        let caller = self
+            .builder
+            .ins()
+            .band_imm_s(origin, JitTrapOrigin::CALLER_MASK as i64);
+        let rebased = self.builder.ins().bor(nested, caller);
+        let origin = self.builder.ins().select(bits, rebased, origin);
         self.finish_child(terminal, origin)?;
         self.builder.ins().jump(done, &[]);
         self.builder.switch_to_block(done);
@@ -281,10 +297,12 @@ impl BodyLowering<'_> {
 
         self.builder.switch_to_block(publish);
         // Published references are read from their original rooted source.
+        // On failure all result types can carry an expanded trap origin.
         let scalar = if matches!(site.result, JitSlot::Scalar(_)) {
             bits
         } else {
-            self.builder.ins().iconst(types::I64, 0)
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            self.builder.ins().select(failed, bits, zero)
         };
         self.finish_child(terminal, scalar)?;
         let completed = self.builder.create_block();

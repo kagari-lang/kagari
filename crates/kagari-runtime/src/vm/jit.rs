@@ -34,8 +34,8 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitCode, JitVmCtx, PollSite,
-        ScalarTrap,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitCode, JitTrapOrigin,
+        JitVmCtx, PollSite, ScalarTrap,
     },
 };
 use kagari_types::{
@@ -339,7 +339,11 @@ impl Execution<'_> {
             };
         }
         if let Some((trap, pc)) = ScalarTrap::from_status(status) {
-            self.advance(pc);
+            if let Some(site) = JitTrapOrigin::decode(context.trap_origin) {
+                *fault_origin = direct::private_trap(self, site, pc)?;
+            } else {
+                self.advance(pc);
+            }
             return Err(scalar_trap(trap));
         }
         if status != JIT_STATUS_OK {

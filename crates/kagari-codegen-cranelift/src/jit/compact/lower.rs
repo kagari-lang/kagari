@@ -17,7 +17,7 @@ use self::{
     flow::{Edge, Flow, SwitchEdges},
     numeric::Exit,
     recursion::Kernel,
-    region::Region,
+    region::{Failure, Region},
 };
 use super::{
     abi, banks, check_cancel,
@@ -42,8 +42,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBody, JitInstruction, JitSlot, JitVmCtx, PollSite, ScalarCondition, ScalarOperand,
-        ScalarTerminator, ScalarTrap,
+        JitBody, JitInstruction, JitSlot, JitTrapOrigin, JitVmCtx, PollSite, ScalarCondition,
+        ScalarOperand, ScalarTerminator, ScalarTrap,
     },
     operations::LoopPredicate,
 };
@@ -321,13 +321,27 @@ impl<'a> BodyLowering<'a> {
             self.builder.ins().return_(&[status]);
         } else {
             let empty = self.builder.ins().iconst(types::I64, 0);
-            let word = self.builder.ins().uextend(types::I64, status);
-            let failure = self.builder.ins().ishl_imm_u(word, 32);
-            self.builder.ins().return_(&[empty, failure]);
+            self.return_failure(status, empty);
         }
         // Later blocks and generated switch/loop edges can add predecessors.
         self.builder.seal_all_blocks();
         Ok(())
+    }
+
+    fn return_failure(&mut self, status: ir::Value, origin: ir::Value) {
+        if self.out.is_some() {
+            self.builder.ins().store(
+                MemFlagsData::trusted(),
+                origin,
+                self.vmctx,
+                offset_of!(JitVmCtx, trap_origin) as i32,
+            );
+            self.builder.ins().return_(&[status]);
+        } else {
+            let word = self.builder.ins().uextend(types::I64, status);
+            let failure = self.builder.ins().ishl_imm_u(word, 32);
+            self.builder.ins().return_(&[origin, failure]);
+        }
     }
 
     fn instructions(
@@ -522,8 +536,7 @@ impl<'a> BodyLowering<'a> {
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::Trap { pc } => {
-                let status = self.trap_status(ScalarTrap::Trap, pc)?;
-                self.builder.ins().jump(self.error, &[status.into()]);
+                self.trap(ScalarTrap::Trap, pc)?;
             }
         }
         Ok(())
@@ -596,9 +609,10 @@ impl<'a> BodyLowering<'a> {
 
     // A private expansion can only recover at its original caller.
     fn numeric_exit(&self, pc: usize) -> Exit {
-        self.region
-            .as_ref()
-            .map_or(Exit::Trap(pc), |r| Exit::Miss(r.miss))
+        match self.region.as_ref().map(|region| region.failure) {
+            Some(Failure::Replay(miss)) => Exit::Miss(miss),
+            _ => Exit::Trap(pc),
+        }
     }
 
     fn loop_step(
@@ -634,17 +648,26 @@ impl<'a> BodyLowering<'a> {
         Ok(self.builder.ins().icmp(condition, next, limit))
     }
 
-    fn trap_status(
-        &mut self,
-        trap: ScalarTrap,
-        pc: usize,
-    ) -> Result<ir::Value, BackendCompileError> {
-        // A scalar trap publishes the youngest frame during finish.
-        self.prepare_outgoing()?;
+    fn trap(&mut self, trap: ScalarTrap, pc: usize) -> Result<(), BackendCompileError> {
         let status = trap
             .status(pc)
             .ok_or_else(|| internal_error("Compact word PC exceeds native status range"))?;
-        Ok(self.builder.ins().iconst(types::I32, i64::from(status)))
+        let status = self.builder.ins().iconst(types::I32, i64::from(status));
+        if let Some(region) = &self.region {
+            let Failure::Trap { exit, caller_pc } = region.failure else {
+                return Err(internal_error("terminal trap in speculative expansion"));
+            };
+            let origin = JitTrapOrigin::encode(region.target, caller_pc)
+                .ok_or_else(|| internal_error("invalid expanded trap origin"))?;
+            let origin = self.builder.ins().iconst(types::I64, origin as i64);
+            self.builder
+                .ins()
+                .jump(exit, &[status.into(), origin.into()]);
+        } else {
+            self.prepare_outgoing()?;
+            self.builder.ins().jump(self.error, &[status.into()]);
+        }
+        Ok(())
     }
 
     fn trap_if(
@@ -663,8 +686,7 @@ impl<'a> BodyLowering<'a> {
             // Materialize the status and word PC only on a taken failure.
             self.builder.set_cold_block(failed);
             self.builder.switch_to_block(failed);
-            let status = self.trap_status(trap, pc)?;
-            self.builder.ins().jump(self.error, &[status.into()]);
+            self.trap(trap, pc)?;
         }
         self.builder.switch_to_block(next);
         Ok(())

@@ -2953,6 +2953,71 @@ and the same SDK set passed. Structure, format, workspace Clippy,
 links and diff passed. The object filter matched no tests on macOS.
 Windows object coverage and full matrices remain with CI.
 
+### NA02 exact scalar region failures
+
+From scratch preserve a checked operation's terminal outcome all
+the way to Runtime. Replaying a failed add could instead exhaust
+Scratch at its caller. Apply the [unframed rule](#na02-unframed-scalar-leaves)
+to the complete selected region. As in the [HotSpot comparison](jit-v2-architecture-design.md#hotspot),
+a precise origin can survive elimination of a physical call. Kagari
+retains an explicit status and needs no deoptimization. Full inline
+ancestry and native PC maps remain NA03 work.
+
+[Plan local operations and complete expansions](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+before declaring machine targets. Join the actual nested effects.
+A surviving call, partial path, managed miss or enabled poll
+still requires recoverable state. For a complete scalar expansion
+execute even the instructions before an explicit trap. The [cold exit](../crates/kagari-codegen-cranelift/src/jit/compact/lower/region.rs)
+restores the physical caller's roots. Carry the innermost body
+and word with the nearest physical call PC, including through
+an unframed parent and through the public adapter. Rebuild native
+products for the appended invocation field.
+
+A wrapper with only its own space now reports overflow at the
+expanded add, with one native entry. Observation still fails
+admission at the call. The poll-aware miss still owns its poll and
+needs storage. Three SDK assertions expecting replay were changed
+after reproducing these distinctions. The [two-machine-edge test](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+now distinguishes faults in body 2 word 13 and expanded body 3 word
+21 at parent word 8. Public admission of body 2 instead preserves
+call word 14. The wide pending Unit test now also reports body 6
+word 21 at call 15 while preserving the staged high root and every
+hole. The physical trap at 17 still covers the other path.
+A temporary incorrect three-word demand recovered at
+word 3. Restoring the actual two-word window preserved the intended
+inner machine shortage and untouched argument. Selected SDK, backend,
+Runtime publication and cancellation probes passed. All seven VM and
+Full JIT controls and private counts passed. Eight machine recordings
+matched after splitting planning and naming the origin lanes.
+Structure, format, workspace Clippy, diff and links passed. CI
+still owns platform and exhaustive checks.
+
+Two six-pair sets against `09d0759e1`. Hot-first 128/129 retained
+15,001 private entries. 63.23/63.71 → 18.76/18.74 µs and
+63.40/63.20 → 18.73/18.75 µs. The step has no frame, replay or
+pending chain. Total text including general code fell to
+13,916/14,016 bytes, still above the original single version.
+Hand CLIF on the same checked add and cold markers, same host,
+opt level and ABI, six fresh processes alternating order, two
+warmups then five batches of 256, took 13.98 µs with just typed
+inputs, 18.63 with context, packed result and physical guard,
+37.23 with pending PC management and 39.59 with staging too.
+These controls omit Runtime recovery. They check the cold marker
+boundaries and overflow. Separate the cost of the guard next.
+
+Hot-last 128/129 regressed 6.75 → 7.82/7.80 µs, repeated at
+7.85/7.87. Site 193 rose from 6.77 to 7.74/7.69 µs.
+[Hand CLIF](../benchmarks/examples/raw_cranelift/kernels.rs)
+`speed_and_size --sites --latch`, 11 batches of 4,096 with
+hardware trap on overflow, measured 7.82 µs for the inline case.
+Both generate the same eight AArch64 operations in the hot loop,
+including CSET and TST between ADDS and the overflow branch.
+The earlier version added a register move yet ran faster.
+The cause of the timing difference is open. No padding or
+size-specific policy. 26/27 measured 30.13/30.00 and 30.33/29.91 ms.
+The intermittent 27 slowdown in the prior binary did not recur
+in its paired median. Do not attribute it to a fixed correction.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
