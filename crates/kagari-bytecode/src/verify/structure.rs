@@ -8,7 +8,8 @@ mod ranges;
 
 use self::control::{Starts, scan, switch_tables};
 use super::{
-    Budget, ClosureEntry, ParkLiveness, SelfTailCall, VerifyError, flow, liveness,
+    Budget, ClosureEntry, KnownReceiver, ParkLiveness, ReferenceFact, SelfTailCall, VerifyError,
+    flow, liveness,
     origins::{Origins, Watches},
     product::Product,
     receiver::{self, Receivers},
@@ -31,7 +32,8 @@ use std::collections::{HashMap, hash_map::Entry};
 pub(super) struct VerifiedBody {
     pub decoded: Vec<DecodedInstruction>,
     pub owner: usize,
-    pub receivers: Receivers,
+    pub calls: Vec<KnownReceiver>,
+    pub reference_facts: Vec<(u32, ReferenceFact)>,
     pub flow: flow::VerifiedFlow,
     pub park_liveness: Box<[ParkLiveness]>,
     pub self_tail_calls: Box<[SelfTailCall]>,
@@ -146,7 +148,11 @@ pub(super) fn verify_function<'a>(
         &mut parks, ref_count, &decoded, &steps, &flow, &watches, budget,
     )?;
     let self_tail_calls = tail::collect(function, index, &decoded, &flow, budget)?;
-    let receivers = if inspect_receivers {
+    let Receivers {
+        calls,
+        reference_facts,
+        indexed,
+    } = if inspect_receivers {
         receiver::collect(
             index,
             &function.refs,
@@ -161,14 +167,16 @@ pub(super) fn verify_function<'a>(
     };
     Ok(VerifiedBody {
         decoded,
-        receivers,
         flow: flow.seal(
             &steps,
             refs + scalars,
             params,
             [ref_count as u32, function.max_out_refs.into()],
+            indexed,
             budget,
         )?,
+        calls,
+        reference_facts,
         owner,
         park_liveness: parks.into_boxed_slice(),
         self_tail_calls,

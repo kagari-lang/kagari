@@ -108,7 +108,7 @@ pub enum JitInstruction {
     /// Fixed array access. The exact verified element type fixes the stride.
     Array {
         pc: usize,
-        /// Verified literal extent at this use. The live root supplies the base.
+        /// Proved exact extent at this use. The live root supplies the base.
         length: Option<u16>,
         receiver: u32,
         index: u32,

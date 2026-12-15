@@ -1221,12 +1221,13 @@ For `k = i & 7`, choosing between two different eight-element arrays
 used to lose both lengths at the join. All three indexed operations
 loaded the header and branched on every iteration. The verifier already
 knows the complete write set, including hidden writes, and the reachable
-success edges. [Use those facts](../crates/kagari-bytecode/src/verify/receiver/length.rs)
+success edges. [Use those facts](../crates/kagari-bytecode/src/native/ssa/extent.rs)
 while the flow graph exists. Propagate literal extents through copies and
 block parameters. A backedge replacing four elements with three invalidates
 the first iteration's proof. A later unrelated overwrite cannot invalidate
-an earlier use. The seal keeps only exact body/PC results. Dynamic repeat
-counts still use the existing binding. Neither fact identifies an object,
+an earlier use. The seal keeps candidate ordinals. Projection keeps
+only exact results at the uses. Dynamic repeat counts still use the
+existing binding where valid. Neither fact identifies an object,
 freezes elements or shortens a full-width index.
 
 [Cranelift frontend 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/frontend/src/ssa.rs)
@@ -1547,6 +1548,65 @@ included Host reentry, live cells, retained closures, interface reload,
 cold statics, packed arrays and result propagation. Structure, workspace
 fmt, all-target Clippy and diff checks passed. Full matrices including
 platform-specific AOT remain in CI. Wire and runtime ABI IDs are unchanged.
+
+### NA01 local definitions and repeat counts
+
+With `if pick { [3; 8] } else { [2; 8] }`, each constructor consumes a
+scalar. The old reference-only analysis discarded both lengths there.
+[Resolve a local use](../crates/kagari-bytecode/src/native/ssa.rs)
+on the sealed graph before folding. Search actual writes in the block,
+then follow typed parameters to predecessor exits, including the
+separate ingress to block zero. A fused string concatenation defines
+its temporary parts array before the final string. Treat them as
+distinct values. As in the [Cranelift study](#na01-array-use-facts),
+intern cyclic dependencies before following inputs. Here the complete
+graph is available, and the fixed point tracks exact U64 counts and
+array lengths independently. An unrepresentable count or exhausted
+optional proof budget leaves a runtime check. Release definitions after
+projection. No change to admission, wire identifiers or Runtime ABI.
+
+**From scratch.** Keep demand-driven typed definitions shared across
+scalar and reference uses. Reject creating every live-in parameter
+eagerly. Adding 96 I32 arguments used only after the literal loop
+(`sum += arg` for each, pass zeros) exhausted the edge budget and lost
+all three proofs in the first implementation. Peak additional projection
+allocation grew from 24,847 to 83,422 bytes. Following only dependencies
+of the queries restores all three and 24,847 bytes. A second resolver
+for surviving argument moves remains temporary. Unify its inputs here,
+then carry values, effects and suspension origins into native lowering.
+
+**Evidence.** Same machine, toolchain, release profile and stripped
+worker as [array use facts](#na01-array-use-facts). Replace the two
+literal arrays with repeats as above. Run 250,003 iterations per arm,
+`k = i & 7`, `a[k] = (a[k] + i) & 255`, `sum += a[k]`. Check combined
+61,245,769 and three JIT frames. Four alternating fresh pairs against
+90da52b33, two warmups and five 10 ms samples each, give median
+630.44 to 415.28 µs (paired ratios 0.650–0.665). Changing the second
+length to nine keeps the checks and gives 636.77 to 639.31 µs
+(0.976–1.019). A later replacement of four elements with three traps
+at word 11 on both engines. Both 16 and 96 extra arguments pass on
+VM and JIT. The 14 AWFY, five literal and two wider projections match
+under both overflow policies.
+
+The arm64 kernel shrinks from 648 to 360 bytes. Three header loads
+and out-of-bounds branches disappear. The loop still forms three
+payload bases and reloads the just-written element. Hand CLIF with
+the same checked loop and explicit reread at Speed forwards the store
+and uses one base (92 bytes, 386.96 µs median of four runs, two warmups,
+five samples of 32 iterations). This isolates the loop and excludes
+Runtime entry and allocation. Trace address and memory effects before
+assigning that residual to backend quality.
+
+Using the [verified operands](#na01-verified-operands) preparation
+method, four alternating medians for repeat decode plus verification
+go from 86.33 to 85.69 µs and projection from 1.65 to 4.89 µs.
+Storage projection rises from 6.45 to 9.83 µs. Repeat retained seal
+grows by 72 bytes and projected size stays 3,036 bytes. Charge this
+work to native preparation. Fifteen projection and five SDK tests,
+structure, fmt, workspace Clippy and diff checks passed. Strengthened
+coverage distinguishes a copied one from 65,537 with identical low
+bits, a hidden temporary and a changed backedge. Full suites and
+platform AOT remain in CI.
 
 ### Evidence at each checkpoint
 

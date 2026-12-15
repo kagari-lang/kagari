@@ -1,5 +1,4 @@
 //! Verified constructor and use facts over admitted reference locals.
-mod length;
 
 use kagari_exec::ids::FunctionRef;
 
@@ -33,13 +32,18 @@ struct Local {
 #[derive(Debug, Default)]
 pub(super) struct Receivers {
     pub(super) calls: Vec<KnownReceiver>,
+    pub(super) indexed: Vec<usize>,
     pub(super) reference_facts: Vec<(u32, ReferenceFact)>,
 }
 
 pub(super) fn constructor(op: Opcode) -> bool {
+    op == Opcode::MakeStruct || constructs_array(op)
+}
+
+fn constructs_array(op: Opcode) -> bool {
     matches!(
         op,
-        Opcode::MakeStruct
+        Opcode::StrConcatN
             | Opcode::MakeArrayScalar
             | Opcode::MakeArrayRef
             | Opcode::ArrayRepeatScalar
@@ -102,13 +106,14 @@ pub(super) fn collect(
     budget: &Budget<'_>,
 ) -> Result<Receivers, VerifyError> {
     // Single-writer origins need two linear sweeps and a fixed walk per
-    // dynamic call. Only unresolved array reads need the flow graph.
+    // dynamic call. Native projection handles indexed uses that need
+    // reaching definitions, including the intermediate array in StrConcatN.
     let mut locals = vec![Local::default(); refs.len()];
     for local in &mut locals[..incoming] {
         local.writer = Definition::Unknown;
     }
     let mut local_ranges = false;
-    let mut literals = false;
+    let mut arrays = false;
     for (_, range, reachable) in flow.blocks() {
         for ordinal in range {
             budget.check()?;
@@ -124,7 +129,7 @@ pub(super) fn collect(
             if !reachable {
                 continue;
             }
-            literals |= matches!(code[ordinal].operands, Operands::MakeArray { .. });
+            arrays |= constructs_array(code[ordinal].opcode);
             if let Some(root) = array_receiver(code[ordinal]) {
                 locals[root as usize].accessed = true;
             }
@@ -151,21 +156,13 @@ pub(super) fn collect(
         local.accessed
             && !matches!(local.writer, Definition::Single(i) if constructor(code[i as usize].opcode))
     };
-    let extents = if literals && (0..refs.len() as u32).any(needs_extent) {
-        length::derive(refs, code, steps, flow, budget, needs_extent)?
-    } else {
-        Vec::new()
-    };
-    let mut extents = extents.into_iter().peekable();
     let mut known = Receivers::default();
     for (_, range) in flow.reachable() {
         for ordinal in range {
             budget.check()?;
             let op = code[ordinal];
-            if let Some((_, n)) = extents.next_if(|&(index, _)| index == ordinal) {
-                known
-                    .reference_facts
-                    .push((op.start_pc as u32, ReferenceFact::Extent(n)));
+            if arrays && array_receiver(op).is_some_and(needs_extent) {
+                known.indexed.push(ordinal);
                 continue;
             }
             if constructor(op.opcode)

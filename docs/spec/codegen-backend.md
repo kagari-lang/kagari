@@ -24,13 +24,16 @@ verified bank counts for user arguments, excluding capture and receiver
 prefixes. A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.
+Before call expansion or branch folding, [local definitions](../../crates/kagari-bytecode/src/native/ssa.rs)
+resolve indexed receivers and their scalar counts on the original
+edges. Only the per-use lengths survive projection.
 Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original
 Compact word offsets across renumbering.
 A single [JitBody](../../crates/kagari-exec/src/jit.rs) carries these facts.
 It has no serialization format. Scalar-only argument moves keep their
-original word PCs. The shared [native graph](../../crates/kagari-codegen/src/ssa.rs)
+original word PCs. A separate [argument graph](../../crates/kagari-codegen/src/ssa.rs)
 resolves surviving moves into typed values, predecessor transfers and
 ordered call inputs during compilation. The graph and its IDs expire
 with the compilation unit. Custom implementations of

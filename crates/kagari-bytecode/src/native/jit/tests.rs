@@ -2,7 +2,8 @@ use super::{CallPolicy, effect, frame_effect, project};
 use crate::{
     evidence::project_evidence,
     program::{
-        CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin, SlotType,
+        CompactFunction, CompactModule, CompactProgram, ConstantOperand, ModuleRef, Origin,
+        PcOrigin, SlotType, TypedConstant,
     },
     verify::{
         VerifiedCompactProgram,
@@ -34,7 +35,7 @@ use kagari_exec::{
 use kagari_types::{
     callable::Signature,
     declaration::{FnSignatureCore, Param},
-    scalar::BuiltinType::{Bool, I32, I64, String},
+    scalar::BuiltinType::{Bool, I32, I64, String, U64},
     ty::{Ty, TyKind},
     visibility::Visibility,
 };
@@ -455,29 +456,30 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     );
     body.refs = vec![SlotType::Value(array); 8];
     body.refs[1] = SlotType::Value(text);
-    body.scalars = [I32, Bool]
+    body.scalars = [I32, Bool, U64, U64]
         .map(|ty| SlotType::Value(Ty::builtin(ty)))
         .into();
-    // r0 is also an incoming parameter. r4 feeds a copy, not a direct access.
-    for dst in [0, 2, 3, 4, 6] {
+    fixture.0.modules[1].constants.push(TypedConstant {
+        ty: U64,
+        value: ConstantOperand::U64(65_537),
+    });
+    // r0 is an incoming parameter. r6 starts empty before concatenation.
+    for (dst, base, count) in [(0, 1, 1), (2, 1, 1), (6, 0, 0), (7, 0, 0)] {
         body.emit(
             Opcode::MakeArrayRef,
-            Operands::MakeArray {
-                dst,
-                base: 1,
-                count: 1,
-            },
+            Operands::MakeArray { dst, base, count },
         );
     }
-    body.emit(
-        Opcode::MakeArrayRef,
-        Operands::MakeArray {
-            dst: 7,
-            base: 0,
-            count: 0,
-        },
-    );
+    // Capture the count by value and overwrite its source. The second
+    // count has identical low 16 bits but cannot use the narrow proof.
+    body.emit(Opcode::LoadImmI, Operands::Imm { dst: 2, imm: 1 });
+    body.emit(Opcode::MoveScalar, Operands::Ab { a: 3, b: 2 });
+    body.emit(Opcode::LoadConst, Operands::Index { reg: 2, index: 0 });
+    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 3, b: 1, c: 3 });
+    body.emit(Opcode::ArrayRepeatRef, Operands::Abc { a: 4, b: 1, c: 2 });
     body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 4 });
+    body.emit(Opcode::ArrayGetRef, Operands::Abc { a: 5, b: 0, c: 1 });
+    body.emit(Opcode::MoveRef, Operands::Ab { a: 5, b: 3 });
     // The fused operation overwrites r6 before it produces the string.
     body.emit(
         Opcode::StrConcatN,
@@ -508,7 +510,12 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     fixture.body(body, vec![]);
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
-    let op = &sealed.flow(FunctionRef::new(0)).operands.operations[7];
+    let code = sealed.instructions(FunctionRef::new(0)).unwrap();
+    let ordinal = code
+        .iter()
+        .position(|op| op.opcode == Opcode::StrConcatN)
+        .unwrap();
+    let op = &sealed.flow(FunctionRef::new(0)).operands.operations[ordinal];
     assert_eq!(op.outgoing, Outgoing::LocalRefs(1..2));
     assert_eq!((op.temporary, op.write), (Some(Root(6)), Some(Root(1))));
     let body = project(&sealed, FunctionRef::new(0), CallPolicy::Inline, &cancel)
@@ -521,7 +528,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
             requires_host_check: false,
         })
     ));
-    let concat = sealed.instructions(FunctionRef::new(0)).unwrap()[7].start_pc;
+    let concat = code[ordinal].start_pc;
     assert!(
         body.blocks[0]
             .instructions
@@ -543,7 +550,8 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
     assert_eq!(bindings, [(2, ScalarOperand::Immediate(1))]);
     // r0 is overwritten before its first read. At its second use the
     // back edge can supply an empty array. Both inputs of r3 have one
-    // element. r5 keeps the copy, r6 loses its old value to StrConcatN.
+    // element. r5 changes from the wide to the short copy. r6 takes
+    // the temporary made by StrConcatN.
     if cfg!(all(target_pointer_width = "64", target_endian = "little")) {
         let uses = body
             .blocks
@@ -559,10 +567,11 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         assert_eq!(
             uses,
             [
+                (5, None),
                 (0, Some(1)),
                 (2, None),
                 (5, Some(1)),
-                (6, None),
+                (6, Some(1)),
                 (3, Some(1)),
                 (0, None)
             ]

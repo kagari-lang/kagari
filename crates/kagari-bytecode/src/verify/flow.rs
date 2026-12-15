@@ -327,7 +327,7 @@ impl Flow {
 
 pub(super) struct Cfg {
     /// Work charged to this body alone by definite assignment.
-    pub(super) work: usize,
+    work: usize,
     indices: Vec<usize>,
     blocks: Vec<(Range<usize>, Option<u32>)>,
 }
@@ -366,6 +366,10 @@ pub(crate) struct VerifiedFlow {
     /// Incoming reference and scalar prefixes, including captures.
     pub(crate) inputs: [u32; 2],
     pub(crate) operands: Operands,
+    /// Original ordinals requiring a per-use array proof during projection.
+    pub(crate) indexed: Box<[usize]>,
+    /// Existing flow work available to bound optional predecessor walks.
+    pub(crate) work: usize,
     blocks: Box<[Block]>,
     targets: Box<[u32]>,
 }
@@ -387,6 +391,7 @@ impl Cfg {
         captures: usize,
         inputs: [usize; 2],
         roots: [u32; 2],
+        indexed: Vec<usize>,
         budget: &Budget<'_>,
     ) -> Result<VerifiedFlow, VerifyError> {
         let mut blocks = Vec::new();
@@ -416,6 +421,8 @@ impl Cfg {
         }
         Ok(VerifiedFlow {
             inputs: inputs.map(|n| n as u32),
+            indexed: indexed.into_boxed_slice(),
+            work: self.work,
             operands: Operands::seal(steps, roots[0], roots[1], budget)?,
             blocks: blocks.into_boxed_slice(),
             targets: targets.into_boxed_slice(),
@@ -426,6 +433,12 @@ impl Cfg {
 impl VerifiedFlow {
     pub(crate) fn len(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// Containing block of a reachable executable instruction.
+    pub(crate) fn containing(&self, ordinal: usize) -> usize {
+        self.blocks
+            .partition_point(|block| block.ops.end as usize <= ordinal)
     }
 
     /// Decoded instruction ordinals, including any explicit terminator.

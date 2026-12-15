@@ -7,7 +7,11 @@ mod substitute;
 mod tests;
 
 use self::{managed::Layouts, substitute::Budget};
-use super::scalar::ProjectionError;
+use super::{
+    check,
+    scalar::{ProjectionError, constant},
+    ssa::extent,
+};
 use crate::{
     program::{CompactVTable, SlotBank, SlotType, SwitchTable, TypedConstant},
     verify::{
@@ -165,6 +169,7 @@ fn project_with(
         flow,
         targets,
         calls,
+        extents: extent::derive(flow, code, constants, cancel)?,
         managed: Layouts::new(owner.index() as u32, program.layout(owner), function),
         program,
         code,
@@ -189,10 +194,6 @@ fn project_with(
         outgoing_scalars: usize::from(function.max_out_scalars),
         blocks,
     }))
-}
-
-fn check(cancel: &CancellationToken) -> Result<(), ProjectionError> {
-    cancel.check().map_err(|_| ProjectionError::Cancelled)
 }
 
 enum Pending {
@@ -228,6 +229,7 @@ impl BlockStarts {
 
 struct Projection<'a> {
     flow: &'a VerifiedFlow,
+    extents: Vec<(usize, u16)>,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
     calls: CallPolicy,
@@ -446,21 +448,11 @@ impl Projection<'_> {
         }))
     }
 
-    fn constant(&self, op: DecodedInstruction) -> Option<(u32, u64)> {
-        match (op.opcode, op.operands) {
-            (Opcode::LoadImmI, Operands::Imm { dst, imm }) => Some((dst, i64::from(imm) as u64)),
-            (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, index }) => {
-                Some((reg, self.constants.get(index as usize)?.scalar_bits()?))
-            }
-            _ => None,
-        }
-    }
-
     // Recognize just the assignments performed on this edge. A different
     // predecessor is free to enter at the original load, copy or jump.
     fn row(&self, block: usize) -> Option<([u32; 2], usize, i32)> {
         let mut ops = self.flow.operations(block);
-        let (dst, bits) = self.constant(self.code[ops.next()?])?;
+        let (dst, bits) = constant(self.constants, self.code[ops.next()?])?;
         let mut outputs = [dst, dst];
         if !ops.is_empty()
             && let DecodedInstruction {
@@ -575,8 +567,7 @@ impl Projection<'_> {
         let pc = instruction.start_pc;
         Ok(Some(match (instruction.opcode, instruction.operands) {
             (Opcode::LoadImmI | Opcode::LoadConst | Opcode::LoadConstWide, _) => {
-                let (dst, bits) = self
-                    .constant(instruction)
+                let (dst, bits) = constant(self.constants, instruction)
                     .ok_or(ProjectionError::Function(self.id))?;
                 JitInstruction::Constant { dst, bits }
             }
@@ -662,10 +653,9 @@ impl Projection<'_> {
             _ => {
                 if let Some(mut access) = self.managed.project(instruction, self.cancel)? {
                     if let JitInstruction::Array { length, .. } = &mut access
-                        && let Some(ReferenceFact::Extent(n)) =
-                            self.program.reference_fact(self.id, pc as u32)
+                        && let Ok(i) = self.extents.binary_search_by_key(&index, |&(at, _)| at)
                     {
-                        *length = Some(n);
+                        *length = Some(self.extents[i].1);
                     }
                     access
                 } else if let Some(constructor) = self.managed.constructor(instruction) {
