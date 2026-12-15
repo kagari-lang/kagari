@@ -2913,6 +2913,46 @@ calls and substitution, SDK scalar, retained, dispatch, pending,
 reference and field tests passed. Structure, format, workspace
 Clippy, diff and links passed. Full matrix remains CI-only.
 
+### NA02 current binding at admission
+
+From scratch bind once. A call to a checked add cannot change the
+adopted image. The current implementation can assume the selected
+callee until return, even when spare capacity is zero. The general
+implementation keeps ordinary edges for a retained caller, exclusion,
+observation or sticky reentry failure. This applies the [OTP 27.3.4
+comparison](jit-v2-architecture-design.md#installation-selection-invalidation-and-ordinary-calls)
+to Kagari's stronger rule for local calls. No live patching. General
+calls still go through Runtime pending the NA03 retained route.
+
+[Select](../crates/kagari-runtime/src/vm/jit.rs) code and its own bound
+together before committing a reserved frame and on actual admission.
+Keep the lease across helpers. The private stack divisor covers current
+entries. Charge both texts only when an image expansion needs distinct
+bindings. Other bodies share one entry. The independent poll-aware
+and managed expression summaries still test active capacity. The
+[retained shim](../crates/kagari-runtime/src/vm/tests/jit/calls.rs)
+assigns an impossible bound to v1 current and v2 general, so testing
+the wrong bound fails even if the right code eventually runs.
+
+Same six pairs against `765259876`. Verified VM, Full JIT and private
+counts on all seven. Hot-last 128/129 and site 193 went from ~9.48 to
+~6.76 µs. Hot-first stayed near 64 µs. AArch64 dropped the capacity
+mask and per-site branch, but retained seven saved registers and an
+outgoing stack area for recovery. Total hot-first text increased
+11,944/12,032 → 19,248/19,388 bytes including the general entry.
+Eliminate replay for proven scalar faults before assessing that cost.
+
+26/27 measured 29.99/34.93 ms. A second six pairs gave 30.09/34.50 ms.
+27 regressed in both sets (1.149/1.155× paired, individual ratios
+0.964–1.187). Wire 2 uses 112 rather than 128 bytes below the saves.
+A smaller frame alone does not explain the spread. Recheck the final
+scalar fault paths and the surviving call against the hand control.
+Compile latency and the text increase remain open.
+Runtime admission and publication, Cranelift calls and substitution
+and the same SDK set passed. Structure, format, workspace Clippy,
+links and diff passed. The object filter matched no tests on macOS.
+Windows object coverage and full matrices remain with CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

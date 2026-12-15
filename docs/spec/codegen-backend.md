@@ -133,7 +133,10 @@ slots directly and preserve empty entries and wire indices. This
 replaces the earlier preparation interface without changing the KBC
 identifier. Rebuild native products against the current context layout.
 `CompactJitCompiler` compiles them into one immutable `JitImage`, leaving
-unsupported indices empty. PCs are Compact word offsets. The trusted
+unsupported indices empty. Each body has a general entry. An optional
+current implementation may rely on the same adopted binding throughout
+the invocation. Pair each implementation with its own pre-entry stack
+bound. Include both in the image text charge. PCs are Compact word offsets. The trusted
 compiler reports a machine-stack bound for each entry. Runtime checks that the
 image has the expected body count and stores it with the exact verified code lease.
 

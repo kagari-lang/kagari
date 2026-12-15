@@ -34,8 +34,8 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitVmCtx,
-        PollSite, ScalarTrap,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitCode, JitVmCtx, PollSite,
+        ScalarTrap,
     },
 };
 use kagari_types::{
@@ -151,7 +151,8 @@ impl Execution<'_> {
         &self,
         lease: &'code CodeLease,
         index: BodyIndex,
-    ) -> Option<(NativeTier, &'code JitEntry)> {
+        current: bool,
+    ) -> Option<(NativeTier, &'code JitCode, bool)> {
         let state = self.native_state()?;
         if state.publication == 0 {
             return None;
@@ -166,7 +167,14 @@ impl Execution<'_> {
         {
             return None;
         }
-        Some(entry)
+        // The adopted image cannot change during synchronous execution.
+        // Admission and invocation select the same implementation and bound.
+        let active = current
+            && entry.0 == NativeTier::Jit
+            && state.exclusions.is_empty()
+            && self.scratch.reentry_failure.is_none()
+            && self.observation.is_none();
+        Some((entry.0, entry.1.select(active), active))
     }
 
     #[inline]
@@ -184,8 +192,12 @@ impl Execution<'_> {
         fault_origin: &mut FaultOrigin,
     ) -> Result<Option<Returned>, Fault> {
         let frame = *self.scratch.frames.last().expect("admitted frame");
-        let lease = self.frame_lease(frame);
-        let Some((tier, native)) = self.select_native_entry(lease, frame.body) else {
+        // Keep the exact owner local so the selected code remains borrowed
+        // across helpers without a second lookup in the publication table.
+        let lease = Arc::clone(self.frame_lease(frame));
+        let Some((tier, native, active)) =
+            self.select_native_entry(&lease, frame.body, frame.image == 0)
+        else {
             return Ok(None);
         };
         let body = lease.body(frame.body).expect("admitted native body");
@@ -202,12 +214,6 @@ impl Execution<'_> {
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();
         let constant_owner = body.constant_owner();
-        let lease = Arc::clone(lease);
-        // Reborrow the selected entry from its local owner across helpers.
-        let (_, native) = lease
-            .compiled
-            .entry(frame.body, publication)
-            .expect("selected native entry");
         let state = self
             .native
             .as_deref_mut()
@@ -224,14 +230,6 @@ impl Execution<'_> {
             };
             *count = count.saturating_add(1);
         }
-        // An entered invocation cannot change its adopted image. Its caller
-        // base and physical depth are restored after each successful helper.
-        // Scratch may grow, so this snapshot is a conservative lower bound.
-        let active = frame.image == 0
-            && matches!(tier, NativeTier::Jit)
-            && state.exclusions.is_empty()
-            && self.scratch.reentry_failure.is_none()
-            && self.observation.is_none();
         // Only retention of new edges needs the stronger proof. The first
         // handle can be issued only outside this synchronous activation.
         let no_host_handles = self

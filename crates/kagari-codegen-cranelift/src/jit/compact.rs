@@ -10,6 +10,7 @@ mod tests;
 
 #[cfg(feature = "jit-dump")]
 use self::plan::Call;
+use self::plan::{Expansion, Plan};
 use super::CodeMemory;
 #[cfg(feature = "jit-dump")]
 use crate::dump::Recording;
@@ -18,7 +19,9 @@ use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
+use kagari_codegen::{
+    compact::CompactJitCompiler, diagnostic::BackendCompileError, object::ObjectBody,
+};
 use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage};
 use std::{
     mem,
@@ -68,13 +71,31 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         (*pc, *target, native)
                     })
                     .collect::<Vec<_>>();
-                let entry =
+                // Only expansions rely on current binding independently
+                // of machine admission. Keep the original call edges in
+                // a general C entry for retained and observed invocations.
+                let general =
+                    (plan.expansion != Expansion::None).then(|| Plan::new(plan.direct_heap));
+                let current =
                     lower::define_linked(module, None, body, cancel, plan, bodies, &tables)?;
+                let general = general
+                    .map(|plan| {
+                        check_cancel(cancel)?;
+                        lower::define_linked(module, None, body, cancel, plan, bodies, &tables)
+                    })
+                    .transpose()?;
                 #[cfg(feature = "jit-dump")]
                 module
-                    .body(i, core, entry.0, body, &routes)
+                    .body(
+                        i,
+                        core,
+                        current.0,
+                        general.as_ref().map(|e| e.0),
+                        body,
+                        &routes,
+                    )
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
-                entries[i] = Some(entry);
+                entries[i] = Some((current, general));
             }
         }
         check_cancel(cancel)?;
@@ -85,17 +106,27 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let entries = entries
             .into_iter()
             .map(|entry| {
-                let (id, body) = entry?;
-                let pointer = module.get_finalized_function(id);
-                // SAFETY: `define` gives every finalized entry the JitEntryFn
-                // signature and measures a bound including any adapter on the entry path.
-                Some(unsafe {
-                    let function = mem::transmute::<*const u8, JitEntryFn>(pointer);
-                    JitEntry::new(
+                let (current, general) = entry?;
+                let resolve = |(id, bounds): (_, ObjectBody)| {
+                    let pointer = module.get_finalized_function(id);
+                    // SAFETY: both public entries have the JitEntryFn signature.
+                    let function = unsafe { mem::transmute::<*const u8, JitEntryFn>(pointer) };
+                    (
                         function,
-                        body.stack_bytes as usize,
-                        body.code_bytes as usize,
+                        bounds.stack_bytes as usize,
+                        bounds.code_bytes as usize,
                     )
+                };
+                // SAFETY: each bound includes that entry's adapter. Only
+                // active invocations may reach an unguarded expansion.
+                Some(unsafe {
+                    let (function, stack, bytes) = resolve(current);
+                    if let Some(general) = general {
+                        let (base, bound, text) = resolve(general);
+                        JitEntry::new(base, bound, text).with_current(function, stack, bytes)
+                    } else {
+                        JitEntry::new(function, stack, bytes)
+                    }
                 })
             })
             .collect();

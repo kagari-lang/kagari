@@ -123,11 +123,11 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
     assert_eq!(jit.entry_count(), 2);
     assert!(jit.entry(1).is_none());
     assert_eq!(
-        jit.entry(0).unwrap().stack_bytes(),
+        jit.entry(0).unwrap().select(true).stack_bytes(),
         large.stack_bytes as usize
     );
     assert_eq!(
-        jit.entry(2).unwrap().stack_bytes(),
+        jit.entry(2).unwrap().select(true).stack_bytes(),
         small.stack_bytes as usize
     );
     assert_eq!(
