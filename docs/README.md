@@ -161,11 +161,10 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Cranelift synchronous execution](cranelift-expansion-plan.md) owns the
   existing opt-in JIT (J01–J05), Windows AOT (J06), synchronous JIT entries
   in scheduled execution (J07) and their native coverage requirements.
-- [JIT v2 architecture design](jit-v2-architecture-design.md) builds on
-  [OC09 scalar substitution](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
-  The [JV00–JV07 local results](jit-v2-architecture-design.md#jv07-final-evidence)
-  cover shared expressions, managed operations, remaining native calls,
-  tiering, allocation and the outstanding platform gates.
+- [Native compilation and managed execution](jit-v2-architecture-design.md)
+  owns the compiler and execution review, performance gates, fact ownership,
+  ABI, GC and reload experiments. [Historical JIT controls](jit-v2-architecture-design.md#jv07-final-evidence)
+  retain their original scope.
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and
   compiler-free hosts. LA00–LA09 remain queued. [Script overflow settings](spec/toolchain-tools.md#script-integer-overflow) are shared across backends.

@@ -408,14 +408,14 @@ comparisons in `J06`). Async state-machine compilation, Tiered/hotness
 compilation, non-Windows AOT dynamic loaders, LLVM, and speculative
 deoptimization remain outside `J01`–`J06`. NC remains an independent migration.
 
-The [active JIT v2 plan](jit-v2-architecture-design.md) builds on
-[OC09](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility).
-[JV00–JV07 local evidence](jit-v2-architecture-design.md#jv07-final-evidence)
-covers shared substitutions, direct managed access and calls, guarded
-callbacks, opt-in background compilation, allocation and scaling.
-The [active optimization work](jit-v2-architecture-design.md#optimizing-compiler-and-managed-jit)
-starts from the [post-BL06 audit](jit-v2-architecture-design.md#compiler-and-jit-audit).
-Keep J07 and current AOT acceptance with the existing native plan. Linux, Windows native
+The [native compilation and managed execution plan](jit-v2-architecture-design.md)
+owns the [A–G review and migration](jit-v2-architecture-design.md#acceptance-and-working-order).
+The baseline at `911b55711` reproduces a whole-body loss of calls and allocations
+from one cold reference-array arm. Work starts with the shared executable facts,
+call ABI, outgoing roots and code lifetime. Keep full checked controls and local
+shape tests separate. Preserve [OC09](compiler-mir-modernization-plan.md#oc09-native-projection-and-eligibility)
+and the reusable historical evidence in that plan. Keep J07 and current AOT
+acceptance with the existing native plan. Linux, Windows native
 execution, the real Windows DLL and full CI remain separate gates.
 
 ### Deferred native execution API boundary review
