@@ -1,12 +1,13 @@
 use crate::{
-    Engine, Error, Executable, HostType, KagariType, KagariValue, ModuleBuilder, NativeCtx,
-    NativeData, NativeFault, NativeModule, NativeRef, Result,
+    Engine, Error, Executable, HostType, KagariValue, ModuleBuilder, NativeCtx, NativeFault,
+    NativeModule, NativeRef, NativeType, Result,
     advanced::{
         CancellationToken, DefinitionId, DefinitionKind, HostCtx, HostDeclaration, HostFn,
-        ModuleIdentity, SharedHost,
+        InstallError, Managed, ManagedOutput, ModuleIdentity, NativeRoot, SharedHost,
     },
 };
 use kagari_bytecode::artifact::CompactArtifact;
+use kagari_runtime::compact::NativeStorageFault;
 
 #[derive(HostType)]
 struct Player {
@@ -38,15 +39,15 @@ impl HostFn for ReadLevel {
     }
 }
 
-#[derive(Clone, Copy, Debug, NativeData, KagariType)]
+#[derive(Clone, Copy, Debug, NativeType)]
 #[kagari(path = "game::combat::Config")]
 struct Config {
     multiplier: i32,
 }
 
-#[derive(Clone, Copy, Debug, NativeData, KagariType)]
-#[kagari(path = "game::combat::Bonus")]
-struct Bonus {
+#[derive(Clone, Copy, Debug, NativeType)]
+#[kagari(name = "Bonus")]
+struct BonusValue {
     multiplier: i32,
 }
 
@@ -61,7 +62,7 @@ struct Score {
 }
 
 fn config(module: &mut ModuleBuilder) -> Result<()> {
-    module.native_type::<Config>("Config")?;
+    module.native_type::<Config>()?;
     module.func_with_ctx("config", |cx: &mut NativeCtx<'_, '_>, seed: i32| {
         cx.alloc_payload(Config { multiplier: seed })
     })
@@ -87,10 +88,10 @@ fn exclusive_multiplier(module: &mut ModuleBuilder) -> Result<()> {
 }
 
 fn bonus(module: &mut ModuleBuilder) -> Result<()> {
-    module.native_type::<Bonus>("Bonus")?;
-    module.method("Bonus", "multiplier", |bonus: &Bonus| bonus.multiplier)?;
+    module.native_type::<BonusValue>()?;
+    module.method("Bonus", "multiplier", |bonus: &BonusValue| bonus.multiplier)?;
     module.func_with_ctx("bonus", |cx: &mut NativeCtx<'_, '_>| {
-        cx.alloc_payload(Bonus { multiplier: 1 })
+        cx.alloc_payload(BonusValue { multiplier: 1 })
     })
 }
 
@@ -107,7 +108,7 @@ const COMBAT: [Register; 6] = [
 
 fn combat(registrations: [Register; 6]) -> Result<NativeModule> {
     let mut module = NativeModule::builder("game::combat");
-    module.host_type::<Player>("Player")?;
+    module.host_type::<Player>()?;
     for register in registrations {
         module.extend(register)?;
     }
@@ -185,6 +186,52 @@ fn cross_module_callbacks_use_the_installation_for_source_and_stripped_bytes() -
     Ok(())
 }
 
+fn retain_bonus<'call>(
+    cx: &mut NativeCtx<'call, '_>,
+    value: NativeRef<'call, Managed<BonusValue>>,
+) -> std::result::Result<ManagedOutput<BonusValue>, NativeFault> {
+    cx.return_reference(&value)
+}
+
+#[test]
+fn native_payloads_resolve_per_installation_before_call_binding() -> Result<()> {
+    let install = |path| {
+        Engine::builder()
+            .module(path, |m| {
+                m.func_with_ctx("retain", retain_bonus)?;
+                m.native_type::<BonusValue>()
+            })?
+            .build()
+    };
+    let owners = ["game::combat", "other::rewards"];
+    let engines = [install(owners[0])?, install(owners[1])?];
+    assert_ne!(
+        engines[0].registered_modules_fingerprint(),
+        engines[1].registered_modules_fingerprint()
+    );
+    for (engine, path) in engines.iter().zip(owners) {
+        // Vary only the owner in this signature to catch process-global resolution.
+        let source = format!(
+            "use {path}::{{Bonus, retain}}; pub fn echo(b: Bonus) -> Bonus {{ retain(b) }}"
+        );
+        let program = engine.load_bytes(&engine.export_bytes(&source)?)?;
+        let echo = program.bind::<(NativeRoot<BonusValue>,), NativeRoot<BonusValue>>("echo")?;
+        let mut actor = program.actor();
+        let root =
+            actor.root_native(BonusValue { multiplier: 9 }, &CancellationToken::default())?;
+        let alias = actor.call(echo, (&root,))?;
+        actor.edit_native(&alias, |v| v.multiplier += 1)?;
+        assert_eq!(actor.read_native(&root, |v| v.multiplier)?, 10);
+    }
+    let ambiguous = Engine::builder()
+        .module(owners[0], ModuleBuilder::native_type::<BonusValue>)?
+        .module(owners[1], ModuleBuilder::native_type::<BonusValue>)?
+        .build();
+    assert!(matches!(ambiguous, Err(Error::Installation(error))
+        if matches!(*error, InstallError::NativeStorage { source: NativeStorageFault::Mismatch, .. })));
+    Ok(())
+}
+
 #[test]
 fn value_only_contracts_preserve_schema_but_ignore_rust_carrier_identity() -> Result<()> {
     #[derive(KagariValue)]
@@ -217,20 +264,38 @@ fn value_only_contracts_preserve_schema_but_ignore_rust_carrier_identity() -> Re
 
 #[test]
 fn unresolved_types_and_wrong_storage_targets_reject_during_registration() -> Result<()> {
+    #[derive(HostType)]
+    #[kagari(path = "game::combat::Player")]
+    struct CombatPlayer {}
+
+    #[derive(HostType)]
+    #[kagari(name = "Player")]
+    struct InventoryPlayer {}
+
     assert!(matches!(
         Engine::builder()
             .add_module(inventory(2)?)?
-            .module("game::combat", |module| module.host_type::<Player>("Player"))?
+            .module("game::combat", |module| module.host_type::<Player>())?
             .build(),
         Err(Error::Configuration(message)) if message.contains("missing DTO")
     ));
+    NativeModule::builder("game::combat").host_type::<CombatPlayer>()?;
     let mut wrong = NativeModule::builder("game::inventory");
+    assert!(matches!(
+        wrong.host_type::<CombatPlayer>(),
+        Err(Error::Configuration(message)) if message.contains("Host target game::combat::Player")
+    ));
+    wrong.host_type::<InventoryPlayer>()?;
+    assert!(matches!(
+        wrong.host_type::<Player>(),
+        Err(Error::Configuration(message)) if message.contains("duplicate declaration game::inventory::Player")
+    ));
     wrong.value_type::<Score>()?;
     wrong.value_type::<Stats>()?;
     assert!(
-        matches!(wrong.value_type::<Stats>(), Err(Error::Configuration(message)) if message.contains("conflicting DTO declaration Stats"))
+        matches!(wrong.value_type::<Stats>(), Err(Error::Configuration(message)) if message.contains("duplicate declaration game::inventory::Stats"))
     );
-    assert!(matches!(wrong.native_type::<Config>("Config"),
+    assert!(matches!(wrong.native_type::<Config>(),
         Err(Error::Configuration(message)) if message.contains("Native target")));
     assert!(matches!(
         Engine::builder()

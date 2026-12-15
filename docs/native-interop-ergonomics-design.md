@@ -78,7 +78,7 @@ target descriptors must match the installed declarations. Keep
 `EngineBuilder::authorize_dto::<T>()` for an existing script-owned schema.
 It grants a separate permission and cannot be inferred from a matching name.
 
-The current [ManagedType::TARGET](../crates/kagari-runtime/src/native/managed.rs)
+Low-level [ManagedType::TARGET](../crates/kagari-runtime/src/native/managed.rs)
 requires a complete identity at derive time. For provider-defined types, resolve
 the short name against the module owner when building the installation and
 carry that exact binding through callback preparation, root creation and
@@ -694,17 +694,27 @@ evidence. IB04 owns the external representation.
 
 `value_type` replaces `dto`. Explicit and nested registration can occur in
 either order. Synchronous functions accept eight arguments and Native
-methods six, excluding injected parameters. Next resolve short and explicit
-Native and Host names across registration, callback preparation, roots and
-linking. A DTO containing a Native root must also work when its target is
-registered later. Collection adapters, Host methods and their coordinated
-acceptance remain open.
+methods six, excluding injected parameters. [Module registration](spec/embedding-api.md#registered-module-identity)
+now takes short or exact Native and Host names from their derives.
+The installation resolves Native payloads before constructing DTO graphs
+and preparing callbacks. The linked image includes the reverse mapping
+only for the payloads it admitted. This lets `root_native` and typed calls
+resolve module-relative carriers without guessing the owner of a nested
+DTO field. An explicit low-level `ManagedType` still has a static target.
+
+Next implement packed collection conversion and adapter demands. Host
+methods and their coordinated acceptance remain open.
 
 Local checks covered the module and SDK value cases, including the
 previously failing nested-first registration order, mixed argument banks
 at the new limits, two stripped installations and a Value-only schema
-change. Both interop examples ran. The source-free SDK library check,
-structure check, formatting, workspace Clippy and diff checks passed.
+change. Registration checks cover two independent owners of one short
+Native name, ambiguous owners in one installation, exact path mismatch
+and a DTO referencing a payload declared later in another module. The
+Runtime sample exercises storage linking, receiver policy, traced payloads,
+GC, reentry and retained Native calls. Both interop examples, renamed SDK
+derive checks without source support, Host and Native compile-fail cases,
+structure checks, formatting, workspace Clippy and diff checks passed.
 Broader feature and backend coverage remains with CI.
 
 - Define the [provider contract](#provider-contract). Check equivalent exports

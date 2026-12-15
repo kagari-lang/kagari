@@ -26,7 +26,6 @@ use crate::{
     native::binding::Script,
 };
 
-use crate::native::{managed::ManagedType, payload::NativeData};
 use crate::{
     api::{
         runtime::{ScalarCompletion, StringCompletion},
@@ -42,8 +41,10 @@ use crate::{
         binding::{
             Managed, ManagedOutput, NativeFault, NativeInvoker, NativeOutput, NativeRef,
             NativeValue, PendingNative, PreparedNativeCall, PreparedNativeResult,
-            PreparedRefResult, ReferenceType,
+            PreparedRefResult,
         },
+        managed::NativeIdentity,
+        payload::NativeData,
         task::PreparedTaskOperation,
     },
     scalar::Scalar,
@@ -80,6 +81,15 @@ impl Vm {
         self.active
             .native_storage()
             .tag::<T>(ty)
+            .map_err(|error| Fault::Native(error.into()))
+    }
+
+    pub(crate) fn native_allocation<T: NativePayload + NativeIdentity>(
+        &self,
+    ) -> Result<(Ty, u16), Fault> {
+        self.active
+            .native_storage()
+            .allocation::<T>()
             .map_err(|error| Fault::Native(error.into()))
     }
 }
@@ -295,7 +305,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Inspect an owned DTO's retained Native identity during this call.
-    pub fn read_native<T: NativeData + ManagedType, R>(
+    pub fn read_native<T: NativeData + NativeIdentity, R>(
         &self,
         owner: &NativeRoot<T>,
         read: impl for<'payload> FnOnce(&'payload T) -> R,
@@ -310,7 +320,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Mutate the edge-free payload retained by an owned DTO during this call.
-    pub fn edit_native<T: NativeData + ManagedType, R>(
+    pub fn edit_native<T: NativeData + NativeIdentity, R>(
         &mut self,
         owner: &NativeRoot<T>,
         edit: impl for<'payload> FnOnce(&'payload mut T) -> R,
@@ -328,8 +338,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Keep a managed argument live for returning it to the caller.
-    #[allow(private_bounds, reason = "external payload identities use ManagedType")]
-    pub fn return_reference<T: ReferenceType>(
+    pub fn return_reference<T: 'static>(
         &mut self,
         value: &NativeRef<'call, Managed<T>>,
     ) -> Result<ManagedOutput<T>, NativeFault> {
@@ -340,14 +349,13 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     /// Allocate a payload under its exact installed Native storage registration.
     #[allow(
         private_bounds,
-        reason = "external payloads use NativeData and ManagedType"
+        reason = "external payloads use NativeData and NativeIdentity"
     )]
-    pub fn alloc_payload<T: NativePayload + ReferenceType>(
+    pub fn alloc_payload<T: NativePayload + NativeIdentity>(
         &mut self,
         payload: T,
     ) -> Result<ManagedOutput<T>, NativeFault> {
-        let ty = T::ty();
-        let tag = self.execution.image.native_storage().tag::<T>(&ty)?;
+        let (ty, tag) = self.execution.image.native_storage().allocation::<T>()?;
         let root = self.alloc_payload_root(tag, payload)?;
         Ok(ManagedOutput::new(TypedRoot { ty, root }))
     }
@@ -370,11 +378,8 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 
     /// Lend a managed argument with its exact registered Rust type. The loan
     /// borrows this context, so an allocating call cannot overlap it.
-    #[allow(
-        private_bounds,
-        reason = "external payloads use NativeData and ManagedType"
-    )]
-    pub fn borrow<T: NativePayload + ReferenceType>(
+    #[allow(private_bounds, reason = "external payloads use NativeData")]
+    pub fn borrow<T: NativePayload>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<&T, NativeFault> {
@@ -384,7 +389,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(unsafe { self.execution.heap.borrow_native_slot(slot, tag) }?)
     }
 
-    pub(crate) fn borrow_mut<T: NativePayload + ReferenceType>(
+    pub(crate) fn borrow_mut<T: NativePayload>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<&mut T, NativeFault> {
@@ -394,7 +399,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(unsafe { self.execution.heap.borrow_native_slot_mut(slot, tag) }?)
     }
 
-    fn payload_argument<T: NativePayload + ReferenceType>(
+    fn payload_argument<T: NativePayload>(
         &self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<(GcSlot, u16), NativeFault> {
@@ -411,7 +416,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     /// The old edge stays rooted until this Native invocation exits, including
     /// across collection and nested calls. No raw slot leaves the edit.
     #[cfg(test)]
-    pub(crate) fn with_traced_mut<T: NativePayload + ReferenceType>(
+    pub(crate) fn with_traced_mut<T: NativePayload>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
         index: usize,

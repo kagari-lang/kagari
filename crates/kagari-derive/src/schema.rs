@@ -1,6 +1,6 @@
 //! Static Serde shape discovery honors only the reviewed finite attribute subset.
 mod attributes;
-use crate::support::{Support, dto_name};
+use crate::support::{Support, resolve_type_name};
 use attributes::{Attributes, Location, short_name};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -18,7 +18,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     }
     let attributes = Attributes::parse(&input.attrs, Location::Container)?;
     let ident = &input.ident;
-    let (name, path) = dto_name(
+    let (name, path) = resolve_type_name(
         ident,
         attributes.kagari_name.or(attributes.rename),
         attributes.kagari_path,

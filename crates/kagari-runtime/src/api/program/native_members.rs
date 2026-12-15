@@ -7,11 +7,10 @@ use kagari_types::{callable::Signature, ty::Ty};
 use thiserror::Error;
 
 use crate::{
-    api::value::{NativeRoot, Parameter, Parameters, ValueType},
+    api::value::{Parameters, ValueType},
     code::{NativeMemberEntry, StagedProgram},
     heap::storage::native::NativePayload,
-    native::binding::storage::NativeStorageFault,
-    native::managed::ManagedType,
+    native::{binding::storage::NativeStorageFault, managed::NativeIdentity},
 };
 
 use super::{Program, SharedProgram};
@@ -74,7 +73,7 @@ impl Program {
         method_arguments: &[Ty],
     ) -> Result<NativeMethod<T, A, R>, NativeMemberBindError>
     where
-        T: NativePayload + ManagedType,
+        T: NativePayload + NativeIdentity,
         A: Parameters,
         R: ValueType,
     {
@@ -89,7 +88,7 @@ impl Program {
         method_arguments: &[Ty],
     ) -> Result<NativeAssociatedFunction<A, R>, NativeMemberBindError>
     where
-        T: NativePayload + ManagedType,
+        T: NativePayload + NativeIdentity,
         A: Parameters,
         R: ValueType,
     {
@@ -111,7 +110,7 @@ impl SharedProgram {
         method_arguments: &[Ty],
     ) -> Result<NativeMethod<T, A, R>, NativeMemberBindError>
     where
-        T: NativePayload + ManagedType,
+        T: NativePayload + NativeIdentity,
         A: Parameters,
         R: ValueType,
     {
@@ -132,7 +131,7 @@ impl SharedProgram {
         method_arguments: &[Ty],
     ) -> Result<NativeAssociatedFunction<A, R>, NativeMemberBindError>
     where
-        T: NativePayload + ManagedType,
+        T: NativePayload + NativeIdentity,
         A: Parameters,
         R: ValueType,
     {
@@ -154,19 +153,22 @@ struct NativeMemberBinding {
 }
 
 impl NativeMemberBinding {
-    fn new<T: NativePayload + ManagedType>(
+    fn new<T: NativePayload + NativeIdentity>(
         program: &StagedProgram,
         importer: &ModuleIdentity,
         member: NativeMemberSelector<'_>,
         method_arguments: &[Ty],
     ) -> Result<Self, NativeMemberBindError> {
-        let receiver_type = NativeRoot::<T>::ty();
+        let storage = program.image.native_storage();
+        let receiver_type = T::exact_type()
+            .or_else(|| storage.payload_type::<T>())
+            .ok_or(NativeStorageFault::Missing)?;
         let (entry, has_receiver) = program
             .bind_native_inherent(&receiver_type, importer, method_arguments, |id, name| {
                 member.selects(id, name)
             })
             .ok_or(NativeMemberBindError::Missing)?;
-        program.image.native_storage().tag::<T>(&receiver_type)?;
+        storage.tag::<T>(&receiver_type)?;
         let linked = program
             .image
             .check_native_member(entry)

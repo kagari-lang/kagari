@@ -1,11 +1,8 @@
 //! Generated converters reuse the runtime's checked scoped struct/variant helpers.
-use crate::support::{Support, dto_name};
+use crate::support::{Support, parse_type_name};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{
-    Attribute, Data, DeriveInput, Error, Fields, Ident, LitStr, Result, ext::IdentExt, parse_str,
-    token,
-};
+use syn::{Attribute, Data, DeriveInput, Error, Fields, Result, ext::IdentExt, token};
 
 pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let support = Support::resolve()?;
@@ -17,8 +14,6 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             "KagariValue requires a finite nongeneric Rust type; use an explicit adapter for generic factories or borrowed data",
         ));
     }
-    let mut name = None;
-    let mut path = None;
     for attribute in &input.attrs {
         if attribute.path().is_ident("repr") {
             attribute.parse_nested_meta(|meta| {
@@ -32,17 +27,6 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
                 }
                 Ok(())
             })?;
-        } else if attribute.path().is_ident("kagari") {
-            attribute.parse_nested_meta(|meta| {
-                if meta.path.is_ident("name") && name.is_none() {
-                    name = Some(meta.value()?.parse::<LitStr>()?.value());
-                } else if meta.path.is_ident("path") && path.is_none() {
-                    path = Some(meta.value()?.parse::<LitStr>()?);
-                } else {
-                    return Err(meta.error("expected a unique DTO name or path"));
-                }
-                Ok(())
-            })?;
         } else if attribute.path().is_ident("serde") {
             return Err(Error::new_spanned(
                 attribute,
@@ -50,13 +34,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             ));
         }
     }
-    let (script_name, path) = dto_name(&input.ident, name, path)?;
-    if script_name.contains('#') || parse_str::<Ident>(&script_name).is_err() {
-        return Err(Error::new_spanned(
-            &input.ident,
-            "KagariValue name must be a short script identifier; the registering module owns its namespace",
-        ));
-    }
+    let (script_name, path) = parse_type_name(input)?;
     let ident = &input.ident;
     let (kind, shape, select_variant, encode, decode) = match &input.data {
         Data::Struct(data) => {

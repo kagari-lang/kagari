@@ -26,6 +26,7 @@ use crate::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
         ReferenceType, storage::StorageType, typed,
     },
+    native::managed::{ExactTarget, NativeIdentity},
     vm::{Argument, Fault, RuntimeLimits, Value, Vm, native::NativeCtx},
 };
 
@@ -96,6 +97,15 @@ struct Meter(i32);
 impl ReferenceType for Meter {
     fn ty() -> Ty {
         Ty::native_object(nominal(&owner(), DefinitionKind::NativeType, "Meter"))
+    }
+}
+
+impl NativeIdentity for Meter {
+    type Origin = ExactTarget;
+    const NAME: &'static str = "Meter";
+
+    fn exact_type() -> Option<Ty> {
+        Some(Self::ty())
     }
 }
 

@@ -41,6 +41,7 @@ use crate::{
         Managed, ManagedOutput, NativeBindings, NativeFault, NativeFn, NativeLinkFault, NativeRef,
         ReferenceType, Script, storage::StorageType, typed,
     },
+    native::managed::{ExactTarget, NativeIdentity},
     vm::{
         Argument, CallFrame, Execution, Fault, RuntimeLimits, Scratch, SharedProgram, Value, Vm,
         native::NativeCtx,
@@ -66,6 +67,15 @@ impl ReferenceType for Meter {
             arguments: vec![],
             associated_types: Default::default(),
         })
+    }
+}
+
+impl NativeIdentity for Meter {
+    type Origin = ExactTarget;
+    const NAME: &'static str = "Meter";
+
+    fn exact_type() -> Option<Ty> {
+        Some(Self::ty())
     }
 }
 

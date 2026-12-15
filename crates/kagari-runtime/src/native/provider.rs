@@ -14,10 +14,14 @@ use kagari_types::{
 
 use crate::{
     api::engine::registration::InstallError,
-    native::binding::{
-        Operation,
-        carrier::{Output, Parameters},
-        host::HostFn,
+    native::{
+        binding::{
+            Operation,
+            carrier::{Output, Parameters},
+            host::HostFn,
+            storage::NativeStorageFault,
+        },
+        managed::{NativeIdentity, native_type},
     },
     vm::dto::derive::{DerivedSchemas, DtoDefinition, DtoKind, DtoRegistration},
 };
@@ -73,8 +77,8 @@ pub enum Method {}
 
 /// A Runtime-checked callback accepting closed, inferable carriers.
 pub trait IntoCallback<Mode, Shape>: Send + Sync + 'static {
-    /// Resolve owned DTOs through the complete installation's type index.
-    fn prepare(self, resolve: &DtoIndex) -> Option<Callback>;
+    /// Resolve owned DTOs and Native payloads against this installation.
+    fn prepare(self, resolve: &ProviderIndex) -> Option<Callback>;
 }
 
 /// A staged DTO graph. Type identities and definitions cannot be replaced
@@ -87,7 +91,10 @@ pub struct DtoContract {
 
 impl DtoContract {
     /// Resolve a complete derived schema relative to an independently selected owner.
-    pub fn prepare<T: DtoDefinition>(owner: &DefinitionId) -> Result<Self, InstallError> {
+    pub fn prepare<T: DtoDefinition>(
+        owner: &DefinitionId,
+        index: &ProviderIndex,
+    ) -> Result<Self, InstallError> {
         let kind = match T::KIND {
             DtoKind::Struct => DefinitionKind::Struct,
             DtoKind::Enum => DefinitionKind::Enum,
@@ -97,7 +104,7 @@ impl DtoContract {
             .map_err(|_| InstallError::DtoSchema(owner.clone()))?;
         Ok(Self {
             carrier: TypeId::of::<T>(),
-            derived: DtoRegistration::prepare::<T>(&root)?,
+            derived: DtoRegistration::prepare::<T>(&root, index)?,
             root,
         })
     }
@@ -110,24 +117,62 @@ impl DtoContract {
     }
 }
 
-/// Closed type evidence for callback preparation. Only a staged DTO contract
-/// can add a target, so callers cannot substitute a scalar for a rooted record.
+/// Installation-local type evidence for callback preparation. A DTO schema
+/// and an opaque payload are distinct even when the Rust carrier is the same.
 #[derive(Default)]
-pub struct DtoIndex(BTreeMap<TypeId, DefinitionId>);
+pub struct ProviderIndex {
+    values: BTreeMap<TypeId, DefinitionId>,
+    natives: BTreeMap<TypeId, Ty>,
+}
 
-impl DtoIndex {
+impl ProviderIndex {
     pub fn insert(&mut self, contract: &DtoContract) -> Result<(), InstallError> {
         for (id, key, _) in contract.declarations() {
-            if self.0.get(&key).is_some_and(|previous| previous != id) {
+            if self.values.get(&key).is_some_and(|previous| previous != id) {
                 return Err(InstallError::DtoSchema(id.clone()));
             }
-            self.0.insert(key, id.clone());
+            self.values.insert(key, id.clone());
         }
         Ok(())
     }
 
+    /// Resolve a Native carrier to one exact provider declaration. Reject a
+    /// mismatched target or a second owner for the same Rust payload type.
+    /// Storage registration and link admission remain independent checks.
+    pub fn insert_native<T: NativeIdentity>(
+        &mut self,
+        id: &DefinitionId,
+    ) -> Result<(), InstallError> {
+        let mismatch = || InstallError::NativeStorage {
+            declaration: id.clone(),
+            source: NativeStorageFault::Mismatch,
+        };
+        let ty = native_type::<T>(id).ok_or_else(mismatch)?;
+        let key = TypeId::of::<T>();
+        if self
+            .natives
+            .get(&key)
+            .is_some_and(|previous| previous != &ty)
+        {
+            return Err(mismatch());
+        }
+        self.natives.insert(key, ty);
+        Ok(())
+    }
+
+    pub(crate) fn native<T: NativeIdentity>(&self) -> Option<Ty> {
+        if let Some(ty) = self.natives.get(&TypeId::of::<T>()) {
+            return Some(ty.clone());
+        }
+        let ty = T::exact_type()?;
+        let TyKind::NativeObject(target) = ty.kind() else {
+            return None;
+        };
+        native_type::<T>(&target.declaration).filter(|checked| checked == &ty)
+    }
+
     pub(crate) fn resolve<T: DtoDefinition>(&self) -> Option<Ty> {
-        let id = self.0.get(&TypeId::of::<T>())?;
+        let id = self.values.get(&TypeId::of::<T>())?;
         Some(T::KIND.ty(id.clone()))
     }
 }

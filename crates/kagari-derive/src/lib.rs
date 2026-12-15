@@ -28,6 +28,17 @@ pub fn native_data(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Register a fixed-size, edge-free payload under the enclosing module.
+/// The Rust name is the default. Use `#[kagari(name = "Counter")]` to rename it,
+/// or bind an exact declaration with `path` or a Native `target` descriptor.
+#[proc_macro_derive(NativeType, attributes(kagari))]
+pub fn native_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    native::expand_native(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
 /// Identify an opaque Native carrier by `#[kagari(path = "game::damage::Config")]`
 /// or an explicit `#[kagari(target = path::TO_NATIVE_TARGET)]` descriptor.
 #[proc_macro_derive(KagariType, attributes(kagari))]

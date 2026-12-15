@@ -11,7 +11,13 @@ use kagari_exec::declarations::{
 use kagari_types::ty::{Ty, TyKind};
 use thiserror::Error;
 
-use crate::{heap::storage::native::NativePayload, native::payload::NativeData};
+use crate::{
+    heap::storage::native::NativePayload,
+    native::{
+        managed::{NativeIdentity, native_type},
+        payload::NativeData,
+    },
+};
 
 use super::{NativeBindings, ReferenceType};
 
@@ -45,12 +51,15 @@ pub(crate) struct StorageUse {
 
 impl StorageUse {
     pub(super) fn managed<T: ReferenceType>() -> Option<Self> {
-        let ty = T::ty();
+        Self::resolved::<T>(&T::ty())
+    }
+
+    pub(super) fn resolved<T: 'static>(ty: &Ty) -> Option<Self> {
         if !matches!(ty.kind(), TyKind::NativeObject(_)) {
             return None;
         }
         Some(Self {
-            ty,
+            ty: ty.clone(),
             rust_type: TypeId::of::<T>(),
         })
     }
@@ -58,13 +67,13 @@ impl StorageUse {
 
 /// Storage registration owns the type of a fixed traced child. Resolve
 /// its marker once for this installation, before any actor can store it.
-pub(crate) trait StorageType: NativePayload + ReferenceType {
+pub(crate) trait StorageType: NativePayload + NativeIdentity {
     fn fixed_field_type() -> Option<Ty> {
         None
     }
 }
 
-impl<T: NativeData + ReferenceType> StorageType for T {}
+impl<T: NativeData + NativeIdentity> StorageType for T {}
 
 #[derive(Debug)]
 struct Registration {
@@ -79,6 +88,9 @@ struct Registration {
 #[derive(Debug, Default)]
 pub(crate) struct ManagedStorage {
     payloads: HashMap<DefinitionId, Arc<Registration>>,
+    // Root and allocation requests have only a Rust carrier. Keep the
+    // reverse map scoped to the same declarations as this image's tags.
+    payload_types: HashMap<TypeId, Ty>,
     // Buffer<T> uses typed GC arrays, not a Rust payload or a tag per T.
     buffer: Option<Arc<TypeDef>>,
 }
@@ -94,6 +106,22 @@ impl ManagedStorage {
 
     pub(crate) fn contains(&self, id: &DefinitionId) -> bool {
         self.payloads.contains_key(id) || (self.has_buffer() && is_buffer_declaration(id))
+    }
+
+    pub(crate) fn payload_type<T: 'static>(&self) -> Option<Ty> {
+        self.payload_types.get(&TypeId::of::<T>()).cloned()
+    }
+
+    /// An explicit target can name an absent declaration or a differently
+    /// registered carrier. Preserve the distinction when checking its tag.
+    pub(crate) fn allocation<T: NativePayload + NativeIdentity>(
+        &self,
+    ) -> Result<(Ty, u16), NativeStorageFault> {
+        let ty = T::exact_type()
+            .or_else(|| self.payload_type::<T>())
+            .ok_or(NativeStorageFault::Missing)?;
+        let tag = self.tag::<T>(&ty)?;
+        Ok((ty, tag))
     }
 
     pub(super) fn admits(&self, usage: &StorageUse) -> bool {
@@ -127,6 +155,10 @@ impl ManagedStorage {
             if &registration.definition != definition {
                 return Err(NativeStorageFault::Mismatch);
             }
+            self.payload_types.insert(
+                registration.rust_type,
+                installed.payload_types[&registration.rust_type].clone(),
+            );
             self.payloads.insert(id, Arc::clone(registration));
         } else if is_buffer_declaration(&id)
             && let Some(buffer) = &installed.buffer
@@ -174,21 +206,19 @@ impl NativeBindings {
             return Err(NativeStorageFault::InvalidContract);
         }
         let id = &declaration.declaration;
-        if !matches!(T::ty().kind(), TyKind::NativeObject(nominal) if &nominal.declaration == id
-            && nominal.arguments.is_empty() && nominal.associated_types.is_empty())
-        {
-            return Err(NativeStorageFault::Mismatch);
-        }
+        let ty = native_type::<T>(id).ok_or(NativeStorageFault::Mismatch)?;
+        let rust_type = TypeId::of::<T>();
         let payloads = &mut self.storage.payloads;
-        if payloads.contains_key(id) {
+        if payloads.contains_key(id) || self.storage.payload_types.contains_key(&rust_type) {
             return Err(NativeStorageFault::Duplicate);
         }
         let tag = u16::try_from(payloads.len()).map_err(|_| NativeStorageFault::TagLimit)?;
+        self.storage.payload_types.insert(rust_type, ty);
         payloads.insert(
             id.clone(),
             Arc::new(Registration {
                 definition: declaration.definition.clone(),
-                rust_type: TypeId::of::<T>(),
+                rust_type,
                 tag,
                 fixed_field: T::fixed_field_type(),
             }),

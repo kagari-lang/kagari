@@ -6,7 +6,7 @@ pub use crate::{
 };
 
 #[cfg(feature = "derive")]
-pub use crate::{HostType, KagariType, KagariValue, NativeData};
+pub use crate::{HostType, KagariType, KagariValue, NativeData, NativeType};
 
 #[cfg(all(feature = "derive", feature = "serde"))]
 pub use crate::KagariSchema;

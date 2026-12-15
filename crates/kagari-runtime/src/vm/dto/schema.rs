@@ -9,7 +9,9 @@ use kagari_exec::{
     exec_types::PublicItem,
 };
 
-use crate::{api::engine::registration::InstallError, code::LinkError};
+use crate::{
+    api::engine::registration::InstallError, code::LinkError, native::provider::ProviderIndex,
+};
 
 use super::derive::{DerivedSchemas, DtoDefinition, DtoRegistration};
 
@@ -72,7 +74,7 @@ impl DtoSchemas {
         &mut self,
         root: &DefinitionId,
     ) -> Result<(), InstallError> {
-        let derived = DtoRegistration::prepare::<T>(root)?;
+        let derived = DtoRegistration::prepare::<T>(root, &ProviderIndex::default())?;
         self.bind_graph(root, TypeId::of::<S>(), derived)
     }
 

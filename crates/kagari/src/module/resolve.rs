@@ -4,14 +4,14 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_exec::declarations::{
-    FnDecl, NativeDeclaration,
+    FnDecl, NativeDeclaration, TypeDeclaration,
     callable::{CallableImplementation, MethodPolicy},
     executable::ExecutableModule,
     host::HostCallPolicy,
 };
 use kagari_runtime::{
     compact::{HostPackage, InstallError},
-    native::provider::DtoIndex,
+    native::provider::{DtoContract, ProviderIndex},
 };
 use kagari_types::{
     callable::Signature,
@@ -24,7 +24,7 @@ use std::{
     result,
 };
 
-use super::{Binding, DtoAuthorization, NativeModule, Prepare, ProviderSpec, child};
+use super::{Binding, DtoAuthorization, NativeModule, Prepare, ProviderSpec, check_name, child};
 use crate::{Error, Result};
 
 pub(super) struct Callable {
@@ -44,20 +44,27 @@ pub(super) enum Implementation {
 
 pub(super) struct TypeIndex {
     declarations: BTreeSet<DefinitionId>,
-    pub(super) dtos: DtoIndex,
+    pub(super) providers: ProviderIndex,
 }
 
 impl TypeIndex {
     pub fn new(
-        modules: &[NativeModule],
-        scripts: &[DtoAuthorization],
+        modules: &mut [NativeModule],
+        scripts: Vec<DtoAuthorization>,
         cancel: &CancellationToken,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Vec<DtoContract>)> {
+        let mut providers = ProviderIndex::default();
+        for module in modules.iter() {
+            for native in &module.builder.natives {
+                cancel.check()?;
+                (native.index)(&mut providers, &native.id)?;
+            }
+        }
         let mut owners = BTreeMap::new();
         let mut declarations = BTreeSet::new();
-        let mut dtos = DtoIndex::default();
         for module in modules {
             cancel.check()?;
+            module.resolve_values(&mut providers, cancel)?;
             if owners
                 .insert(module.root.module(), &module.builder.names)
                 .is_some()
@@ -77,7 +84,7 @@ impl TypeIndex {
                 let parent = owner.prefix(index).expect("proper module prefix");
                 if owners
                     .get(&parent)
-                    .is_some_and(|symbols| symbols.contains_key(segment))
+                    .is_some_and(|symbols| symbols.contains(segment))
                 {
                     return Err(Error::Configuration(format!(
                         "provider module conflicts with declaration {owner}"
@@ -85,15 +92,11 @@ impl TypeIndex {
                 }
             }
         }
-        for graph in modules
-            .iter()
-            .flat_map(|item| &item.builder.dtos)
-            .chain(scripts.iter().map(|item| &item.0))
-        {
+        let mut dtos = Vec::with_capacity(scripts.len());
+        for script in scripts {
             cancel.check()?;
-            dtos.insert(graph)?;
-        }
-        for DtoAuthorization(graph) in scripts {
+            let graph = (script.prepare)(&script.owner, &providers)?;
+            providers.insert(&graph)?;
             for (id, _, _) in graph.declarations() {
                 if owners.contains_key(id.module()) {
                     return Err(Error::Configuration(format!(
@@ -102,8 +105,15 @@ impl TypeIndex {
                 }
                 declarations.insert(id.clone());
             }
+            dtos.push(graph);
         }
-        Ok(Self { declarations, dtos })
+        Ok((
+            Self {
+                declarations,
+                providers,
+            },
+            dtos,
+        ))
     }
 
     fn validate(&self, ty: &Ty) -> Result<()> {
@@ -142,6 +152,73 @@ impl TypeIndex {
 }
 
 impl NativeModule {
+    /// Resolve all explicit and implicit Value declarations after indexing
+    /// opaque payloads. Only one binder may claim a given graph root.
+    fn resolve_values(
+        &mut self,
+        providers: &mut ProviderIndex,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let builder = &mut self.builder;
+        let mut seen = BTreeMap::new();
+        for (&root, prepare) in &builder.values {
+            cancel.check()?;
+            let graph = prepare(&self.root, providers)?;
+            let already_bound = seen.contains_key(root);
+            providers.insert(&graph)?;
+            for (id, key, value) in graph.declarations() {
+                cancel.check()?;
+                let name = value.name.as_str();
+                check_name(name)?;
+                if let Some(&(carrier, index)) = seen.get(name) {
+                    let previous: &TypeDeclaration = &builder.declarations[index];
+                    if carrier != key
+                        || previous.declaration != *id
+                        || previous.definition != *value
+                    {
+                        return Err(Error::Configuration(format!(
+                            "conflicting DTO declaration {name}"
+                        )));
+                    }
+                    continue;
+                }
+                if already_bound
+                    || (!builder.values.contains_key(name)
+                        && !builder.names.insert(name.to_owned()))
+                {
+                    return Err(Error::Configuration(format!(
+                        "conflicting DTO declaration {name}"
+                    )));
+                }
+                let mut members = BTreeSet::new();
+                for field in value
+                    .fields
+                    .iter()
+                    .map(|f| &f.name)
+                    .chain(value.variants.iter().map(|v| &v.name))
+                {
+                    check_name(field)?;
+                    if !members.insert(field) {
+                        return Err(Error::Configuration(format!(
+                            "duplicate DTO member {name}::{field}"
+                        )));
+                    }
+                }
+                seen.insert(name.to_owned(), (key, builder.declarations.len()));
+                builder.declarations.push(TypeDeclaration {
+                    declaration: id.clone(),
+                    definition: value.clone(),
+                });
+            }
+            if !already_bound {
+                builder
+                    .bindings
+                    .push(Box::new(move |package| package.bind_dto_contract(graph)));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn resolve(
         self,
         index: &TypeIndex,
@@ -168,9 +245,6 @@ impl NativeModule {
             spec.declare(item)?;
         }
         bindings.append(&mut builder.bindings);
-        for graph in builder.dtos {
-            bindings.push(Box::new(move |package| package.bind_dto_contract(graph)));
-        }
         // Source assigns impl occurrences in document order. Fix that order
         // before deriving method IDs so each binder keeps the same target.
         builder

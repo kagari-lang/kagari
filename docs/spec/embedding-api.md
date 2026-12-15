@@ -63,7 +63,7 @@ and [examples](../../crates/kagari/examples).
 Core and Alloc are included. Defaults enable `source` and `native`. A host
 loading only binary packages or applications can turn defaults off. Select
 optional features on the same dependency, including when it is renamed. Add `derive`
-for `HostType`, `NativeData`, `KagariType` and `KagariValue`. Enable `serde`
+for `HostType`, `NativeType`, `NativeData`, `KagariType` and `KagariValue`. Enable `serde`
 as well for `KagariSchema`. Derive expansions use the SDK's hidden support
 module so the host need not depend directly on implementation crates.
 `kagari::advanced` exposes explicit cancellation, conversion policies, reflection
@@ -126,6 +126,25 @@ The analyzer can use the exported Host tree for navigation. Standalone
 `kg check --offline` needs ordinary path package inputs for that source or
 an actual Host input supplied by the embedder. The editor tree alone grants
 no implementation. See [borrowed strings and owned results](../../crates/kagari/examples/typed_native.rs).
+
+Register an opaque actor-owned payload with `module.native_type::<T>()`
+and a Rust-owned Host object with `module.host_type::<T>()`. Derive
+`NativeType` on an edge-free `Copy + Debug + Send + 'static` struct or
+`HostType` on a Host object. Both use the Rust name in the registering
+module by default. Use `#[kagari(name = "Player")]` for a short rename or
+`#[kagari(path = "game::combat::Player")]` to require one exact path.
+If specified together, the names must agree. Native payloads also accept
+a `target` descriptor in place of a path. A manual `HostType` implementation
+must provide `NAME` and may set `PATH`. These names do not grant Host access.
+
+A module-relative Native type may have different owners in independent
+engines. One installation must resolve each Rust payload type uniquely.
+The builder indexes all Native registrations before resolving Value fields
+or callback types. A DTO can contain a `NativeRoot<T>` even when another
+module registers `T` later. Linked images admit only their own payloads.
+For low-level operations requiring a static `ManagedType`, supply an exact
+Native path or descriptor. `NativeData` still proves storage safety for
+nested data independent of its declaration.
 
 Register a provider DTO with `module.value_type::<T>()`. A nested DTO may
 also be registered explicitly once, before or after its containing type.

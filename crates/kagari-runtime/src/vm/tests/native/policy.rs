@@ -29,6 +29,7 @@ use crate::{
         storage::{NativeStorageFault, StorageType},
         typed,
     },
+    native::managed::{ManagedType, NativeTarget},
     vm::{Argument, RuntimeLimits, TypedRoot, Value, Vm, native::NativeCtx},
 };
 
@@ -114,16 +115,12 @@ fn nominal(name: &str) -> Ty {
     })
 }
 
-impl ReferenceType for Holder {
-    fn ty() -> Ty {
-        nominal("Holder")
-    }
+impl ManagedType for Holder {
+    const TARGET: NativeTarget = NativeTarget::new(PACKAGE, MODULE, "Holder");
 }
 
-impl ReferenceType for Child {
-    fn ty() -> Ty {
-        nominal("Child")
-    }
+impl ManagedType for Child {
+    const TARGET: NativeTarget = NativeTarget::new(PACKAGE, MODULE, "Child");
 }
 
 struct Read;

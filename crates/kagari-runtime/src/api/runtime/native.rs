@@ -3,9 +3,9 @@ use kagari_base::cancellation::CancellationToken;
 use crate::{
     api::{
         program::native_members::{NativeAssociatedFunction, NativeMethod},
-        value::{NativeRoot, Parameter, Parameters, ValueType},
+        value::{NativeRoot, Parameters, ValueType},
     },
-    native::{managed::ManagedType, payload::NativeData},
+    native::{managed::NativeIdentity, payload::NativeData},
     vm::{Argument, ExecutionError, Fault, TypedRoot, poll_heap},
 };
 
@@ -13,7 +13,7 @@ use super::Runtime;
 
 impl Runtime {
     /// Call an exact retained Native method on this actor's managed receiver.
-    pub fn call_native_method<T: ManagedType, A: Parameters, R: ValueType>(
+    pub fn call_native_method<T: NativeIdentity, A: Parameters, R: ValueType>(
         &mut self,
         receiver: &NativeRoot<T>,
         method: &NativeMethod<T, A, R>,
@@ -49,14 +49,13 @@ impl Runtime {
     }
 
     /// Allocate and root a Rust payload under its exact installed declaration.
-    pub fn root_native<T: NativeData + ManagedType>(
+    pub fn root_native<T: NativeData + NativeIdentity>(
         &mut self,
         payload: T,
         cancel: &CancellationToken,
     ) -> Result<NativeRoot<T>, ExecutionError> {
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        let ty = NativeRoot::<T>::ty();
-        let tag = self.vm.native_payload_tag::<T>(&ty)?;
+        let (ty, tag) = self.vm.native_allocation::<T>()?;
         let heap = &mut self.vm.heap;
         let upcoming = heap.upcoming_native_bytes::<T>();
         // SAFETY: exclusive ingress has no running frames. Each parked frame
@@ -69,7 +68,7 @@ impl Runtime {
     }
 
     /// Read a root's edge-free payload during one Rust call.
-    pub fn read_native<T: NativeData + ManagedType, R>(
+    pub fn read_native<T: NativeData + NativeIdentity, R>(
         &self,
         value: &NativeRoot<T>,
         read: impl for<'payload> FnOnce(&'payload T) -> R,
@@ -84,7 +83,7 @@ impl Runtime {
     }
 
     /// Mutate a rooted edge-free payload. Aliases observe the completed edit.
-    pub fn edit_native<T: NativeData + ManagedType, R>(
+    pub fn edit_native<T: NativeData + NativeIdentity, R>(
         &mut self,
         value: &NativeRoot<T>,
         edit: impl for<'payload> FnOnce(&'payload mut T) -> R,

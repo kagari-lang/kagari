@@ -385,6 +385,8 @@ mod tests {
         let installed = Some(bindings.storage());
         let linked = link(&program, installed, &cancel).unwrap();
         assert!(!linked.has_buffer());
+        assert_eq!(linked.payload_type::<Absent>(), None);
+        assert_eq!(linked.payload_type::<Closed>(), Some(Closed::ty()));
         assert_eq!(
             linked.tag::<Absent>(&Absent::ty()),
             Err(NativeStorageFault::Missing)

@@ -27,7 +27,7 @@ pub use crate::{
             storage::NativeStorageFault, typed,
         },
         bundled::CompactProviders,
-        managed::{ManagedType, NativeTarget},
+        managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget},
         payload::NativeData,
     },
     scalar::Scalar,

@@ -3,7 +3,7 @@
 
 use kagari::advanced::BindError;
 #[cfg(feature = "derive")]
-use kagari::advanced::LinkError;
+use kagari::advanced::{LinkError, NativeRoot};
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{CancellationToken, ConversionLimits, ConversionStage},
@@ -11,9 +11,16 @@ use kagari::{
 };
 
 #[cfg(feature = "derive")]
-#[derive(Debug, PartialEq, KagariValue)]
+#[derive(Clone, Copy, Debug, NativeType)]
+struct Config {
+    multiplier: i32,
+}
+
+#[cfg(feature = "derive")]
+#[derive(KagariValue)]
 struct Score {
     points: i32,
+    config: NativeRoot<Config>,
 }
 
 #[cfg(feature = "derive")]
@@ -21,6 +28,7 @@ struct Score {
 fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kagari::Result<()> {
     let engine = Engine::builder()
         .module("game", |m| m.value_type::<Score>())?
+        .module("game::settings", |m| m.native_type::<Config>())?
         .build()?;
     let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/provider.kgr"))?;
     let program = engine.load_bytes(&bytes)?;
@@ -29,12 +37,20 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
     let reuse = program.bind::<(Root<Score>,), Root<Score>>("echo")?;
     let increment = program.bind::<(Root<Score>,), Score>("increment")?;
     let mut actor = program.actor();
-    let owned = actor.call(copy, (Score { points: 7 },))?;
+    let config = actor.root_native(Config { multiplier: 2 }, &CancellationToken::default())?;
+    let owned = actor.call(copy, (Score { points: 7, config },))?;
     assert_eq!(owned.points, 7);
     let root = actor.call(keep, (owned,))?;
     let same = actor.call(reuse, (&root,))?;
-    assert_eq!(actor.call(increment, (&root,))?.points, 8);
-    assert_eq!(actor.read_root(&same)?.points, 8);
+    let updated = actor.call(increment, (&root,))?;
+    assert_eq!(updated.points, 8);
+    actor.edit_native(&updated.config, |config| config.multiplier += 1)?;
+    let observed = actor.read_root(&same)?;
+    assert_eq!(observed.points, 8);
+    assert_eq!(
+        actor.read_native(&observed.config, |config| config.multiplier)?,
+        3
+    );
     let mut other = program.actor();
     assert_eq!(
         other.call(reuse, (&root,)).unwrap_err().kind(),
@@ -99,15 +115,15 @@ fn borrowed_callback_returns_a_structural_result() -> kagari::Result<()> {
 #[cfg(feature = "derive")]
 #[test]
 fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()> {
-    #[derive(Clone, Copy, Debug, NativeData, KagariType)]
-    #[kagari(path = "game::Counter")]
-    struct Counter {
+    #[derive(Clone, Copy, Debug, NativeType)]
+    #[kagari(name = "Counter")]
+    struct GameCounter {
         total: i32,
     }
 
     let engine = Engine::builder()
         .module("game", |m| {
-            m.native_type::<Counter>("Counter")?;
+            m.native_type::<GameCounter>()?;
             m.func(
                 "seed",
                 |a: i32, b: &str, c: i32, d: String, e: i32, f: &str, g: i32, h: String| {
@@ -131,14 +147,14 @@ fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()>
                  f: i32,
                  g: i32| {
                     assert_eq!([a, b, c, d, e, f, g], [2, 3, 4, 5, 6, 7, 8]);
-                    cx.alloc_payload(Counter { total: seed + g })
+                    cx.alloc_payload(GameCounter { total: seed + g })
                 },
             )?;
             m.method(
                 "Counter",
                 "add",
                 |cancel: &CancellationToken,
-                 counter: &mut Counter,
+                 counter: &mut GameCounter,
                  a: i32,
                  b: i32,
                  c: i32,

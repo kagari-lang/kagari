@@ -13,8 +13,7 @@ use kagari_types::{
 
 use crate::{
     api::{engine::registration::InstallError, value::NativeRoot},
-    native::binding::ReferenceType,
-    native::{managed::ManagedType, payload::NativeData},
+    native::{managed::NativeIdentity, payload::NativeData, provider::ProviderIndex},
 };
 
 use super::{
@@ -113,6 +112,7 @@ impl DtoShape {
 /// recursive children, and an incomplete graph is discarded on error.
 pub struct DtoRegistration<'a> {
     owner: &'a DefinitionId,
+    providers: &'a ProviderIndex,
     drafts: BTreeMap<DefinitionId, Draft>,
     depth: usize,
 }
@@ -127,12 +127,14 @@ pub(crate) type DerivedSchemas = Vec<(DefinitionId, TypeId, TypeDef)>;
 impl<'a> DtoRegistration<'a> {
     pub(crate) fn prepare<T: DtoDefinition>(
         target: &'a DefinitionId,
+        providers: &'a ProviderIndex,
     ) -> Result<DerivedSchemas, InstallError> {
         let owner = target
             .parent()
             .ok_or_else(|| InstallError::DtoSchema(target.clone()))?;
         let mut registration = Self {
             owner,
+            providers,
             drafts: BTreeMap::new(),
             depth: 0,
         };
@@ -229,9 +231,12 @@ impl<S: DtoSchema, T: DtoDefinition> DtoFieldType for NamedDto<S, T> {
     }
 }
 
-impl<T: NativeData + ManagedType> DtoFieldType for NativeRoot<T> {
-    fn dto_field_type(_: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
-        Ok(T::ty())
+impl<T: NativeData + NativeIdentity> DtoFieldType for NativeRoot<T> {
+    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+        registration
+            .providers
+            .native::<T>()
+            .ok_or_else(|| InstallError::DtoSchema(registration.owner.clone()))
     }
 }
 

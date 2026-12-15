@@ -6,7 +6,16 @@ use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
 use kagari_exec::declarations::{TypeDef, TypeDefKind};
 use kagari_types::ty::{NominalTy, Ty};
 
-use crate::{code::aggregate::FieldTag, native::binding::NativeFault, vm::Fault};
+use crate::{
+    api::value::NativeRoot,
+    code::aggregate::FieldTag,
+    native::{
+        binding::NativeFault,
+        managed::{ModuleRelative, NativeIdentity},
+        payload::NativeData,
+    },
+    vm::Fault,
+};
 
 use super::{
     DtoLayout, DtoMember, DtoValue, at_member,
@@ -131,6 +140,41 @@ impl<T: DtoDecode> ReadField<()> for T {
         depth: usize,
     ) -> Result<Self, Fault> {
         T::decode(value, scope, depth)
+    }
+}
+
+// A module-relative root has no context-free Codec type. Select its
+// declaration from the active image, keeping the ordinary root checks.
+impl<T: NativeData + NativeIdentity<Origin = ModuleRelative>> Field<ModuleRelative>
+    for NativeRoot<T>
+{
+    fn field_type(scope: &Conversion<'_, '_>) -> Result<Ty, Fault> {
+        scope
+            .execution
+            .image
+            .native_storage()
+            .payload_type::<T>()
+            .ok_or(Fault::InvalidAggregateLayout)
+    }
+}
+
+impl<T: NativeData + NativeIdentity<Origin = ModuleRelative>> WriteField<ModuleRelative>
+    for NativeRoot<T>
+{
+    fn write_field(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+        self.encode_payload(scope, depth)
+    }
+}
+
+impl<T: NativeData + NativeIdentity<Origin = ModuleRelative>> ReadField<ModuleRelative>
+    for NativeRoot<T>
+{
+    fn read_field(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
+        Self::decode_payload(value, scope, depth)
     }
 }
 

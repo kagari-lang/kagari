@@ -2,7 +2,8 @@
 pub use kagari_runtime::{
     compact::{
         DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration, DtoShape,
-        DtoWriter, HostType, InstallError, ManagedType, NativeData, NativeFault, NativeTarget,
+        DtoWriter, HostType, InstallError, ManagedType, ModuleRelative, NativeData, NativeFault,
+        NativeIdentity, NativeTarget,
     },
     host::HostField,
 };

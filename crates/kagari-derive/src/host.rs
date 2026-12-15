@@ -1,4 +1,4 @@
-use crate::support::Support;
+use crate::support::{Support, parse_type_name};
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::{Data, DeriveInput, Error, Fields, Ident, Result, ext::IdentExt, spanned::Spanned};
@@ -26,16 +26,7 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
             "HostType requires a struct with named fields",
         ));
     };
-    if let Some(attribute) = input
-        .attrs
-        .iter()
-        .find(|attr| attr.path().is_ident("kagari"))
-    {
-        return Err(Error::new_spanned(
-            attribute,
-            "HostType attributes apply to fields only",
-        ));
-    }
+    let (script_name, path) = parse_type_name(input)?;
 
     let mut descriptors = Vec::new();
     for field in &fields.named {
@@ -81,6 +72,9 @@ pub(super) fn expand(input: &DeriveInput) -> Result<TokenStream> {
     }
     Ok(quote! {
         impl #runtime::HostType for #ident {
+            const NAME: &'static str = #script_name;
+            #path
+
             fn host_fields() -> ::std::vec::Vec<#host_field<Self>> {
                 ::std::vec![#(#descriptors),*]
             }

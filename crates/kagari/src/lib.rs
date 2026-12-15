@@ -43,7 +43,7 @@ pub use kagari_runtime::{
 pub use program::{Executable, Program, SharedProgram};
 
 #[cfg(feature = "derive")]
-pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData};
+pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData, NativeType};
 
 #[cfg(all(feature = "derive", feature = "serde"))]
 pub use kagari_derive::KagariSchema;

@@ -4,14 +4,15 @@
 use std::{fmt, marker::PhantomData};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_types::ty::Ty;
+use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     api::value::{
         ArrayRoot, DtoRoot, FutureRoot, HostRoot, NativeRoot, Parameter, StringRoot, TaskScopeRoot,
         ValueType, sealed,
     },
-    native::{binding::host::HostDeclaration, managed::ManagedType},
+    code::ProgramImage,
+    native::{binding::host::HostDeclaration, managed::NativeIdentity},
     vm::{
         Argument, ExecutionError, Fault, TypedRoot, Value, Vm,
         dto::{
@@ -62,7 +63,7 @@ pub trait CallResult: Output + Sized + 'static {}
 pub(in crate::api) trait Input {
     type Arg<'a>;
 
-    fn accepts_input(ty: &Ty, schemas: &DtoSchemas) -> bool;
+    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool;
 
     fn prepare<'a>(
         input: Self::Arg<'a>,
@@ -73,7 +74,7 @@ pub(in crate::api) trait Input {
 }
 
 pub(in crate::api) trait Output: Sized {
-    fn accepts_result(ty: &Ty, schemas: &DtoSchemas) -> bool;
+    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool;
 
     fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault>;
 }
@@ -81,7 +82,7 @@ pub(in crate::api) trait Output: Sized {
 pub(in crate::api) trait Invoke {
     type Args<'a>;
 
-    fn accepts(types: &[Ty], schemas: &DtoSchemas) -> bool;
+    fn accepts(types: &[Ty], image: &ProgramImage) -> bool;
 
     fn execute(
         inputs: Self::Args<'_>,
@@ -99,7 +100,7 @@ impl CallParameters for () {
 impl Invoke for () {
     type Args<'a> = ();
 
-    fn accepts(types: &[Ty], _: &DtoSchemas) -> bool {
+    fn accepts(types: &[Ty], _: &ProgramImage) -> bool {
         types.is_empty()
     }
 
@@ -126,8 +127,8 @@ macro_rules! tuple {
         impl<$($ty: CallArgument),+> Invoke for ($($ty,)+) {
             type Args<'a> = <Self as CallParameters>::Arguments<'a>;
 
-            fn accepts(types: &[Ty], schemas: &DtoSchemas) -> bool {
-                matches!(types, [$($arg,)+] if $($ty::accepts_input($arg, schemas))&&+)
+            fn accepts(types: &[Ty], image: &ProgramImage) -> bool {
+                matches!(types, [$($arg,)+] if $($ty::accepts_input($arg, image))&&+)
             }
 
             fn execute(
@@ -161,7 +162,7 @@ macro_rules! direct_input {
         impl $(<$param: $bound>)? Input for $ty {
             type Arg<'a> = <Self as Parameter>::Input<'a>;
 
-            fn accepts_input(ty: &Ty, _: &DtoSchemas) -> bool {
+            fn accepts_input(ty: &Ty, _: &ProgramImage) -> bool {
                 *ty == <Self as Parameter>::ty()
             }
 
@@ -182,7 +183,7 @@ macro_rules! direct {
         impl $(<$param: $bound>)? CallResult for $ty {}
 
         impl $(<$param: $bound>)? Output for $ty {
-            fn accepts_result(ty: &Ty, _: &DtoSchemas) -> bool {
+            fn accepts_result(ty: &Ty, _: &ProgramImage) -> bool {
                 *ty == <Self as Parameter>::ty()
             }
 
@@ -198,8 +199,52 @@ direct_input!(TaskScopeRoot);
 direct!(
     (), bool, char, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, StringRoot,
     ArrayRoot<T> [T: ValueType], FutureRoot<T> [T: ValueType], DtoRoot<T> [T: DtoReference],
-    NativeRoot<T> [T: ManagedType], HostRoot<T> [T: HostDeclaration],
+    HostRoot<T> [T: HostDeclaration],
 );
+
+// Static low-level Parameter carriers require an exact target. The SDK
+// can also bind a module-relative payload against this particular image.
+impl<T: NativeIdentity> CallArgument for NativeRoot<T> {
+    type Given<'a> = &'a Self;
+}
+
+impl<T: NativeIdentity> Input for NativeRoot<T> {
+    type Arg<'a> = &'a Self;
+
+    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+        matches!(ty.kind(), TyKind::NativeObject(_))
+            && image
+                .native_storage()
+                .payload_type::<T>()
+                .or_else(T::exact_type)
+                .as_ref()
+                == Some(ty)
+    }
+
+    fn prepare<'a>(
+        input: Self::Arg<'a>,
+        _: &mut Vm,
+        _: &CancellationToken,
+        _: usize,
+    ) -> Result<Prepared<'a>, Fault> {
+        Ok(Prepared::Direct(Argument::Ref(&input.root)))
+    }
+}
+
+impl<T: NativeIdentity> CallResult for NativeRoot<T> {}
+
+impl<T: NativeIdentity> Output for NativeRoot<T> {
+    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+        Self::accepts_input(ty, image)
+    }
+
+    fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {
+        let Value::Ref(root) = value else {
+            return Err(Fault::InvalidEntry);
+        };
+        Ok(Self::new(root))
+    }
+}
 
 pub(in crate::api) trait Owned: Sized + 'static {
     fn target(schemas: &DtoSchemas) -> Option<Ty>;
@@ -259,8 +304,8 @@ impl<T: Owned> CallArgument for T {
 impl<T: Owned> Input for T {
     type Arg<'a> = T;
 
-    fn accepts_input(ty: &Ty, schemas: &DtoSchemas) -> bool {
-        T::target(schemas).as_ref() == Some(ty)
+    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+        T::target(&image.code.dto_schemas).as_ref() == Some(ty)
     }
 
     fn prepare<'a>(
@@ -276,8 +321,8 @@ impl<T: Owned> Input for T {
 impl<T: Owned> CallResult for T {}
 
 impl<T: Owned> Output for T {
-    fn accepts_result(ty: &Ty, schemas: &DtoSchemas) -> bool {
-        T::accepts_input(ty, schemas)
+    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+        T::accepts_input(ty, image)
     }
 
     fn finish(value: Value, vm: &mut Vm, cancel: &CancellationToken) -> Result<Self, Fault> {
@@ -336,8 +381,8 @@ impl<T: Owned> CallArgument for Root<T> {
 impl<T: Owned> Input for Root<T> {
     type Arg<'a> = &'a Self;
 
-    fn accepts_input(ty: &Ty, schemas: &DtoSchemas) -> bool {
-        T::accepts_input(ty, schemas)
+    fn accepts_input(ty: &Ty, image: &ProgramImage) -> bool {
+        T::accepts_input(ty, image)
     }
 
     fn prepare<'a>(
@@ -355,7 +400,7 @@ fn check_root<T: Owned>(vm: &Vm, root: &Root<T>) -> Result<(), Fault> {
     // Root slab validation checks the owning actor and live slot generation.
     // An actor cannot change lineages, even when adopting a new publication.
     vm.heap.root_slot(root.value.root())?;
-    if !T::accepts_input(root.value.ty(), vm.dto_schemas()) {
+    if T::target(vm.dto_schemas()).as_ref() != Some(root.value.ty()) {
         return Err(Fault::InvalidAggregateLayout);
     }
     Ok(())
@@ -364,8 +409,8 @@ fn check_root<T: Owned>(vm: &Vm, root: &Root<T>) -> Result<(), Fault> {
 impl<T: Owned> CallResult for Root<T> {}
 
 impl<T: Owned> Output for Root<T> {
-    fn accepts_result(ty: &Ty, schemas: &DtoSchemas) -> bool {
-        T::accepts_input(ty, schemas)
+    fn accepts_result(ty: &Ty, image: &ProgramImage) -> bool {
+        T::accepts_input(ty, image)
     }
 
     fn finish(value: Value, _: &mut Vm, _: &CancellationToken) -> Result<Self, Fault> {

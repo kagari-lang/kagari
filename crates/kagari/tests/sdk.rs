@@ -516,6 +516,8 @@ fn package_and_application_reload_use_request_local_dependencies() -> kagari::Re
 struct Session;
 
 impl HostType for Session {
+    const NAME: &'static str = "Session";
+
     fn host_fields() -> Vec<HostField<Self>> {
         Vec::new()
     }
@@ -524,7 +526,7 @@ impl HostType for Session {
 #[test]
 fn signature_only_host_requires_an_installation_even_without_field_access() -> kagari::Result<()> {
     let engine = Engine::builder()
-        .module("game", |module| module.host_type::<Session>("Session"))?
+        .module("game", |module| module.host_type::<Session>())?
         .build()?;
     let source = include_str!("fixtures/sdk/app-host.kgr");
     let package = engine.export_bytes(source)?;

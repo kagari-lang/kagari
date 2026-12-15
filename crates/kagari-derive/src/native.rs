@@ -1,7 +1,7 @@
-use crate::support::Support;
+use crate::support::{Support, TypeName, check_name, split_path};
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Error, Index, LitStr, Member, Path, Result};
+use syn::{Data, DeriveInput, Error, Index, LitByteStr, Member, Path, Result, ext::IdentExt};
 
 pub(super) fn expand_data(input: &DeriveInput) -> Result<TokenStream> {
     let runtime = Support::resolve()?.compact;
@@ -42,53 +42,99 @@ pub(super) fn expand_data(input: &DeriveInput) -> Result<TokenStream> {
     })
 }
 
+pub(super) fn expand_native(input: &DeriveInput) -> Result<TokenStream> {
+    let data = expand_data(input)?;
+    let identity = identity(input, TargetMode::Provider)?;
+    Ok(quote! {
+        #data
+        #identity
+    })
+}
+
 pub(super) fn expand_type(input: &DeriveInput) -> Result<TokenStream> {
-    let runtime = Support::resolve()?.compact;
     check_nongeneric(input, "KagariType")?;
+    identity(input, TargetMode::Exact)
+}
+
+enum TargetMode {
+    Provider,
+    Exact,
+}
+
+fn identity(input: &DeriveInput, mode: TargetMode) -> Result<TokenStream> {
+    let runtime = Support::resolve()?.compact;
     let ident = &input.ident;
-    let mut target = None;
-    for attribute in input
-        .attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("kagari"))
-    {
+    let mut options = TypeName::default();
+    let mut descriptor = None;
+    for attribute in input.attrs.iter().filter(|a| a.path().is_ident("kagari")) {
         attribute.parse_nested_meta(|meta| {
-            if target.is_some() {
-                return Err(meta.error("duplicate KagariType target"));
-            }
-            target = Some(if meta.path.is_ident("path") {
-                let path = meta.value()?.parse::<LitStr>()?;
-                let value = path.value();
-                let parts: Vec<_> = value.split("::").collect();
-                let [package, modules @ .., name] = parts.as_slice() else {
-                    return Err(meta.error("expected package::module::Type or package::Type"));
-                };
-                if parts
-                    .iter()
-                    .any(|part| part.is_empty() || part.trim() != *part)
-                {
-                    return Err(meta.error("expected a canonical Native path"));
+            if meta.path.is_ident("target") {
+                if descriptor.is_some() {
+                    return Err(meta.error("duplicate Native target descriptor"));
                 }
-                quote!(#runtime::NativeTarget::new(#package, &[#(#modules),*], #name))
-            } else if meta.path.is_ident("target") {
-                let path = meta.value()?.parse::<Path>()?;
-                quote!(#path)
+                descriptor = Some(meta.value()?.parse::<Path>()?);
+                Ok(())
             } else {
-                return Err(meta.error("expected a Native path or target descriptor"));
-            });
-            Ok(())
+                options.parse(meta)
+            }
         })?;
     }
-    let target = target.ok_or_else(|| {
-        Error::new_spanned(
-            ident,
-            "KagariType requires a #[kagari(path = \"package::Type\")] or target descriptor",
-        )
-    })?;
+    let TypeName { name, path } = options;
+    let mut consistency = TokenStream::new();
+    let target = match (path, descriptor) {
+        (Some(path), Some(_)) => {
+            return Err(Error::new_spanned(
+                path,
+                "select one Native path or target descriptor",
+            ));
+        }
+        (Some(path), None) => {
+            let qualified = path.value();
+            let (owner, last) = split_path(&path, &qualified, name.as_deref())?;
+            let mut modules = owner.split("::");
+            let package = modules.next().expect("canonical owner");
+            quote!(#runtime::NativeTarget::new(#package, &[#(#modules),*], #last))
+        }
+        (None, Some(descriptor)) => {
+            if let Some(name) = name {
+                check_name(ident, &name)?;
+                // A descriptor can come from another crate. Validate its name
+                // in the consumer's const evaluator, without invoking user code.
+                let expected = LitByteStr::new(name.as_bytes(), ident.span());
+                consistency = quote! {
+                    const _: () = ::core::assert!(
+                        ::core::matches!(
+                            <#ident as #runtime::ManagedType>::TARGET.name().as_bytes(),
+                            #expected
+                        ),
+                        "Native target conflicts with the renamed type"
+                    );
+                };
+            }
+            quote!(#descriptor)
+        }
+        (None, None) => {
+            if matches!(mode, TargetMode::Exact) {
+                return Err(Error::new_spanned(
+                    ident,
+                    "KagariType requires an explicit Native path or target descriptor",
+                ));
+            }
+            let name = name.unwrap_or_else(|| ident.unraw().to_string());
+            check_name(ident, &name)?;
+            return Ok(quote! {
+                impl #runtime::NativeIdentity for #ident {
+                    type Origin = #runtime::ModuleRelative;
+                    const NAME: &'static str = #name;
+                }
+            });
+        }
+    };
     Ok(quote! {
         impl #runtime::ManagedType for #ident {
             const TARGET: #runtime::NativeTarget = #target;
         }
+        #consistency
     })
 }
 

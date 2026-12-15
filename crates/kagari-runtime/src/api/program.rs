@@ -432,13 +432,12 @@ impl ExportBinding {
         leading: Option<&Ty>,
     ) -> Result<TypedFunc<A, R>, BindError> {
         let signature = self.signature()?;
-        let schemas = &self.image.code.dto_schemas;
         let params = match (leading, signature.params.as_slice()) {
             (None, params) => params,
             (Some(expected), [first, tail @ ..]) if first == expected => tail,
             _ => return Err(BindError::Signature),
         };
-        if !A::accepts(params, schemas) || !R::accepts_result(&signature.result, schemas) {
+        if !A::accepts(params, &self.image) || !R::accepts_result(&signature.result, &self.image) {
             return Err(BindError::Signature);
         }
         Ok(TypedFunc {

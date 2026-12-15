@@ -14,7 +14,10 @@ use crate::{
     code::{CodeLease, aggregate::FieldTag},
     heap::GcError,
     native::binding::ReferenceType,
-    native::{managed::ManagedType, payload::NativeData},
+    native::{
+        managed::{ManagedType, NativeIdentity},
+        payload::NativeData,
+    },
     scalar::Scalar,
     vm::{Execution, Fault, TypedRoot, Vm, aggregate::enum_tag},
 };
@@ -402,14 +405,32 @@ impl<T: NativeData + ManagedType> Codec for NativeRoot<T> {
 
 impl<T: NativeData + ManagedType> Encode for NativeRoot<T> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        scope.node(depth)?;
-        check_payload::<T>(scope, &self.root)?;
-        Ok(DtoValue::from_root(self.root))
+        self.encode_payload(scope, depth)
     }
 }
 
 impl<T: NativeData + ManagedType> Decode for NativeRoot<T> {
     fn decode(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
+        Self::decode_payload(value, scope, depth)
+    }
+}
+
+impl<T: NativeData + NativeIdentity> NativeRoot<T> {
+    pub(super) fn encode_payload(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<DtoValue, Fault> {
+        scope.node(depth)?;
+        check_payload::<T>(scope, &self.root)?;
+        Ok(DtoValue::from_root(self.root))
+    }
+
+    pub(super) fn decode_payload(
         value: DtoValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
@@ -421,11 +442,11 @@ impl<T: NativeData + ManagedType> Decode for NativeRoot<T> {
     }
 }
 
-fn check_payload<T: NativeData + ManagedType>(
+fn check_payload<T: NativeData + NativeIdentity>(
     scope: &Conversion<'_, '_>,
     root: &TypedRoot,
 ) -> Result<(), Fault> {
-    if root.ty() != &T::ty() {
+    if T::exact_type().is_some_and(|ty| root.ty() != &ty) {
         return Err(Fault::InvalidAggregateLayout);
     }
     let tag = scope

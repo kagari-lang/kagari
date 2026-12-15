@@ -26,9 +26,14 @@ use kagari_exec::declarations::{
 use kagari_runtime::{
     compact::{
         self, CompactProviders, DtoDefinition, HostFn, HostPackage, HostType, InstallError,
-        ManagedType, NativeData,
+        NativeData,
     },
-    native::provider::{self, Callback, Context, DtoContract, IntoCallback, Method, Plain},
+    native::{
+        managed::{NativeIdentity, native_type},
+        provider::{
+            self, Callback, Context, DtoContract, IntoCallback, Method, Plain, ProviderIndex,
+        },
+    },
 };
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceSnapshot;
@@ -52,11 +57,12 @@ impl NativeModule {
     pub fn builder(path: impl Into<String>) -> ModuleBuilder {
         ModuleBuilder {
             path: path.into(),
-            names: BTreeMap::new(),
+            names: BTreeSet::new(),
             methods: BTreeSet::new(),
             declarations: Vec::new(),
             callbacks: Vec::new(),
-            dtos: Vec::new(),
+            values: BTreeMap::new(),
+            natives: Vec::new(),
             bindings: Vec::new(),
         }
     }
@@ -66,21 +72,23 @@ type Binding =
     Box<dyn FnOnce(&mut HostPackage<'_>) -> result::Result<(), InstallError> + Send + Sync>;
 type Prepare = Box<dyn FnOnce(&TypeIndex) -> Option<Callback> + Send + Sync>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DeclarationOrigin {
-    Explicit,
-    NestedValue,
+type PrepareValue = fn(&DefinitionId, &ProviderIndex) -> result::Result<DtoContract, InstallError>;
+
+struct NativeRegistration {
+    id: DefinitionId,
+    index: fn(&mut ProviderIndex, &DefinitionId) -> result::Result<(), InstallError>,
 }
 
-/// Builds a single provider. All registration methods reject invalid or
-/// conflicting local declarations before adding them.
+/// Builds one provider. Explicit names are reserved immediately. Nested
+/// declarations resolve after all modules have contributed their Native types.
 pub struct ModuleBuilder {
     path: String,
-    names: BTreeMap<String, DeclarationOrigin>,
+    names: BTreeSet<String>,
     methods: BTreeSet<(String, String)>,
     declarations: Vec<TypeDeclaration>,
     callbacks: Vec<Callable>,
-    dtos: Vec<DtoContract>,
+    values: BTreeMap<&'static str, PrepareValue>,
+    natives: Vec<NativeRegistration>,
     bindings: Vec<Binding>,
 }
 
@@ -133,7 +141,7 @@ impl ModuleBuilder {
             name: name.into(),
             receiver: receiver.map(str::to_owned),
             implementation: Implementation::Closure(Box::new(move |index| {
-                callback.prepare(&index.dtos)
+                callback.prepare(&index.providers)
             })),
         });
         Ok(())
@@ -155,8 +163,18 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Declare external fields and install their checked Rust adapters.
-    pub fn host_type<T: HostType>(&mut self, name: &str) -> Result<()> {
+    /// Declare an external type in this module and install its checked field adapters.
+    /// Reject an explicit Host path that names a different declaration.
+    pub fn host_type<T: HostType>(&mut self) -> Result<()> {
+        let name = T::NAME;
+        if let Some(path) = T::PATH
+            && path.rsplit_once("::") != Some((self.path.as_str(), name))
+        {
+            return Err(Error::Configuration(format!(
+                "Host target {path} differs from {}::{name}",
+                self.path
+            )));
+        }
         let id = child(&owner(&self.path)?, DefinitionKind::HostType, name)?;
         let fields = T::host_fields();
         let mut definition = definition(
@@ -192,9 +210,11 @@ impl ModuleBuilder {
     }
 
     /// Declare an opaque exact Native target with edge-free Rust payloads.
-    pub fn native_type<T: NativeData + ManagedType>(&mut self, name: &str) -> Result<()> {
+    pub fn native_type<T: NativeData + NativeIdentity>(&mut self) -> Result<()> {
+        let name = T::NAME;
+        check_name(name)?;
         let id = child(&owner(&self.path)?, DefinitionKind::NativeType, name)?;
-        if T::TARGET.declaration() != id || !T::type_arguments().is_empty() {
+        if native_type::<T>(&id).is_none() {
             return Err(Error::Configuration(format!(
                 "Native target differs from {}::{name}",
                 self.path
@@ -208,6 +228,10 @@ impl ModuleBuilder {
                 TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
             ),
         });
+        self.natives.push(NativeRegistration {
+            id: id.clone(),
+            index: ProviderIndex::insert_native::<T>,
+        });
         self.bindings.push(Box::new(move |package| {
             package.bind_native_storage::<T>(&id)
         }));
@@ -216,87 +240,21 @@ impl ModuleBuilder {
 
     /// Declare a provider value type and authorize conversions for its nested DTOs.
     /// A nested type may also be declared explicitly once, in either order.
-    /// Reject conflicting schemas or carriers before changing the builder.
+    /// Engine construction checks nested fields against the resolved installation.
     pub fn value_type<T: DtoDefinition>(&mut self) -> Result<()> {
-        let contract = DtoContract::prepare::<T>(&owner(&self.path)?)?;
-        let mut additions = BTreeMap::new();
-        for (id, key, value) in contract.declarations() {
-            let name = value.name.as_str();
-            check_name(name)?;
-            if self.names.contains_key(name) {
-                let existing = self.dtos.iter().flat_map(DtoContract::declarations).any(
-                    |(registered, rust_type, definition)| {
-                        registered == id && rust_type == key && definition == value
-                    },
-                );
-                if !existing {
-                    return Err(Error::Configuration(format!(
-                        "conflicting DTO declaration {name}"
-                    )));
-                }
-                continue;
-            }
-            let mut names = BTreeSet::new();
-            for field in value
-                .fields
-                .iter()
-                .map(|f| &f.name)
-                .chain(value.variants.iter().map(|v| &v.name))
-            {
-                check_name(field)?;
-                if !names.insert(field) {
-                    return Err(Error::Configuration(format!(
-                        "duplicate DTO member {name}::{field}"
-                    )));
-                }
-            }
-            if additions
-                .insert(
-                    name.to_owned(),
-                    TypeDeclaration {
-                        declaration: id.clone(),
-                        definition: value.clone(),
-                    },
-                )
-                .is_some()
-            {
-                return Err(Error::Configuration(format!("duplicate DTO type {name}")));
-            }
-        }
-        // An earlier root may have installed this entire graph already.
-        // Promote its nested declaration once, without binding the root twice.
-        if let Some(origin) = self.names.get_mut(T::NAME) {
-            if !additions.is_empty() || *origin != DeclarationOrigin::NestedValue {
-                return Err(Error::Configuration(format!(
-                    "conflicting DTO declaration {}",
-                    T::NAME
-                )));
-            }
-            *origin = DeclarationOrigin::Explicit;
-            return Ok(());
-        }
-        self.names.extend(additions.keys().map(|name| {
-            let origin = if name == T::NAME {
-                DeclarationOrigin::Explicit
-            } else {
-                DeclarationOrigin::NestedValue
-            };
-            (name.clone(), origin)
-        }));
-        self.declarations.extend(additions.into_values());
-        self.dtos.push(contract);
+        self.reserve(T::NAME)?;
+        self.values.insert(T::NAME, DtoContract::prepare::<T>);
         Ok(())
     }
 
     fn reserve(&mut self, name: &str) -> Result<()> {
         check_name(name)?;
-        if self.names.contains_key(name) {
+        if !self.names.insert(name.into()) {
             return Err(Error::Configuration(format!(
                 "duplicate declaration {}::{name}",
                 self.path
             )));
         }
-        self.names.insert(name.into(), DeclarationOrigin::Explicit);
         Ok(())
     }
 
@@ -367,7 +325,10 @@ pub(crate) fn owner(path: &str) -> Result<DefinitionId> {
     DefinitionId::root(module).map_err(|error| Error::Configuration(error.to_string()))
 }
 
-pub(crate) struct DtoAuthorization(DtoContract);
+pub(crate) struct DtoAuthorization {
+    owner: DefinitionId,
+    prepare: PrepareValue,
+}
 
 pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
     let (path, name) = T::PATH
@@ -376,7 +337,10 @@ pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
             Error::Configuration("script DTO authorization requires a full path".into())
         })?;
     check_name(name)?;
-    Ok(DtoAuthorization(DtoContract::prepare::<T>(&owner(path)?)?))
+    Ok(DtoAuthorization {
+        owner: owner(path)?,
+        prepare: DtoContract::prepare::<T>,
+    })
 }
 
 /// Callback-free facts for one resolved module. Rust bindings remain separate.
@@ -406,7 +370,7 @@ pub(crate) fn install(
 ) -> Result<Installation> {
     cancel.check()?;
     modules.sort_by(|a, b| a.root.cmp(&b.root));
-    let index = TypeIndex::new(&modules, &dtos, cancel)?;
+    let (index, dtos) = TypeIndex::new(&mut modules, dtos, cancel)?;
     let mut bindings = Vec::new();
     let mut callbacks = Vec::new();
     let mut specs = Vec::new();
@@ -435,7 +399,7 @@ pub(crate) fn install(
                 }
                 binding(package)?;
             }
-            for DtoAuthorization(contract) in dtos {
+            for contract in dtos {
                 package.bind_dto_contract(contract)?;
             }
             Ok(())

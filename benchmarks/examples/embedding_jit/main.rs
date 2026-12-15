@@ -17,6 +17,8 @@ struct Input {
 }
 
 impl HostType for Input {
+    const NAME: &'static str = "Input";
+
     fn host_fields() -> Vec<HostField<Self>> {
         vec![HostField::new("delta", |input| &input.delta, None)]
     }
@@ -173,7 +175,7 @@ fn main() -> Result<()> {
     let plain = Engine::builder().with_jit().build()?;
     let registered = Engine::builder()
         .with_jit()
-        .module("game", |module| module.host_type::<Input>("Input"))?
+        .module("game", |module| module.host_type::<Input>())?
         .build()?;
     assert_eq!(SOURCE.matches("value + 1").count(), 2);
     let next = SOURCE.replace("value + 1", "value + 2");
