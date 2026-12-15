@@ -1957,6 +1957,89 @@ Host reentry, partial staging, collection and traps. Structure, fmt,
 workspace Clippy, links and diff checks passed. Windows object
 execution, the full suite and feature matrices remain in CI.
 
+### NA01 mixed scalar transfers
+
+**From scratch.** Keep evaluated scalar values through the consumer,
+including when a reference is also an argument. The 32-word array
+coupled one cold site's width to every private entry of its enclosing
+function. Enlarging it preserves that defect. The verifier now gives
+[consumers](../crates/kagari-bytecode/src/verify/operands.rs) the
+absolute scalar base and both counts. Primitive linking keeps the
+counts. A getter miss replays the complete constructor. Mixed moves
+use [sparse frontend variables](../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs)
+until the selected edge needs words. The preexisting region budget
+charges the replicated local prefix and actual projected work. It no
+longer charges an unused scalar suffix.
+
+In the [collecting repeat](../crates/kagari/tests/compact_jit/pending.rs),
+one root and a high scalar argument have already been evaluated before
+the array exists. Collection sees the root. The scalar survives in SSA
+while the helper takes only its own reads. At a private transfer borrow
+the published caller's outgoing scalar start through the admitted end.
+Only the youngest needs it. [Publication](../crates/kagari-runtime/src/vm/jit/direct.rs)
+moves initialized inputs high to low with [overlap allowed](https://doc.rust-lang.org/std/ptr/fn.copy.html).
+Initialize every new gap before [setting the length](https://doc.rust-lang.org/std/vec/struct.Vec.html#method.set_len).
+Rust 1.100 [Vec guarantees](https://doc.rust-lang.org/std/vec/struct.Vec.html#guarantees)
+allow spare storage for initialization. No borrowed address or spare
+value is carried over a stateful callback. Logical credits, interpreter
+storage, KBC and ABI identifiers are unchanged. Rebuild native products.
+
+**Rejected variants.** Initializing spare storage on renewal and
+publishing a complete scalar stage recovered the recursive call but
+cost 1.2335× on Havlak (four paired rounds, range 1.2204–1.2354).
+A loop register-entry trial removed the hot pointer store but still
+cost 1.026× at width 26 over two rounds. Discarded both. With the
+operand-only handoff, a two-pair full AWFY screen of Bounce, Havlak,
+Permute, Queens, Storage and Towers gave 1.0045× geometric mean,
+1.0004× Havlak and 1.0008× Storage (two warmups, three samples).
+This screen preceded the complete getter replay and propagation of
+primitive root counts. It cannot establish a small speed difference.
+
+**Coverage and cost.** Same [NA00 conditions](#na00-baseline-and-attribution),
+warm build cache and fresh processes. Compare 3de778919 and the
+verified count implementation, alternating worker and width order
+over four pairs. Two warmups and five timed checked stripped Storage
+batches of 200 per worker. Exclude compilation and route observation.
+
+| Widths | Earlier ms | With scalar operands ms | Median paired width ratio before → after |
+| --- | --- | --- | --- |
+| Cold scalar 26 / 27 | 29.750 / 143.491 | 30.852 / 31.236 | 4.829 → 1.014 |
+| Rare scalar 23 / 24 | 30.687 / 145.454 | 31.075 / 31.275 | 4.722 → 1.006 |
+| Rare scalar 64 | 144.466 | 31.735 | Single width |
+| Cold root 16 / 17 | 30.645 / 31.337 | 31.208 / 31.171 | 1.023 → 0.999 |
+
+Separate interpreter and observed all-JIT checks agree on 1,912,002
+frames for the cold controls and 1,912,202 for the rare ones. Warm
+unobserved diagnostic runs use one outer entry and 1,092,401 or
+1,092,601 private entries respectively. Both cold scalar CLIF bodies
+retain recursive private calls and both Arm64 images have a self
+branch at +0x16c. Width 26 still costs 1.036× (1.022–1.039).
+At that edge the earlier inline address became a pointer load and the
+context now reloads from the stack around the call. These are additional
+work compared with the [scalar control](#na01-ordinary-calls).
+Neither it nor the register trial isolates the full managed difference.
+Keep argument passing, publication, root initialization and counts
+open for NA02–03. The sparse mixed variables are still CLIF-local.
+Move their definitions to the shared executable graph in NA01.
+
+Using two u32 bases with both counts grew CallArgs from 12 to 16
+bytes and every projected instruction from 40 to 48 bytes. The final
+bases use the verified u16 bank bounds. All 104 diagnostic code blobs
+across those seven widths matched the timed revision byte for byte.
+Across 14 AWFY inputs, retained seal and optimizing projection totals
+match 3de778919 at 15,959,613 and 955,477 bytes respectively. The
+[projection-only method](#na01-scalar-argument-definitions) with
+four alternating pairs of medians (two warmup batches, eleven measured,
+20 projections at width 64 and 150 at 193 sites) gave 23.09 → 23.49 µs at rare width 64 and
+48.46 → 50.63 µs at 193 sites. Retain the latter cost for the shared
+graph comparison. It occurs before any machine entry.
+
+Passed 17 projection, nine Cranelift, seven Runtime, 18 default SDK
+and seven cancellation SDK checks, including overlapping spare moves,
+constructor misses, bank renewal, precise faults, collection and reentry.
+Structure, formatting, workspace Clippy, links and diff checks passed.
+Full suites, platform execution and feature matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

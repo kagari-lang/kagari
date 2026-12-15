@@ -143,7 +143,7 @@ impl<'a> BodyLowering<'a> {
             }
             root_vars.insert(index as u32, v);
         }
-        let mut slots = Vec::with_capacity(scalars);
+        let mut slots = Vec::with_capacity(body.slots.len());
         for (index, &ty) in body.slots.iter().enumerate() {
             let var = self.builder.declare_var(scalar_type(ty)?);
             if let Some(&bits) = scalar_prefix.get(index) {
@@ -160,11 +160,6 @@ impl<'a> BodyLowering<'a> {
                 self.builder.def_var(var, value);
             }
             slots.push((ty, var));
-        }
-        // Compact numbers outgoing words immediately after typed locals.
-        // Only the suffix holds packed u64 carriers, regardless of source type.
-        for _ in body.slots.len()..scalars {
-            slots.push((ValueType::U64, self.builder.declare_var(types::I64)));
         }
         let blocks = body
             .blocks
@@ -184,6 +179,8 @@ impl<'a> BodyLowering<'a> {
         let root_vars = mem::replace(&mut self.root_vars, root_vars);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let slots = mem::replace(&mut self.slots, slots);
+        let scalar_end = mem::replace(&mut self.scalar_end, scalars);
+        let words = mem::take(&mut self.outgoing_words);
         let arguments = mem::replace(&mut self.arguments, body.arguments.as_deref());
         let blocks = mem::replace(&mut self.blocks, blocks);
         self.region_body(body, miss, order, destination, defer_entry, cancel)?;
@@ -192,6 +189,8 @@ impl<'a> BodyLowering<'a> {
         self.root_vars = root_vars;
         self.outgoing_refs = outgoing;
         self.slots = slots;
+        self.scalar_end = scalar_end;
+        self.outgoing_words = words;
         self.arguments = arguments;
         self.blocks = blocks;
         if let Destination::Root(dst, var) = destination {

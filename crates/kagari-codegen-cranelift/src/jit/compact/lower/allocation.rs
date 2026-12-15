@@ -45,9 +45,8 @@ impl BodyLowering<'_> {
             self.builder.ins().store(flags, word, slot, offset);
             offset += 8;
         }
-        let mut bank = None;
         for i in 0..plan.counts[1] {
-            let word = self.input_scalar(inputs, &mut bank, plan.bases[1], i)?;
+            let word = self.input_scalar(inputs, plan.bases[1], i)?;
             self.builder.ins().store(flags, word, slot, offset);
             offset += 8;
         }
@@ -56,6 +55,7 @@ impl BodyLowering<'_> {
         self.retire_staged()?;
         self.recover(miss, |this| {
             this.stage_sources(inputs.sources(), inputs.refs.into(), plan.bases)?;
+            this.consumer_inputs(plan.bases[1], plan.counts[1].into())?;
             this.effect(plan.pc, [None, None], None)
         })
     }

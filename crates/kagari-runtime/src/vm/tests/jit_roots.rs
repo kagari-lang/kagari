@@ -95,8 +95,12 @@ fn fixture() -> (CompactProgram, [u32; 2], usize) {
     repeat.scalars.push(SlotType::Value(count_ty));
     // ArrayRepeatRef consumes no outgoing slots. A partially assembled
     // argument at a nonzero offset must survive a collecting effect.
-    repeat.max_out_scalars = 2;
-    emit(repeat, Opcode::MoveToOutScalar, Operands::Ab { a: 3, b: 0 });
+    repeat.max_out_scalars = 39;
+    emit(
+        repeat,
+        Opcode::MoveToOutScalar,
+        Operands::Ab { a: 40, b: 0 },
+    );
     let effect_pc = repeat.words.len();
     emit(
         repeat,
@@ -144,17 +148,17 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let replacement = execution.image.function(outer_ref).unwrap().literal_slot(0);
         let scratch = &mut execution.scratch;
         scratch
-            .reserve_chain([8, 7], 3, 0, execution.limits)
+            .reserve_chain([8, 44], 3, 0, execution.limits)
             .unwrap();
         // Simulate two admitted native children. Only the innermost
-        // argument still roots the string. The scalar operand is staged
-        // outside Scratch until publication of the deepest window.
+        // argument still roots the string. The effect reads one scalar
+        // staged at offset 1 and published at offset 3. The unrelated
+        // outgoing argument at child slot 40 is not a helper input.
         assert_eq!([scratch.refs.len(), scratch.scalars.len()], [8, 2]);
         scratch.refs[0] = replacement;
         scratch.refs[2] = replacement;
         scratch.refs[4] = replacement;
         scratch.refs[5] = input_slot;
-        scratch.scalars[1] = COUNT;
 
         // Open a scope in the pending middle frame. Its nested child
         // cannot release it, even though neither frame is published yet.
@@ -166,11 +170,10 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         assert!(execution.try_guard_leaf(owner, Leave, 2).is_none());
         make_collection_due(execution.heap);
         let before = execution.heap.live_bytes();
-        let staged = [COUNT, 0, 0, COUNT];
-        // SAFETY: the two root windows, count and high outgoing argument
-        // match the verified code just before the collecting operation.
+        // SAFETY: the pending root windows and the one initialized
+        // scalar match the verified collecting operation.
         let status =
-            unsafe { invoke_effect_for_test(execution, effect_pc, Some((&sites, 5, &staged))) };
+            unsafe { invoke_effect_for_test(execution, effect_pc, Some((&sites, 5)), (0, COUNT)) };
         assert_eq!(status, JIT_STATUS_OK);
         assert!(execution.heap.live_bytes() < before);
         let [outer, caller, repeat] = execution.scratch.frames.as_slice() else {
@@ -194,10 +197,9 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
                 array
             ]
         );
-        assert_eq!(
-            execution.scratch.scalars,
-            [COUNT, COUNT, 0, COUNT, 0, 0, COUNT]
-        );
+        let scalars = &execution.scratch.scalars;
+        assert_eq!(&scalars[..4], [COUNT, COUNT, 0, COUNT]);
+        assert_eq!(&scalars[4..], [0; 40]);
         // SAFETY: the materialized child roots the allocated array.
         assert_eq!(
             unsafe { execution.heap.refs(array) }.unwrap(),
@@ -272,8 +274,8 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             execution.scratch.refs,
             [replacement, null, null, input_slot, null]
         );
-        assert_eq!(execution.scratch.scalars.len(), 6);
-        execution.scratch.scalars[5] = COUNT;
+        assert_eq!(execution.scratch.scalars.len(), 43);
+        execution.scratch.scalars[42] = COUNT;
         assert_eq!(execution.scratch.scalars[2], COUNT);
 
         // Native staging has published the count at the callee base. The
@@ -282,9 +284,9 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let before_effect = execution.heap.live_bytes();
         // SAFETY: the admitted RepeatRef site reads the protected value and
         // the callee holds its canonical u64 count in scalar local zero.
-        let status = unsafe { invoke_effect_for_test(execution, callee_word, None) };
+        let status = unsafe { invoke_effect_for_test(execution, callee_word, None, (0, COUNT)) };
         assert_eq!(status, JIT_STATUS_OK);
-        assert_eq!(execution.scratch.scalars[5], COUNT);
+        assert_eq!(execution.scratch.scalars[42], COUNT);
         let retained_bytes = execution.heap.live_bytes();
         assert!(
             retained_bytes < before_effect,

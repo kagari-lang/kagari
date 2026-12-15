@@ -173,7 +173,7 @@ pub enum JitInstruction {
         dst: u32,
         src: u32,
     },
-    /// Write the canonical scalar carrier directly into a mixed outgoing window.
+    /// Capture an evaluated scalar in a mixed outgoing window.
     StageBank {
         dst: u32,
         src: u32,
@@ -197,14 +197,16 @@ pub enum JitInstruction {
     Primitive {
         pc: usize,
         kind: InstalledOp,
-        receiver: u32,
-        scalar_base: u32,
+        bases: [u16; 2],
+        /// Reference and scalar user argument counts.
+        counts: [u16; 2],
     },
     /// Run the original constructor at this PC unless the linker supplies
     /// a reservation. Only the verifier can rule out a Host storage check.
     Construct {
         pc: usize,
         requires_host_check: bool,
+        scalars: ScalarWindow,
     },
     /// Fixed non-collecting reservation with a canonical effect on miss.
     Allocate(Box<Allocation>),
@@ -334,6 +336,14 @@ pub enum CallTarget {
     Interface { receiver: u32, contract: u32 },
 }
 
+/// Contiguous scalar operands at an absolute offset in the caller's bank.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ScalarWindow {
+    pub base: u16,
+    pub count: u16,
+}
+
 /// Evaluated inputs and the independent storage required for recovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScalarSnapshot {
@@ -352,8 +362,8 @@ pub enum CallArgs {
         count: u16,
         self_tail: bool,
     },
-    /// Absolute reference and scalar bases. The receiver is separate.
-    Banks { refs: u32, scalars: u32 },
+    /// Absolute bases and user argument counts. The receiver is separate.
+    Banks { bases: [u16; 2], counts: [u16; 2] },
 }
 
 /// The original Compact word PC also identifies the failure and recovery operation.
@@ -393,9 +403,6 @@ pub struct DirectCall {
 }
 
 impl DirectCall {
-    /// The pending scalar stage is fixed. References already live in admitted Scratch.
-    pub const SCALAR_STAGE: usize = 32;
-
     /// Deferred bank copies only. Scalar snapshots use the body's value IDs.
     pub fn bank_sources(&self) -> &[u32] {
         match &self.args {
@@ -409,7 +416,8 @@ impl DirectCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DirectArgs {
     Snapshot(ScalarSnapshot),
-    /// Complete deferred copies, roots first, or empty for prepared banks.
+    /// Complete deferred copies, roots first, or empty for staged roots
+    /// and scalar arguments already captured by the body.
     Banks(Box<[u32]>),
 }
 
@@ -505,11 +513,14 @@ pub enum Prefix {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankArgs {
     /// Adjacent argument stages that can be reconstructed only on a miss.
-    /// Roots precede scalars. An empty list means the banks are current.
+    /// Roots precede scalars. An empty list uses staged roots and
+    /// scalar arguments already captured by the body.
     pub sources: Box<[u32]>,
     pub root_sources: u8,
     pub prefix: Prefix,
     pub scalar_base: u32,
+    /// User scalar arguments, excluding the hidden prefix.
+    pub count: u16,
     pub ref_base: u32,
     pub types: Box<[ValueType]>,
     pub refs: u16,
@@ -523,6 +534,7 @@ pub enum InlineBody {
     /// final stage and constructor before the original call on a miss.
     Fresh {
         pc: u32,
+        scalars: ScalarWindow,
         stage: u32,
         src: u32,
         root: u32,
@@ -734,13 +746,14 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 /// Roots follow the current frame, including admitted child windows in spare
 /// Scratch capacity. Initialize every local before entry and start with
 /// null outgoing roots on public entry. Only an unstaged suffix of a
-/// pending frame may remain uninitialized. A staged prefix must also
+/// pending root window may remain uninitialized. A staged prefix must also
 /// initialize holes on paths into a join. Publication preserves all live
 /// arguments, fills gaps between local banks and sees complete outgoing
 /// roots at the youngest frame. Consuming callbacks retire the whole window.
 /// Other successful callbacks preserve it, even across relocation.
 /// The scalar base stays at the last published frame. Pending children share
-/// one staging window. Locals are SSA values, and every call consumes the
+/// the published outgoing start as raw storage. Locals and staged scalars
+/// stay in SSA until a consumer needs them. Every call consumes the
 /// caller's entire outgoing window. A child must read its full argument
 /// prefix before writing the next stage. Only publication changes lengths.
 /// A root is an opaque pointer-sized word, including inline enum data.
@@ -757,8 +770,14 @@ pub struct JitBanks {
     /// One caller word PC per spare logical frame, oldest first.
     /// Only the pending prefix has been initialized.
     pub sites: *mut u32,
-    /// Canonical scalar operands of the innermost pending call only.
-    pub staged: [u64; DirectCall::SCALAR_STAGE],
+    /// The published caller lends its outgoing start through the admitted
+    /// scalar end to the youngest pending child. Renew after every transfer.
+    pub staged: *mut u64,
+    /// Initialized scalar inputs to the next stateful helper. A consumer
+    /// takes one contiguous range. An effect reads up to two distinct
+    /// local words. Nonempty ranges are disjoint and in increasing order.
+    /// Runtime takes and resets this field on every stateful transition.
+    pub inputs: [ScalarWindow; 2],
     /// Read-only between helpers. Every linked StaticRoot slot in this
     /// invocation must be in bounds, including those in retained bodies.
     /// Only a committed reference cell has a non-null word.
@@ -961,7 +980,10 @@ impl JitEntry {
     /// initialized JitBanks with no pending calls, a valid finish callback
     /// and enough space for the stated number of largest machine frames.
     /// Starting at the current outgoing bases, each bank must be exclusively
-    /// writable through its capacity lane. A successful helper must restore
+    /// writable through its capacity lane. For a nonzero scalar lane,
+    /// `staged` must point at that outgoing start, including after renewal.
+    /// Only ranges initialized by the transfer may be read in spare storage.
+    /// A successful helper must restore
     /// at least that much storage at the renewed bases. The sites buffer
     /// must hold one u32 per spare logical frame. Its initialized prefix
     /// stays private to this invocation until the next publication.

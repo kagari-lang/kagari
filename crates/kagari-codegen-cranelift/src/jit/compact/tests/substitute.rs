@@ -252,6 +252,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         sites: sites.as_mut_ptr(),
         roots: roots.as_mut_ptr(),
         scalars: scalars.as_mut_ptr(),
+        staged: scalars.as_mut_ptr().wrapping_add(1),
         ..JitBanks::default()
     };
     let table = [1_u64, 0];
@@ -433,6 +434,7 @@ fn a_scalar_leaf_appends_its_call_site_only_on_failure() {
             banks: JitBanks {
                 sites: sites.as_mut_ptr(),
                 scalars: scalars.as_mut_ptr(),
+                staged: scalars.as_mut_ptr().wrapping_add(1),
                 ..JitBanks::default()
             },
         };
@@ -636,6 +638,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             sites: sites.as_mut_ptr(),
             roots: roots.as_mut_ptr(),
             scalars: scalars.as_mut_ptr(),
+            staged: scalars.as_mut_ptr().wrapping_add(2),
             static_roots: cells.as_ptr(),
             ..JitBanks::default()
         };
@@ -751,10 +754,10 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                     StageBank { dst: 2, src: 0 },
                     CopyRoot { src: 32, dst: 33 },
                     Primitive {
+                        counts: [1, 1],
                         pc: 3,
                         kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 1),
-                        receiver: 33,
-                        scalar_base: 2,
+                        bases: [33, 2],
                     },
                 ],
                 terminator: Return {
@@ -822,10 +825,10 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
                     StageBank { dst: 1, src: 0 },
                     CopyRoot { src: 1, dst: 3 },
                     Primitive {
+                        counts: [2, 1],
                         pc: 3,
                         kind: InstalledOp::Write(ArrayKind::Ref),
-                        receiver: 2,
-                        scalar_base: 1,
+                        bases: [2, 1],
                     },
                 ],
                 terminator: Return {

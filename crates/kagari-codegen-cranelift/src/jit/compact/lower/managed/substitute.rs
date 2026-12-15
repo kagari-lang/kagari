@@ -124,7 +124,7 @@ impl BodyLowering<'_> {
             None => u32::from(index),
         };
         let bits = if args.sources.is_empty() {
-            self.load_staged(&mut None, args.scalar_base + index)?
+            self.load_staged(args.scalar_base + index)?
         } else {
             let slot = args
                 .sources

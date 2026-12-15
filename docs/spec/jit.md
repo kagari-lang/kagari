@@ -166,8 +166,8 @@ A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-c
 may share the invocation context and overlap the caller's outgoing
 area with the child's roots after checking logical and machine resources.
 Both complete bank extents still count against the limits. A pending
-child can use a private scalar stage because calls consume the whole
-outgoing window. Preserve partially staged arguments across any
+child may reuse the published caller's outgoing scalar storage
+for the current transfer. Preserve partially staged arguments across any
 non-consuming operation. Retain the precise parent PC and all live bank
 contents. Initialize all root locals before entry. An unstaged private
 suffix may remain uninitialized until first use. At a control-flow
@@ -243,9 +243,11 @@ writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. The Runtime invocation begins with
 `JitBanks`. Its reference base follows each active child. The
 scalar base identifies the last published frame. Pending machine
-children share a bounded scalar stage and consume ingress values before
-reusing it. A successful stateful callback publishes all pending frames
-and renews both bases. All live references are visible to the ordinary
+children consume ingress values before reusing the admitted outgoing
+storage. Staged scalars can remain in SSA across a collection. Only
+initialized operands may be read from borrowed scalar storage. A
+successful stateful callback publishes all pending frames, retires
+the scalar input description and renews all bases. All live references are visible to the ordinary
 collector on every such transfer. No interior address survives a transfer.
 
 On little-endian 64-bit targets, direct compact fields and packed array

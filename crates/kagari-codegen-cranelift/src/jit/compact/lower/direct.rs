@@ -5,7 +5,7 @@ use crate::{
     internal_error,
     jit::compact::{
         abi,
-        banks::{bank_word, clear_words},
+        banks::clear_words,
         plan::{Call, Plan},
     },
 };
@@ -74,6 +74,7 @@ impl BodyLowering<'_> {
             }
             DirectArgs::Banks(sources) => {
                 self.stage_sources(sources, site.params[0].into(), site.bases)?;
+                self.consumer_inputs(site.bases[1], site.params[1])?;
                 self.call_with_banks(site.pc, result)
             }
         }
@@ -348,12 +349,6 @@ impl BodyLowering<'_> {
             DirectArgs::Snapshot(inputs) if target.words.is_none() => self
                 .spill_arguments(*inputs, site.params[1].into(), cancel)?
                 .unwrap_or_else(|| self.scalar_stage()),
-            DirectArgs::Banks(sources) if sources.is_empty() && site.params[1] != 0 => {
-                let bank = self.scalar_bank();
-                self.builder
-                    .ins()
-                    .iadd_imm_s(bank, i64::from(site.bases[1]) * 8)
-            }
             _ => self.scalar_stage(),
         };
         let (captured_refs, captured_scalars) = match site.captures {
@@ -411,9 +406,6 @@ impl BodyLowering<'_> {
         } else {
             body.local_refs
         };
-        if usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE {
-            return Err(internal_error("invalid direct scalar extent"));
-        }
         let deferred = site.bank_sources();
         let mut sources = deferred.iter();
         for bank in 0..2 {
@@ -424,23 +416,30 @@ impl BodyLowering<'_> {
                 return Err(internal_error("invalid direct argument window"));
             }
             let registers = bank == 1 && target.words.is_some();
-            if registers && let DirectArgs::Snapshot(snapshot) = site.args {
-                for operand in self.arguments(snapshot, arity)? {
-                    inputs.push(self.argument_bits(operand)?);
+            if bank == 1
+                && let DirectArgs::Snapshot(snapshot) = site.args
+            {
+                // The pointer ABI already received its contiguous spill.
+                if registers {
+                    for operand in self.arguments(snapshot, arity)? {
+                        check_cancel(self.cancel)?;
+                        inputs.push(self.argument_bits(operand)?);
+                    }
                 }
                 continue;
             }
-            // Already staged parameters need no instructions. Closure
-            // arguments follow captures and must come from exact sources.
+            // Roots already in place need no moves. Closure arguments
+            // follow captures and must come from exact sources.
             if !prefix.is_empty() && deferred.is_empty() && args != prefix.len() {
                 return Err(internal_error("unstaged closure argument"));
             }
-            if registers || !prefix.is_empty() || !deferred.is_empty() {
+            if bank == 1 || !prefix.is_empty() || !deferred.is_empty() {
                 for i in 0..args {
+                    check_cancel(self.cancel)?;
                     let value = if let Some(&capture) = prefix.get(i) {
                         capture
                     } else if deferred.is_empty() {
-                        bank_word(&mut self.builder, banks[bank], i as u32)?
+                        self.load_staged(site.bases[1] + i as u32)?
                     } else {
                         let src = *sources
                             .next()

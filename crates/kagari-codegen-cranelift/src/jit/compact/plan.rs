@@ -13,7 +13,6 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    heap::ArrayKind,
     jit::{
         Allocation, DirectArgs, DirectCall, EnumOp, FieldShape, InlineArgs, InlineBody, InlineCall,
         InstalledOp, JitBody, JitCapacity, JitInstruction, JitSlot, ScalarPrimitive,
@@ -27,7 +26,7 @@ pub(super) const MAX_LEVELS: usize = 3;
 
 // Bound CLIF variables allocated for a private region or mirrored locals.
 // A machine call needs neither an expanded region nor complete mirrors.
-const ROOT_VARIABLES: usize = 32;
+const REGION_VARIABLES: usize = 32;
 
 pub(super) enum Call {
     Expand { need: u64, defer_entry: bool },
@@ -70,25 +69,11 @@ impl Inputs {
     fn for_op(op: &JitInstruction, before: &[JitInstruction], locals: usize) -> Option<Self> {
         let (bases, counts) = match *op {
             JitInstruction::Primitive {
-                kind,
-                receiver,
-                scalar_base,
+                kind: InstalledOp::NativeLeaf { .. },
                 ..
-            } => {
-                let counts = match kind {
-                    InstalledOp::NativeLeaf { .. } => return None,
-                    InstalledOp::Sqrt(..) => [0, 1],
-                    InstalledOp::Scalar(
-                        ScalarPrimitive::ArrayLength | ScalarPrimitive::StringLength,
-                        _,
-                    ) => [1, 0],
-                    InstalledOp::Scalar(ScalarPrimitive::Read(_), _) | InstalledOp::ReadRoot(_) => {
-                        [1, 1]
-                    }
-                    InstalledOp::Write(ArrayKind::Ref) => [2, 1],
-                    InstalledOp::Write(_) => [1, 2],
-                };
-                ([receiver, scalar_base], counts)
+            } => return None,
+            JitInstruction::Primitive { bases, counts, .. } => {
+                (bases.map(u32::from), counts.map(usize::from))
             }
             JitInstruction::Allocate(ref plan) => (plan.bases, plan.counts.map(usize::from)),
             JitInstruction::Enum {
@@ -219,7 +204,7 @@ impl Plan {
     }
 
     fn mirror(&mut self, slot: u32) {
-        if self.mirrors.len() < ROOT_VARIABLES && !self.mirrors.contains(&slot) {
+        if self.mirrors.len() < REGION_VARIABLES && !self.mirrors.contains(&slot) {
             self.mirrors.push(slot);
         }
     }
@@ -229,7 +214,7 @@ impl Plan {
     // Physical slot numbers do not affect the bound.
     pub(super) fn mirror_roots(&self, body: &JitBody, mirror: impl FnMut(u32)) {
         let whole = self.core.is_some() || self.first_reentry == body.blocks.len();
-        if whole && body.local_refs <= ROOT_VARIABLES {
+        if whole && body.local_refs <= REGION_VARIABLES {
             (0..body.local_refs as u32).for_each(mirror);
         } else {
             self.mirrors.iter().copied().for_each(mirror);
@@ -314,10 +299,6 @@ pub(super) fn prepare(
                 let Some(Some(child)) = bodies.get(site.target) else {
                     continue;
                 };
-                // Pending children still need the full fixed publication stage.
-                if usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE {
-                    continue;
-                }
                 // Reject the whole candidate without spending any of the
                 // caller's remaining budget, including on capacity overflow.
                 let mut budget = remaining;
@@ -626,9 +607,12 @@ fn qualify(
     budget: &mut usize,
     path: Option<&Path>,
 ) -> Option<Demand> {
+    let body = bodies.get(site.target)?.as_ref()?;
+    // Only the local prefix is replicated in full. Outgoing scalar
+    // variables are created by the already charged moves and consumers.
     if levels == 0
-        || usize::from(site.extents[0]) > ROOT_VARIABLES
-        || usize::from(site.extents[1]) > DirectCall::SCALAR_STAGE
+        || usize::from(site.extents[0]) > REGION_VARIABLES
+        || body.slots.len() > REGION_VARIABLES
     {
         return None;
     }
@@ -641,7 +625,6 @@ fn qualify(
     if !available {
         return None;
     }
-    let body = bodies.get(site.target)?.as_ref()?;
     let mut demand = Demand {
         has_loop: false,
         prefix: 0,

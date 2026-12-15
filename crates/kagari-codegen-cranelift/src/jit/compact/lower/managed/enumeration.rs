@@ -26,7 +26,7 @@ impl BodyLowering<'_> {
                     JitSlot::Empty => self.builder.ins().iconst(self.pointer, prefix),
                     JitSlot::Root(slot) => self.load_root(inputs.root(slot, 0))?,
                     JitSlot::Scalar(slot) => {
-                        let bits = self.input_scalar(inputs, &mut None, slot, 0)?;
+                        let bits = self.input_scalar(inputs, slot, 0)?;
                         let high = self
                             .builder
                             .ins()
