@@ -33,7 +33,9 @@ leaves here? Keep those answers distinct across the [pipeline](#execution-owners
 Use elapsed time divided by the named reference. The first engineering
 targets are 1.10 for the equivalent hand-CLIF geometric mean and
 1.30 / 1.80 / 1.50 for full AWFY micro / macro / all against warmed
-HotSpot. The longer-term overall ambition is 1.20. Keep the per-kernel
+HotSpot. The [successor scorecard](native-execution-architecture-design.md#scorecard)
+uses these as intermediate milestones and requires ≤1.20 overall at NA09.
+Until handoff, keep the per-kernel
 screens of 1.10 for computation, 1.15 for proved fields and arrays,
 1.30 for irreducible calls and recursion. A surviving call requires
 machine evidence. Preserve the [paired worker protocol](../benchmarks/README.md#jit-isolation-controls).
@@ -199,15 +201,22 @@ additional managed substitutions. Do not introduce another backend or a
 general deoptimizer to run this test. Actual DLL execution remains a
 Windows acceptance gate.
 
-Keep [logical limits](spec/execution.md#optimized-synchronous-calls)
-throughout this comparison. [RuntimeLimits](../crates/kagari-runtime/src/vm.rs)
-exposes a frame count independently of committed bytes and native stack
-safety. The [packed check](../crates/kagari-exec/src/jit.rs) already
-combines four demands. Removing one lane cannot by itself remove the
-other checks. A region can preflight a proven bound only if insufficient
-credit takes the original ordered path. Removing the public limit would
-change which programs fail and where. Evaluate that separately with a
-host requirement and a measured control before changing the specification.
+The [call depth decision](native-execution-architecture-design.md#call-depth-and-storage)
+retires `RuntimeLimits.frames` across all backends. The [current execution
+rules](spec/execution.md#optimized-synchronous-calls) still apply to baseline
+measurements. Migrate the SDK, interpreter, native admission, specs and
+tests together. Keep actual storage and machine bounds. Separate the
+[zero-credit exclusions](../crates/kagari-exec/src/jit.rs) for retained
+code, observation and active guards before removing the depth lane.
+Measure the change independently from other ABI changes.
+
+Follow the [shared optimizer scope](native-execution-architecture-design.md#scope-of-the-shared-optimizer)
+during migration. Preserve array facts and ordinary targets independently
+of the projection budget. Test platform helper signatures before any Fast
+trial. Compare diagnostic counting separately from private call changes.
+[Execution decisions](native-execution-architecture-design.md#product-decisions)
+apply when migrated. Keep the historical controls on their original
+arithmetic, observation and admission policies.
 
 ## Baseline and active findings
 
@@ -562,8 +571,8 @@ register inputs across the growth-and-retry path. Stack copying uses
 [frame maps to adjust pointers](https://github.com/golang/go/blob/go1.27.3/src/runtime/stack.go#L755-L790).
 Kagari can reserve separately from initialization and pass several
 words directly. Its native stack belongs to the embedding thread.
-It still needs a physical stack bound and independent logical limits
-on calls and banks, even for an [inlined call](spec/execution.md#optimized-synchronous-calls).
+Protect that stack and the actual storage consumed by materialized
+frames and banks. Inlining will consume no logical frame credit.
 
 [Backward liveness](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/liveness/plive.go#L648-L852)
 propagates union over successors, produces entry and call maps and
@@ -877,11 +886,11 @@ A missed optimization can leave execution work on each visit.
 | Aliases and memory order. [MIR memory pass](../crates/kagari-mir/src/passes/memory.rs). P/D | Exact locations reuse proved values. Potential aliasing stores kill affected facts. Calls and suspension are barriers. Compact encodes the operations, losing the dependence relation. [Native regions](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs) check pending stores against later reads again. | Snapshot above 32 facts drops the entire edge summary. Native checks scale with reads times pending writes within a budget. Share affected location classes, require fresh proof after expansion. Readonly access does not exclude mutation via another alias. |
 | Escape and observability. MIR use graph plus observable effects. P/D | Private promotion survives as removed work. The verifier's adjacent, single-read outgoing constructor case is narrower and drops out for an unrelated local array range, even in dead code. | Whole-body scan misses independent lifetimes. A reference slice can preserve use counts and range membership per definition. A value transferred to a host, closure, static, watch or Future requires separate escape and recovery reasoning. |
 | Field and array effects. Typed MIR operation. P/I/D | Exact read, write, element or ordinal survives in a verified opcode. Native field and array operations retain access kind. Generic Effect reduces the operation to PC and scalar carriers. | Runtime can recover the operation by PC at link or callback. Other optimization consumers see a barrier. Retain operand roles until selecting helpers, including temporary writes, aliasable stores and fault order. |
-| Function purity and call effects. [MIR effects](../crates/kagari-mir/src/instruction.rs) and [effect domain](../crates/kagari-exec/src/effects.rs). P/I/D | These are conservative operation effects. No stable general purity summary follows an ordinary function identity through reload. [Restricted inline expressions](../crates/kagari-bytecode/src/verify/inline.rs) prove a subset from executable instructions. | Up to four depth sweeps. A failed proof keeps the call. Summaries of substituted bodies require exact selected dependencies, logical stack admission and precise trap behavior. Do not infer purity from a signature. |
+| Function purity and call effects. [MIR effects](../crates/kagari-mir/src/instruction.rs) and [effect domain](../crates/kagari-exec/src/effects.rs). P/I/D | These are conservative operation effects. No stable general purity summary follows an ordinary function identity through reload. [Restricted inline expressions](../crates/kagari-bytecode/src/verify/inline.rs) prove a subset from executable instructions. | Up to four depth sweeps. A failed proof keeps the call. Summaries of substituted bodies require exact selected dependencies, actual storage bounds and precise trap behavior. Do not infer purity from a signature. |
 | Direct call target. Sema selects an item, MIR closes an instance. S/P/I | The checked target and signature survive. [Substitution](../crates/kagari-bytecode/src/native/jit/substitute.rs) tests the image and calling constraints. Runtime resolves ordinary calls against current implementations. | Keep the exact source body, requested target and selection rule independent. Residual [callbacks](../crates/kagari-runtime/src/vm/jit/call.rs) pay frame and selection work per execution. A retained caller need not target a retained callee. |
 | Interface and closure targets. Checked contract, verified receiver origin, image candidate set and live tag. P/I/D | Projection groups eligible closures by signature and interface suppliers by interface. An extra entry detects overflow past eight candidates. A single-function projection lacks the image index. | One image scan plus bounded dispatch. Adding an unused matching implementation can defeat specialization. Preserve exact origin where proved. Require guard and fallback for dynamic receivers and old captures. A bounded list cannot silently become exhaustive. |
 | Runtime intervention. MIR requests a semantic operation. [Linked specialization](../crates/kagari-runtime/src/code/compiled.rs) knows the installed implementation. P/I/D | Layout and target may allow a native operation. Authenticated primitives and allocator classes depend on the installation. A reachable unsupported instruction can reject an entire body. | One preparation walk plus any surviving helper on every visit. Distinguish always-required callbacks, guarded native operations and cold repair. Preserve host ownership, borrowing and reentry. No portable assumption about an installed provider. |
-| Allocation, collection, traps, cancellation and suspension. MIR effects and control edges. P/I/D | Compact retains allocation, call, await, trap and taken back-edge sites. Async bodies decline synchronous projection. Allocation success, collection, depth failure, cancellation requests and pending Futures are dynamic. | Keep each continuation kind separate. Charge actual polls and slow paths. A check-free successful path does not remove its miss behavior. A no-allocation fast path can still call or poll. Restrict assumptions to the execution configuration. |
+| Allocation, collection, traps, cancellation and suspension. MIR effects and control edges. P/I/D | Compact retains allocation, call, await, trap and taken back-edge sites. Async bodies decline synchronous projection. Allocation success, collection, storage exhaustion, cancellation requests and pending Futures are dynamic. | Keep each continuation kind separate. Charge actual polls and slow paths. A check-free successful path does not remove its miss behavior. A no-allocation fast path can still call or poll. Restrict assumptions to the execution configuration. |
 | Outgoing staging. Emission knows sources, bank-relative bases and arity. [Flow validation](../crates/kagari-bytecode/src/verify/flow.rs) knows initialized slots. P/D | The join intersects guaranteed types and unions possible dirtiness as one bit. Consumption requires only its inputs, then resets the entire abstract window. Local ranges and back edges require clean windows. | The verifier scans window width at joins and consumes. Capacity is also used as a clearing bound and code selection switch downstream. Preserve a separate may-dirty bound at consumption. Include child overlap, partially staged slots, failed or unpublished calls and reentry. |
 | GC roots and safepoints. MIR classifies potential boundaries. Physical roots depend on execution. P/I/D | [JIT ABI](../crates/kagari-exec/src/jit.rs) defines pending calls and banks. [Native direct calls](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs) can defer publication. [Runtime](../crates/kagari-runtime/src/vm.rs) needs valid roots on every observable collection. | Per-boundary publication and per-collection scanning differ. Share logical reference sets and recovery requirements. Register allocation, spills, PC maps and the stack walker must agree before removing any bank guarantee. |
 | Reload assumptions. Source update evidence, verified [executable evidence](../crates/kagari-bytecode/src/evidence/canonical.rs), [linked dependencies](../crates/kagari-runtime/src/code/reload.rs). S/P/I/D | A body can own exact literals, helper bodies and a type environment. A closure or admitted frame retains that body. Its ordinary inner call still selects current code. | Validate the product graph and installation at their owners. Guard substitutions whose selection can change. Compare published generations only where they establish the required selection. No permanent current-code proof in a portable artifact. |
@@ -1482,7 +1491,7 @@ Its zero credit forces the handler at each ordinary call so the active
 version supplies the new helper. Giving that body current credit would
 be incorrect. A proposal must bind the *new* target even inside the
 old callback, preserve its captures, old error locations and local
-helpers, respect exact depth, GC and cancellation, and release bindings
+helpers, respect storage limits, GC and cancellation, and release bindings
 with the owners of both images. Repeated epoch lookup on every active
 call does not follow from this case.
 
@@ -1683,7 +1692,8 @@ successful transfers and restore guards, limits and exact leases on
 every exit. The nonmoving collector preserves live object addresses. A pointer
 into a growable bank has a different lifetime.
 
-- **Logical admission.** [Frame placement](../crates/kagari-runtime/src/vm/call.rs)
+- **Current admission before the [frame quota migration](native-execution-architecture-design.md#call-depth-and-storage).**
+  [Frame placement](../crates/kagari-runtime/src/vm/call.rs)
   and [Scratch](../crates/kagari-runtime/src/vm/scratch.rs) account for both
   complete bank windows, frames, retained images and cleanup under
   [the actor's limits](spec/embedding-api.md), including after expansion.
@@ -1717,8 +1727,12 @@ into a growable bank has a different lifetime.
   calls and taken back edges when enabled. Keep explicit provider checks,
   ingress and terminal arbitration independent. Only fresh synchronous
   bodies can enter native code, including eligible unobserved scheduled
-  entries. Retain interpreted async resumes, observed scheduled drives
-  and original backend selection through synchronous reentry.
+  entries. Initially retain interpreted async resumes, observed scheduled
+  drives and original backend selection through synchronous reentry.
+  [Async native lowering](native-execution-architecture-design.md#async-native-lowering)
+  requires compiled JIT entry and resume in NA08, with tracked parked
+  roots and retained code across adoption. Recheck the integrated JIT in
+  [NA09](native-execution-architecture-design.md#closing-the-plan).
 
 ### Managed memory
 

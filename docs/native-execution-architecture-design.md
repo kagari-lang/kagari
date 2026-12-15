@@ -1,0 +1,989 @@
+# Unified native execution architecture for Cranelift JIT and LLVM AOT
+
+**Target architecture and acceptance plan, NA00–NA09.** Pending activation.
+The reference checkout is `d68388753`. The [roadmap](implementation-roadmap.md#cranelift-synchronous-execution)
+assigns current work to the [native plan](jit-v2-architecture-design.md).
+The [execution contract](spec/execution.md), [backend contract](spec/codegen-backend.md)
+and [JIT ABI](spec/jit.md) describe the running system until the corresponding
+migrations land. The [product decisions](#product-decisions) govern the target.
+
+## Final architecture
+
+Kagari compiles the same verified program to an optimizing Cranelift JIT
+and an offline LLVM AOT image. Both execute synchronous functions and async
+state machines natively, including across compatible updates. The interpreter
+remains an independent execution engine, diagnostic oracle and explicit
+mixed-mode option. The [migration](#migration-and-acceptance) can deliver
+these capabilities in stages. Every row below must hold in the final product.
+
+| Required outcome | Evidence in the delivered system |
+| --- | --- |
+| One semantic input | Both backends consume typed scalar and reference SSA built from verified operations. Source and stripped KBC retain use facts, effects, exact origins and fallback inputs. Trace representative operations through emitted machine code. |
+| Native calls independent of interpreter frames | Within an owned compilation, ordinary calls that survive inlining pass native values directly in registers or ABI stack arguments. Pure edges require no Scratch frame, bank switching, pending chain, logical depth charge, diagnostic counter update or Runtime dispatch. Inspect surviving recursion and wide arguments. |
+| Optimized managed code | Proven field and array access, specialized generics, closures, interface calls and allocation use the same native pipeline. Show bounds checks and object allocations disappearing on positive controls and surviving when aliases, escape or observable behavior require them. |
+| Precise recovery | Keep references in native values between boundaries. At collection, reentry, failure and suspension identify live roots, exact operations, completed effects and owners. Restore the right continuation or unwind once. Demonstrate real collection across compiled frames. |
+| Reloadable native execution | Current calls can specialize for one adopted image. Old closures, queued invocations and suspended Futures execute selected bodies with current inner calls, including after repeated adoption. Demonstrate native retained execution and eventual image release. |
+| Native async execution | Both producers compile first entry, ready paths, pending exits and resume blocks. The scheduler owns parked state. Observe compiled continuation execution after a real wakeup on each backend. |
+| Competitive JIT and deployable AOT | Meet the [final scorecard](#scorecard) on the delivered JIT. Load and execute Static and Reloadable LLVM products in a compiler-free host. Verify their deployment, correctness and performance separately. |
+
+**Hot reload is a production requirement.** Meet the hand-CLIF and
+HotSpot targets with a live installation that accepts compatible updates.
+A fixed image is a control. Verify [reload costs](#hot-reload-acceptance)
+independently so a good suite average cannot hide a slow retained body.
+
+### What the hot path should do
+
+Consider `total += player.cfg.damage * levels[i]` in a counted loop that
+calls a script helper. Preserve the identity of the player, the two stable
+field definitions and the actual array base through Compact slot reuse.
+Prove the range and guard any remaining assumption before the affected
+work. Hoist stable reads when safe. Keep mutable elements observable.
+Emit the selected arithmetic policy and the original fault order.
+
+If the helper remains a call, the successful path still uses a native
+argument and result convention. A wider call in an untaken branch can
+increase local code size without forcing this edge through Runtime. If
+the helper may collect, expose only required live roots at the boundary.
+If it can modify the array, invalidate affected loads. If its binding
+changes on adoption, discard stale assumptions before executing that edge.
+Check this example in both source and stripped builds with inlining allowed
+and deliberately declined. Compare the actual loop, call, root stores and
+fault paths against the same legal hand-written CLIF computation.
+
+### Implementation freedom and limits
+
+The required outcomes and [semantic guarantees](#product-decisions) are
+fixed. Select the simplest measured implementation that satisfies them.
+A platform calling convention can serve private calls, precise shadow
+slots can serve GC and a bitmap allocator can serve small allocations.
+Keep them only if they meet the same performance, lifetime and recovery
+requirements as the alternatives. The design does not mandate a particular
+register, region size, connection graph or physical stack-map format.
+
+Record each temporary bridge with the consuming paths, missing capability
+and removal checkpoint. A bridge that survives its checkpoint keeps the
+affected milestone open. A legitimate dynamic helper, Host callback,
+allocator refill or scheduler transfer must have a defined purpose and
+measured frequency. Executing script opcodes through a generic helper on
+every iteration cannot qualify as native coverage.
+
+## Evidence and open questions
+
+The [full checked controls](jit-v2-architecture-design.md#full-checked-controls)
+report Kagari elapsed time divided by warmed HotSpot time, geometric mean
+across official AWFY cases. These runs used Rust 1.100.0, Cranelift 0.137.1,
+release builds, normal GC and Zulu 17.0.7. See the linked protocol for
+warmup, engine order, worker and sampling differences.
+
+| Historical checkout and machine | Micro | Macro | All 14 |
+| --- | ---: | ---: | ---: |
+| `1ab4973a8`, Windows 11 x64, i9-12900K | 1.98× | 3.01× | 2.30× |
+| `911b55711`, macOS arm64, M1 Max | 2.032× | 2.901× | 2.307× |
+
+The [9.012× result](jit-v2-architecture-design.md#longer-java-warmup)
+belongs to JV07. Measure the actual implementation base in NA00. Treat
+backend quality, staging, call overhead, allocation and lost optimization
+opportunities as separate hypotheses.
+
+| Observation | Design consequence |
+| --- | --- |
+| [Transfer counters](jit-v2-architecture-design.md#actual-transfers-and-allocation) on instrumented `f7ddc26a2` show 9,830,401 direct children and only 136 publications in Towers. Havlak published 140,353 frames. | Time the surviving private call separately from publication. A [call-state trial](jit-v2-architecture-design.md#what-the-isolated-trials-rule-out) gave 0.920× elapsed in Towers and 1.010× in Permute. Inspect frame growth and spills. |
+| [Reference staging](jit-v2-architecture-design.md#outgoing-capacity-and-site-admission) improved the untaken 17/16 control from 8.395× to 1.016×. The [scalar control](jit-v2-architecture-design.md#scalar-staging-remains-open) still measured 4.634× at 27/26 arguments across a 32-word boundary. | Keep the solved reference case as a regression. Preserve the interpreter storage control. A cold site's width must not select a different call route for an unrelated hot site. |
+| [Selective Speed](jit-v2-architecture-design.md#selective-cranelift-optimization) helps some loops. Global Speed regressed arithmetic and calls on the measured arm64 setup. [Short scalar arguments](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs) already use registers on eligible edges. | Compare generated code, compilation cost and execution per workload before changing the default or replacing the existing path. |
+| [Host retention](jit-v2-architecture-design.md#host-history-and-typed-storage-checks) was narrowed in `e80e98efb`. [Retained closures](jit-v2-architecture-design.md#publication-admission-and-retained-code) still cost 535.337 vs 2.592 µs for the 5,000-call old/fresh control. | Measure attached, used and revoked handles separately. Preserve fast current calls and address long-lived retained code explicitly. |
+
+### Windows reload baseline
+
+On `d68388753`, Windows x64, i9-12900K, Rust/Cargo 1.100.0 and Cranelift
+0.137.1, run the [embedding example](../benchmarks/examples/embedding_jit/reload.rs)
+with the workspace Release profile, default build parallelism, eager JIT,
+normal GC, checked arithmetic, cancellation off and one driver thread.
+Use warm filesystem caches and fresh actors, code and heaps per process.
+Export KBC outside the loop. Check results and routes separately.
+
+```sh
+cargo build --release --locked -p kagari-bench --example embedding_jit
+target/release/examples/embedding_jit --reload --check
+target/release/examples/embedding_jit --reload
+target/release/examples/embedding_jit --reload --reverse
+```
+
+Run the timed pair twice, alternating normal and reversed actor order.
+For allocation controls repeat without `--reload`. Each process doubles batches
+to at least 10 ms, warms three batches and takes the median of eleven
+per-invocation samples. Rows show the median and range of four within-process
+ratios for 5,000 iterations. Each batch verifies the sum of all returned values.
+
+| Elapsed time, numerator / denominator | Median | Range | JIT entries per invocation |
+| --- | ---: | ---: | ---: |
+| Subscribed / fixed, same current loop | 1.037× | 1.011–1.070× | 1 / 1 |
+| Repeated updates / one update, same final helper | 0.985× | 0.969–0.992× | 1 / 1 |
+| Current loop with old / fresh state alive | 1.007× | 0.976–1.125× | 1 / 1 |
+| Invoking old / fresh closure | **385.75×** | 372.31–392.97× | **5,002 / 1** |
+| Struct allocation after / before publication | 1.007× | 1.000–1.013× | 1 / 1 |
+| Reference array allocation after / before publication | 0.995× | 0.979–1.009× | 1 / 1 |
+
+The old closure took 566.313 µs against 1.477 µs for the fresh one
+(medians across processes). Both called the new helper. The old closure
+added 10 after the loop and the new one added 20. [Native admission](../crates/kagari-runtime/src/vm/jit.rs)
+denied private calls to the retained frame, sending each ordinary call
+through Runtime. The [arm64 control](jit-v2-architecture-design.md#publication-admission-and-retained-code)
+shows the same failure. Native entry alone misses it.
+
+First update preparation from KBC, publication and the first call including
+adoption took 11.38 ms, 131.6 µs and 8.45 µs respectively in this small
+program. These figures cannot predict server pauses. Fixed and subscribed
+actors use different Scratch storage, and some arithmetic tests change
+constants across publication. Neither comparison isolates the cost of
+checking an epoch. NA00 must match those controls before scoring.
+Async bodies here still ran in the interpreter. No LLVM result is implied.
+
+## Architecture and ownership
+
+```mermaid
+flowchart TD
+    Source["Checked source and typed MIR"] --> Emit["Compact emission"]
+    Emit --> Verify["Independent verification"]
+    Artifact["Source-free KBC"] --> Verify
+    Verify --> Facts["1. Verified operations and use facts"]
+    Facts --> Interpreter["Interpreter preparation"]
+    Facts --> SSA["2. NativeSsa"]
+    SSA --> Sync["Synchronous bodies"]
+    SSA --> Async["Async entry and resume states"]
+    Sync --> Opt["3. Native optimization"]
+    Async --> Opt
+    Opt --> Plan["4. Managed execution contract and call plan"]
+    Plan --> CL["Cranelift JIT"]
+    Plan --> LLVM["LLVM AOT"]
+    Interpreter --> Runtime["5. Runtime and collector"]
+    CL --> Runtime
+    LLVM --> Runtime
+```
+
+1. **Verified facts.** The compiler owns specialization, typed MIR and
+   correspondence to emitted operations. Bytecode independently validates the
+   [whole artifact](spec/artifacts.md). Exec defines shared executable facts.
+   Keep source analysis out of deployed consumers.
+2. **NativeSsa.** The native compiler builds a transient graph per compilation
+   unit. Give scalar and reference definitions distinct identities, typed
+   block parameters, explicit memory operations, allocations, call arguments,
+   success, failure and suspension edges, and precise operation origins.
+   Represent resume inputs as typed definitions with a verified state
+   identity. Adapters and recovery may use physical bank indices. Keep
+   value identity independent of those indices. Keep this graph out of KBC and the interpreter.
+3. **Native optimization.** Share control-flow analysis, effect summaries,
+   inlining, range and alias analysis, escape analysis and scalar replacement.
+   The JIT can bound work per batch. Offline builds may analyze the closed
+   set available to the chosen deployment.
+4. **Managed execution.** Exec defines the entry and handoff obligations.
+   The linker supplies installed bindings. Each backend chooses expansion,
+   private calls, physical locations, final stack bounds and code maps.
+   Preserve one logical handoff contract for arguments, return values,
+   fault exits and parked state across both native producers.
+5. **Runtime.** Each actor owns its adopted image, actual resources, roots,
+   dynamic loans and scheduler state. The Runtime links providers, admits
+   entries, owns code lifetimes and services slow paths. Rust Host state
+   stays outside the managed heap.
+
+### Native planning and recovery
+
+Keep the following information distinct throughout optimization. A backend
+can encode it compactly and discard build-only data after emission.
+
+| Decision | Required information | Miss or invalidation |
+| --- | --- | --- |
+| Can this operation be optimized? | Typed definitions, use facts, control dependencies, observable effects and precise origins. | Retain the checked operation. An unprofitable expansion leaves a callable target. |
+| Which code may run? | Declaration and application, receiver, binding mode, adopted image, retained owners and installed effects. | Use the correct current or retained binding through a compatible adapter. Never reuse a stale proof. |
+| Where do values live? | Per-edge evaluated operands and live references, outgoing native arguments, result handoff, final stack and code maps. | Reserve real space or fail at the correct boundary. A cold site's maximum storage demand never determines another site's legality. |
+| How can execution leave? | Continuation or fault origin, committed writes, protected result, pending cleanup and active leases. | Reuse evaluated inputs on a pre-commit miss. A post-commit exit continues or fails without replay. |
+
+Build this path for direct, indirect, recursive and mixed calls. Keep
+physical details local to the adapter or backend. A new SSA wrapper around
+the interpreter's banks would preserve the original coupling. Demonstrate
+its removal in generated code and retire each superseded lowering once
+all consumers have migrated.
+
+### Semantic facts and proof ownership
+
+Check a fact once for the lifetime in which its proof holds. Preserve the
+producer, subject, assumptions and invalidation rule through every transformation.
+A missing optimization proof leaves the checked operation available. Reject an
+invalid executable at verification even if its bad path appears unreachable.
+
+| Fact | Producer and scope | Consumer obligation |
+| --- | --- | --- |
+| Exact types, generic applications, field access, enum encoding, signatures and word PCs | Compiler emits, verifier establishes for the exact product | Preserve widths, access, carrier, application and origin through fusion and inlining. Resolve final offsets against the installed layout. |
+| Definitions, constants, constructor extents and use sites | Verified control flow and SSA, per definition and edge | Kill overwritten values, merge compatible facts, revisit back edges until stable. Keep the actual base and full-width index. |
+| Implementation, layout, provider, literal and type environment | Linker, scoped to the exact dependency and lease | Bind code and metadata together. Rebind or decline an optimization when its target changes. |
+| Ranges, alias sets, escape and call effects | Optimizer, on the current graph and target set | Update or recompute after transformations. An unknown write or reentrant callback invalidates affected memory facts. |
+| Receiver, owner, generation, borrow and retention rights | Actor, per value or active scope | Validate dynamic inputs at the use that requires them. End loans before conflicting access or collection. |
+| Live reference locations, stack size and return PCs | Backend after final lowering | Publish maps with their exact image and validate before entry. Recompute after code layout changes. |
+
+For every material loss, trace one operation from MIR through
+[slot reuse](../crates/kagari-compiler/src/bytecode/compact_emit/liveness.rs),
+KBC, verifier, projection, SSA and machine code. Record the first lost fact,
+why it disappeared, where it was rediscovered, and the resulting code and
+timing. Distinguish independent validation of external bytes from repeated
+semantic inference. Preserve usable facts at their owner.
+
+For example, two incoming arrays of length eight give the same extent at a
+join even if their addresses differ. With `i & 7`, the access can omit its
+bounds check. Change one length to nine and the exact extent is unknown.
+A separate lower bound of eight would still suffice for that mask.
+Replace the array with a shorter one on a later iteration and the original
+access must still trap when out of range. The [arm64 experiment](jit-v2-architecture-design.md#entry-experiment-results-on-arm64)
+reduced the equal-length loop from 29 to 19 instructions. Its full-suite
+preparation sweep found only one additional SSA use in Storage. Measure
+coverage and end-to-end benefit before generalizing this result.
+
+Use verified operations as the sole production input. Prefer a bound MIR
+fact when reconstruction loses material information. Evaluate direct MIR input
+only in experiments. Bind any additional input to exact bodies,
+operations, accesses, effects, origins and dependencies. Independently check
+claims that affect executable safety. A hash establishes identity alone.
+Stripped KBC must still work without the compiler. Require equivalent behavior
+and measure optimization coverage on both routes. Graph shape may differ.
+
+## Product decisions
+
+These decisions apply at migration. Until the relevant change lands, use
+the current language and SDK contracts for all comparisons.
+
+- **D01–D02 and D09–D12.** Keep ordinary structs and arrays shared. Pursue
+  [explicit value structs](implementation-roadmap.md#deferred-value-structs)
+  separately. Keep checked indexing, conversion rules, width-specific
+  floating point and NaN behavior. Use explicit fused operations where
+  requested. Optimize tuple returns and enum niches without changing
+  object identity or observable allocation effects.
+- **D07.** Adopt masked nonnegative shift counts for primitive shifts.
+  For a left operand of width `W`, reject a negative signed count before
+  narrowing, then use `count & (W - 1)`. For example, `1u8 << 8` yields
+  `1u8`. Preserve right-shift signedness. Keep the existing negative-count
+  trap pending any separate decision. Migrate [the shift contract](spec/value-semantics.md#fixed-width-bitwise-operations),
+  const evaluation, folding, verifier assumptions, interpreter, both native
+  paths and artifact invalidation together, separately from performance
+  comparisons. Cover counts 0, W−1, W, W+1 and wide counts in both overflow
+  modes. Apply [D14](#d14-compound-assignment) to compound forms.
+- **D13 and D15–D19.** Keep once-only evaluation, precise traps, committed
+  effects, collection cursor invalidation and user Hash/Eq reentry rules.
+  Optimize proven pure cases without relaxing these guarantees.
+- **D20–D31 and D34.** Keep current and retained call selection, shared
+  captures, applied types, scoped Host loans, synchronous reentry, declared
+  reflection, opt-in cancellation and explicit backtraces. Specialize known
+  targets and noncapturing closures. Use the installed effect contract to
+  recognize non-reentrant Host leaves. Keep suspension in the actor scheduler
+  throughout the [async migration](#async-native-lowering).
+- **D32–D33.** Move precise private call counts to diagnostics and
+  [remove the logical frame quota](#call-depth-and-storage). Preserve real
+  resource protection and the ability to verify which backend ran.
+
+### D03 Field stability
+
+Keep [`val` and `var`](spec/value-semantics.md#values-and-identity) as the
+script controls for rebinding. Add no `readonly` or `immutable` modifier
+and no `freeze()` operation. A local `val` fixes its binding. A stored
+`val` field fixes the value in that field after construction. A `var`
+field can change even when reached through a local `val`.
+
+```text
+struct SkillCfg { val damage: i32, val levels: [i32] }
+struct Player { val cfg: SkillCfg, var hp: i32 }
+```
+
+For the same initialized player, `player.cfg.damage` stays stable across
+a call. The compiler can reuse an earlier load or hoist it out of a loop
+when the access is safe to execute there. Another alias can still change
+`player.hp` or `player.cfg.levels[0]`. Only the array reference is fixed.
+Even an all-`val` struct keeps shared object identity. Two separately
+constructed instances with identical fields must compare unequal under
+`===`. Elide an allocation only when observable identity is preserved.
+
+Carry [verified field mutability](../crates/kagari-bytecode/src/verify/structure/aggregates.rs)
+through NativeSsa to both backends. Prove stability per receiver and field
+along a path, including mixed structs. Preserve GC liveness and trap order.
+Derive deeper invariants only when needed. A stable field alone grants
+neither `noalias` nor permission to speculate a load. Keep [collection
+views](spec/collection-access.md) and [Host access](spec/host-interop.md#external-host-access-and-scope)
+as separate permissions. A getter without a setter can observe changing
+Rust state.
+
+### Integer arithmetic
+
+**D04–D06 are settled.** Keep the [existing integer policy](spec/value-semantics.md#explicit-integer-arithmetic)
+across the interpreter, Cranelift JIT and LLVM AOT.
+
+- **D04.** Development and default SDK builds check addition, subtraction,
+  multiplication and signed negation. Release scripts wrap by default.
+  An explicit script override wins. Resolve the policy before optimization
+  and apply it to the corresponding compound assignments.
+- **D05.** Signed `MIN / -1` traps in both modes.
+- **D06.** Signed `MIN % -1` also traps in both modes.
+
+Division and remainder by zero always trap. Keep required constants checked
+and preserve the profile-independent behavior of explicit arithmetic methods.
+Elide a check only when the failing input is provably unreachable. For
+example, `x % 97` needs neither divisor check. Preserve the original trap
+location and completed effects for dynamic inputs.
+
+### D14 Compound assignment
+
+**Decision.** Every arithmetic, bitwise and shift compound assignment reads
+the destination's current value after the right-hand side (RHS) completes.
+This removes the [direct static exception](spec/value-semantics.md#static-roots)
+at migration. Plain assignment and Host field restrictions stay unchanged.
+
+1. Evaluate the target root and indices once, left to right. Initialize a
+   static when evaluating its root, before any index or RHS effects.
+   Initialization failure skips the RHS.
+2. Evaluate the RHS once. Keep the captured root object and index values
+   alive without holding a mutable loan across calls.
+3. Resolve intermediate projections on the captured root, validate the
+   location and read its current value. For direct `S += rhs()`, read the
+   current static cell. For `S.items[i] += rhs()`, rebinding `S` cannot
+   retarget the captured object, but replacing its `items` field is visible.
+4. Compute and check the result, then commit once. A trap prevents the
+   final write and preserves completed RHS effects.
+
+If `S` starts at 1 and `rhs()` writes 10 to `S` and returns 2, the current
+implementation stores 3. After migration it stores **12**. If the RHS
+traps after writing 10, the cell keeps 10. An optimizer may reuse an
+earlier read only if it proves the same value, effects and fault order.
+
+Implement this in [place lowering](../crates/kagari-compiler/src/source/lower/place.rs).
+Separate the initial static access from the value used by a direct update.
+Update the [language](spec/value-semantics.md#evaluation-and-assignment)
+and [bytecode](spec/bytecode.md) contracts together with the
+[lowering tests](../crates/kagari-compiler/src/tests/source_programs/static_lowering.rs)
+and [Compact assertions](../crates/kagari-compiler/src/bytecode/compact_emit/tests/statics.rs).
+Invalidate affected products and verify the result from source and stripped
+KBC across available backends. Keep the existing [nested replacement case](../crates/kagari/tests/fixtures/language/language_contract/evaluation/nested-location-evaluated-once.kgr)
+as a control for projected writes.
+
+## Optimization rules
+
+### Scope of the shared optimizer
+
+Keep Kagari-specific proofs here. Leave generic folding, GVN, LICM, SROA
+of lowered storage, unrolling, vectorization, instruction selection and
+register allocation to the backend where supported. Start LLVM at O2 and
+compare O3 on matched inputs. Add a shared transform only for a measured
+gap or semantics the backend cannot see. Avoid expanding a call twice.
+
+Decouple [array facts and direct candidates](../crates/kagari-bytecode/src/native/jit.rs)
+from `CallPolicy::Inline`, build-host configuration and the 128-unit budget.
+Deliver the same use facts to canonical AOT and JIT. Apply target layout
+constraints later. Charge expansion only for work it duplicates. Audit the
+[32-fact MIR edge cutoff](../crates/kagari-mir/src/passes/memory.rs)
+and [bounded CLIF range analysis](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+with paired controls before changing budgets. A local analysis miss must
+leave a correct checked operation.
+
+### Calls and effects
+
+Preserve every ordinary call through planning, including its target identity,
+arguments, result, effects and failure PC. Compute summaries over recursive
+groups to a conservative fixed point. Track allocation, collection, traps,
+reads and writes by region or argument, reference retention, Host access,
+reentry and suspension independently. Join all possible targets of an
+unguarded indirect call. An unknown target needs conservative effects.
+A checked add can trap without collecting. A nonallocating helper can reenter.
+
+For `a = node.value; calculate(x); b = node.value`, reuse the first load only
+when the call and intervening operations cannot write the location through
+any alias. An installed arithmetic-only callee can justify that proof until
+its binding changes. An ordinary successor may call a Host or allocate.
+
+Choose inlining by expected benefit, growth, register pressure, recovery
+cost and compilation time. Keep a callable edge when the budget runs out.
+Test both cold-site placements at 128/129 calls. A local expansion limit
+must never disable unrelated private calls. Preserve once-only argument
+evaluation and the original slow operation on a guard miss. Never replay
+a committed write or Host callback.
+
+In [HashMap probes](../library/std/std/collections/hash.kgr), consider
+eliding a temporary guard only after proving that the entire probe,
+including equality on collisions, cannot reenter or expose the guard.
+Retain pre-existing write exclusions and the same-table trap for user
+callbacks. Recheck proofs on adoption if a selected implementation changes.
+
+### Loads, loops and allocation removal
+
+- Prove representation, nullability, tag, alignment, mutability and lifetime
+  separately. A reference slot can carry a niche or inline value. Use direct
+  offsets only for a proven layout. Preserve immutable storage and Host
+  retention rules. Apply [Cranelift memory flags](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/memflags.rs)
+  and LLVM attributes only when their individual preconditions hold.
+  A readonly view can alias a writable one. The [collector](../crates/kagari-runtime/src/heap/storage.rs)
+  changes mark bits in large object headers. Neither an entire header nor
+  every field reachable through a readonly view qualifies as immutable.
+- For `sum += node.scale * arr[i]`, use dominance, induction variables,
+  ranges and alias analysis. Hoist a load only if its value is invariant
+  and entry evaluation cannot create a fault on a zero-trip path. Prove
+  the base, length, signedness, start, stride and overflow for every access.
+  Prefer dominance and simple lower bounds. Duplicate a hot loop only
+  when a measured benefit justifies a guard and an ordered checked copy.
+  Keep checked multiply/add failures, completed writes and cancellation
+  points. Confirm vectorization in the final code.
+- After inlining, classify escape, decide whether identity or observation
+  requires a material object, then replace eligible fields with SSA values.
+  Consider shared captures, dynamic receivers, Host exposure, exceptional
+  exits and Native destruction. Keep an object when any required
+  materialization cannot be provided. Admit every remaining allocation.
+
+Reuse [existing MIR constructor elimination](../crates/kagari-mir/src/passes/memory/constructors.rs)
+first. Then handle new local objects exposed by inlining, especially
+iterators and wrappers. Defer a general connection graph until escapes in
+real workloads justify it. Preserve the [interpreter consumer](../crates/kagari-runtime/src/vm/call.rs)
+of `InlineAction` until its replacement is proven.
+
+For Cranelift 0.137.1, compare global Speed independently of
+[custom exit ordering and range folding](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs),
+which it currently bypasses. [Pure e-graph loads](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inst_predicates.rs#L45-L57)
+require `readonly`, `notrap` and `can_move`. Prove speculative movement
+separately. A load safe only after an index or representation guard must
+stay dominated by that guard.
+
+## Execution contract
+
+### Call depth and storage
+
+**Decision. Remove the logical call-depth limit across the interpreter,
+JIT and AOT.** Delete [`RuntimeLimits.frames`](../crates/kagari-runtime/src/vm.rs)
+and its default of 4096. No replacement setting, feature or compatibility
+mode. An inlined call spends no fictitious frame credit. With enough real
+storage, a recursion crossing the old threshold can continue. The number
+of calls that fit can vary with backend, optimization and platform.
+
+Keep the existing execution storage byte limit and managed heap quota.
+Check actual [Scratch](../crates/kagari-runtime/src/vm/scratch.rs) capacity,
+including materialized frames, bank growth and retained images. A frame
+index used to find roots or report a fault remains valid bookkeeping.
+Do not charge synthetic frames for eliminated calls. Preserve independent
+conversion bounds, diagnostic truncation and cancellation.
+
+Protect the embedding thread before consuming unsafe stack space. Derive
+headroom from final code, including large leaf frames, spills, outgoing
+arguments, adapters, helpers, synchronous reentry and target probes. A
+first IR block may run after the machine prologue. Use a proven pre-entry
+bound or a target-supported early guard, covering every recursive cycle.
+Unknown bounds must block unsafe entry. Report real exhaustion and unwind
+owned state. Do not require the same recursion count on different backends.
+
+The current [packed guard](../crates/kagari-exec/src/jit.rs) also protects
+storage and uses zero logical credit to block substitutions in retained or
+observed code. Preserve these permissions explicitly at activation or binding.
+[Pending PCs](../crates/kagari-runtime/src/vm/jit.rs) use spare Scratch
+frame storage. The [private return protocol](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+also relies on bounded pending counts. Prove room for the actual PCs and
+separate publication status from the old depth encoding before dropping
+the lane. Keep independent eligibility checks.
+Update SDK callers, specs and behavioral tests in the same migration.
+
+### Entry and private calls
+
+Keep the checked platform C adapter for Rust, interpreter transitions,
+cross-backend and cross-image calls. Bind each entry to an exact signature,
+target, artifact, helper contract, code owner and compatible context layout.
+Keep the existing result channel and status at the external boundary until
+its consumers migrate together. Validate AOT manifests before trusted load.
+
+Inside an owned compilation, pass scalar and managed values directly when
+profitable. A private entry may return a value and status in registers.
+[Cranelift Fast](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/isa/call_conv.rs)
+and [LLVM fastcc](https://llvm.org/docs/LangRef.html#calling-conventions)
+are backend choices. Never assume binary compatibility between them.
+Route indirect calls through a compatible entry or adapter. Measure argument
+moves, stack arguments, clobbers, spills and actual surviving calls.
+
+Keep the platform convention as the control. Current short scalar entries
+already pass register arguments and return two words. Before changing any
+private convention, fix [helper imports](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
+to use the target platform convention independently of the caller. In
+particular, a [Windows x64](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention)
+Rust callback expects RCX/RDX and caller-provided home space. A private
+Fast call can use RDI/RSI. Recheck the [128-byte allowance](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+before admitting stack arguments or machine tail calls. Require measured
+gains on each target before selecting Fast.
+
+A scoped native context provides the adopted dispatch bindings, leased
+literals, helper entrypoints, allocation access, stack bound and optional
+cancellation state. Keep failure state local to the invocation. A dedicated
+context register is a per-target experiment. Restore the outer context on
+reentry. No actor address or borrow may escape into an offline product.
+
+### Faults, diagnostics and cancellation
+
+Propagate failure through a cold status path. Preserve exact body, word PC,
+sub-operation, code lease and completed effects. Keep an immutable map from
+final native PCs to verified origins, inline ancestry and optional root
+maps. Define fault PC and return-address lookup separately for each target.
+Record transitions between native segments, Rust and interpreted callers.
+Keep [explicit backtraces](spec/error-reporting.md#explicit-script-backtraces),
+physical frame limits on snapshots and self-tail elision distinct from
+execution admission. No implicit backtrace on `Result::Err`.
+
+Start with sparse call, safepoint and inline-origin records. Keep explicit
+cold trap PCs. Capture each core and adapter's maps before discarding the
+codegen context. Record each final `FuncId` address range separately in
+the [JIT image](../crates/kagari-codegen-cranelift/src/jit/compact.rs).
+The sum of code sizes is a footprint metric. It cannot establish contiguity.
+For AOT resolve each range against final linked symbols.
+
+Default execution counts Runtime entries only. Remove unconditional
+[`direct_entries` updates](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+from private edges. Move exact counts to an explicit diagnostic build.
+Update [SDK counter semantics](../crates/kagari-runtime/src/api/runtime.rs),
+benchmarks and route assertions together. Compare Towers and Permute
+with identical dispatch choices. Observation can disable private calls,
+so inspect unobserved generated code independently of diagnostic counts.
+
+Classify helpers by what can occur inside them. A proven nonpanicking leaf
+can avoid a wrapper. Return expected failures as status. Contain Rust panic
+inside every potentially unwinding helper or user callback before it crosses
+a non-unwinding ABI. An outer catch cannot recover a panic escaping
+[`extern "C"`](https://doc.rust-lang.org/nomicon/ffi.html#ffi-and-unwinding).
+Preserve sticky failure and clean up loans, roots, guards and leases once.
+
+Keep [automatic cancellation](spec/execution.md#opt-in-execution-cancellation)
+off by default. When enabled, preserve checks at script calls, taken back
+edges and potentially indefinite Native work. Cover inlining, recursion,
+self-tail replacement, transformed loops and callbacks. A pure recursive
+function may have no source loop. Keep Host lifecycle checks in both modes.
+Narrow cancellation-related fast-path exclusions only where the same polls
+and cleanup survive. Leave global debugger exclusions alone until a measured
+debug workload warrants finer dependency tracking.
+
+### Bindings and hot reload
+
+Separate the checked declaration and application from the entry address.
+Publish a complete successor atomically. Each actor adopts one view on
+outer entry or drive. Synchronous reentry shares it. Another actor can
+still be finishing an older activation. Follow [publication and adoption](simplified-hot-reload-design.md#publication-and-adoption)
+and [call selection](spec/module-activation.md#live-installations-and-call-selection).
+
+| Binding | Rule |
+| --- | --- |
+| Static | Fix proven targets for an installation that rejects updates. Coverage and fallback policy remain independent. |
+| Current | Ordinary calls, named function values and ordinary methods use the actor's adopted implementation. Direct calls and inlining depend on all selected targets and their effects. |
+| Retained | Created closures, cold Futures, admitted frames and queued invocations keep their selected bodies, providers, captures and type environments. Their inner ordinary calls select current code. |
+| Dynamic | Resolve the receiver and applied interface or callable first, then use its selection rule. A cached address needs exact receiver and binding validity. |
+
+In A, a closure adds 1 to `damage()`, which returns 10. In B, a new closure
+adds 2 and `damage()` returns 100. Expect 11 before adoption, then **101**
+for the A closure and **102** for the B closure. A stored interface must
+also see the current ordinary method. A raw pointer to an old inlined body
+or method cannot establish this.
+
+#### Assumptions across publication
+
+Use the [outer entry check](../crates/kagari-runtime/src/vm/publication.rs)
+to select the image. Complete successors can be built and verified
+independently while admitted executions finish on their own image.
+Start with full images. Bound the lifetime of each optimization as follows.
+
+| Assumption | Owner and validity | Action on adoption |
+| --- | --- | --- |
+| Existing signatures, field order, types and writeability, existing trait relationships | Installation under [compatible declaration changes](spec/module-activation.md#compatible-declaration-changes) | Check at publication. Resolve physical offsets for each target layout at link time. A stable field layout needs no per-access version check. New receiver types can still appear. |
+| Addresses, native ABI, maps, literals and type environments | Exact linked image and its leases | Keep the defining owners alive. Bind ordinary callees through the adopted image. |
+| Purity, writes, allocation, collection, escape and inline results | Optimizer for the selected bodies and all transitive dependencies used in the proof | Recompute for the successor. Use an old specialization only while all its assumptions hold. |
+| Concrete receiver, availability of Host loans and object identity | Actor and active scope | Guard dynamic inputs at use. A matching image alone proves none of them. |
+
+Within one adopted image allow inlining, constant propagation, escape
+analysis, scalar replacement, devirtualization and loop optimization on
+the same evidence as for fixed code. Proven ordinary edges need no epoch
+load. Publication must leave unrelated fast paths eligible.
+
+For example, if v2 changes a pure `damage` to call a Host function that
+can collect, an old caller must discard both the old inline result and
+any proof that live references need no roots there. Changing only the
+address would leave an unsafe caller. Compile a general retained route
+with conservative call effects where the future target is unknown.
+
+#### Native routes after adoption
+
+| Executing body | Required path when the ordinary target is native |
+| --- | --- |
+| Current | Bind once for the adopted image. Inline or use the private native ABI when proven. |
+| Retained, cold or newly resumed | Keep the original captures, provider, literals, types and PCs. Bind an ABI-compatible current entry at admission or call through an adopted slot. A pure edge must avoid a Runtime round trip per iteration. |
+| Retained, hot JIT | Specialize on demand against current dependencies when needed to meet the [retained budget](#hot-reload-acceptance). Reuse the shared optimizer. Report preparation and first use separately. |
+| Retained, offline AOT | Ship a valid retained entry in the defining library. It can call current entries through slots without a compiler on the server. Measure surviving indirect calls and lost inlining separately. |
+
+A JIT specialization belongs to the exact retained body and environment
+layout, adopted bindings and ABI. Keep captures as runtime inputs. On
+the next adoption, stop selecting stale variants, use the general route
+until a valid one is ready and release superseded code after its last
+user. Do not accumulate variants for every historical image pair.
+Preserve scheduler-owned continuations. Select any permitted interpreter
+fallback before entry. Never restart a partly executed function.
+Native acceptance requires compiled retained bodies and current callees.
+
+Keep the [staged publication and separate dispatch](jit-v2-architecture-design.md#installation-selection-invalidation-and-ordinary-calls)
+lesson from Erlang/OTP 27.3.4. Kagari also selects current ordinary calls
+within the same module. Exclude live instruction patching, OSR, general
+deoptimization, tiered compilation, object migration, a second SSA pipeline
+and fine-grained whole-program invalidation from this plan. Reconsider a
+mechanism only against a measured miss and a simpler matched alternative.
+
+### Async native lowering
+
+**Intermediate delivery through NA07.** Async bodies and resumes may
+still run in the interpreter.
+Eligible synchronous helpers can already execute natively. Record this as
+mixed execution. An interpreted state machine calling a compiled helper
+does not satisfy native async acceptance.
+
+**NA08 delivery and NA09 acceptance.** Both Cranelift JIT and LLVM AOT must compile
+async state machines, including async functions, blocks and closure bodies.
+Lower verified entry, await and resume operations once in the shared
+compiler. Runtime retains the [driver](../crates/kagari-runtime/src/vm/driver.rs),
+ready queue, wakeups, task ownership and [parked state](../crates/kagari-runtime/src/vm/parking.rs).
+Keep ordinary synchronous calls free of a suspension protocol.
+
+- Constructing a cold Future selects its body without starting it.
+  Enter compiled code on first drive. Continue through an already-ready
+  await without yielding, saving a continuation or repeating the operand.
+- On a pending await, save a verified resume state, live values and roots,
+  the awaited operand independently of local liveness, provider and code
+  leases, type environment, cancellation and error provenance. Return to
+  the scheduler. No machine frame, stack pointer or Rust loan survives
+  suspension. Trace parked roots independently of active stack maps.
+- On wake, validate the actor and restore the selected state exactly once.
+  Resume the retained body with its literals and types. Ordinary inner
+  calls use the newly adopted image. Preserve failure locations and release
+  owned resources exactly once on completion, cancellation or failure.
+
+**Acceptance.** Use [the interpreter contract](spec/execution.md#owned-interpreter-driving)
+as the oracle. For each backend prove actual compiled entry and resume PCs
+on stripped input, with a ready await, multiple real suspensions, forced
+GC while parked, external wakeup, failure and cancellation. Check a v1
+Future resumed after v2 adoption calls the v2 helper without replaying a
+pre-await write. Cover Static AOT without updates and Reloadable AOT with
+the old library kept alive until retirement. Compare completion, ordering,
+roots, cleanup and actor reuse. Report fallback separately.
+
+## Managed storage and collection
+
+### Value representation
+
+Use the [verified representation](../crates/kagari-exec/src/abi/representation.rs)
+and installed layout as the authority. Keep logical values independent of
+the number of words at a particular entry. Test each transformation across
+interpreter, native, heap storage and Host boundaries.
+
+| Value | Candidate private form | Required evidence |
+| --- | --- | --- |
+| Struct or tuple | Managed pointer plus fixed field offset | Exact applied layout, initialization, access and write permission. A scalar replacement preserves shared identity when observed. |
+| Array | Managed base, count and element stride | Prove packed, reference or zero-sized storage separately. Keep bounds and index width even for zero-sized elements. |
+| Optional reference or enum | Direct nullable word or inline tag where supported | Verify the niche and trace only the active reference payload. Preserve nested options and other carriers. |
+| Closure | Entry or adapter plus managed environment | Keep captures, body, type environment, literals and code lease alive. Trace the environment independently of the entry address. |
+| Interface | Receiver carrier plus applied method table | Trace according to the receiver representation. Validate the slot and resolve current ordinary methods after adoption. |
+
+For `towers(n - 1, ...)`, retain the checked subtraction and call origin.
+Compare an unexpanded private recursive edge with the existing banked
+route. Inspect actual argument moves, status branches and stores. A
+noncollecting edge can keep values private. When a descendant can collect,
+keep its callers recoverable under the following protocol.
+
+### Root handoff before frame retirement
+
+Use the [existing handoff fixture](../crates/kagari/tests/fixtures/embedding/jit/reference-mixed.kgr)
+and [its assertions](../crates/kagari/tests/compact_jit/pending.rs).
+In `retain(make(17), make(3), spare, divisor)`, the first result must live
+through the second allocation. It remains live in the caller while
+`consume` collects, even though it is absent from that call's arguments.
+With divisor zero, `spare[0]` has already increased by 3. Report the
+original division fault and preserve exactly one increment.
+
+1. Keep the existing banks and pending chain wherever the replacement is
+   incomplete. Only proven scalar paths without managed exposure may
+   migrate independently. A collecting descendant still needs all callers.
+2. At each collecting or reentrant edge, expose live caller references,
+   partially evaluated arguments, exceptional successors and any base of
+   a live interior pointer. Protect the last-use argument until the callee
+   owns it, including admission failure. Protect the result before releasing
+   callee roots. Reacquire growable bank addresses after callbacks.
+3. Start with precise shadow slots for live roots at those boundaries.
+   Nonmoving objects retain addresses. Calling conventions can still
+   require saves and reloads. Preserve interpreter and parked roots,
+   Native payload edges, active loans and cleanup independently.
+4. Precise shadow slots may remain the long-term implementation. Attempt
+   physical maps only for a measured residual cost. Require the same tests
+   and an end-to-end benefit before replacing shadow slots.
+   [Cranelift 0.137.1](jit-v2-architecture-design.md#cranelift-and-wasmtime)
+   reports SP-relative locations at return PCs. Use typed final entries
+   for 64-bit roots. The convenience `from_sp_offsets` constructor uses
+   I32. Filter tagged values using the verified carrier. A last-use
+   argument may be absent from its caller map. Evaluate [LLVM stack maps](https://llvm.org/docs/StackMaps.html)
+   and [statepoints](https://llvm.org/docs/Statepoints.html) against the
+   pinned toolchain. Translate each backend's offsets, saved registers,
+   frame sizes and return PCs to roots using its own decoder. Track segment
+   boundaries and code leases across Rust reentry. An FP chain alone cannot
+   supply this information. Measure spills and map size.
+
+Retire `Shadow`, `JitLink`, pending publication and return validation only
+where their root, recovery, origin and cleanup obligations have moved.
+Force collection and failures during handoff, nested reentry and return.
+Verify exact results, fault locations, released state and actor reuse.
+
+### Allocation on the existing heap
+
+The [page allocator](../crates/kagari-runtime/src/heap/page.rs) uses
+4 KiB pages, a 128-byte header and one stride per page. Marking computes
+a slot index from that stride. A mixed-size 16 KiB bump range over four
+ordinary pages would traverse page headers and break bitmap indexing.
+
+First simplify the shared noncollecting [reservation leaf](../crates/kagari-runtime/src/heap.rs).
+The active page already caches a free bitmap word and finds holes with
+trailing zeros. Compare combining quota and pressure arithmetic with the
+current leaf, preserving quarantine and a side-effect-free miss. Measure
+[duplicate reference reads](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+before and after reservation. Remove the first validation only with proof
+of initialization and the exact carrier. Compare spills if keeping values
+live across the call. Likewise remove repeated [narrow store checks](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+only for proven canonical inputs, keeping Host and dynamic checks.
+
+Then compare selective bitmap inlining on hot classes. The [prior trial](jit-v2-architecture-design.md#what-the-isolated-trials-rule-out)
+gave 0.907× Storage and 0.920× CD elapsed but 1.068× Bounce. Keep refill,
+last-slot transitions, closure bookkeeping and failure handling in Runtime.
+Only prototype a per-class bump cursor if simpler options leave a measurable
+cost. Reserve an exclusive contiguous run of free slots in one
+page. For a 32-byte class, take one 32-byte slot if it fits, initialize the
+final layout completely and publish before any safepoint. No other allocator
+may reuse the run. Route holes, large objects, refill and uncertain layouts
+through the existing checked allocator. Commit occupied slots and release
+unused reservations before collection, sweep, actor teardown or transfer of
+allocator ownership. Invalidate stale cursors and refresh after reentry.
+[String rollback](../crates/kagari-runtime/src/heap/strings.rs) can replace
+the active page without a collection. Settle reservations before any such
+change. Use one actor-wide budget across classes and release idle credit
+before rejecting an exact request from another class.
+
+Reserve capacity within `max_heap_bytes` before handing it out. Track
+unused reservations separately from live storage, avoid double charging
+and return unused credit. When a full run does not fit, try a shorter run
+or exact allocation, collecting when due. Enforce backing growth and the
+hard limit even with tiny quotas. Keep GC pacing separate and preserve
+allocation-driven collection, finalization and failure ordering.
+
+Measure refill frequency, allocation traffic, pauses, wasted space and
+retained bytes. A variable-size TLAB would need its own object-start
+metadata, marking, sweeping and accounting design. Consider that change
+only if the size-class experiment leaves a measured bottleneck. Keep
+ordinary structs as shared references. No moving collector is required.
+
+## Cranelift feasibility controls
+
+At `d68388753` a standalone probe used Rust 1.100.0 on Windows x64,
+Cranelift 0.137.1 with x86 and arm64 enabled, dev opt-level 1 for the
+driver, Speed, verifier, unwind info and frame pointers for generated
+functions. These are code generation and correctness observations only.
+
+- Call a six-integer private core from a platform wrapper. Have it call a
+  Rust helper with the platform ABI and return `(i64, i32)` through the
+  wrapper's value out-parameter and status. WindowsFastcall and Fast each
+  matched the Rust oracle for 10,000 inputs on Windows.
+- In a separate two-i64-result function, mark an I64 reference live
+  across an indirect platform call and dereference it afterwards. With
+  Fast on the caller, the root was at SP+32 on Windows x64 and SP+0 for
+  generated Apple ARM64. Making the argument a last use removed its map
+  entry. Both emitted saves and reloads in the live case. Call-site
+  `frame_offset` was absent even with frame pointers.
+- Load the same immutable metadata word before and after the helper.
+  With aligned, nontrapping, region-tagged loads, adding `readonly` left
+  two loads. Adding `can_move` reduced this to one. Code size changed
+  from 43 to 44 bytes on Windows and 60 to 52 bytes on Apple ARM64.
+
+Apple ARM64 was cross-generated only. Recheck actual platform callbacks,
+mixed-stack walking, GC, reentry and unwind behavior in integration.
+These probes establish no throughput result.
+
+## Migration and acceptance
+
+On activation, move the corresponding work from the
+[active review](jit-v2-architecture-design.md#acceptance-and-working-order)
+into these checkpoints. Reuse valid evidence and carry open regressions.
+Keep [LLVM deployment](llvm-aot-design.md#implementation-and-evidence)
+as the owner of LA00–LA09 packaging, toolchain and loader acceptance.
+An LLVM scalar prototype can use the existing projection independently.
+Integrate the shared scalar input after NA01 and the managed contract after
+NA03. Keep one production verifier and one shared native input. Begin JIT
+performance work as soon as each path runs. The two backends can advance
+in parallel once their shared contracts exist. A delay in LLVM packaging
+does not block JIT optimization or the shared async lowering work.
+NA07 evaluates the synchronous product, NA08 delivers compiled async
+state machines and NA09 rechecks the integrated product.
+Land D07 and D14 as independent semantic changes before optimizing the
+affected operations. Refresh controls on both sides of each comparison.
+Keep changes in language behavior separate from backend performance.
+
+| Phase | Scope | Evidence required to advance |
+| --- | --- | --- |
+| NA00 | Freeze controls, coverage, workloads, machines and measurement protocol. Reproduce the [Windows reload baseline](#windows-reload-baseline) and isolate Scratch and changed work. Map current costs to owners. | Reproduce checked AWFY, hand-CLIF kernels and Go controls, both cold placements, rare arms, current and retained calls, and a stateful Host tick. Separate route counters from unobserved timing. Record the first lost fact for each selected case. |
+| NA01 | Migrate D07 and D14 independently with spec, implementation and regression coverage. Build executable scalar and reference `NativeSsa` from verified operations. Track [proof lifetimes](#assumptions-across-publication) and suspension origins. Separate use facts and ordinary targets from expansion policy. | Compare source and stripped execution, including masked shifts and the D14 static update yielding 12. Exercise joins, late loop writes, overwritten slots, wrong hints and exact fault PCs. Measure preparation, memory, coverage and final code. Lower a real loop and surviving call through the production JIT. Begin effect and range analysis here. |
+| NA02 | Remove frame quotas and move precise private counts to diagnostics in separate changes. Deliver private scalar calls with native argument passing and separate platform helpers. | Migrate specs, SDK and consumers together. Exercise real storage exhaustion, machine stack, reentry, recursion, cancellation and retained selection. Check 26/27 and 128/129 against an unchanged interpreter storage layout. Measure counters separately from ABI changes. Inspect surviving recursive and wide calls for interpreter staging and per-call version checks. Keep managed handoff intact. |
+| NA03 | Introduce managed calls, precise shadow roots, code leases, fault metadata and mixed-stack transitions. | Pass the handoff case, Host panic and reentry, forced GC, diagnostic capture, v1/v2 closures, stored interfaces, queued and parked work. Demonstrate private managed calls and [cold retained calls](#native-routes-after-adoption) without per-call interpreter publication or Runtime dispatch for pure native edges. Remove superseded frame machinery on these paths. |
+| NA04 | Lower proven field, array, callable and interface accesses. Simplify the shared reservation leaf before selective bitmap or cursor experiments. | Check [D03](#d03-field-stability) with all-`val` and mixed structs, alias writes, distinct identities, Host retention, mixed sizes, page boundaries, holes, tiny quotas and collection. Recheck allocation after publication. Compare Storage, Havlak, CD and allocation kernels including pause and memory costs. |
+| NA05 | Expand interprocedural effects, inlining, devirtualization, loop optimization and scalar replacement. Rebind hot retained JIT code. | Change a pure helper to one that collects and verify roots and effects. Compare surviving and expanded calls, checked and wrapping kernels, `map_std`, `vec_std`, `vec_each` and `vec_iter`. Check identity, side effects, trap order and code growth. Inspect emitted code for eliminated dispatch, allocations and checks. Retire duplicate proof paths after migrating all consumers, including the interpreter. |
+| NA06 | Integrate LLVM with shared contracts and precise roots. | Stress shadow roots. Compare physical maps only if justified. Inspect final machine bounds and adapters per target. Demonstrate actual compiler-free Static and Reloadable execution under the relevant LA gates, including native retained calls, mixed fallback and unload. |
+| NA07 | Close synchronous gaps against the final native model. Optimize current and retained code and remove temporary synchronous bridges. | Run the synchronous scorecard and sustained ticks. Meet the JIT [reload budgets](#hot-reload-acceptance) and first AWFY milestone. Report mixed async execution explicitly. Carry every remaining performance miss into NA09 with a measured cause or open hypothesis. |
+| NA08 | Deliver [async native lowering](#async-native-lowering) for Cranelift JIT and LLVM AOT on the shared continuation contract. | Prove native entry and resume on both backends, including stripped input, real suspension, collection, cancellation, failure and v1/v2 resumption with current native callees. Verify no suspension bookkeeping appears on ordinary synchronous edges. |
+| NA09 | Meet final performance and coverage requirements on the integrated product. Remove remaining migration bridges and obsolete paths. | Recheck the scorecard, [multi-update server run](#sustained-server-run), semantics, target ABI, mixed stacks, AOT deployment and retirement. Resolve regressions and obtain required independent and CI evidence before closing the plan. |
+
+### Evidence at each checkpoint
+
+For the changed path, retain a small positive and counterexample at the
+semantic owner, reusing existing coverage. Verify behavior independently,
+then trace actual execution through the public SDK or deployed host.
+A generated function, a native wrapper or an entry count alone cannot
+show that the original hot operation ran as intended. Correlate the final
+call site and machine code with a separate transfer probe. Include an
+untimed run with normal private dispatch when observation changes it.
+
+| Workload | What must be demonstrated |
+| --- | --- |
+| Scalar and recursive calls | Actual surviving calls and argument locations. Repeat 26/27 arguments across the 32-word stage and both placements of 128/129 sites. Keep unrelated calls native with expansion disabled. |
+| Fields, loops and abstractions | Stable `val` chains, aliased `var` writes, equal and unequal extents, zero trips, late array replacement and checked failure after a committed prefix. Compare concrete, generic, closure, interface and collection forms against equivalent direct work. |
+| Allocation and roots | Compare nonescaping and escaping objects, mixed size classes, tight quotas, rollover, rollback and reused holes. Force GC during argument evaluation, nested calls, Host reentry and return. Verify subsequent actor reuse. |
+| Host and reload | Separate unused registration, active loans, past use, revoked handles and actual Host callbacks. Run retained and fresh closures, interfaces, queued calls and resumed tasks after repeated updates. Check code release after the last owner drops. |
+| Native async and deployment | Distinguish ready, cold, parked and resumed work. Trace the async body itself and each executed resume target. Validate source-free JIT, Static and Reloadable AOT, real library load and unload, and allowed mixed routes separately. |
+
+### Scorecard
+
+Use [paired workers](../benchmarks/README.md#jit-isolation-controls) and
+[official workloads](../benchmarks/suites/awfy/README.md#official-size-comparison).
+Record commit, machine, toolchain, features, overflow policy, GC, cancellation,
+parallelism, cache state, inputs, warmup, process order, medians and variation.
+Use independent processes, alternate engine order and time unobserved runs.
+Separate source compilation, verification, native preparation, linking,
+adoption, first call and warm execution. Preserve official inputs and oracles.
+Report checked and wrapping separately. Never substitute a wrapping result
+for a checked target or exclude a slow case after seeing the results.
+
+**JIT finish line.** Use Kagari elapsed time divided by reference elapsed
+time. For AWFY compute the ratio of the two engines' median process medians
+for each case, then the geometric mean over the specified cases. Publish
+all individual ratios and ranges. Calculate each platform independently.
+The measured hand-CLIF reference estimates avoidable overhead on matched
+work. Use the [strongest measured legal control](../benchmarks/README.md#jit-isolation-controls)
+per kernel, fixed before scoring the candidate. Report code generation
+settings and call survival on both sides. A hand-written implementation
+cannot establish an absolute theoretical ceiling.
+
+| Comparison | Required result |
+| --- | --- |
+| Production JIT vs equivalent hand-written Cranelift | Geometric mean ≤1.10×. Compute ≤1.05×, branches and proven fields ≤1.10×, arrays ≤1.15×, surviving calls ≤1.25× and recursion ≤1.30×. Match widths, work, checks and call shape. List unmatched managed costs separately. |
+| Full checked AWFY vs warmed HotSpot | NA07 micro / macro / overall ≤1.30× / 1.80× / 1.50×. Track ≤1.30× overall on the way to **NA09 ≤1.20× overall across all 14 cases**. Retain the group bounds. Parity remains the ambition. |
+| Stability | Keep unrelated hot routes stable across 16, 32 and 128 boundaries with cold and rare arms. Unused Host registration ≤1.10× its matched control. Apply the separate [reload budgets](#hot-reload-acceptance). Investigate repeatable interpreter increases above 3% overall or 5% individually. |
+| Go and LLVM | Repeat the [matched Go controls](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes) and document representation and arithmetic differences. Check [LLVM objectives](llvm-aot-design.md#performance-objectives) for Static and Reloadable separately. Report both against Go and warmed HotSpot where workloads match. LLVM results cannot satisfy a JIT gate. |
+
+Score the ordinary release JIT with normal collection and supported
+reload semantics, using the declared script overflow policy. Record any
+required-entry or diagnostic configuration separately. Keep fixed-image
+optimizations and the hot-reload path distinguishable. A benchmark-only
+backend, a disabled safety check or an interpreted script body disqualifies
+a native result. Retain failed and unsupported rows as open evidence.
+
+### Hot reload acceptance
+
+These targets replace the earlier 1.10× current-code reload screen in
+this migration. NA00 freezes the matched workloads and sampling protocol.
+NA07 must meet the synchronous JIT rows. NA09 requires the integrated
+product, including native resumes and the LLVM comparison. Measure warm
+elapsed time per workload, separately per platform. Use the median of
+paired process ratios and report ranges. Keep the AWFY scoring rule above.
+
+| Warm work, numerator / denominator | Maximum ratio |
+| --- | ---: |
+| JIT pure computation with subscription / fixed installation | 1.03× |
+| JIT ordinary business tick with subscription / fixed installation | 1.05× |
+| Unchanged hot code after an unrelated compatible update / before | 1.05× |
+| Current code after repeated updates / one update to the same final version | 1.05× |
+| Current code with many old computations live / equivalent fresh state | 1.05× |
+| Warm retained JIT handler / equivalent fresh handler | 1.20× |
+| Reloadable LLVM AOT / Static LLVM AOT, current business tick | 1.05× |
+
+Apply the three current-code update and retention comparisons to both
+reloadable producers. Match inputs, executed work, results, safety policy,
+Scratch strategy, actor count and live state size. Update an unrelated
+body for the unchanged control. For the retained comparison keep the
+handler's work identical while replacing its ordinary callee. Check the
+different final additions separately to verify body selection.
+Also report actual public entry costs in ns with production storage.
+Keep mismatched controls visible and resolve them before acceptance.
+
+Measure cold and first-use costs even if warmed specialization meets its
+target. Count native entries, surviving calls and Runtime transfers in
+a separate run that preserves the measured dispatch choices. Inspect
+generated calls when observation changes them. A pure native loop that
+returns to Runtime for every retained call fails even if both ends are
+compiled. For cold paths and offline retained calls report ns per
+surviving call and whole-handler latency against the same work. The
+JIT target applies even if the general route needs no specialization.
+
+### Sustained server run
+
+1. Drive multiple actors through combat, entity updates, Buff and event
+   handlers, Rust Host access, configuration reads and short-lived objects.
+   Retain v1 closures, queued work, cold Futures and parked tasks.
+2. Change damage in v2, then AI and skill logic in v3. Let one actor finish
+   an admitted tick while another adopts. Run old and fresh handlers and
+   resume v1 work under v3. Assert exact outputs, current inner calls and
+   once-only effects. Repeat updates at a fixed live workload and compare
+   with a matched run without publication.
+3. Release owners in stages, collect and verify retirement of roots,
+   type environments, specialized code and libraries after the last real
+   dependency ends. Account for any remaining layout or provider leases.
+
+Record workload sizes, duration, sample counts and update cadence. Split
+preparation, publication, per-actor adoption and first tick from warm
+execution. Report throughput, tick p50/p95/p99 and maximum around each
+update and between updates, allocation per tick, GC pauses, code size,
+retained bytes by generation and peak memory across actors. Investigate
+drift across cycles, latency spikes and unreleased owners before closure.
+
+### Closing the plan
+
+A passing average cannot hide a recurring call-route cliff, an unexplained
+workload regression or a semantic failure. On a miss, isolate the first
+lost fact or extra operation using matched inputs, machine code and
+transfer counts. Test one causal change, report the counterexample and
+remeasure the affected controls. Continue at the responsible phase.
+An explanation diagnoses the gap. The failed target stays open until
+met or explicitly revised by the user. Keep the original baseline and
+decision visible if a method or target changes.
+
+Complete NA09 only when all of the following hold together on the final
+implementation. Reuse still-valid evidence for unchanged paths. Repeat
+affected measurements after any change to shared lowering, register use,
+allocation, root publication or deployment that could alter the result.
+
+- All required native routes, including retained code and both async
+  producers, execute correctly. No synchronous bridge or duplicate
+  production pipeline remains to perform migrated work.
+- The live JIT meets the hand-CLIF and full HotSpot gates. Both producers
+  meet their [reload budgets](#hot-reload-acceptance). Go controls,
+  LLVM deployment and performance, and sustained application results
+  have been independently reviewed. Resolve or explicitly adjudicate
+  regressions in preparation, footprint, pauses and tail latency.
+- Required platform and CI results are available. Missing, unstable,
+  unsupported or unrun checks remain open. Record local passes and
+  pending CI separately.
+- Update the architecture, specifications, SDK documentation and benchmark
+  guide with the delivered behavior. Retire the plan only after acceptance.
+
+At implementation checkpoints run focused affected contracts and repository
+structure, formatting, workspace Clippy and diff checks. Reserve exhaustive
+suites and platform matrices for CI, including target-specific Windows x64,
+macOS arm64 and Linux x64 evidence. A missing platform result remains open.
+
+### Reference mechanisms
+
+Use the [pinned implementation studies](jit-v2-architecture-design.md#reference-mechanisms-and-adaptation)
+and record new evidence at its decision point. Go's register assignment,
+spill ownership and stack maps inform handoff. Kagari uses the embedding
+thread's stack. HotSpot C2's allocation and scalar replacement inform
+NA04–NA05. Kagari must respect its own nonmoving page layout, precise
+faults and retained bindings. Cranelift and LLVM supply lowering and physical
+metadata. Runtime owns publication, resource admission, Host safety and
+cleanup. No OSR, speculative deoptimization, value structs or collector
+replacement are prerequisites.

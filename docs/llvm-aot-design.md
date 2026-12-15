@@ -75,7 +75,10 @@ publication. A required entry does not guarantee native callees.
 Both source and source-free builds pass through the same verification
 boundary. The [shared JIT and AOT design](jit-v2-architecture-design.md#shared-jit-and-aot-design)
 proposes how to separate verified operations, binding lifetimes and
-backend choices. Start with the [existing projection](../crates/kagari-bytecode/src/native/jit.rs)
+backend choices. The [native migration](native-execution-architecture-design.md#migration-and-acceptance)
+shares scalar SSA after NA01 and managed handoff after NA03. LLVM owns its
+private calling convention. Cross-image and cross-backend calls use a
+checked adapter. Start with the [existing projection](../crates/kagari-bytecode/src/native/jit.rs)
 and its canonical call sites. Keep body slots, closure entry PCs, scalar
 widths, reference banks, call windows, exact fault origins and actual Return
 word PCs. A missing native body retains its bytecode implementation.
@@ -85,7 +88,8 @@ The [earlier MIR proposal](compiler-mir-architecture-design.md#64-future-native-
 identifies a useful optimization experiment. Compare reconstructed SSA
 against a projection from optimized typed MIR on the same kernels. Measure
 compile time, duplicated work, lost loop or type information and final code.
-Only add the latter route if it recovers a material loss. The compiler
+Keep direct MIR input experimental. Prefer independently checked facts
+for any material loss. The compiler
 would have to bind each projected body and operation to the exact verified
 artifact, including fused PCs, access, effects and reload dependencies.
 A matching name or source hash cannot establish that correspondence.
@@ -190,6 +194,15 @@ eligibility. A synchronous activation has a stable adopted image. Test
 image assumptions at admission where sufficient. Test dynamic receivers
 at use. Private visibility alone never freezes an ordinary call.
 
+Follow the [shared proof lifetimes](native-execution-architecture-design.md#assumptions-across-publication).
+Optimize the current image as a unit. Ship a native retained route for
+bodies that can outlive it. For example, the old multiplier closure can
+load the adopted `damage` entry through a slot. Use conservative effects
+and root handoff if a successor could collect. An old inline copy cannot
+serve that route after its dependencies change. Keep the defining library
+and selected callee alive through the call. Avoid a Runtime transfer on
+each pure native edge. No server-side recompilation is required.
+
 A retained caller can continue in native code and take the original call
 at its original PC with already evaluated arguments. Permit this on an
 uncommitted miss. After a write, callback or allocation, preserve the
@@ -237,7 +250,18 @@ For checked arithmetic use the width- and signedness-correct
 `llvm.*.with.overflow` operation and a failure edge with its source origin.
 For wrapping operations use plain fixed-width `add`, `sub` and `mul`.
 Neither mode authorizes `nsw` or `nuw` without an independent proof.
-Guard invalid divisors and shift counts before issuing unsafe IR operations.
+Under [D04–D06](native-execution-architecture-design.md#integer-arithmetic),
+guard division and remainder by zero and signed `MIN / -1` and `MIN % -1`
+in both modes before emitting the affected IR operation, unless a proof
+excludes the failing inputs. Preserve the original trap location.
+Guard invalid shift counts under the current specification.
+When [D07](native-execution-architecture-design.md#product-decisions) lands,
+reject negative signed counts before narrowing and mask nonnegative counts
+to the left operand width before emitting a shift.
+Follow the verified operation order. After [D14](native-execution-architecture-design.md#d14-compound-assignment),
+keep static initialization before the RHS and read the current destination
+after it completes. Reuse an earlier load only with proof that the value,
+effects and fault order are unchanged.
 Preserve floating-point, conversion and NaN behavior without fast-math
 assumptions.
 
@@ -262,18 +286,19 @@ boundary. Sticky reentry failures survive a later successful callback.
 
 Within an image, use typed arguments and returns where proven safe. Preserve
 the external entry wrapper when taking an internal direct call. Inline only
-when logical admission and error propagation remain equivalent. Unknown
+when resource safety and error propagation remain equivalent. Unknown
 calls remain conservative memory, allocation and reentry barriers. A readonly
 view does not prove absence of writes through another alias. Keep reflection,
 exported functions, callbacks, providers, statics and retained demands in
 the reachability analysis before dead-code elimination.
 
-Keep two independent limits.
+Apply the [shared call depth decision](native-execution-architecture-design.md#call-depth-and-storage)
+when the Runtime migrates. Earlier prototypes follow the installed contract.
 
-1. **Logical execution.** Admit frames and scratch bytes at the actual call
-   site, including inlined calls. A call on an untaken branch consumes no
-   depth. Preserve evaluation order, required polls, diagnostics, cleanup
-   and the existing certified self-tail rules.
+1. **Execution storage.** Admit actual frame and scratch storage. Do not
+   introduce a logical call-depth quota or charge inlined calls for
+   eliminated frames. Preserve evaluation order, required polls,
+   diagnostics, cleanup and the existing certified self-tail rules.
 2. **Machine stack.** Derive a conservative bound from final machine code
    after optimization, register allocation and linking. Include saved
    registers, spills, alignment, outgoing arguments, adapters and native
@@ -314,7 +339,11 @@ alone cannot describe the actor's retained frames or Host scopes.
 
 Use verified layout and access facts for direct fields, arrays and enum
 payloads. Keep uncertain cases on checked helpers. A getter retains its
-declaring body's access rights. Prove aliasing, identity, escape and lifetime
+declaring body's access rights. Apply [D03 field stability](native-execution-architecture-design.md#d03-field-stability)
+per initialized script field. A fixed array reference permits element
+writes through a writable alias. Do not infer LLVM `readonly` or `noalias`
+for an entire object from its `val` fields or a read-only Host view.
+Prove aliasing, identity, escape and lifetime
 before replacing a temporary object by scalars. A local vector whose fields
 are read once may disappear. A captured mutable cell shared by closures
 must retain its observable identity. [Physical storage](spec/runtime.md#collection-pressure-and-failure)
@@ -322,8 +351,26 @@ determines quota use. Admit all remaining allocations and backing growth.
 
 Preserve [execution cancellation](spec/execution.md#opt-in-execution-cancellation)
 at enabled calls and taken back edges, including transformed loops.
-Keep collection pressure separate. AOT scheduler work and async resumes
-stay interpreted initially. Native synchronous frames never suspend.
+Keep collection pressure separate. Initially the actor driver interprets
+async bodies and resumes. Native synchronous frames never suspend.
+
+### Compiled async state machines
+
+[NA08](native-execution-architecture-design.md#async-native-lowering)
+requires compiled async execution for LLVM AOT as well as Cranelift JIT.
+Emit the shared verified
+state machine as native entry and resume code. Describe resume symbols,
+state layouts, live roots, origins and code ownership in the verified
+bundle contract. The Runtime owns parking, wakeups and cleanup. Never keep
+a native stack frame across a pending await.
+
+Check actual compiled entry and resume in a compiler-free host. Exercise
+ready and pending paths, collection while parked, cancellation and failures.
+For Reloadable AOT retain the old library and type environment while
+parked, select current inner calls on resume and verify eventual release.
+LA00–LA09 own deployment acceptance. Carry this compiled async evidence
+into [NA09](native-execution-architecture-design.md#closing-the-plan)
+alongside deployment results. Both are required for final acceptance.
 
 ## Implementation and evidence
 
@@ -336,11 +383,11 @@ deployment operational throughout.
 | LA00 | Pin external tools and target. Prototype the existing projection, IR verification and machine reports. | Inspect optimized IR, object and linked code. Establish stack bounds and valid dependencies. Measure compilation separately from execution. |
 | LA01 | Lower typed scalar control flow, joins, comparisons, arithmetic and traps. | Differential results, exact intermediate failure PC, actual Return PC, cancellation and untaken branches. Exercise both arithmetic policies. |
 | LA02 | Ship a Static Windows bundle with explicit coverage and update rejection. | Load in an independent compiler-free Rust host. Prove real DLL entry and mixed fallback. Reject incorrect target, digest, slot, ownership, policy, missing symbol and failed publication. |
-| LA03 | Add direct internal calls and bounded inlining. | Compare identical kernels with inlining enabled and disabled. Prove actual cross-body native calls, logical depth, stack limits, retained diagnostics and recursion handling. |
+| LA03 | Add direct internal calls and bounded inlining. | Compare identical kernels with inlining enabled and disabled. Prove actual cross-body native calls, storage and stack limits, retained diagnostics and recursion handling. |
 | LA04 | Add rooted managed operations, fields and arrays. | Force collection at argument and result handoff, bank growth and nested reentry. Check bounds, aliases, readonly access, completed writes and actor reuse. |
 | LA05 | Expand concrete generics, interface calls, closures, enums and installed adapters. | Exercise exact and polymorphic receivers, captures, Host rejection, provider panic, reflection and source-free fallback. |
-| LA06 | Implement Reloadable AOT and full-image successors. | Exercise the v1/v2 example, both entry policies, bytecode patches, retained computations, stale publication, cancellation and actual library release. |
-| LA07 | Measure escape analysis, scalar replacement, loop transforms and SIMD. | Count eliminated physical allocations and remaining checks. Compare escaping controls, overlap, first fault and committed prefix. Decide whether MIR-derived input is justified. |
+| LA06 | Implement Reloadable AOT and full-image successors. | Exercise the v1/v2 example, both entry policies, bytecode patches, retained native calls across repeated adoption, changed callee effects, stale publication, cancellation and actual library release. |
+| LA07 | Measure escape analysis, scalar replacement, loop transforms and SIMD. | Count eliminated physical allocations and remaining checks. Compare escaping controls, overlap, first fault and committed prefix. Measure any remaining loss before experimenting with a bound MIR fact. |
 | LA08 | Extend deployment to Linux and assess additional targets and packaging. | Prove target-specific ABI, stack bounds, symbols, loader isolation, native execution and retirement on each supported platform. No implied cross-compilation support. |
 | LA09 | Evaluate profile-guided optimization and [ThinLTO](https://clang.llvm.org/docs/ThinLTO.html) for large programs. | Compare held-out workloads, build memory and time, text growth and update latency against one-module O2. Keep profiles tied to their exact inputs. |
 
@@ -357,7 +404,12 @@ These are proposed steady-state targets for comparable native work.
 No LLVM AOT speedup has been measured. Use optimized Rust with matched
 widths, overflow policy, inputs, results and comparable memory semantics.
 Explain any unmatched Runtime or GC cost. Report Static and Reloadable
-separately.
+separately. Apply the [shared reload budgets](native-execution-architecture-design.md#hot-reload-acceptance)
+in addition to the Rust comparisons. Compare the same native business
+tick in both products. For retained handlers report surviving indirect
+call costs, Runtime transfers, extra text and library lifetime through
+the [server run](native-execution-architecture-design.md#sustained-server-run).
+Keep bytecode-only successor measurements separate from native results.
 
 | Workload | Target Kagari elapsed time / Rust elapsed time |
 | --- | ---: |

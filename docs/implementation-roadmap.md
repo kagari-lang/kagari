@@ -421,6 +421,21 @@ and the reusable historical evidence in that plan. Keep J07 and current AOT
 acceptance with the existing native plan. Linux, Windows native
 execution, the real Windows DLL and full CI remain separate gates.
 
+[Unified native execution](native-execution-architecture-design.md#migration-and-acceptance)
+defines NA00–NA09 as the successor migration. It is pending activation.
+[Removing the logical call-depth quota](native-execution-architecture-design.md#call-depth-and-storage)
+is decided for the interpreter, JIT and AOT. Keep actual storage and machine
+stack protection. The active plan owns the transition until handoff.
+Migrate [D07 shift counts](native-execution-architecture-design.md#product-decisions)
+and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
+independently of each other and of backend performance changes. NA07 is a
+synchronous checkpoint. NA08 delivers [async native lowering](native-execution-architecture-design.md#async-native-lowering)
+for Cranelift JIT and LLVM AOT. NA09 requires the [integrated product](native-execution-architecture-design.md#closing-the-plan)
+to meet the [JIT scorecard](native-execution-architecture-design.md#scorecard),
+including ≤1.10× matched hand-CLIF and ≤1.20× warmed HotSpot across all
+14 checked AWFY workloads. Keep unresolved performance and coverage gaps
+in this migration until accepted.
+
 ### Deferred native execution API boundary review
 
 Pending acceptance under [cranelift-expansion-plan.md](cranelift-expansion-plan.md)
@@ -2023,9 +2038,10 @@ form and all eleven rejection fixtures, all seventeen corpus cases and generated
 asset consistency. The native Node test rerun is blocked by a missing Windows
 addon for Node 24.15.0; passing CLI checks do not establish that suite or CI passed.
 
-Remaining scope stays separate: native JIT/AOT suspension, Rust async-closure
-registration, dynamic/race/timeout combinators, arbitrary Object-to-trait casts and
-generated host views. [Current-call publication](spec/module-activation.md#live-installations-and-call-selection)
+[Compiled async state machines](native-execution-architecture-design.md#async-native-lowering)
+belong to NA08 with final verification in NA09. Rust async-closure registration,
+dynamic/race/timeout combinators, arbitrary Object-to-trait casts and
+generated host views remain separate. [Current-call publication](spec/module-activation.md#live-installations-and-call-selection)
 is implemented: existing Future/closure/resume bodies retain their selected code,
 while ordinary inner calls use current implementations. Installed Program/live
 Module relative binding is also implemented; remaining preparation/tooling work
