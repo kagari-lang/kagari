@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::PathBuf};
+use std::{collections::BTreeSet, fs, path::PathBuf, sync::Arc};
 
 use crate::{
     db::SemanticDb,
@@ -10,15 +10,15 @@ use kagari_source::{
     source_database::{SourceDatabase, SourceLayer},
 };
 
-use super::support::bind_records;
+use super::support::{Environment, bind_records};
 
 #[test]
 fn fixture_inventory_has_exact_pairs() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ui");
-    for (group, logical_name) in [
-        ("bare", "test.kg"),
-        ("standard", "test.kg"),
-        ("local_functions", "locals.kgr"),
+    for (group, logical_name, environment) in [
+        ("bare", "test.kg", Environment::Bare),
+        ("standard", "test.kg", Environment::Standard),
+        ("local_functions", "locals.kgr", Environment::Standard),
     ] {
         let mut inputs = BTreeSet::new();
         let mut expectations = BTreeSet::new();
@@ -44,10 +44,12 @@ fn fixture_inventory_has_exact_pairs() {
         assert_eq!(inputs, expectations, "unpaired HIR UI fixtures: {group}");
         for stem in inputs {
             let path = root.join(group).join(format!("{stem}.kgr"));
-            let source = SourceFile::new(logical_name, fs::read_to_string(&path).unwrap());
+            let (captured, _) =
+                environment.capture(&fs::read_to_string(&path).unwrap(), logical_name);
+            let sources = captured.files().map(Arc::as_ref).collect::<Vec<_>>();
             let expected_path = path.with_extension("diagnostics.json");
             let expected = fs::read_to_string(&expected_path).unwrap();
-            read_expectations(&expected, &[&source])
+            read_expectations(&expected, &sources)
                 .unwrap_or_else(|error| panic!("{}: {error}", expected_path.display()));
         }
     }
@@ -67,7 +69,7 @@ fn raw_spans_require_captured_source_identity_revision_and_utf8_ranges() {
     let file = analysis.module(id).unwrap();
     let diagnostics = file.analyze(&Default::default()).unwrap().diagnostics();
     assert_eq!(diagnostics.len(), 1);
-    let records = bind_records(diagnostics, file.source(), &captured).unwrap();
+    let records = bind_records(diagnostics, file.source(), &captured, &analysis).unwrap();
     let span = records[0].span.expect("real diagnostic is located");
     assert_eq!(span.file, id);
     assert_eq!(span.revision, file.source().revision());
@@ -76,7 +78,7 @@ fn raw_spans_require_captured_source_identity_revision_and_utf8_ranges() {
 
     let foreign = SourceFile::new(file.source().name(), text);
     assert!(
-        bind_records(diagnostics, &foreign, &captured)
+        bind_records(diagnostics, &foreign, &captured, &analysis)
             .unwrap_err()
             .contains("identity")
     );
@@ -88,7 +90,7 @@ fn raw_spans_require_captured_source_identity_revision_and_utf8_ranges() {
         )
         .unwrap();
     assert!(
-        bind_records(diagnostics, file.source(), &sources.snapshot())
+        bind_records(diagnostics, file.source(), &sources.snapshot(), &analysis)
             .unwrap_err()
             .contains("revision")
     );
@@ -97,13 +99,13 @@ fn raw_spans_require_captured_source_identity_revision_and_utf8_ranges() {
     let start = text.find('π').unwrap();
     invalid.span = Some(Span::new(start + 1, start + 2));
     assert!(
-        bind_records(&[invalid], file.source(), &captured)
+        bind_records(&[invalid], file.source(), &captured, &analysis)
             .unwrap_err()
             .contains("raw HIR span")
     );
     assert_eq!(file.source().text(), text);
     assert_eq!(
-        bind_records(diagnostics, file.source(), &captured).unwrap(),
+        bind_records(diagnostics, file.source(), &captured, &analysis).unwrap(),
         records
     );
 }

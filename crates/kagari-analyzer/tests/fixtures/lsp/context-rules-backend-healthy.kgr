@@ -1,1 +1,3 @@
 pub fn verify() {}
+
+pub fn accept(_name: String, _amount: String) {}

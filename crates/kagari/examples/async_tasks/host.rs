@@ -8,19 +8,14 @@ use std::{
     time::Duration,
 };
 
-use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::CompactArtifact;
-use kagari_runtime::{
-    compact::{DriveStatus, HostError, Runtime, TaskScopeRoot},
-    error::RuntimeErrorKind,
+use kagari::{
+    DriveStatus, Executable, Runtime, RuntimeErrorKind, ValType, Value,
+    advanced::{CancellationToken, HostError, TaskScopeRoot},
 };
 
-use super::{
-    HostResult,
-    provider::{self, FakeIo},
-};
+use super::{HostResult, admission, provider::FakeIo};
 
-struct Notify(SyncSender<()>);
+pub(super) struct Notify(pub(super) SyncSender<()>);
 
 impl Wake for Notify {
     fn wake(self: Arc<Self>) {
@@ -29,26 +24,30 @@ impl Wake for Notify {
     }
 }
 
-fn turn(runtime: &mut Runtime, io: &FakeIo, ready: &Receiver<()>) -> HostResult<DriveStatus> {
+fn turn(runtime: &mut Runtime, ready: &Receiver<()>) -> HostResult<DriveStatus> {
     ready.recv_timeout(Duration::from_secs(2))?;
-    Ok(io.drive(|| runtime.drive_ready())?)
+    Ok(runtime.drive_ready()?)
 }
 
 pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> {
-    let (product, source) = CompactArtifact::from_bytes(bytes, cancel)?.into_parts();
-    assert!(source.is_none());
-    let program = provider::engine(cancel)?.link(product, cancel)?;
-    let mut runtime = program.runtime(Default::default());
     let io = FakeIo::default();
+    let program = io.engine(cancel)?.load_bytes_with_cancel(bytes, cancel)?;
+    let mut runtime = program.actor();
     let (send, ready) = mpsc::sync_channel(1);
     let wake = Waker::from(Arc::new(Notify(send)));
     let scope = runtime.task_scope();
     let scope_handle = scope.handle(&mut runtime)?;
-    let make = program.bind_struct::<()>("job", "Job", &[])?;
+    let make = program.function("job")?;
+    assert_eq!(
+        make.return_type(),
+        &ValType::Struct(program.public_type("Job", &[])?.ty)
+    );
     let handle = program.bind::<(TaskScopeRoot,), bool>("handle")?;
     let observed = program.bind_async::<(TaskScopeRoot,), i32>("handle_observed")?;
     let ping = program.bind::<(), i32>("ping")?;
-    let job = runtime.call_struct(&make, (), cancel)?;
+    let Value::Struct(job) = runtime.call_dynamic_with_cancel(&make, &[], cancel)? else {
+        return Err("job did not return its declared struct".into());
+    };
 
     assert!(runtime.call_with_cancel(handle, (&scope_handle,), cancel)?);
     assert!(
@@ -56,7 +55,7 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
         "admission runs no Native producer"
     );
     runtime.set_task_waker(wake.clone());
-    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
+    assert_eq!(turn(&mut runtime, &ready)?, DriveStatus::Waiting);
     for (service, input, reply) in [
         ("demo::rpc", 1, 10),
         ("demo::database", 10, 100),
@@ -74,7 +73,7 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
             io.take_request().is_none(),
             "readiness alone does not resume script"
         );
-        let status = turn(&mut runtime, &io, &ready)?;
+        let status = turn(&mut runtime, &ready)?;
         assert_eq!(
             status,
             if reply == 200 {
@@ -92,11 +91,11 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
 
     let task = runtime.submit_with_cancel(observed, (&scope_handle,), cancel)?;
     runtime.set_task_waker(wake.clone());
-    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
+    assert_eq!(turn(&mut runtime, &ready)?, DriveStatus::Waiting);
     let late = io.take_request().ok_or("missing cancellable request")?;
     runtime.set_task_waker(wake.clone());
     scope.close(&mut runtime)?;
-    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Idle);
+    assert_eq!(turn(&mut runtime, &ready)?, DriveStatus::Idle);
     let outcome = task.outcome().ok_or("missing cancelled task outcome")?;
     assert_eq!(
         outcome.result().unwrap_err().kind(),
@@ -117,13 +116,13 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
     let scope_handle = scope.handle(&mut runtime)?;
     let task = runtime.submit_with_cancel(observed, (&scope_handle,), cancel)?;
     runtime.set_task_waker(wake.clone());
-    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Waiting);
+    assert_eq!(turn(&mut runtime, &ready)?, DriveStatus::Waiting);
     let failed = io.take_request().ok_or("missing failing request")?;
     runtime.set_task_waker(wake);
     assert!(failed.completion.fail(HostError::new("RPC disconnected")));
     assert!(!failed.completion.complete(5)?);
     assert!(task.outcome().is_none());
-    assert_eq!(turn(&mut runtime, &io, &ready)?, DriveStatus::Idle);
+    assert_eq!(turn(&mut runtime, &ready)?, DriveStatus::Idle);
     let outcome = task.outcome().ok_or("missing host failure")?;
     let error = outcome.result().unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::HostCallFailure);
@@ -134,5 +133,5 @@ pub fn run_artifact(bytes: &[u8], cancel: &CancellationToken) -> HostResult<()> 
         300
     );
     scope.close(&mut runtime)?;
-    Ok(())
+    admission::demonstrate(&program, &io)
 }

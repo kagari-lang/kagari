@@ -1,9 +1,10 @@
 [
   {
-    "code": "KG_TYPE_INVALID_CONST_INITIALIZER",
+    "code": "E0212",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 25,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "invalid const initializer in const `VALUE`: unsupported const initializer expression",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 25,
       "path": "test.kg",
@@ -21,10 +24,11 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_CONST_INITIALIZER",
+    "code": "E0212",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 25,
           "path": "test.kg",
@@ -34,6 +38,8 @@
     ],
     "message": "invalid const initializer in const `VALUE`: expected `i32`, found `bool`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 25,
       "path": "test.kg",

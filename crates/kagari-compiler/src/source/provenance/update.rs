@@ -1,7 +1,7 @@
 //! Authored provenance and static initializer evidence collected before optimization.
 //!
-//! Only static expressions retain non-trivia tokens and local checked resolutions.
-//! Ordinary bodies contribute identities, never their computations or dependencies.
+//! Reload compares only static expressions. Library projection uses the same
+//! local checked facts for templates without extending reload protection.
 
 use kagari_base::{
     cancellation::CancellationToken,
@@ -22,6 +22,7 @@ use kagari_syntax::{lexer::lex_with_cancellation, token::TokenKind};
 use kagari_types::ty::Ty;
 
 mod facts;
+pub(in crate::source) mod library;
 mod order;
 #[cfg(test)]
 mod tests;
@@ -33,7 +34,7 @@ pub(in crate::source) struct SourceToken {
     pub text: String,
 }
 
-/// Half-open positions in an initializer's non-trivia tokens, not source offsets.
+/// Half-open positions in a body's non-trivia tokens, not source offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::source) struct TokenRange {
     pub start: usize,
@@ -67,8 +68,8 @@ pub(in crate::source) enum FactKind {
     Binding,
 }
 
-/// Checked input at a static expression's token range, without executable slots.
-/// Bindings/captures use `related` ranges within the same expression.
+/// Checked input at a token range, without executable slots.
+/// Bindings/captures use `related` ranges within the same body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::source) struct SourceFact {
     pub site: TokenRange,
@@ -89,7 +90,7 @@ pub enum SourceBodyKind {
     Required,
 }
 
-/// Authored owner. Only static initializers carry tokens and checked local facts.
+/// Authored owner. In reload records, only static initializers carry tokens and checked local facts.
 /// For `static val N: i32 = ((helper()));`, tokens cover `((helper()))`, and
 /// the call fact names `helper` without retaining or traversing its body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,7 +258,9 @@ fn builder(
     module: &CheckedAnalysis,
     owner: BodyOwner,
     name: ResolvedName,
+    kind: SourceBodyKind,
     span: Span,
+    retain_tokens: bool,
     budget: &mut SourceBudget<'_>,
 ) -> Result<BodyBuilder, DefinitionReferenceError> {
     let text = module
@@ -283,10 +286,12 @@ fn builder(
             continue;
         }
         budget.charge(1, 0)?;
-        tokens.push(SourceToken {
-            kind: token.kind,
-            text: text[token.span.start..token.span.end].to_owned(),
-        });
+        if retain_tokens {
+            tokens.push(SourceToken {
+                kind: token.kind,
+                text: text[token.span.start..token.span.end].to_owned(),
+            });
+        }
         token_spans.push(Span {
             start: span.start + token.span.start,
             end: span.start + token.span.end,
@@ -302,9 +307,9 @@ fn builder(
         token_spans,
         body: SourceBody {
             declaration: definition(module, name)?,
-            kind: SourceBodyKind::StaticInitializer,
+            kind,
             tokens,
-            initializer: Some(initializer),
+            initializer: (kind == SourceBodyKind::StaticInitializer).then_some(initializer),
             facts: vec![],
         },
     })
@@ -356,7 +361,9 @@ pub(in crate::source) fn collect(
             module,
             BodyOwner::Static(item.id),
             ResolvedName::Static(item.id),
+            SourceBodyKind::StaticInitializer,
             initializer,
+            true,
             budget,
         )?;
         budget.charge(1, 0)?;

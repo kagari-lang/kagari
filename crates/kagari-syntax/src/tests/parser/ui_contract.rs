@@ -4,7 +4,9 @@ use kagari_base::span::Span;
 use kagari_source::{
     diagnostic::Severity,
     identity::{FileId, FileSpan, Revision},
-    presentation::{DiagnosticLabel, DiagnosticRecord},
+    presentation::{
+        Applicability, DiagnosticLabel, DiagnosticRecord, LabelStyle, Suggestion, TextEdit,
+    },
     source::SourceFile,
 };
 use serde_json::{Value, json};
@@ -17,10 +19,17 @@ use crate::tests::{
 const EXPECTED: &str = r#"[
   {"code":"ONE","severity":"error","primary":{"path":"test.kg","start":0,"end":2},
    "message":"first","labels":[
-     {"span":{"path":"test.kg","start":0,"end":2},"message":"left"},
-     {"span":{"path":"other.kg","start":0,"end":1},"message":"right"}],
-   "notes":["first note","second note"]},
-  {"code":"TWO","severity":"warning","primary":null,"message":"second","labels":[],"notes":[]}
+     {"span":{"path":"test.kg","start":0,"end":2},"style":"primary","message":"left"},
+     {"span":{"path":"other.kg","start":0,"end":1},"style":"secondary","message":"right"}],
+   "notes":["first note","second note"],"helps":["first help","second help"],
+   "suggestions":[
+     {"message":"rename both","applicability":"machine_applicable","edits":[
+       {"span":{"path":"other.kg","start":0,"end":1},"replacement":"z"},
+       {"span":{"path":"test.kg","start":0,"end":2},"replacement":"z"}]},
+     {"message":"remove","applicability":"maybe_incorrect","edits":[
+       {"span":{"path":"test.kg","start":0,"end":2},"replacement":""}]}]},
+  {"code":"TWO","severity":"warning","primary":null,"message":"second",
+   "labels":[],"notes":[],"helps":[],"suggestions":[]}
 ]"#;
 
 #[test]
@@ -31,7 +40,16 @@ fn schema_requires_exact_fields_and_types_without_defaults() {
     let valid: Value = serde_json::from_str(EXPECTED).unwrap();
     assert!(read_expectations(EXPECTED, &sources).is_ok());
     assert!(read_expectations("[]", &sources).unwrap().is_empty());
-    for field in ["code", "severity", "primary", "message", "labels", "notes"] {
+    for field in [
+        "code",
+        "severity",
+        "primary",
+        "message",
+        "labels",
+        "notes",
+        "helps",
+        "suggestions",
+    ] {
         let mut missing = valid.clone();
         missing[0].as_object_mut().unwrap().remove(field);
         assert!(
@@ -50,17 +68,27 @@ fn schema_requires_exact_fields_and_types_without_defaults() {
             );
         }
     }
-    for path in ["primary", "label", "label_span"] {
+    for (path, field) in [
+        ("/0/primary", "path"),
+        ("/0/labels/0", "message"),
+        ("/0/labels/0", "style"),
+        ("/0/labels/0/span", "end"),
+        ("/0/suggestions/0", "message"),
+        ("/0/suggestions/0", "applicability"),
+        ("/0/suggestions/0", "edits"),
+        ("/0/suggestions/0/edits/0", "span"),
+        ("/0/suggestions/0/edits/0", "replacement"),
+    ] {
         let mut incomplete = valid.clone();
-        let (object, field) = match path {
-            "primary" => (&mut incomplete[0]["primary"], "path"),
-            "label" => (&mut incomplete[0]["labels"][0], "message"),
-            _ => (&mut incomplete[0]["labels"][0]["span"], "end"),
-        };
-        object.as_object_mut().unwrap().remove(field);
+        let object = incomplete
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
+        object.remove(field).unwrap();
         assert!(
             read_expectations(&incomplete.to_string(), &sources).is_err(),
-            "{path}"
+            "{path}/{field}"
         );
     }
     for text in [
@@ -69,7 +97,7 @@ fn schema_requires_exact_fields_and_types_without_defaults() {
         "null",
         "[null]",
         "[] trailing",
-        r#"[["ONE","error",null,"first",[],[]]]"#,
+        r#"[["ONE","error",null,"first",[],[],[],[]]]"#,
     ] {
         assert!(read_expectations(text, &sources).is_err(), "{text}");
     }
@@ -84,6 +112,17 @@ fn schema_requires_exact_fields_and_types_without_defaults() {
             "\"message\":\"left\",\"message\":\"left\"",
         ),
         ("\"message\":\"left\"", "\"extra\":0,\"message\":\"left\""),
+        (
+            r#""style":"primary""#,
+            r#""style":"primary","style":"primary""#,
+        ),
+        (r#""edits":["#, r#""edits":[],"edits":["#),
+        (r#""edits":["#, r#""extra":0,"edits":["#),
+        (
+            r#""replacement":"z""#,
+            r#""replacement":"z","replacement":"z""#,
+        ),
+        (r#""replacement":"z""#, r#""extra":0,"replacement":"z""#),
     ] {
         let invalid = EXPECTED.replace(field, replacement);
         assert_ne!(invalid, EXPECTED, "probe must change its input");
@@ -114,30 +153,44 @@ fn schema_validates_all_locations_and_ordered_element_types() {
         json!(["test.kg", 0, 2]),
     ] {
         let mut invalid = valid.clone();
-        invalid[0]["labels"][0]["span"] = span.clone();
+        invalid[0]["labels"][1]["span"] = span.clone();
         assert!(
             read_expectations(&invalid.to_string(), &sources).is_err(),
             "label {span}"
         );
+        invalid = valid.clone();
+        invalid[0]["suggestions"][0]["edits"][1]["span"] = span.clone();
+        assert!(
+            read_expectations(&invalid.to_string(), &sources).is_err(),
+            "edit {span}"
+        );
+        invalid = valid.clone();
         if !span.is_null() {
-            invalid = valid.clone();
-            invalid[0]["primary"] = span;
-            assert!(
-                read_expectations(&invalid.to_string(), &sources).is_err(),
-                "primary"
-            );
+            // An independent primary range must be checked even without a label.
+            invalid[0]["labels"] = json!([]);
         }
+        invalid[0]["primary"] = span;
+        assert!(
+            read_expectations(&invalid.to_string(), &sources).is_err(),
+            "invalid primary or primary label without a span"
+        );
     }
     for (field, value) in [
         ("severity", json!("info")),
         ("severity", json!({"error": null})),
         (
             "labels",
-            json!([[{"path":"test.kg","start":0,"end":2}, "left"]]),
+            json!([[{"path":"test.kg","start":0,"end":2}, "primary", "left"]]),
         ),
         ("labels", json!([null])),
         ("notes", json!([null])),
         ("notes", json!([42])),
+        ("helps", json!([null])),
+        ("suggestions", json!([null])),
+        (
+            "suggestions",
+            json!([["rename", "machine_applicable", [{"span":{"path":"test.kg","start":0,"end":2},"replacement":"z"}]]]),
+        ),
     ] {
         let mut invalid = valid.clone();
         invalid[0][field] = value;
@@ -146,19 +199,50 @@ fn schema_validates_all_locations_and_ordered_element_types() {
             "{field}"
         );
     }
+    for (path, value) in [
+        (
+            "/0/labels/0/span",
+            json!({"path":"other.kg","start":0,"end":1}),
+        ),
+        ("/0/labels/1/style", json!("unknown")),
+        ("/0/labels/1/style", json!({"secondary":null})),
+        ("/0/labels/1/style", json!("primary")),
+        ("/0/suggestions/0/applicability", json!("automatic")),
+        (
+            "/0/suggestions/0/applicability",
+            json!({"machine_applicable":null}),
+        ),
+        ("/0/suggestions/0/edits", json!([])),
+        (
+            "/0/suggestions/0/edits/0",
+            json!([{"path":"test.kg","start":0,"end":2},"z"]),
+        ),
+        ("/0/suggestions/0/edits/0/replacement", json!(false)),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(
+            read_expectations(&invalid.to_string(), &sources).is_err(),
+            "{path}"
+        );
+    }
 }
 
 #[test]
-fn projection_rejects_uncaptured_stale_and_invalid_primary_and_label_spans() {
+fn projection_rejects_uncaptured_stale_and_invalid_primary_label_and_edit_spans() {
     let source = common::source("π\r\nx");
     let span = source.span(Span::new(0, 2)).unwrap();
     let record = DiagnosticRecord {
         code: "ONE".into(),
+        slug: None,
+        truncated: false,
         severity: Severity::Error,
         span: Some(span),
         message: "first".into(),
         labels: vec![],
         notes: vec![],
+        helps: vec![],
+        suggestions: vec![],
     };
     let mut wrong_file = span;
     wrong_file.file = FileId::fresh();
@@ -187,14 +271,32 @@ fn projection_rejects_uncaptured_stale_and_invalid_primary_and_label_spans() {
         let mut label = record.clone();
         label.labels.push(DiagnosticLabel {
             span,
+            style: LabelStyle::Secondary,
             message: "bad".into(),
         });
         assert!(project_records(&[label], &[&source]).is_err());
+        // Suggestion construction already rejects reversed ranges.
+        if span.range.start <= span.range.end {
+            let mut edit = record.clone();
+            edit.suggestions.push(
+                Suggestion::new(
+                    "bad".into(),
+                    vec![TextEdit {
+                        span,
+                        replacement: String::new(),
+                    }],
+                    Applicability::Unspecified,
+                )
+                .unwrap(),
+            );
+            assert!(project_records(&[edit], &[&source]).is_err());
+        }
     }
     let same_name_wrong_file = common::source(source.text());
     assert!(project_records(slice::from_ref(&record), &[&same_name_wrong_file]).is_err());
     assert!(project_records(&[record], &[&source, &same_name_wrong_file]).is_err());
-    assert!(read_expectations(EXPECTED, &[&source, &same_name_wrong_file]).is_err());
+    let other = SourceFile::new("other.kg", "y");
+    assert!(read_expectations(EXPECTED, &[&source, &same_name_wrong_file, &other]).is_err());
 }
 
 #[test]
@@ -207,28 +309,63 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
     let records = vec![
         DiagnosticRecord {
             code: "ONE".into(),
+            slug: None,
+            truncated: false,
             severity: Severity::Error,
             span: Some(left),
             message: "first".into(),
             labels: vec![
                 DiagnosticLabel {
                     span: left,
+                    style: LabelStyle::Primary,
                     message: "left".into(),
                 },
                 DiagnosticLabel {
                     span: right,
+                    style: LabelStyle::Secondary,
                     message: "right".into(),
                 },
             ],
             notes: vec!["first note".into(), "second note".into()],
+            helps: vec!["first help".into(), "second help".into()],
+            suggestions: vec![
+                Suggestion::new(
+                    "rename both".into(),
+                    vec![
+                        TextEdit {
+                            span: right,
+                            replacement: "z".into(),
+                        },
+                        TextEdit {
+                            span: left,
+                            replacement: "z".into(),
+                        },
+                    ],
+                    Applicability::MachineApplicable,
+                )
+                .unwrap(),
+                Suggestion::new(
+                    "remove".into(),
+                    vec![TextEdit {
+                        span: left,
+                        replacement: String::new(),
+                    }],
+                    Applicability::MaybeIncorrect,
+                )
+                .unwrap(),
+            ],
         },
         DiagnosticRecord {
             code: "TWO".into(),
+            slug: None,
+            truncated: false,
             severity: Severity::Warning,
             span: None,
             message: "second".into(),
             labels: vec![],
             notes: vec![],
+            helps: vec![],
+            suggestions: vec![],
         },
     ];
     let expected = read_expectations(EXPECTED, &sources).unwrap();
@@ -243,6 +380,7 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
         |r| r[0].labels[0].span.range.end = 4,
         |r| r[0].labels[0].span = r[0].labels[1].span,
         |r| r[0].labels[0].message.push('!'),
+        |r| r[0].labels[0].style = LabelStyle::Secondary,
         |r| r[0].labels.swap(0, 1),
         |r| {
             r[0].labels.pop();
@@ -257,6 +395,25 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
             r[0].notes.pop();
         },
         |r| r[0].notes.push("extra".into()),
+        |r| r[0].helps.swap(0, 1),
+        |r| r[0].helps[0].push('!'),
+        |r| r[0].helps.clear(),
+        |r| r[0].suggestions.swap(0, 1),
+        |r| r[0].suggestions.clear(),
+        |r| r[0].suggestions[0].message.push('!'),
+        |r| r[0].suggestions[0].applicability = Applicability::HasPlaceholders,
+        |r| change_edits(&mut r[0].suggestions[0], |edits| edits.swap(0, 1)),
+        |r| change_edits(&mut r[0].suggestions[0], |edits| edits.truncate(1)),
+        |r| {
+            change_edits(&mut r[0].suggestions[0], |edits| {
+                edits[0].replacement.push('!')
+            })
+        },
+        |r| {
+            change_edits(&mut r[0].suggestions[0], |edits| {
+                edits[1].span.range.end = 4
+            })
+        },
         |r| r.swap(0, 1),
         |r| {
             r.pop();
@@ -272,4 +429,11 @@ fn comparison_detects_every_field_count_and_order_without_normalization() {
             "mutation {index}"
         );
     }
+}
+
+fn change_edits(suggestion: &mut Suggestion, change: impl FnOnce(&mut Vec<TextEdit>)) {
+    let mut edits = suggestion.edits().to_vec();
+    change(&mut edits);
+    *suggestion =
+        Suggestion::new(suggestion.message.clone(), edits, suggestion.applicability).unwrap();
 }

@@ -118,9 +118,11 @@ The JSON root is an **ordered array** of full producer records:
 
 | Object | Required fields |
 | --- | --- |
-| Diagnostic | `code` (string), `severity` (`error` or `warning`), `primary` (span object or explicit `null`), `message` (string), `labels` (ordered label array), `notes` (ordered string array) |
+| Diagnostic | `code` (string), `severity` (`error` or `warning`), `primary` (span object or explicit `null`), `message` (string), `labels` (ordered label array), `notes` and `helps` (ordered string arrays), `suggestions` (ordered alternatives) |
 | Span | `path` (logical source name), `start`, `end` (nonnegative zero-based, end-exclusive UTF-8 byte offsets) |
-| Label | `span` (span object), `message` (string) |
+| Label | `span` (span object), `style` (`primary` or `secondary`), `message` (string, possibly empty) |
+| Suggestion | `message`, `applicability` (`machine_applicable`, `maybe_incorrect`, `has_placeholders` or `unspecified`), `edits` (nonempty ordered array) |
+| Edit | `span` (span object), `replacement` (string) |
 
 All fields are required, including nullable `primary` and empty arrays. Unknown or
 duplicate fields, wrong/null types, positional arrays in place of objects, trailing
@@ -141,10 +143,13 @@ reject lost/stale/foreign/ambiguous locations, not normalize them into matching
 #### CLI streams and normalization
 
 CLI sources pair with explicit mode-specific `.stdout`, `.stderr` and `.exit`
-expectations, including empty streams and failed-command stderr footers. Tests run
+expectations, including empty stderr for failing JSON reports. Tests run
 the actual `kg` binary. Compare human streams byte-for-byte. JSON mode validates
 one complete object per line, with all public fields, ordered diagnostics/labels,
-terminal summary and process status; it is not reduced to the parser/HIR schema.
+terminal summary and process status. Independently tally emitted records by
+final severity and code. Check build products after diagnostics, including
+the order of dependency paths. Compare the collected JSON set with unlimited
+short output when exercising a human display limit.
 Object key order is not a field-value contract, while separate serialization tests
 may deliberately assert exact bytes. Top-level and nested positional substitutes,
 unknown/duplicate/missing fields and malformed summaries fail.
@@ -406,6 +411,31 @@ The [workspace/host example](../examples/package-workspace/README.md) is a runna
 user workflow. It complements boundary assertions rather than duplicating another
 integration suite. CI owns the exhaustive feature/backend/platform matrix;
 `scripts/check_features.py` also checks source-free production dependencies.
+
+### Incremental build and Host scenarios
+
+Use the affected scenario to check a change across owners. Compare a
+successful reused build with independent compilation of the same current
+inputs. A cache hit count alone cannot detect stale source locations,
+incorrect concrete demands or a lost diagnostic.
+
+| Scenario | Independent observations |
+| --- | --- |
+| [Skill purchase](../crates/kagari/tests/sdk_values/game.rs) | Compile against an exported contract. Run a stripped package with installed bindings. Distinguish a completed player mutation, business rejection and asynchronous transport failure at the await site. |
+| [Configuration replacement](../crates/kagari/tests/sdk_values/shared.rs) | Swap table contents under the same Rust schema. Retained projections keep their owner and new lookups see the replacement. A formula edit independently changes the source fingerprint. |
+| [Provider change](../crates/kagari-cli/tests/contracts.rs) | Replace a contract after a verified hit. Compare the affected argument and code with editor analysis. The SDK game scenario changes `Player.add_gold` from `i32` to `i64`. The corrected caller runs under the new installation and rejection leaves the original installation usable. |
+| [Workspace](../crates/kagari-cli/tests/toolchain.rs) | Compare serial and parallel reports. Introduce participation in an acquired dependency. Check the blocked root, independent successful sibling, counts and immutable paths. |
+| [Source replay](../crates/kagari/src/engine/source/replay.rs) | Publish edits around a failed candidate. Retain its [excerpts through eviction](../crates/kagari/src/engine/source/inputs.rs). Check ordinary calls against the latest implementation while [retained invocations](../crates/kagari/tests/async_facade/typed_calls.rs) keep their selected bodies. |
+| [Managed processes](../crates/kagari-cli/tests/managed.rs) | Compare exact and partial hits with forced builds. Check byte ranges after a Unicode edit, lint warnings, traps, both delivery forms, mixed-generation rejection and a new generic instance. |
+| [Compiler queries](../crates/kagari/src/engine/source/driver/incremental/tests.rs) | Check actual body and MIR counts, corrupted record fallback, equal-typed parameter positions, instruction limits and complete package bytes. |
+
+For a project replay of the SDK player change, use a single root with
+[award.kgr](../crates/kagari/tests/fixtures/sdk/values/award.kgr) as the
+entry. Run `kg build --host-contract game=api.contract` twice. Replace the
+export with the wide contract and check E0204 over `amount` without a
+manifest replacement. Use [award-wide.kgr](../crates/kagari/tests/fixtures/sdk/values/award-wide.kgr)
+for the corrected build. The [benchmark](../benchmarks/README.md#incremental-builds-and-source-reload)
+separates process startup, checking, delivery and live publication.
 
 ## Publication and executable-contract test owners
 

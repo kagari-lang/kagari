@@ -4,7 +4,10 @@ use crate::{
     AnalysisResult, AnalyzedModule, analysis::eligibility::BodyEligibility,
     declarations::DeclarationId, resolver::resolved::ResolvedName,
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity};
+use kagari_base::{
+    identity::{DefinitionKind, ModuleIdentity},
+    span::Span,
+};
 use kagari_hir::hir::{
     expr::ExprKind,
     ids::{BodyOwner, HirOwner},
@@ -158,40 +161,22 @@ fn static_cycles_and_runtime_traps_are_checked_without_const_evaluation() {
 #[test]
 fn static_annotations_initializers_and_rebinding_are_fully_checked() {
     for (text, expected) in [
-        (
-            "static val x: i32 = true;",
-            "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
-        ),
-        ("static var x: Missing = 1;", "KG_TYPE_UNKNOWN_ANNOTATION"),
-        ("static val x: _ = 1;", "KG_TYPE_UNKNOWN_ANNOTATION"),
+        ("static val x: i32 = true;", "E0218"),
+        ("static var x: Missing = 1;", "E0107"),
+        ("static val x: _ = 1;", "E0107"),
         (
             "struct Box<T> { val x: T } static val x: Box = Box { x: 1 };",
-            "KG_TYPE_UNKNOWN_ANNOTATION",
+            "E0107",
         ),
-        (
-            "static val x: i32 = 1; fn bad() { x = 2; }",
-            "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
-        ),
-        (
-            "static var x: i32 = 1; fn bad() { x = true; }",
-            "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
-        ),
-        ("static val x: i32 = missing();", "KG_RESOLVE_UNKNOWN_NAME"),
-        (
-            "fn f(x: i32) { static val s: i32 = x; }",
-            "KG_RESOLVE_UNKNOWN_NAME",
-        ),
-        (
-            "fn f<T>() { static val s: T = 1; }",
-            "KG_TYPE_UNKNOWN_ANNOTATION",
-        ),
-        (
-            "fn f() -> i32 { { static var x: i32 = 1; } x }",
-            "KG_RESOLVE_UNKNOWN_NAME",
-        ),
+        ("static val x: i32 = 1; fn bad() { x = 2; }", "E0217"),
+        ("static var x: i32 = 1; fn bad() { x = true; }", "E0218"),
+        ("static val x: i32 = missing();", "E0101"),
+        ("fn f(x: i32) { static val s: i32 = x; }", "E0101"),
+        ("fn f<T>() { static val s: T = 1; }", "E0107"),
+        ("fn f() -> i32 { { static var x: i32 = 1; } x }", "E0101"),
         (
             "fn f() { static val s: i32 = 1; { static var s: i32 = 2; } }",
-            "KG_RESOLVE_DUPLICATE_DECLARATION",
+            "E0108",
         ),
     ] {
         let result = analyze(text);
@@ -269,11 +254,9 @@ fn imported_static_mutability_visibility_and_duplicates_use_value_namespace() {
         "private",
         "fn bad() -> i32 { pkg::state::hidden }",
     );
-    let duplicate = insert(
-        &mut sources,
-        "duplicate",
-        "static val x: i32 = 1; fn x() {} ",
-    );
+    let conflict =
+        "static val x: i32 = 1; fn x() { static val x: i32 = 2; static val x: i32 = 3; }";
+    let duplicate = insert(&mut sources, "duplicate", conflict);
     let snapshot = SemanticDb::default()
         .snapshot(sources.snapshot(), &Default::default())
         .unwrap();
@@ -297,16 +280,23 @@ fn imported_static_mutability_visibility_and_duplicates_use_value_namespace() {
             .into_codegen()
             .is_err()
     );
-    assert!(
-        snapshot
-            .module(duplicate)
-            .unwrap()
-            .analyze(&Default::default())
-            .unwrap()
-            .diagnostics()
-            .iter()
-            .any(|d| matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. }))
-    );
+    let conflicts = snapshot
+        .module(duplicate)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics()
+        .iter()
+        .filter(|d| matches!(&d.kind, DiagnosticKind::DuplicateDeclaration { name } if name == "x"))
+        .map(|d| (d.related().unwrap(), d.span.unwrap()))
+        .collect::<Vec<_>>();
+    let sites = conflict
+        .match_indices('x')
+        .map(|(index, _)| Span::new(index, index + 1))
+        .collect::<Vec<_>>();
+    assert_eq!(conflicts.len(), 2);
+    assert!(conflicts.contains(&(sites[0], sites[1])));
+    assert!(conflicts.contains(&(sites[2], sites[3])));
 }
 
 #[test]

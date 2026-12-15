@@ -1,10 +1,15 @@
 use crate::{
+    CliError,
     args::{ProjectAction, ProjectArgs},
+    checking,
     compact::runtime_engine,
-    project::{locate, output::Product, run_from},
+    progress::Request,
+    project::{Acquisition, build_roots, locate},
+    report::{Report, product::Product},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
+use kagari_lint::policy::Policy;
 use std::{
     collections::BTreeSet,
     fs, iter,
@@ -13,7 +18,35 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-fn fixture() -> PathBuf {
+fn run_from(
+    action: ProjectAction,
+    args: ProjectArgs,
+    jit: bool,
+    cwd: &Path,
+) -> Result<Vec<Product>, CliError> {
+    let mut report = Report::new("build");
+    super::run_from(
+        action,
+        args,
+        jit,
+        cwd,
+        &Request::new("Building", Default::default()),
+        &mut report,
+    )?;
+    assert_eq!(report.summary.failed, 0);
+    Ok(report.products)
+}
+
+fn project_report(args: &ProjectArgs, cwd: &Path, policy: Option<&Policy>) -> Report {
+    checking::project_report(
+        args,
+        cwd,
+        policy,
+        &Request::new("Checking", Default::default()),
+    )
+}
+
+pub(super) fn fixture() -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/cli-projects")
         .join(format!(
@@ -56,7 +89,7 @@ fn fixture() -> PathBuf {
 }
 
 fn artifacts(directory: &Path) -> BTreeSet<PathBuf> {
-    fs::read_dir(directory.join("target/kagari/programs"))
+    fs::read_dir(directory.join("target/kagari/dev/deps"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect()
@@ -91,11 +124,16 @@ fn product_files(products: &[Product]) -> BTreeSet<PathBuf> {
 fn project_builds_select_roots_and_store_independent_artifacts() {
     let directory = fixture();
     // The unselected tool's bad body is irrelevant to this check.
-    run_from(ProjectAction::Check, Default::default(), false, &directory).unwrap();
+    assert_eq!(
+        project_report(&Default::default(), &directory, None)
+            .summary
+            .succeeded,
+        1
+    );
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
     run_from(ProjectAction::Run, Default::default(), false, &directory).unwrap();
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
-    assert!(!directory.join("target/kagari/programs").exists());
+    assert!(!directory.join("target/kagari/dev/deps").exists());
     let all = ProjectArgs {
         workspace: true,
         ..Default::default()
@@ -112,20 +150,27 @@ fn project_builds_select_roots_and_store_independent_artifacts() {
         packages: vec!["tool".into()],
         ..Default::default()
     };
-    assert!(
-        run_from(ProjectAction::Check, tool.clone(), false, &directory)
-            .unwrap_err()
-            .to_string()
-            .contains("diagnostics")
-    );
+    let report = project_report(&tool, &directory, None);
+    assert_eq!(report.summary.failed, 1);
+    assert!(report.has_diagnostic("E0229", "return type mismatch"));
     fs::write(
         directory.join("tool/src/lib.kgr"),
         "pub fn tool() -> i32 { 19 }",
     )
     .unwrap();
-    let error = run_from(app, tool, false, &directory).unwrap_err();
-    assert!(error.to_string().contains("entry"), "{error}");
-    assert!(!directory.join("target/kagari/programs").exists());
+    let mut report = Report::new("build");
+    super::run_from(
+        app,
+        tool,
+        false,
+        &directory,
+        &Request::new("Building", Default::default()),
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(report.summary.failed, 1);
+    assert!(report.has_diagnostic("KG_BUILD", "entry"));
+    assert!(!directory.join("target/kagari/dev/deps").exists());
     let build = ProjectAction::Build(ArtifactKind::Package);
     let products = run_from(build, all, false, &directory).unwrap();
     assert!(!directory.join("target/kagari/declarations").exists());
@@ -247,12 +292,9 @@ fn project_discovery_bounds_and_locked_failures_precede_compilation() {
         locked: true,
         ..Default::default()
     };
-    assert!(
-        run_from(ProjectAction::Check, args, false, &directory)
-            .unwrap_err()
-            .to_string()
-            .contains("existing lock")
-    );
+    let report = project_report(&args, &directory, None);
+    assert_eq!(report.summary.incomplete, 1);
+    assert!(report.has_diagnostic("KG_INPUT", "existing lock"));
     assert!(!directory.join("Kagari.lock").exists());
     assert!(!directory.join("target").exists());
     let args = ProjectArgs {
@@ -293,15 +335,13 @@ fn project_discovery_bounds_and_locked_failures_precede_compilation() {
 
 #[test]
 fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
-    use crate::checking::project_report;
-
     let directory = fixture();
     let all = ProjectArgs {
         workspace: true,
         ..Default::default()
     };
     fs::write(directory.join("app/src/lib.kgr"), "mod hidden; fn broken(").unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(
         report.summary.failed, 1,
@@ -317,14 +357,43 @@ fn check_reports_independent_roots_and_preserves_lock_on_partial_acquisition() {
         "pub fn answer() -> i32 { rules::value() }",
     )
     .unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 0);
     assert_eq!(report.summary.failed, 1);
     let lock = fs::read(directory.join("Kagari.lock")).unwrap();
     fs::remove_file(directory.join("app/src/lib.kgr")).unwrap();
-    let report = project_report(&all, &directory);
+    let report = project_report(&all, &directory, None);
     assert_eq!(report.summary.incomplete, 1);
     assert_eq!(report.summary.failed, 1);
     assert_eq!(report.summary.succeeded, 1);
     assert_eq!(fs::read(directory.join("Kagari.lock")).unwrap(), lock);
+}
+
+#[test]
+fn cancellation_after_admission_stops_the_remaining_roots() {
+    let directory = fixture();
+    let args = ProjectArgs {
+        workspace: true,
+        ..Default::default()
+    };
+    let request = Request::new("Building", Default::default());
+    let acquired = Acquisition::load(&args, &directory, &request).unwrap();
+    let mut report = Report::new("build");
+    let mut admitted = Vec::new();
+    let roots = acquired
+        .project
+        .roots
+        .values()
+        .map(|capture| capture.program.as_ref().unwrap());
+    build_roots(roots, &request, &mut report, |_, inputs| {
+        admitted.push(inputs.root().family.name().to_owned());
+        request.cancel.cancel();
+        Err(CliError::message(1, "cancelled during compilation"))
+    });
+    assert_eq!(admitted, ["app"]);
+    assert_eq!(report.summary.incomplete, 2);
+    assert_eq!(report.summary.failed, 1);
+    assert_eq!(report.summary.succeeded, 0);
+    assert!(report.products.is_empty());
+    assert!(report.has_diagnostic("KG_BUILD", "cancelled during compilation"));
 }

@@ -1,9 +1,19 @@
 [
   {
-    "code": "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
+    "code": "E0218",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "expected `i32`, found `bool`",
+        "span": {
+          "end": 42,
+          "path": "test.kg",
+          "start": 38
+        }
+      },
+      {
+        "style": "secondary",
+        "message": "`i32` required here",
         "span": {
           "end": 35,
           "path": "test.kg",
@@ -11,12 +21,14 @@
         }
       }
     ],
-    "message": "assignment type mismatch: expected `i32`, found `bool`",
+    "message": "assignment type mismatch",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
-      "end": 35,
+      "end": 42,
       "path": "test.kg",
-      "start": 34
+      "start": 38
     },
     "severity": "error"
   }

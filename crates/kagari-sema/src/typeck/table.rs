@@ -902,6 +902,7 @@ pub(crate) fn match_implementation_header(
 }
 
 mod body_references;
+pub(crate) mod persistent;
 pub mod propagation;
 
 impl TypeTable {
@@ -1107,6 +1108,15 @@ impl TypeTable {
 
     pub(crate) fn place_type_ref(&self, id: PlaceId) -> Option<&Ty> {
         self.bodies.get(id)?.places.get(id.index())
+    }
+
+    /// Borrow the selected definition without projecting local slots or cloning substitutions.
+    pub(super) fn call_definition(&self, id: ExprId) -> Option<&DefinitionId> {
+        match &self.bodies.get(id)?.calls.get(&id.relative())?.target {
+            CallTarget::Function(id) | CallTarget::SourceFunction(id) => Some(id),
+            CallTarget::TraitMethod { method, .. } => Some(method),
+            CallTarget::Value | CallTarget::TerminatingCallee => None,
+        }
     }
 
     /// Returns the recorded selected callable and applied signature, or `None` when no such fact was recorded.

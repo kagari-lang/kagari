@@ -37,7 +37,7 @@ impl<'call> NativeCtx<'call, '_> {
         {
             return Err(Fault::InvalidAggregateLayout.into());
         }
-        let root = self.alloc_payload_root(tag, payload)?;
+        let root = self.execution.alloc_payload_root(tag, payload)?;
         let heap = &mut self.execution.heap;
         heap.with_scope(|scope| {
             for (index, field) in fields.into_iter().enumerate() {

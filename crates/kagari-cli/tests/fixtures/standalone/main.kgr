@@ -1,0 +1,8 @@
+mod bonus;
+
+use std::io::println;
+
+fn main() {
+    val score = bonus::award(2147483647);
+    println("score={score}");
+}

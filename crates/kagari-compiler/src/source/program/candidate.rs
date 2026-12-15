@@ -32,6 +32,7 @@ pub(super) struct CandidateInputs<'a> {
 pub(super) fn build(
     mut frozen: FrozenProgram,
     inputs: &CandidateInputs<'_>,
+    before_optimization: Option<&dyn Fn()>,
 ) -> Result<VerifiedMirProgram, SourceProgramError> {
     #[cfg(test)]
     crate::source::work_metrics::candidate();
@@ -89,6 +90,15 @@ pub(super) fn build(
     let mut budget = Budget::new(Default::default(), &options.cancel).map_err(boxing_error)?;
     boxing_evidence::attach(&mut evidence, &boxing_proofs, &mut budget).map_err(boxing_error)?;
     evidence.source_manifest = Some(manifest);
+    if let Some(notify) = before_optimization {
+        let cancelled = |_| SourceProgramError::Lowering {
+            module: Box::new(root.clone()),
+            error: MirLoweringError::Cancelled,
+        };
+        cancel.check().map_err(cancelled)?;
+        notify();
+        cancel.check().map_err(cancelled)?;
+    }
     optimize_program(
         MirProgram {
             overflow: options.overflow,

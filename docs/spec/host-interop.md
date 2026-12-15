@@ -2,9 +2,10 @@
 
 Kagari declarations define script-visible types, functions, fields and methods.
 The host selects and seals executable provider contracts before linking an
-application. Rust values and dynamically scoped loans remain outside the script
-heap. A verified program may name only declarations and operations for which it
-carries checked contracts.
+application. External Host state and dynamically scoped loans remain outside
+the script heap. A verified program may name only declarations and operations
+for which it carries checked contracts. See the SDK's
+[ownership models](embedding-api.md#ownership-models) for choosing a carrier.
 
 ## Type registration
 
@@ -13,9 +14,9 @@ Use `HostPackage::install` or `install_with_providers` with trusted
 identities and signatures before configuring callbacks. `bind_type` and
 `bind_derived` bind a checked Host root schema to one Rust payload type.
 `#[derive(HostType)]` projects explicitly declared fields from that Rust type.
-Derived bindings must agree with the independent Kagari schema. `register_host`
-creates a root from a live owned payload. `scope_host` lends external state
-within a synchronous scope and verifies its cleanup on all exits.
+Derived bindings must agree with the independent Kagari schema.
+Registration of the schema is separate from granting an actor
+[access to an instance](#external-host-access-and-scope).
 
 For example, `host struct Player { var health: i32 }` declares a readable and
 writable field whose checked carrier is `i32`. Registration must authorize the
@@ -75,6 +76,34 @@ the actor, schema, generation and borrow conflicts before lending a Rust value.
 intermediate views remain in their callback scope. A reentrant trap unwinds the
 inner suffix and restores outer access before the callback continues.
 
+For a synchronous SDK Host method, the first parameter is the exact Host
+receiver. Its passing style grants a shared or exclusive loan. Borrowed
+`&str` inputs use shared String views. Other arguments and the result use
+Value conversion, including registered records, collections, `Option` and
+`Result`. A method may take or return a registered
+[Shared snapshot](embedding-api.md#rust-snapshot-ownership), even inside
+a structural wrapper such as `Option<Shared<Skill>>`. The verifier requires
+the visible opaque declaration. Installation also checks the snapshot
+carrier. An ordinary `NativeRoot<T>` can only cross this adapter in a
+registered DTO, which retains its own actor and type checks.
+
+The verifier checks the closed signature, passing styles and effect summary.
+Installation independently checks the Rust payload, access and exact binding.
+The effect summary allows allocation, traps and changes to external
+services even for shared receivers. Only the receiver loan and handle access
+determine whether the callback can obtain mutable payload access. Field
+write permission is checked separately.
+
+For example, calling `player.send(text, reward)` evaluates the receiver and
+arguments once in order. Decoding a map field of `reward` may run script.
+After conversion the Runtime checks the live receiver, schema, generation,
+access and conflicting reservations. Borrowed strings and the payload loan
+are confined to the synchronous closure, which cannot reenter the VM, collect
+or suspend. The loan ends before encoding an owned return value. A failed
+argument conversion skips the closure. A failed return conversion preserves
+a message already sent. A nested method call from a reentrant `HostFn` sees
+its outstanding reservations even after a payload accessor returns.
+
 Inherent methods, explicit Native trait implementations and associated functions
 resolve through checked declaration and application identities. A trait default
 has implicit `Self`; use a Script body, optionally calling a closed Native helper.
@@ -94,8 +123,15 @@ registration and link admission.
 ### Native payload accounting
 
 `bind_native_storage::<T>` associates one authorized opaque declaration with
-its exact managed payload, separately from external Host roots. An edge-free
-`NativeData` payload cannot hide managed references. Script collections and
+its exact managed payload, separately from external Host roots. The linked
+image admits only the payloads it resolved. A short name or matching Rust
+layout cannot substitute for the installed declaration and storage tag.
+
+The [NativeData contract](../../crates/kagari-runtime/src/native/payload.rs)
+requires fixed-size, edge-free data. Every field must satisfy it recursively.
+Copying or editing the payload must preserve that invariant. An empty trace
+function cannot justify hidden references, actor roots, pointers, interior
+mutation or indirectly owned allocations. Script collections and
 [Alloc buffers](../architecture/runtime.md#arrays-buffers-and-guards) are not
 Rust payload registrations. An exact struct carrier can preserve identity but
 cannot expose private storage or imply a Rust collection conversion.
@@ -106,15 +142,68 @@ payload. A displaced edge remains temporarily rooted through a collecting
 safepoint. Cleanup releases loans, scratch and roots when a call returns, traps,
 is cancelled or exhausts call depth.
 
+### Snapshot projection safety
+
+A [Shared handle](../../crates/kagari-runtime/src/native/shared.rs) pairs a
+strong `Arc<dyn Snapshot>` owner with a private typed `NonNull<T>` target.
+Selecting an element once avoids repeating the lookup on every read.
+The implementation relies on all of the following conditions.
+
+- **Stable storage.** The strong [Arc owner](https://github.com/rust-lang/rust/blob/1.100.0/library/alloc/src/sync.rs#L1913-L1941)
+  keeps the original allocation alive.
+  Every reachable field and element, including skipped fields, satisfies
+  the unsafe `Snapshot` contract. Interior mutation, borrowed data, pointers
+  into another owner, actor roots and Host capabilities are excluded.
+  A shared owner therefore cannot remove a selected element, move it or
+  reallocate its collection.
+- **Selection.** A `SharedField` selects a direct member without callbacks.
+  An audited [collection view](../../crates/kagari-runtime/src/native/shared/collections.rs)
+  selects an element borrowed from its immutable source. The child retains
+  the same original owner after every ancestor drops. A matching Rust
+  lifetime alone cannot prove that an arbitrary selector returned a member.
+- **Transfer and release.** [`NonNull::as_ref`](https://github.com/rust-lang/rust/blob/1.100.0/library/core/src/ptr/non_null.rs#L425-L456)
+  reborrows the target only for the handle's lifetime. The implementation
+  never writes through it. Both owner and target are `Send + Sync`.
+  Their complete graph is immutable and destruction on any thread can only
+  release owned snapshot data, without user callbacks or VM reentry.
+  These conditions justify transferring the pair across threads.
+
+A manual implementation must uphold the same proof. The actor's Native
+slot has no managed edges and releases one strong share on retirement.
+Collection timing is unspecified. Keeping one projected child can retain
+an entire table. Script publication still requires the exact installed
+[snapshot schema](embedding-api.md#rust-snapshot-ownership).
+
 ## External Host access and scope
 
-A durable Host root can be used through an authorized capability of the same
-actor. Progress, scope termination or revocation can make a capability stale.
-A scoped external reference is limited to the borrow validation of the active
-call and cannot escape via a return value, aggregate, closure or parked Future.
-A Host result must pass the same lifetime and owner checks before becoming
-visible to script. Readonly views constrain the selected alias. Another alias
-can mutate a shared object through its own valid access.
+[`register_host`](../../crates/kagari-runtime/src/api/runtime/host.rs) moves
+an owned payload into one actor's Rust store. `root_host` creates a
+`HostRoot<T>` proxy. `remove_host` revokes the registration even if a Rust root or boxed
+script interface keeps the proxy alive. Reusing the slot never revalidates
+the old generation. A [scoped entry](embedding-api.md#scoped-external-host-entry)
+instead lends `&mut T` for one synchronous activation. Its capability expires
+on return, trap, cancellation or unwind. A nested call can return that
+capability within the active scope, but it cannot escape to Rust.
+
+Both routes check actor, schema, generation, access and loan conflicts.
+Shared loans can coexist. An exclusive loan conflicts with any other
+loan on the same registration. A live reservation blocks removal.
+Readonly access constrains the selected alias. Another authorized alias
+may write when the loan permits it.
+
+The [runtime](../../crates/kagari-runtime/src/vm/host.rs) distinguishes
+ordinary storage from retention by a computation.
+
+- Neither scoped nor durable capabilities can be written directly into
+  ordinary script storage such as arrays, record fields or statics.
+  Tuples are transparent to this check. A rejected store preserves the
+  previous value and effects already completed while evaluating operands.
+- Retention checks inspect reachable values, including closure cells and
+  boxed interfaces, before parking. A scoped capability or one under an
+  active reservation cannot be retained. A durable proxy can remain
+  reachable after revocation, but subsequent access or transfer still
+  requires a live capability. Host results undergo the same ownership and
+  authority checks before transfer, including nested result components.
 
 ## Kagari-side semantics
 
@@ -140,12 +229,21 @@ never turns a borrowed payload into an unrestricted reference.
 
 ### Completion transport foundation
 
-A detached completion handle can transfer an owned scalar or string result or a
-failure into the actor's producer slot. Completion wakes the driver, and the
+The [detached completion](embedding-api.md#typed-async-calls-scheduling-and-native-waits)
+transfers an owned scalar, string, structural result or Host failure into
+the actor's producer slot. Completion wakes the driver, and the
 actor validates and adopts the value before exposing the result. A Rust borrow
 cannot cross suspension.
 
 ### Registered cold producers and VM waits
+
+The [async registration routes](embedding-api.md#registering-asynchronous-native-functions)
+snapshot owned arguments inside the Native call. Input conversion errors
+carry the argument index and prevent startup. A queued producer receives
+only detached values, a completion and a cancellation token. A spawned
+worker can receive the token but never the endpoint. The endpoint can
+publish a Rust value or failure without entering the VM. The driver remains
+responsible for output conversion and script resumption.
 
 A cold Future retains its selected body and provider,
 while ordinary calls from that body select current code. Cancellation of one

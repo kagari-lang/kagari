@@ -10,7 +10,7 @@ pub(crate) mod debug;
 pub(super) mod dispatch;
 pub(crate) mod driver;
 pub(crate) mod dto;
-mod futures;
+pub(crate) mod futures;
 mod hashing;
 mod host;
 mod interfaces;
@@ -86,7 +86,7 @@ impl Default for RuntimeLimits {
     }
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 pub(super) enum Fault {
     #[error("compact execution cancelled")]
     Cancelled,
@@ -123,6 +123,12 @@ pub(super) enum Fault {
 
     #[error("duplicate DTO aggregate member")]
     DtoDuplicateMember,
+
+    #[error("duplicate map key")]
+    DtoDuplicateKey,
+
+    #[error("duplicate set element")]
+    DtoDuplicateElement,
 
     #[error("missing DTO aggregate member")]
     DtoMissingMember,
@@ -193,6 +199,9 @@ pub(super) enum Fault {
     #[error("compact image does not match the publication base")]
     StaleImage,
 
+    #[error("pending result requires an installed type with no actor-local fields")]
+    InvalidCompletion,
+
     #[error("Future is already claimed")]
     FutureClaimed,
 
@@ -234,7 +243,7 @@ pub(super) enum Fault {
 }
 
 /// A Compact execution or actor-access failure, distinct from a returned `Err`.
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 #[error("{}", .fault)]
 pub struct ExecutionError {
     pub(super) fault: Fault,
@@ -287,6 +296,18 @@ impl Location {
 }
 
 impl ExecutionError {
+    /// A batch adapter runs script during conversion. Keep the outer stage
+    /// and field path while reporting the failing instruction inside the call.
+    fn conversion_location(mut fault: &Fault) -> Option<&Location> {
+        loop {
+            fault = match fault {
+                Fault::Conversion { cause, .. } | Fault::DtoMember { cause, .. } => cause,
+                Fault::NativeCallback(error) => return error.location.as_ref(),
+                _ => return None,
+            };
+        }
+    }
+
     fn at(fault: Fault, fallback: Option<Location>) -> Self {
         match fault {
             Fault::NativeCallback(error) => match Arc::try_unwrap(error) {
@@ -318,8 +339,8 @@ impl ExecutionError {
                 }
             }
             fault => Self {
+                location: Self::conversion_location(&fault).cloned().or(fallback),
                 fault,
-                location: fallback,
             },
         }
     }

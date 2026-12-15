@@ -1,9 +1,34 @@
 [
   {
-    "code": "KG_TYPE_CONST_CYCLE",
+    "code": "E0211",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
+        "span": {
+          "end": 62,
+          "path": "test.kg",
+          "start": 37
+        }
+      }
+    ],
+    "message": "unknown const type `Count` in const `SIZE`",
+    "notes": [],
+    "helps": [],
+    "suggestions": [],
+    "primary": {
+      "end": 62,
+      "path": "test.kg",
+      "start": 37
+    },
+    "severity": "error"
+  },
+  {
+    "code": "E0214",
+    "labels": [
+      {
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 18,
           "path": "test.kg",
@@ -13,10 +38,36 @@
     ],
     "message": "cyclic const dependency involving `A`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 18,
       "path": "test.kg",
       "start": 1
+    },
+    "severity": "error"
+  },
+  {
+    "code": "E0214",
+    "labels": [
+      {
+        "style": "primary",
+        "message": "",
+        "span": {
+          "end": 62,
+          "path": "test.kg",
+          "start": 37
+        }
+      }
+    ],
+    "message": "cyclic const dependency involving `SIZE`",
+    "notes": [],
+    "helps": [],
+    "suggestions": [],
+    "primary": {
+      "end": 62,
+      "path": "test.kg",
+      "start": 37
     },
     "severity": "error"
   }

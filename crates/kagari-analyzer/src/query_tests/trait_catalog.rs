@@ -264,7 +264,7 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
             .unwrap()
             .diagnostics()
             .iter()
-            .filter(|d| d.kind.code() == "KG_TYPE_ARGUMENT_TYPE_MISMATCH")
+            .filter(|d| d.kind.code() == "E0204")
             .count(),
         1
     );
@@ -274,7 +274,7 @@ fn imported_methods_keep_checked_parameters_self_types_and_source_targets() {
             .unwrap()
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME")
+            .any(|d| d.kind.code() == "E0101")
     );
     let methods = facts
         .lowered
@@ -322,7 +322,7 @@ fn invalid_method_parameter_does_not_discard_later_parameters_or_cascade_errors(
             .unwrap()
             .diagnostics()
             .iter()
-            .filter(|d| d.kind.code() == "KG_TYPE_ARGUMENT_TYPE_MISMATCH")
+            .filter(|d| d.kind.code() == "E0204")
             .count(),
         1
     );
@@ -355,7 +355,7 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
                 .unwrap()
                 .diagnostics()
                 .iter()
-                .any(|d| d.kind.code() == "KG_TYPE_AMBIGUOUS_METHOD"),
+                .any(|d| d.kind.code() == "E0112"),
             "{:?}",
             file.analyze(&Default::default()).unwrap().diagnostics()
         );
@@ -364,7 +364,7 @@ fn ambiguous_methods_have_no_call_target_and_duplicate_bounds_do_not_create_ambi
                 .unwrap()
                 .diagnostics()
                 .iter()
-                .filter(|d| d.kind.code() == "KG_RESOLVE_UNKNOWN_NAME")
+                .filter(|d| d.kind.code() == "E0101")
                 .count(),
             1
         );
@@ -489,7 +489,7 @@ fn imported_method_contract_edits_refresh_consumers_and_preserve_old_snapshots()
         changed
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_TYPE_RETURN_TYPE_MISMATCH")
+            .any(|d| d.kind.code() == "E0229")
     );
     assert_eq!(
         changed_project.queries().body_type_at(&changed, method),

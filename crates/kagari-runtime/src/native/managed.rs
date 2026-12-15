@@ -1,10 +1,73 @@
-//! Exact declaration metadata for Compact managed Native carriers.
+//! Resolve module-relative names and exact Native targets at registration.
+
+use std::iter;
 
 use kagari_base::identity::{
     DefinitionKind, MAX_IDENTITY_PATH_BYTES, MAX_IDENTITY_PATH_SEGMENTS, ModuleIdentity,
     definition::DefinitionId,
 };
-use kagari_types::ty::Ty;
+use kagari_types::ty::{NominalTy, Ty};
+
+use super::binding::ReferenceType;
+
+/// The module registering this payload supplies its declaration owner.
+pub enum ModuleRelative {}
+
+/// The carrier already describes an exact script type.
+pub enum ExactTarget {}
+
+/// A Native payload name resolved at installation. The name alone never
+/// authorizes access to a script declaration or to an actor's payload.
+pub trait NativeIdentity: 'static {
+    type Origin;
+    const NAME: &'static str;
+
+    /// Optional exact module and name for a provider-defined carrier.
+    const PATH: Option<&'static str> = None;
+
+    /// An exact carrier must match the entire installed type, including arguments.
+    fn exact_type() -> Option<Ty> {
+        None
+    }
+}
+
+impl<T: ManagedType> NativeIdentity for T {
+    type Origin = ExactTarget;
+    const NAME: &'static str = T::TARGET.name();
+
+    fn exact_type() -> Option<Ty> {
+        Some(T::ty())
+    }
+}
+
+/// Resolve a closed, top-level opaque declaration for a registration.
+/// The caller still has to verify the declaration and bind its Rust storage.
+pub fn native_type<T: NativeIdentity>(id: &DefinitionId) -> Option<Ty> {
+    if id.depth() != 1
+        || id.kind() != Some(DefinitionKind::NativeType)
+        || id.name() != Some(T::NAME)
+        || id.occurrence() != Some(0)
+    {
+        return None;
+    }
+    if let Some(path) = T::PATH {
+        let owner = id.module();
+        let target = iter::once(owner.package().as_str())
+            .chain(owner.segments())
+            .chain([T::NAME]);
+        if !path.split("::").eq(target) {
+            return None;
+        }
+    }
+    let ty = Ty::native_object(NominalTy {
+        declaration: id.clone(),
+        arguments: Vec::new(),
+        associated_types: Default::default(),
+    });
+    T::exact_type()
+        .is_none_or(|target| target == ty)
+        .then_some(ty)
+}
 
 /// The script declaration of a Rust managed Native carrier. This describes a
 /// type, not a payload layout, storage registration, or capability.
@@ -27,6 +90,16 @@ pub trait ManagedType: 'static {
 
 /// The exact package, lexical module path, and name of a top-level opaque
 /// `native struct`. Use the owning declaration, not an import alias.
+///
+/// A rename on a derived carrier must agree with the descriptor's name.
+/// ```compile_fail,E0080
+/// use kagari_derive::NativeType;
+/// use kagari_runtime::compact::NativeTarget;
+/// const COUNTER: NativeTarget = NativeTarget::new("game", &[], "Counter");
+/// #[derive(Clone, Copy, Debug, NativeType)]
+/// #[kagari(name = "Score", target = COUNTER)]
+/// struct Score(i32);
+/// ```
 #[derive(Clone, Copy, Debug)]
 pub struct NativeTarget {
     package: &'static str,
@@ -68,6 +141,11 @@ impl NativeTarget {
             module,
             name,
         }
+    }
+
+    /// The declared short name, without the package or module path.
+    pub const fn name(self) -> &'static str {
+        self.name
     }
 
     pub fn declaration(self) -> DefinitionId {

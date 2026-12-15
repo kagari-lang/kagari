@@ -286,6 +286,11 @@ comparison, reproducible probe, allocation evidence and timing limitations.
 
 ## Package acceptance and follow-ups
 
+The [source name resolver](../crates/kagari-source/src/source_database.rs)
+can join a `/` session root and `add.kgr` as `//add.kgr` and reject that
+as UNC. Correct the join without admitting UNC names. In-memory callers
+can use `memory:///add.kgr` directly.
+
 [Source packages and workspaces](spec/packages.md) define the implemented local and
 immutable-host source model, one-root/multiple-export Programs, whole-workspace
 locking and host-coordinated rebuild/reload. [Architecture](architecture.md#source-package-inputs)
@@ -776,7 +781,7 @@ Reproduce with
 `cargo test -p kagari-compiler --lib tests::lower::aggregate_instances_are_concrete_deduplicated_and_budgeted_with_functions -- --exact`.
 
 The SDK's `provider_callback_retains_captures_partial_output_and_heap_results` fails during
-parsing with `KG_PARSE_EXPECTED_USE_ALIAS`. The fixture uses the reserved `native` keyword as an
+parsing with `E0008`. The fixture uses the reserved `native` keyword as an
 import alias. The first diagnostic reproduces in a pre-SO00 SDK test binary. The SDK embedding
 fixture owns that follow-up. Reproduce with
 `cargo test -p kagari --lib provider_callback_retains_captures_partial_output_and_heap_results`.
@@ -844,20 +849,6 @@ visibility, scoped trait-query memoization and body-local union-find inference.
 Context-typed bodies can complete in one checked traversal; bodies needing
 non-local inference retry with the existing solver. The full deferred-obligation
 engine is unscheduled pending real-workload evidence.
-
-### Post-FA06 on-disk red-green cache
-
-Deferred beyond FA06. The [joint rollout](#interop-diagnostics-and-incremental-builds)
-owns scheduling. The [incremental build proposal](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
-owns phase scope and local acceptance.
-
-IB06 owns the [red-green cache design and acceptance](incremental-build-and-target-layout-design.md#selective-red-green-persistence).
-Sema tracks dependencies and rebinds checked bodies by `DefinitionId`. The
-compiler owns persisted MIR and compiled products. Persisted concrete
-instances require `ConcreteFunctionIdentity`, including the complete parent
-instance for adapters. Keep expression and trait-goal queries
-transient. Require cross-process comparisons with clean builds, diagnostic
-reprojection, bounded cold fallback and normal checked and executable admission.
 
 ### HIR hash collection policy
 
@@ -1935,39 +1926,55 @@ remain independently queued.
 
 ## Interop, diagnostics and incremental builds
 
-Proposed order, pending activation. The [interop](native-interop-ergonomics-design.md#5-implementation-plan),
-[diagnostics](compiler-diagnostics-ux-design.md#4-implementation-plan) and
-[incremental build](incremental-build-and-target-layout-design.md#7-proposed-implementation-and-acceptance)
-designs own their individual phases. The sequence below coordinates their
-handoffs. JIT optimization has a separate owner and schedule. These phases
-preserve existing backend behavior without requiring JIT changes or speed targets.
+See the [embedding API](spec/embedding-api.md), [diagnostic contract](spec/error-reporting.md#source-tool-diagnostics)
+and [project and explicit compilers](spec/toolchain-tools.md) for current
+behavior. Keep the [cross-layer scenarios](testing.md#incremental-build-and-host-scenarios)
+when changing these boundaries.
 
-| Order | Phases | Handoff |
-| --- | --- | --- |
-| 1 | NI01 | Define registration, synchronous methods, conversion demands and the [callback-free provider contract](native-interop-ergonomics-design.md#provider-contract). |
-| 2 | DX01 → DX02 | Classify failures, retain revision-bound evidence before filtering and expose reports to SDK, CLI and editor consumers. Doing this early reduces SDK rework. |
-| 3 | NI02 → NI03 → NI04 | Extend the same declarations for async calls and Shared snapshots. Validate Host integration and measure boundary costs. |
-| 4 | IB01 | Give `kg`, `kgc` and source builds a shared driver contract, effective options and provider inputs. |
-| 5 | DX03 → DX04 | Connect observers to that driver. Define root outcomes, independent failures and reporting before introducing persistent products. |
-| 6 | IB02 → IB03 | Commit complete generations and reuse exact builds with current report evidence. Preserve each SDK caller's source contract. |
-| 7 | IB04 → IB05 → IB06 | Exchange library units and Host contracts, schedule participating dependencies, then persist selected checked bodies and MIR. |
+### Incremental build follow-ups
 
-DX01–DX02 can proceed independently of the async and Shared implementation.
-DX03–DX04 exercise existing root operations first. Verify cache replay and
-blocked dependency reporting when IB03 and IB05 respectively supply those paths.
+The [four-package measurements](../benchmarks/README.md#incremental-builds-and-source-reload)
+show substantial provider setup even on a complete CLI hit. Partial hits
+reduce work counts without a consistent latency gain on this graph.
+Measure a larger representative game and separate provider preparation,
+declaration checks, candidate validation and admission before extending
+[local compiler sessions](architecture.md#local-compiler-sessions).
+Keep the clean comparison, source reprojection and current demand checks.
+Only consider persisting generated adapters with full parent instance
+identity. Require relocation, origin and retained-update evidence and a
+measured gain before considering Compact fragments.
 
-### Joint acceptance
+### Host integration follow-ups
 
-Extend existing scenarios at the phase that first provides the combined
-behavior. Keep detailed negative cases with their owning subsystem.
+The [embedding guide](spec/embedding-api.md) covers installed providers,
+checked scoped arguments and snapshots. The [boundary measurements](../benchmarks/README.md#host-interop)
+compare per-object and batch updates. Full platform and backend matrices
+remain with CI. Keep these extensions separate from incremental builds.
 
-| Scenario | Required observations |
-| --- | --- |
-| [Skill purchase](native-interop-ergonomics-design.md#game-server) · IB04 | Compile against the exported game contract and run the stripped package with actual bindings. Verify a checked player operation, a business rejection and an async transport failure at the await site. |
-| [Configuration replacement](native-interop-ergonomics-design.md#35-script-reload-and-host-data-updates) · IB03 | Replacing table contents alone leaves the provider fingerprint unchanged. Retained projections see old data and new lookups see the replacement. Editing the formula invalidates the script independently. |
-| Provider change · IB04 | After an exact hit, change `Player.add_gold` from `i32` to `i64`. Check a typed caller against both contracts, compare CLI and editor diagnostics and fix the caller. A new engine loads the new product. The original installation rejects the incompatible update and remains usable. |
-| Workspace · IB05 | Vary worker order with a shared dependency, a blocked root and a successful sibling. Preserve deterministic reports, current immutable paths and root counts. Contrast an unrelated acquired package with a participating provider. |
-| Repeated source reload · IB05 | Start from source, update with cached inputs, edit again, fail a candidate and publish one more source edit. Check replay and retained call selection, the failed candidate's own excerpts after eviction, and ordinary calls using the latest successful body. |
+1. **Actor data and entity lookup.** A shared installation can serve several
+   worlds. Keep services on the installation, world data on the actor and
+   request identity and deadlines on the call. Evaluate scoped access like
+   [Wasmtime Caller](https://docs.wasmtime.dev/api/wasmtime/struct.Caller.html#method.data_mut)
+   with Kagari's additional loan, reentry and suspension checks. Start with
+   host-issued keys containing world, slot and generation. Extend the
+   [purchase scenario](../crates/kagari/tests/sdk_values/game.rs) to reject
+   foreign worlds and stale keys with the same local ID. Resolve anew after
+   suspension without retaining direct Host access.
+2. **Callbacks and subscriptions.** Check installation, signature, actor and
+   capture eligibility before rooting a callable. Reject scoped Host captures.
+   Dispatch by generation, release payload loans before calls and release
+   callback roots once on cancellation or owner teardown. Preserve admitted
+   invocations independently. Extend the [window scenario](../crates/kagari/tests/sdk_values/ui.rs)
+   to check that a named handler selects new code after reload while an existing
+   closure retains its body and capture. Discard queued clicks after slot reuse.
+3. **UI and owned resources.** Keep thread-affine command application on the
+   owning loop and handle a closed loop explicitly. Before allowing general
+   non-Copy resources, define indirect allocation accounting, retained edges,
+   exclusive edits and non-reentrant teardown on the correct thread. Extend
+   [asset processing](../crates/kagari/tests/sdk_values/automation.rs) with an
+   image buffer, an owned snapshot for saving and idempotent close during a
+   save. Check no borrow spans the wait, later edits fail and storage releases
+   once, including GC fallback.
 
 ## Async blocks, structured concurrency and Runtime API
 
@@ -3390,7 +3397,7 @@ remains separate.
 The shared `kagari-exec` crate retains production validators at distinct declaration,
 ABI, named identity, proof, and publication boundaries. Future simplification
 needs evidence of an actual duplicate owner. Broader native codegen, modular
-bytecode archive/delta reload, persistent on-disk incremental builds and optional
+bytecode archive/delta reload, [further build reuse](#incremental-build-follow-ups) and optional
 Option representation changes retain separate acceptance and migration boundaries.
 
 Full workspace tests, platform/sanitizer matrices and Windows x64 AOT deployment

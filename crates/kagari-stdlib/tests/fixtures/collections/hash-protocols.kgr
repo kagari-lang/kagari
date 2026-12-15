@@ -74,6 +74,30 @@ fn map_protocols() -> bool {
     read.len() == 0 && map.get(1) == None && copy.len() == 2 && "{read:?}" == "Map()"
 }
 
+fn entry_snapshot() -> bool {
+    val empty: HashMap<i32, Label> = HashMap::from_entries([]);
+    if !empty.to_entries().is_empty() {
+        return false;
+    }
+    val old = Label { number: 1 };
+    val last = Label { number: 21 };
+    val source = [(1, old), (2, old), (1, last)];
+    val map = HashMap::from_entries(source);
+    source[2] = (1, old);
+    val snapshot = map.to_entries();
+    if snapshot.len() != 2u64 {
+        return false;
+    }
+    map.clear();
+    last.number += 1;
+    val copy = HashMap::from_entries(snapshot);
+    snapshot[0] = (3, old);
+    val Some(retained) = copy.get(1) else {
+        return false;
+    };
+    copy.len() == 2u64 && retained === last && retained.number == 22 && copy.get(2) == Some(old)
+}
+
 fn set_protocols() -> bool {
     val set: HashSet<i32> = HashSet::new();
     if set.insert(7).insert(13) !== set {
@@ -122,6 +146,9 @@ fn main() -> i32 {
     }
     if !set_protocols() {
         return 2;
+    }
+    if !entry_snapshot() {
+        return 3;
     }
     42
 }

@@ -1,0 +1,36 @@
+use alloc::string::String;
+
+use core::future::Future;
+
+use core::result::Result;
+
+use core::result::Result::{Err, Ok};
+
+use core::task::join;
+
+use game::Wallet;
+
+pub async fn buy(wallet: Wallet, price: Future<i32>) -> Result<Wallet, String> {
+    val amount = price.await;
+    if amount > wallet.coins {
+        return Err("insufficient funds");
+    }
+    wallet.coins -= amount;
+    Ok(wallet)
+}
+
+fn balance(reply: Result<Wallet, String>) -> i32 {
+    match reply {
+        Ok(wallet) => wallet.coins,
+        Err(_) => -1,
+    }
+}
+
+pub async fn receive(reply: Future<Result<Wallet, String>>) -> i32 {
+    balance(reply.await)
+}
+
+pub async fn credited(reply: Future<Result<Wallet, String>>, bonus: Future<i32>) -> i32 {
+    val (result, amount) = join(reply, bonus).await;
+    balance(result) + amount
+}

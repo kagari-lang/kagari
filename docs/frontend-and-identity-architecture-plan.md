@@ -1510,7 +1510,7 @@ same results on an archived FA04 `9f79426a5` checkout. The unchanged failures ar
 root impl diagnostic absent), `dependency_generic_implementation_checks_specialized_bounds`
 (expected successful compilation), `source_and_encoded_programs_execute_transitive_calls_and_shared_struct_layouts`
 (expected `kagari-core` artifact membership), and
-`wildcard_import_follows_a_public_standard_module_alias` (`KG_RESOLVE_UNKNOWN_NAME`
+`wildcard_import_follows_a_public_standard_module_alias` (`E0101`
 for `pkg::facade::cmp`). These belong to SDK source-module contract coverage,
 not the FA05 migration. No assertions were weakened. Full-workspace tests and
 exhaustive feature/backend/platform matrices remain CI-only.
@@ -1838,8 +1838,8 @@ SourceSnapshot
 ### FA06 completion — fallible views and bounded semantic reuse
 
 The [analysis handoff](architecture/hir-flow.md) and [HIR guide](architecture/hir.md)
-now own the standing API. The [roadmap](implementation-roadmap.md#post-fa06-on-disk-red-green-cache)
-owns the deferred disk-cache work.
+now own the standing API. [Local compiler sessions](architecture.md#local-compiler-sessions)
+describe the additional validation used for disk reuse.
 
 - **FA06a:** [`SemanticDb`](../crates/kagari-sema/src/db.rs) opens a project through
   declarations only. Later `ProjectView`/`ModuleView` queries prepare signatures,

@@ -59,6 +59,7 @@ pub mod language;
 pub mod program;
 pub mod resolver;
 pub mod semantic;
+mod spelling;
 pub mod typeck;
 pub mod typed_imports;
 pub mod types;

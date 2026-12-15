@@ -1,4 +1,40 @@
 use crate::{ast::views::ItemView, tests::common};
+use kagari_source::diagnostic::DiagnosticKind;
+
+#[test]
+fn recovery_reports_the_unfinished_construct_at_the_next_token() {
+    for (text, token, kind) in [
+        ("trait A }", "}", DiagnosticKind::ExpectedTraitBodyStart),
+        ("impl A }", "}", DiagnosticKind::ExpectedImplBodyStart),
+        ("struct A }", "}", DiagnosticKind::ExpectedStructBodyStart),
+        ("enum A }", "}", DiagnosticKind::ExpectedEnumBodyStart),
+        (
+            "fn f() { if true {} else }",
+            "}",
+            DiagnosticKind::ExpectedElseBranch,
+        ),
+        (
+            "fn f() { match true _ => 0 } }",
+            "_",
+            DiagnosticKind::ExpectedMatchBodyStart,
+        ),
+        (
+            "fn f() { match true { _ 0 } }",
+            "0",
+            DiagnosticKind::ExpectedMatchArmArrow,
+        ),
+    ] {
+        let parsed = common::parse(text);
+        let [error] = &parsed.diagnostics()[..] else {
+            panic!("{text}: {:?}", parsed.diagnostics());
+        };
+        assert_eq!(error.kind, kind, "{text}");
+        let span = error.span.unwrap();
+        assert_eq!(span.start, text.rfind(token).unwrap(), "{text}");
+        assert_eq!(&text[span.start..span.end], token, "{text}");
+        assert_eq!(parsed.module().text(), text);
+    }
+}
 
 #[test]
 fn keeps_partial_syntax_tree_when_parse_has_errors() {

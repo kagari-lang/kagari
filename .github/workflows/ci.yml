@@ -140,8 +140,8 @@ jobs:
       - name: Check paged heap roots, layouts, and finalization
         run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- heap::tests
 
-      - name: Check traced Native mutation and synchronous reentry
-        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- traced_native_edit_roots native_reentry_rebases
+      - name: Check Native projections, traced mutation and synchronous reentry
+        run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- native::shared::tests traced_native_edit_roots native_reentry_rebases
 
       - name: Check Host scopes, parked execution and JIT root handoff
         run: cargo +nightly-2026-10-22 miri test --locked -p kagari-runtime --target x86_64-unknown-linux-gnu --lib -- host::tests vm::scratch task::tests vm::tests::jit_roots
@@ -314,7 +314,7 @@ jobs:
           New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
 
       - name: Test Windows formatter replacement and link contracts
-        run: 'cargo test --locked -p kagari-cli --bin kg formatting:: --no-fail-fast'
+        run: 'cargo test --locked -p kagari-cli --lib formatting:: --no-fail-fast'
 
       - name: Test Windows toolchain command contracts
         run: cargo test --locked -p kagari-cli --test toolchain --no-fail-fast

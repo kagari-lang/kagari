@@ -27,6 +27,10 @@ impl SourceProviders {
         let (source, evidence) = project_core(embedded_core(cancel)?, cancel)?;
         let bundle = InstalledBundle {
             owners: source.package_ids(),
+            generated: Default::default(),
+            explicit: Default::default(),
+            contracts: Default::default(),
+            platform: None,
             aliases: Default::default(),
             prelude: None,
         };
@@ -112,7 +116,7 @@ impl SourceProviders {
             standalone: false,
             bundled,
         };
-        Self::new(capture, evidence.into(), cancel).map(Arc::new)
+        Self::new(capture, evidence.into(), Arc::default(), cancel).map(Arc::new)
     }
 }
 

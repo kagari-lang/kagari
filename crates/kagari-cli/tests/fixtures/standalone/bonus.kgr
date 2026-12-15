@@ -1,0 +1,3 @@
+pub fn award(score: i32) -> i32 {
+    score + 1
+}

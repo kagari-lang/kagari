@@ -15,7 +15,8 @@ use kagari_exec::{
         callable::CallableImplementation,
         executable::ExecutableModule,
         host::HostFieldRef,
-        native::NativeStorageLayout,
+        native::{NativeStorageLayout, snapshot_getter},
+        reference::ReferenceAccess,
         verify::{DeclarationValidationError, type_definition_valid, validate_native_declarations},
     },
     native_import::foundation::FoundationNative,
@@ -26,14 +27,14 @@ use kagari_hir::{
 };
 use kagari_sema::{
     CheckedAnalysis,
-    aggregates::CatalogView,
+    aggregates::{CatalogView, NativeTypeSignature},
     compile_input::native::AuthoredNative,
     resolver::resolved::ResolvedName,
     typeck::{GenericBounds, native_contracts::NativeProofError},
 };
 use kagari_types::{
     language::{binding::future_declaration, constructors::NativeTypeConstructor},
-    ty::{GenericBound, Ty, substitution::TypeTransformError},
+    ty::{GenericBound, NominalTy, Ty, substitution::TypeTransformError},
     visibility::Visibility,
 };
 
@@ -42,6 +43,7 @@ pub(super) struct ProviderEvidence {
     pub(super) host_schemas: Vec<TypeDeclaration>,
     pub(super) host_fields: Vec<HostFieldRef>,
     pub(super) natives: HashMap<DefinitionId, NativeDeclaration>,
+    pub(super) getters: HashMap<DefinitionId, DefinitionId>,
 }
 
 impl ProviderEvidence {
@@ -57,8 +59,8 @@ impl ProviderEvidence {
             .map_err(|_| AdmissionError::Cancelled)?;
         let Some(provider) = provider else {
             match_schemas(module, &catalog, Vec::new(), cancel)?;
-            match_callables(module, Vec::new(), cancel)?;
-            match_storage(module, &catalog, Vec::new(), cancel)?;
+            let natives = match_callables(module, Vec::new(), cancel)?;
+            match_storage(module, &catalog, Vec::new(), &natives, cancel)?;
             return Ok(Self::default());
         };
         let mut records = project_records(module, provider, contains, cancel)?;
@@ -72,11 +74,12 @@ impl ProviderEvidence {
                 error => AdmissionError::invalid_evidence(error),
             })?;
         let natives = match_callables(module, records.native_declarations, cancel)?;
-        match_storage(module, &catalog, records.native_storage, cancel)?;
+        let getters = match_storage(module, &catalog, records.native_storage, &natives, cancel)?;
         Ok(Self {
             host_schemas: records.host_schemas,
             host_fields: records.host_fields,
             natives,
+            getters,
         })
     }
 }
@@ -167,10 +170,12 @@ fn match_storage(
     module: &CheckedAnalysis,
     catalog: &CatalogView<'_>,
     storage: Vec<TypeDeclaration>,
+    natives: &HashMap<DefinitionId, NativeDeclaration>,
     cancel: &CancellationToken,
-) -> Result<(), AdmissionError> {
+) -> Result<HashMap<DefinitionId, DefinitionId>, AdmissionError> {
     let future = future_declaration();
     let mut by_id = HashMap::default();
+    let mut getters = HashMap::default();
     for record in storage {
         cancel.check().map_err(|_| AdmissionError::Cancelled)?;
         if by_id
@@ -194,29 +199,37 @@ fn match_storage(
                 "missing Native type identity",
             ))?;
         if &future == id || NativeTypeConstructor::from_definition(id).is_some() {
+            if !declaration.fields.is_empty() {
+                return Err(AdmissionError::InvalidModule(
+                    "reserved Native type cannot declare fields",
+                ));
+            }
             continue;
         }
         let ty = by_id
             .remove(id)
             .ok_or_else(|| AdmissionError::MissingNativeStorage(id.clone()))?;
-        validate_storage(module, catalog, declaration, id, &ty, cancel)?;
+        let checked = validate_storage(module, catalog, declaration, id, &ty, cancel)?;
+        if !checked.fields.is_empty() {
+            bind_snapshot_fields(catalog, checked, natives, &mut getters, cancel)?;
+        }
     }
     if !by_id.is_empty() {
         return Err(AdmissionError::InvalidModule(
             "provider storage has no checked Native storage declaration",
         ));
     }
-    Ok(())
+    Ok(getters)
 }
 
-fn validate_storage(
+fn validate_storage<'a>(
     module: &CheckedAnalysis,
-    catalog: &CatalogView<'_>,
+    catalog: &CatalogView<'a>,
     declaration: &NativeTypeDeclaration,
     id: &DefinitionId,
     ty: &TypeDef,
     cancel: &CancellationToken,
-) -> Result<(), AdmissionError> {
+) -> Result<&'a NativeTypeSignature, AdmissionError> {
     let source = &module.lowered.source;
     let checked = catalog
         .native_type(id)
@@ -238,7 +251,7 @@ fn validate_storage(
     let layout = NativeStorageLayout::from_definition(id);
     if ty.kind != TypeDefKind::NativeStorage(layout)
         || !ty.fields.is_empty()
-        || !checked.fields.is_empty()
+        || checked.fields.len() != declaration.fields.len()
         || !declaration.trait_bounds.is_empty()
         || ty.generic_params.len() != checked.generic_params.len()
         || ty
@@ -255,6 +268,83 @@ fn validate_storage(
         return Err(AdmissionError::InvalidModule(
             "Native storage declaration and provider contract disagree",
         ));
+    }
+    Ok(checked)
+}
+
+/// A source field has no slot in opaque storage. Its inherent getter needs
+/// executable evidence and the same public access for cross-module calls.
+fn bind_snapshot_fields(
+    catalog: &CatalogView<'_>,
+    owner: &NativeTypeSignature,
+    natives: &HashMap<DefinitionId, NativeDeclaration>,
+    getters: &mut HashMap<DefinitionId, DefinitionId>,
+    cancel: &CancellationToken,
+) -> Result<(), AdmissionError> {
+    let invalid = AdmissionError::InvalidModule("invalid Native snapshot field adapter");
+    if NativeStorageLayout::from_definition(&owner.id) != NativeStorageLayout::Opaque
+        || !owner.generic_params.is_empty()
+        || !owner.bounds.is_empty()
+    {
+        return Err(invalid);
+    }
+    let receiver = Ty::native_object(NominalTy {
+        declaration: owner.id.clone(),
+        arguments: Vec::new(),
+        associated_types: Default::default(),
+    });
+    let mut required = HashMap::default();
+    for field in &owner.fields {
+        cancel.check().map_err(|_| AdmissionError::Cancelled)?;
+        if field.owner != owner.id
+            || field.visibility != Visibility::Public
+            || field.writeability.is_var()
+            || !field.ty.is_concrete()
+            || required
+                .insert(snapshot_getter(&field.name), field)
+                .is_some()
+        {
+            return Err(invalid);
+        }
+    }
+    let before = getters.len();
+    for method in catalog.inherent_methods_for(&receiver, cancel) {
+        let method = method.map_err(|_| AdmissionError::Cancelled)?;
+        if method.owner != receiver || method.declaration.module() != owner.id.module() {
+            continue;
+        }
+        let Some(field) = method
+            .declaration
+            .name()
+            .and_then(|name| required.get(name))
+        else {
+            continue;
+        };
+        let Some(native) = natives.get(&method.declaration) else {
+            return Err(invalid);
+        };
+        let function = &native.function;
+        let signature = &function.signature;
+        if method.visibility != Visibility::Public
+            || function.method_policy.receiver_access != Some(ReferenceAccess::Shared)
+            || function.host_policy.is_some()
+            || !signature.generic_params.is_empty()
+            || !signature.bounds.is_empty()
+            || !matches!(signature.params.as_slice(), [param]
+                if param.name == "self" && !param.mutable && param.ty == receiver)
+            || signature.return_type
+                != catalog.canonical_value_type(&catalog.normalize_type(&field.ty))
+            || native.concrete_result.is_some()
+            || !native.callable_requirements.is_empty()
+            || getters
+                .insert(field.id.clone(), method.declaration.clone())
+                .is_some()
+        {
+            return Err(invalid);
+        }
+    }
+    if getters.len() - before != required.len() {
+        return Err(invalid);
     }
     Ok(())
 }

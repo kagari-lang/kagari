@@ -56,7 +56,8 @@ def no_errors(records):
 
 
 def parse_error(records):
-    return any(str(item.get("code", "")).startswith("KG_PARSE_") for item in records)
+    # Removing the field from `items.length` leaves a dot before the semicolon.
+    return any(item.get("code") == "E0031" for item in records)
 
 
 def cold(client, work):

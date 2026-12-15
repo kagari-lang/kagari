@@ -10,10 +10,11 @@ use crate::{
         refactoring::{self, WorkspaceInputs},
     },
     main_loop::{Event, MainLoop, discovery::DiscoveryState},
+    protocol::source_name,
     state::{ContextKey, ContextVersion},
     transport::{TraceEvent, TraceSignatureReuse},
 };
-use kagari_analyzer::workspace::discovery::DeclarationScan;
+use kagari_analyzer::workspace::{ProjectionError, discovery::DeclarationScan};
 use kagari_base::cancellation::CancellationToken;
 use kagari_sema::db::ProjectView;
 use kagari_source::source::SourceFile;
@@ -302,7 +303,7 @@ impl MainLoop<'_> {
     fn advance_request(&mut self, id: RequestId, mut work: Pending) {
         let decision = match &mut work {
             Pending::Document(document) => self.admission(document),
-            Pending::Refresh(waiting) => match self.discoveries(waiting) {
+            Pending::Refresh(waiting) => match self.workspace_ready(waiting, None) {
                 Ok(true) => Admission::Empty,
                 Ok(false) => Admission::Wait,
                 Err((code, error)) => Admission::Error(code, error),
@@ -315,7 +316,7 @@ impl MainLoop<'_> {
                 Ok(None) => Admission::Wait,
                 Err(error) => Admission::Error(ErrorCode::RequestFailed, error),
             },
-            Pending::FileRename(_, roots) => match self.discoveries(roots) {
+            Pending::FileRename(params, roots) => match self.workspace_ready(roots, Some(params)) {
                 Ok(true)
                     if roots.len() == self.roots.entries.len()
                         && self.contexts.values().all(|slot| slot.outcome.is_some()) =>
@@ -388,13 +389,14 @@ impl MainLoop<'_> {
             return modified();
         }
         let owners = self.context_keys(&document.file);
-        let cross_file = document.request.is_cross_file();
-        let keys: Vec<_> = if cross_file {
+        let all_contexts = document.request.needs_all_contexts();
+        let needs_workspace = document.request.needs_workspace_inputs();
+        let keys: Vec<_> = if all_contexts {
             self.contexts.keys().cloned().collect()
         } else {
             owners.clone()
         };
-        let relevant = if cross_file {
+        let relevant = if all_contexts {
             self.roots.entries.keys().copied().collect()
         } else {
             self.roots.relevant(document.file.name())
@@ -454,12 +456,18 @@ impl MainLoop<'_> {
                     if owners.contains(key) {
                         views.push(view.clone());
                     }
-                    if cross_file {
+                    if needs_workspace {
                         consumers.push(view.clone());
                     }
                 }
                 Some(ContextOutcome::RecoveryDiagnostics(_)) if !owners.contains(key) => {}
                 Some(ContextOutcome::RecoveryDiagnostics(_)) => return Admission::Empty,
+                Some(ContextOutcome::Failed(_))
+                    if !owners.contains(key)
+                        && matches!(
+                            &self.contexts[key].input,
+                            Err(ProjectionError::StaleHost { files, .. }) if !files.contains(&document.file.id())
+                        ) => {}
                 Some(ContextOutcome::Failed(message)) => {
                     return Admission::Error(ErrorCode::RequestFailed, message.clone());
                 }
@@ -471,7 +479,10 @@ impl MainLoop<'_> {
             document.waited = true;
             Admission::Wait
         } else {
-            Admission::Document(views, cross_file.then(|| self.workspace_inputs(consumers)))
+            Admission::Document(
+                views,
+                needs_workspace.then(|| self.workspace_inputs(consumers)),
+            )
         }
     }
 
@@ -484,24 +495,55 @@ impl MainLoop<'_> {
     }
 
     fn workspace_inputs(&self, views: Vec<Arc<ProjectView>>) -> WorkspaceInputs {
-        let physical = self.world.sources.clone();
-        let read_only = physical
-            .files()
-            .filter(|file| {
-                self.roots.entries.values().any(|root| {
-                    root.graph.as_ref().is_some_and(|graph| {
-                        graph.owners(file.id()).is_empty()
-                            && graph.contains_declaration_path(file.name())
-                    })
-                })
-            })
-            .map(|file| file.id())
+        // A quick fix commonly touches only the open file. Check editability on
+        // the worker for actual targets instead of walking all files on main.
+        let graphs = self
+            .roots
+            .entries
+            .values()
+            .filter_map(|root| root.graph.clone())
+            .collect();
+        let versions = self
+            .text
+            .open
+            .iter()
+            .map(|(&id, document)| (id, document.version))
             .collect();
         WorkspaceInputs {
             views,
-            physical,
-            read_only,
+            physical: self.world.sources.clone(),
+            graphs,
+            versions,
         }
+    }
+
+    // Do not omit a stale consumer of a renamed file from workspace edits.
+    fn workspace_ready(
+        &self,
+        roots: &BTreeMap<u64, u64>,
+        rename: Option<&RenameFilesParams>,
+    ) -> Result<bool, (ErrorCode, String)> {
+        let ready = self.discoveries(roots)?;
+        if ready {
+            for (key, slot) in &self.contexts {
+                if key.root().is_some_and(|id| roots.contains_key(&id))
+                    && let Err(ProjectionError::StaleHost { message, files }) = &slot.input
+                    && rename.is_none_or(|params| {
+                        params.files.iter().any(|file| {
+                            file.old_uri
+                                .parse()
+                                .ok()
+                                .and_then(|uri| source_name(&uri).ok())
+                                .and_then(|path| self.text.sources.file_id(&path))
+                                .is_some_and(|id| files.contains(&id))
+                        })
+                    })
+                {
+                    return Err((ErrorCode::RequestFailed, message.clone()));
+                }
+            }
+        }
+        Ok(ready)
     }
 
     fn discoveries(&self, requirements: &BTreeMap<u64, u64>) -> Result<bool, (ErrorCode, String)> {
@@ -539,9 +581,7 @@ impl MainLoop<'_> {
         }
         let active = self.requests.active.get_mut(&id).expect("active request");
         active.trace.cache = cache;
-        if request.is_cross_file() {
-            active.edit_generation = Some(self.world.generation);
-        }
+        active.edit_generation = workspace.is_some().then_some(self.world.generation);
         let serial = active.serial;
         let tracing = active.trace.started.is_some();
         let cancel = active.cancel.clone();

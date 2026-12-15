@@ -201,7 +201,7 @@ The linked Script declarations define the signatures. Import these types from
 | --- | --- | --- | --- |
 | [`Vec<T>`](../../library/std/std/collections/sequence/vec.kgr) | `new`, `from([T])` | `VecIter<T>` | `reserve(additional)`, `swap(left, right)`, `sort`, `sort_by_key`, `retain`, `dedup` |
 | [`VecDeque<T>`](../../library/std/std/collections/sequence/deque.kgr) | `new`, `with_capacity(capacity)` | `DequeIter<T>` | `len`, `is_empty`, `get`, `front`, `back`, `push_front`, `push_back`, `pop_front`, `pop_back`, `clear` |
-| [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new` | `HashMapIter<K, V>` | — |
+| [`HashMap<K, V>`](../../library/std/std/collections/hash/map.kgr) | `new`, `from_entries([(K, V)])` | `HashMapIter<K, V>` | `to_entries()` |
 | [`HashSet<T>`](../../library/std/std/collections/hash/set.kgr) | `new`, `from([T])` | `HashSetIter<T>` | — |
 
 All four implement `FromIterator`, `Iterable`, and conditional `PartialEq`
@@ -210,9 +210,15 @@ key and value for a map) implement `Debug`. Each concrete cursor implements
 `Iterator` and `Iterable`; starting another traversal of a container creates an
 independent cursor, while iterating an existing cursor shares its progress.
 
+[`HashMap::from_entries`](../../library/std/std/collections/hash/map.kgr)
+inserts pairs in array order. Repeated equal keys keep the first stored key
+and the last value. `map.to_entries()` returns a fresh `[(K, V)]` in
+unspecified order. Replacing array entries or clearing the map leaves the
+other container unchanged. The keys and values retain their ordinary shared
+object identities.
+
 Only `VecDeque<T>` implements `Default` (an empty deque) or conditional `Eq`
-(`T: Eq`); none implements content `Hash`. `HashMap` has no array `from`;
-use `collect` on an iterator of pairs. Only Vec has `reserve`; only VecDeque
+(`T: Eq`). None implements content `Hash`. Only Vec has `reserve`. Only VecDeque
 has `with_capacity`. None has `capacity`, `try_reserve` or `shrink_to_fit`.
 There is no `Vec::from_fn`, `Vec::reverse` or `Vec::distinct`, no generic list
 `dedup`, `reverse` or `retain`, and no installed windows/chunks, set algebra,

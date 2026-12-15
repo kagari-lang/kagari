@@ -3,12 +3,17 @@
 #[cfg(test)]
 mod tests;
 
-use crate::report::MessageFormat;
+use crate::{
+    contracts::Contracts,
+    report::{Color, MessageFormat, terminal::Progress},
+};
 use clap::{
-    ArgGroup, ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
+    ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
     error::{ContextKind, ContextValue, ErrorKind},
 };
+use kagari::engine::source::{ArtifactOptions, driver::Profile};
+use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_format::Newline;
 use kagari_lint::{
@@ -17,6 +22,7 @@ use kagari_lint::{
 };
 use std::{
     ffi::{OsStr, OsString},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
 };
 
@@ -24,13 +30,60 @@ use std::{
 pub(crate) struct Cli {
     pub command: Command,
     pub jit: bool,
+    pub output: OutputOptions,
+}
+
+#[derive(Args, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[group(id = "diagnostics", multiple = true)]
+#[command(next_help_heading = "Diagnostic output")]
+pub(crate) struct OutputOptions {
+    /// Select the diagnostic format. Check, lint and build support newline-delimited JSON.
+    #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
+    pub message_format: MessageFormat,
+
+    /// Control color in human and short diagnostics.
+    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
+    pub color: Color,
+
+    /// Control live progress on interactive stderr for human output.
+    #[arg(long, value_enum, default_value = "auto", value_name = "WHEN")]
+    pub progress: Progress,
+
+    /// Maximum errors to display across all roots (default 30, zero for all).
+    #[arg(long, value_name = "N")]
+    pub error_limit: Option<usize>,
+
+    /// Suppress routine status output while keeping diagnostics and machine records.
+    #[arg(short, long)]
+    pub quiet: bool,
+}
+
+impl OutputOptions {
+    pub(crate) fn validate(self) -> Result<Self, Error> {
+        if self.message_format == MessageFormat::Json && self.error_limit.is_some() {
+            return Err(Error::raw(
+                ErrorKind::ArgumentConflict,
+                "--error-limit cannot be used with --message-format json, which reports all collected diagnostics",
+            ));
+        }
+        Ok(self)
+    }
+
+    pub(crate) fn text_only(self, command: &str) -> Result<Self, Error> {
+        if self.message_format == MessageFormat::Json {
+            return Err(Error::raw(
+                ErrorKind::InvalidValue,
+                format!("{command} accepts only human or short for --message-format"),
+            ));
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Command {
     Lint {
         source: PathBuf,
-        format: MessageFormat,
         policy: Policy,
     },
     LintProject {
@@ -39,7 +92,7 @@ pub(crate) enum Command {
     },
     ListRules,
     Explain {
-        rule: LintId,
+        query: String,
     },
     FormatProject {
         project: ProjectArgs,
@@ -59,11 +112,16 @@ pub(crate) enum Command {
     },
     SyntaxOnly {
         source: PathBuf,
-        format: MessageFormat,
     },
     Check {
         source: PathBuf,
-        format: MessageFormat,
+    },
+    CheckProject {
+        project: ProjectArgs,
+    },
+    Clean {
+        project: ProjectArgs,
+        release: bool,
     },
     BuildSource {
         source: PathBuf,
@@ -100,14 +158,13 @@ pub(crate) enum DisassemblyMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectAction {
-    Check,
     Build(ArtifactKind),
     Run,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProjectArgs {
-    pub message_format: MessageFormat,
+    pub contracts: Contracts,
     pub manifest: Option<PathBuf>,
     pub input_root: Option<PathBuf>,
     pub packages: Vec<String>,
@@ -115,6 +172,9 @@ pub(crate) struct ProjectArgs {
     pub locked: bool,
     pub offline: bool,
     pub output: Option<PathBuf>,
+    pub target_dir: Option<PathBuf>,
+    pub incremental: Option<bool>,
+    pub jobs: Option<NonZeroUsize>,
     pub script: ScriptBuild,
 }
 
@@ -144,10 +204,12 @@ Core:
   run      Run a project, source file, package or application
   build    Compile to a .kbc package or a .kapp application
   check    Check source without building or running it
+  clean    Remove managed project build outputs
 
 Code Quality:
   fmt      Format source files
   lint     Report source diagnostics
+  explain  Explain a compiler diagnostic or lint rule
 
 Inspection:
   inspect  Validate and disassemble a bytecode artifact offline
@@ -172,10 +234,32 @@ enum Operation {
     Build(BuildArgs),
     /// Check source without building or running it.
     Check(CheckArgs),
+    /// Remove managed project build outputs.
+    #[command(
+        after_help = "By default, clean all workspace members in both dev and release. Use -p NAME to select members. Cleanup preserves copies exported with -o."
+    )]
+    Clean {
+        /// Select the parent of the kagari directory used by kg build (default <workspace>/target).
+        #[arg(long, value_name = "DIR")]
+        target_dir: Option<PathBuf>,
+
+        /// Clean only the release profile.
+        #[arg(long)]
+        release: bool,
+
+        #[command(flatten)]
+        selection: Selection,
+    },
     /// Format source files.
     Fmt(FmtArgs),
     /// Check required language rules and report optional lint findings.
     Lint(LintArgs),
+    /// Explain a compiler diagnostic or lint rule without loading a project.
+    Explain {
+        /// Compiler code (E0204), exact slug (argument-type-mismatch) or lint name (unused_binding).
+        #[arg(value_name = "CODE_OR_NAME", value_parser = NonEmptyStringValueParser::new())]
+        query: String,
+    },
     /// Verify and disassemble bytecode without executing it.
     Inspect(InspectArgs),
 }
@@ -236,12 +320,38 @@ struct Resolution {
 #[command(next_help_heading = "Source compilation")]
 pub(crate) struct ScriptBuild {
     /// Build a release script. Ordinary integer +, -, * and negation wrap by default.
-    #[arg(long)]
-    pub release: bool,
+    #[arg(long, conflicts_with = "profile")]
+    release: bool,
 
-    /// Override integer overflow checks. Defaults to on without --release.
+    /// Select source defaults independently of optimization.
+    #[arg(long, value_name = "dev|release", value_parser = profile)]
+    profile: Option<Profile>,
+
+    /// Override ordinary integer overflow checks for either profile.
     #[arg(long, value_name = "on|off", value_parser = overflow_checks)]
     pub overflow_checks: Option<bool>,
+}
+
+impl ScriptBuild {
+    pub(crate) fn profile(self) -> Profile {
+        self.profile.unwrap_or(if self.release {
+            Profile::Release
+        } else {
+            Profile::Dev
+        })
+    }
+
+    pub(crate) fn options(self, cancel: &CancellationToken) -> ArtifactOptions {
+        ArtifactOptions::for_profile(self.profile(), self.overflow_checks, cancel)
+    }
+}
+
+fn profile(value: &str) -> Result<Profile, &'static str> {
+    match value {
+        "dev" => Ok(Profile::Dev),
+        "release" => Ok(Profile::Release),
+        _ => Err("profile must be dev or release"),
+    }
 }
 
 fn overflow_checks(value: &str) -> Result<bool, &'static str> {
@@ -285,28 +395,50 @@ struct RunArgs {
 
     #[command(flatten)]
     resolution: Resolution,
+
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 }
 
 #[derive(Args)]
 #[command(
-    after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/programs. Pass each reported dependency path to run or inspect with --dep PATH. Use -p NAME to select one application root."
+    after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/<profile>. Use the immutable paths reported together for each root. Pass each dependency to run or inspect with --dep PATH. Use -p NAME to select one application root."
 )]
 struct BuildArgs {
     /// A standalone .kgr source file. Omit to build the selected project.
-    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
+    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
     /// Pack one root with main and all its application dependencies into a .kapp.
-    #[arg(long, conflicts_with = "aot")]
+    #[arg(long, conflicts_with_all = ["aot", "contracts"])]
     app: bool,
 
     /// Build a native bundle (Cargo feature: aot). KAGARI_AOT_LINKER selects the linker.
     #[arg(long, requires_all = ["target", "output"])]
     aot: bool,
 
-    /// Override one root output path. Dependency packages keep their default paths. With --aot, supply a directory.
+    /// Set the standalone output path or export a copy of one project root. With --aot, supply a directory.
     #[arg(short, long, value_name = "PATH")]
     output: Option<PathBuf>,
+
+    /// Maximum concurrent package checks per project root (default: available CPUs).
+    #[arg(short = 'j', long, value_name = "N", conflicts_with = "target")]
+    jobs: Option<NonZeroUsize>,
+
+    /// Reuse verified project generations (default in dev).
+    #[arg(long, conflicts_with_all=["no_incremental","target"])]
+    incremental: bool,
+
+    /// Recompile even if a matching generation exists.
+    #[arg(long, conflicts_with = "target")]
+    no_incremental: bool,
+
+    /// Store project outputs under DIR/kagari/<profile>.
+    #[arg(long, value_name = "DIR", conflicts_with = "target")]
+    target_dir: Option<PathBuf>,
+
+    #[command(flatten)]
+    contracts: Contracts,
 
     #[command(flatten)]
     script: ScriptBuild,
@@ -316,21 +448,26 @@ struct BuildArgs {
 
     #[command(flatten)]
     resolution: Resolution,
+
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 }
 
 #[derive(Args)]
 struct CheckArgs {
     /// A standalone .kgr source file. Omit to check the selected project.
-    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
+    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
     /// Parse one file without resolving imports or checking types.
     #[arg(long, requires = "target")]
     syntax_only: bool,
 
-    /// Select human or newline-delimited JSON diagnostics.
-    #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
-    message_format: MessageFormat,
+    #[command(flatten)]
+    contracts: Contracts,
+
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 
     #[command(flatten)]
     selection: Selection,
@@ -357,19 +494,17 @@ struct FmtArgs {
 }
 
 #[derive(Args)]
-#[command(group(ArgGroup::new("rule_help").args(["list_rules", "explain"]).conflicts_with_all(["target", "selection", "resolution", "message_format", "allow", "warn", "deny"])))]
 struct LintArgs {
     /// A standalone source file. Omit to lint the selected project.
-    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution"], value_parser = file_path())]
+    #[arg(value_name = "FILE.kgr", conflicts_with_all = ["selection", "resolution", "contracts"], value_parser = file_path())]
     target: Option<PathBuf>,
 
-    /// List the available lint rules.
-    #[arg(long)]
+    /// List available lint rules. Use `kg explain <RULE>` for details.
+    #[arg(long, conflicts_with_all = ["target", "selection", "resolution", "contracts", "diagnostics", "allow", "warn", "deny"])]
     list_rules: bool,
 
-    /// Explain one lint rule.
-    #[arg(long, value_name = "RULE", value_parser = lint_id)]
-    explain: Option<LintId>,
+    #[command(flatten)]
+    contracts: Contracts,
 
     /// Allow a rule (repeatable).
     #[arg(short = 'A', value_name = "RULE", value_parser = lint_id)]
@@ -383,9 +518,8 @@ struct LintArgs {
     #[arg(short = 'D', value_name = "RULE", value_parser = deny_lint)]
     deny: Vec<DenyLint>,
 
-    /// Select human or newline-delimited JSON diagnostics.
-    #[arg(long, value_enum, default_value = "human", value_name = "FORMAT")]
-    message_format: MessageFormat,
+    #[command(flatten)]
+    diagnostics: OutputOptions,
 
     #[command(flatten)]
     selection: Selection,
@@ -430,27 +564,46 @@ impl Cli {
             .try_get_matches_from(args)
             .map_err(argument_error)?;
         let options = Arguments::from_arg_matches(&matches)?;
-        let command = match options.command {
+        let (output, command) = match options.command {
             Operation::Run(args) => return args.into_cli(),
-            Operation::Build(args) => args.into_command()?,
-            Operation::Check(args) => args.into_command()?,
-            Operation::Fmt(args) => args.into_command()?,
-            Operation::Lint(args) => args.into_command(
-                matches
+            Operation::Build(args) => (args.diagnostics, args.into_command()?),
+            Operation::Check(args) => (args.diagnostics, args.into_command()?),
+            Operation::Clean {
+                selection,
+                release,
+                target_dir,
+            } => {
+                let project = ProjectArgs {
+                    workspace: selection.packages.is_empty(),
+                    target_dir,
+                    ..selection.project(Resolution::default())
+                };
+                (
+                    OutputOptions::default(),
+                    Command::Clean { project, release },
+                )
+            }
+            Operation::Fmt(args) => (OutputOptions::default(), args.into_command()?),
+            Operation::Lint(args) => {
+                let lint = matches
                     .subcommand_matches("lint")
-                    .expect("parsed lint command"),
-            ),
-            Operation::Inspect(args) => args.into_command(),
+                    .expect("parsed lint command");
+                (args.diagnostics, args.into_command(lint))
+            }
+            Operation::Explain { query } => (OutputOptions::default(), Command::Explain { query }),
+            Operation::Inspect(args) => (OutputOptions::default(), args.into_command()),
         };
         Ok(Self {
             command,
             jit: false,
+            output: output.validate()?,
         })
     }
 }
 
 impl RunArgs {
     fn into_cli(self) -> Result<Cli, Error> {
+        let output = self.diagnostics.text_only("kg run")?;
         let command = if self.aot {
             Command::RunAot {
                 bundle: self.target.expect("--aot requires a target"),
@@ -494,12 +647,13 @@ impl RunArgs {
         {
             return Err(Error::raw(
                 ErrorKind::ArgumentConflict,
-                "--release and --overflow-checks require source or a project. Artifacts use their build settings.",
+                "--profile, --release and --overflow-checks require source or a project. Artifacts use their build settings.",
             ));
         }
         Ok(Cli {
             command,
             jit: self.jit && !self.no_jit,
+            output,
         })
     }
 }
@@ -524,7 +678,12 @@ impl BuildArgs {
             return Ok(Command::Project {
                 action: ProjectAction::Build(kind),
                 options: ProjectArgs {
+                    contracts: self.contracts,
                     output: self.output,
+                    target_dir: self.target_dir,
+                    jobs: self.jobs,
+                    incremental: (self.incremental || self.no_incremental)
+                        .then_some(self.incremental),
                     script: self.script,
                     ..self.selection.project(self.resolution)
                 },
@@ -552,21 +711,19 @@ impl BuildArgs {
 
 impl CheckArgs {
     fn into_command(self) -> Result<Command, Error> {
-        let format = self.message_format;
         let Some(source) = self.target else {
-            return Ok(Command::Project {
-                action: ProjectAction::Check,
-                options: ProjectArgs {
-                    message_format: format,
+            return Ok(Command::CheckProject {
+                project: ProjectArgs {
+                    contracts: self.contracts,
                     ..self.selection.project(self.resolution)
                 },
             });
         };
         require_source(&source, "check")?;
         if self.syntax_only {
-            Ok(Command::SyntaxOnly { source, format })
+            Ok(Command::SyntaxOnly { source })
         } else {
-            Ok(Command::Check { source, format })
+            Ok(Command::Check { source })
         }
     }
 }
@@ -594,9 +751,6 @@ impl FmtArgs {
 
 impl LintArgs {
     fn into_command(self, matches: &ArgMatches) -> Command {
-        if let Some(rule) = self.explain {
-            return Command::Explain { rule };
-        }
         if self.list_rules {
             return Command::ListRules;
         }
@@ -626,17 +780,12 @@ impl LintArgs {
             .overrides
             .extend(overrides.into_iter().map(|(_, entry)| entry));
 
-        let format = self.message_format;
         if let Some(source) = self.target {
-            Command::Lint {
-                source,
-                format,
-                policy,
-            }
+            Command::Lint { source, policy }
         } else {
             Command::LintProject {
                 project: ProjectArgs {
-                    message_format: format,
+                    contracts: self.contracts,
                     ..self.selection.project(self.resolution)
                 },
                 policy,
@@ -672,7 +821,7 @@ fn require_source(path: &Path, command: &str) -> Result<(), Error> {
     }
 }
 
-fn file_path() -> impl TypedValueParser<Value = PathBuf> {
+pub(crate) fn file_path() -> impl TypedValueParser<Value = PathBuf> {
     PathBufValueParser::new().try_map(|path| {
         if path.as_os_str() == "-" {
             Err("stdin is supported only by fmt")

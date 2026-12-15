@@ -18,7 +18,7 @@ use kagari_bytecode::{
     word::{ResultSlot, read::PreparedInstruction},
 };
 use kagari_exec::{jit::ScalarPrimitive, numeric_exec::payload::operation::FloatType};
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::ty::Ty;
 
 #[cfg(test)]
 use crate::{
@@ -26,28 +26,31 @@ use crate::{
     native::binding::Script,
 };
 
-use crate::native::{managed::ManagedType, payload::NativeData};
 use crate::{
     api::{
-        runtime::{ScalarCompletion, StringCompletion},
-        value::{NativeRoot, StringRoot},
+        runtime::completion::{Completion, PendingValue},
+        value::NativeRoot,
     },
     code::{CodeLease, NativeMemberEntry, PreparedFunc, aggregate::NativeOptionLayout},
     heap::{
-        GcError, GcSlot, InterfaceReceiver,
+        GcError, GcHeap, GcSlot, InterfaceReceiver,
         roots::Root,
         storage::{NativeString, ShortLiteral, StringBuilder, native::NativePayload},
     },
+    host::HostError,
     native::{
         binding::{
             Managed, ManagedOutput, NativeFault, NativeInvoker, NativeOutput, NativeRef,
             NativeValue, PendingNative, PreparedNativeCall, PreparedNativeResult,
-            PreparedRefResult, ReferenceType,
+            PreparedRefResult,
         },
+        managed::NativeIdentity,
+        payload::NativeData,
+        shared::collections::ViewPayload,
         task::PreparedTaskOperation,
     },
     scalar::Scalar,
-    task::{Completion, PendingFuture},
+    task::{PendingFuture, ProducerOwner},
 };
 
 use super::{
@@ -55,7 +58,10 @@ use super::{
     backtrace::ErrorTrace,
     call::CallHandoff,
     driver::TaskOrigin,
-    dto::types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
+    dto::{
+        element::Types,
+        types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
+    },
     poll_heap, valid_scalar,
 };
 
@@ -81,6 +87,32 @@ impl Vm {
             .native_storage()
             .tag::<T>(ty)
             .map_err(|error| Fault::Native(error.into()))
+    }
+
+    pub(crate) fn native_allocation<T: NativePayload + NativeIdentity>(
+        &self,
+    ) -> Result<(Ty, u16), Fault> {
+        self.active
+            .native_storage()
+            .allocation::<T>()
+            .map_err(|error| Fault::Native(error.into()))
+    }
+}
+
+/// Read-only projection of the rooted argument window. The disjoint Host
+/// store can lend a receiver while this view excludes collection and reentry.
+#[derive(Clone, Copy)]
+pub(crate) struct StringInputs<'a> {
+    heap: &'a GcHeap,
+    refs: &'a [GcSlot],
+}
+
+impl<'a> StringInputs<'a> {
+    pub(crate) fn string_at(self, index: usize) -> Result<&'a str, NativeFault> {
+        let value = self.refs[index];
+        // SAFETY: the checked String remains in the outgoing window. The heap
+        // and its roots stay immutably borrowed for the returned view.
+        Ok(unsafe { self.heap.string(value) }?)
     }
 }
 
@@ -177,41 +209,43 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         self.execution.check_cancel().map_err(Into::into)
     }
 
-    /// Create a cold `Future<String>`. Its first drive invokes `start` once
-    /// with a detached producer, which can complete inline or on another thread.
-    /// Dropping an unstarted Future drops the callback without invoking it.
-    pub fn pending_string(
+    /// Create a cold Future. Its first drive invokes `start` once with a
+    /// detached producer and its cancellation token. Retiring an exclusive
+    /// wait cancels the producer. String producers can serve independent inputs.
+    /// If `start` unwinds before publication, the Future reports a Host failure.
+    pub fn pending<T: PendingValue>(
         &mut self,
-        start: impl FnOnce(StringCompletion) + Send + 'static,
-    ) -> Result<PendingNative<StringRoot>, NativeFault> {
-        self.pending(Ty::builtin(BuiltinType::String), None, move |endpoint| {
-            start(StringCompletion::new(endpoint))
+        start: impl FnOnce(Completion<T>, CancellationToken) + Send + 'static,
+    ) -> Result<PendingNative<T::Carrier>, NativeFault> {
+        self.try_pending::<T>(ProducerOwner::Host, move |completion, cancel| {
+            start(completion, cancel);
+            Ok(())
         })
     }
 
-    /// Create a cold scalar Future. The first drive starts its producer once.
-    /// The producer's token is cancelled if its unresolved wait is retired.
-    pub fn pending_scalar<T: Scalar>(
+    pub(crate) fn try_pending<T: PendingValue>(
         &mut self,
-        start: impl FnOnce(ScalarCompletion<T>, CancellationToken) + Send + 'static,
-    ) -> Result<PendingNative<T>, NativeFault> {
-        let cancellation = CancellationToken::default();
-        let producer = cancellation.clone();
-        self.pending(Ty::builtin(T::TYPE), Some(cancellation), move |endpoint| {
-            start(ScalarCompletion::new(endpoint), producer)
-        })
-    }
-
-    fn pending<T>(
-        &mut self,
-        result: Ty,
-        cancellation: Option<CancellationToken>,
-        start: impl FnOnce(Completion) + Send + 'static,
-    ) -> Result<PendingNative<T>, NativeFault> {
+        owner: ProducerOwner,
+        start: impl FnOnce(Completion<T>, CancellationToken) -> Result<(), NativeFault> + Send + 'static,
+    ) -> Result<PendingNative<T::Carrier>, NativeFault> {
+        let types = Types::Linked(
+            &self.execution.native_lease().dto_schemas,
+            self.execution.image.native_storage(),
+        );
+        let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
         let upcoming = self.execution.heap.upcoming_future_bytes(0, 0)?;
         // SAFETY: the Native input banks and registered roots remain live.
         unsafe { poll_heap(self.execution.heap, &self.execution.scratch.refs, upcoming) }?;
-        let pending = PendingFuture::cold(result, cancellation, start);
+        let producer = CancellationToken::default();
+        let cancellation = producer.clone();
+        let start = move |endpoint| {
+            start(Completion::new(endpoint), producer).map_err(|error| match error {
+                NativeFault::Host(error) => error,
+                other => HostError::new(other.to_string()),
+            })
+        };
+        let lease = T::NEEDS_LEASE.then(|| self.execution.native_lease().clone());
+        let pending = PendingFuture::cold(owner, result, lease, cancellation, start);
         let heap = &mut self.execution.heap;
         let slot = heap.alloc_pending_future(pending)?;
         // SAFETY: the Future is fresh and no safepoint precedes rooting it.
@@ -239,10 +273,14 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     pub(crate) fn string_at(&self, index: usize) -> Result<&str, NativeFault> {
-        let value = self.execution.scratch.refs[index];
-        // SAFETY: this invocation's checked String argument remains in a live
-        // outgoing slot, and the shared borrow of the context excludes GC.
-        Ok(unsafe { self.execution.heap.string(value) }?)
+        self.string_inputs().string_at(index)
+    }
+
+    pub(crate) fn string_inputs(&self) -> StringInputs<'_> {
+        StringInputs {
+            heap: self.execution.heap,
+            refs: &self.execution.scratch.refs,
+        }
     }
 
     /// The decoder branded this reference with its original parameter ordinal.
@@ -295,7 +333,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Inspect an owned DTO's retained Native identity during this call.
-    pub fn read_native<T: NativeData + ManagedType, R>(
+    pub fn read_native<T: NativeData + NativeIdentity, R>(
         &self,
         owner: &NativeRoot<T>,
         read: impl for<'payload> FnOnce(&'payload T) -> R,
@@ -310,7 +348,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Mutate the edge-free payload retained by an owned DTO during this call.
-    pub fn edit_native<T: NativeData + ManagedType, R>(
+    pub fn edit_native<T: NativeData + NativeIdentity, R>(
         &mut self,
         owner: &NativeRoot<T>,
         edit: impl for<'payload> FnOnce(&'payload mut T) -> R,
@@ -328,8 +366,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     }
 
     /// Keep a managed argument live for returning it to the caller.
-    #[allow(private_bounds, reason = "external payload identities use ManagedType")]
-    pub fn return_reference<T: ReferenceType>(
+    pub fn return_reference<T: 'static>(
         &mut self,
         value: &NativeRef<'call, Managed<T>>,
     ) -> Result<ManagedOutput<T>, NativeFault> {
@@ -340,41 +377,36 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     /// Allocate a payload under its exact installed Native storage registration.
     #[allow(
         private_bounds,
-        reason = "external payloads use NativeData and ManagedType"
+        reason = "external payloads use NativeData and NativeIdentity"
     )]
-    pub fn alloc_payload<T: NativePayload + ReferenceType>(
+    pub fn alloc_payload<T: NativePayload + NativeIdentity>(
         &mut self,
         payload: T,
     ) -> Result<ManagedOutput<T>, NativeFault> {
-        let ty = T::ty();
-        let tag = self.execution.image.native_storage().tag::<T>(&ty)?;
-        let root = self.alloc_payload_root(tag, payload)?;
+        let (ty, tag) = self.execution.image.native_storage().allocation::<T>()?;
+        let root = self.execution.alloc_payload_root(tag, payload)?;
         Ok(ManagedOutput::new(TypedRoot { ty, root }))
     }
 
-    fn alloc_payload_root<T: NativePayload>(
+    /// A view's carrier can occur in several modules. Allocate under the exact
+    /// result declaration selected for this projection during installation.
+    pub(crate) fn alloc_view<V: ViewPayload>(
         &mut self,
-        tag: u16,
-        payload: T,
-    ) -> Result<Root, NativeFault> {
-        let execution = &mut self.execution;
-        let heap = &mut execution.heap;
-        let upcoming = heap.upcoming_native_bytes::<T>();
-        // SAFETY: the outgoing Native arguments and all other live VM edges
-        // are still in Scratch or protected by a registered root.
-        unsafe { poll_heap(heap, &execution.scratch.refs, upcoming) }?;
-        let slot = heap.alloc_native(tag, payload)?;
-        // SAFETY: allocation does not collect and this is the fresh slot.
-        Ok(unsafe { heap.root(slot) }?)
+        ty: &Ty,
+        value: V,
+    ) -> Result<TypedRoot, NativeFault> {
+        let tag = self.execution.image.native_storage().tag::<V>(ty)?;
+        let root = self.execution.alloc_payload_root(tag, value)?;
+        Ok(TypedRoot {
+            ty: ty.clone(),
+            root,
+        })
     }
 
     /// Lend a managed argument with its exact registered Rust type. The loan
     /// borrows this context, so an allocating call cannot overlap it.
-    #[allow(
-        private_bounds,
-        reason = "external payloads use NativeData and ManagedType"
-    )]
-    pub fn borrow<T: NativePayload + ReferenceType>(
+    #[allow(private_bounds, reason = "external payloads use NativeData")]
+    pub fn borrow<T: NativePayload>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<&T, NativeFault> {
@@ -384,7 +416,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(unsafe { self.execution.heap.borrow_native_slot(slot, tag) }?)
     }
 
-    pub(crate) fn borrow_mut<T: NativePayload + ReferenceType>(
+    pub(crate) fn borrow_mut<T: NativePayload>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<&mut T, NativeFault> {
@@ -394,7 +426,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         Ok(unsafe { self.execution.heap.borrow_native_slot_mut(slot, tag) }?)
     }
 
-    fn payload_argument<T: NativePayload + ReferenceType>(
+    fn payload_argument<T: NativePayload>(
         &self,
         owner: &NativeRef<'call, Managed<T>>,
     ) -> Result<(GcSlot, u16), NativeFault> {
@@ -411,7 +443,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
     /// The old edge stays rooted until this Native invocation exits, including
     /// across collection and nested calls. No raw slot leaves the edit.
     #[cfg(test)]
-    pub(crate) fn with_traced_mut<T: NativePayload + ReferenceType>(
+    pub(crate) fn with_traced_mut<T: NativePayload>(
         &mut self,
         owner: &NativeRef<'call, Managed<T>>,
         index: usize,
@@ -478,6 +510,20 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
 }
 
 impl Execution<'_> {
+    pub(super) fn alloc_payload_root<T: NativePayload>(
+        &mut self,
+        tag: u16,
+        payload: T,
+    ) -> Result<Root, NativeFault> {
+        let upcoming = self.heap.upcoming_native_bytes::<T>();
+        // SAFETY: live VM edges are in Scratch or registered roots, including
+        // the children already encoded by an enclosing DTO conversion.
+        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
+        let slot = self.heap.alloc_native(tag, payload)?;
+        // SAFETY: allocation does not collect and this is the fresh slot.
+        Ok(unsafe { self.heap.root(slot) }?)
+    }
+
     /// A bounded actor must perform ordinary allocation admission even for
     /// an empty string. The Native adapter and its JIT leaf share this rule.
     pub(super) fn shared_literal(&self, text: &str) -> Option<&'static ShortLiteral> {

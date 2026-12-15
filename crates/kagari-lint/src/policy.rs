@@ -1,6 +1,6 @@
 //! Optional findings receive levels here; language diagnostics never enter this policy.
 
-use crate::{Finding, LintError, attributes, registry::LintId};
+use crate::{Finding, FindingKind, LintError, attributes, registry::LintId};
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
     identity::ModuleIdentity,
@@ -42,7 +42,7 @@ pub(crate) struct Scope {
 
 pub(crate) fn scopes(
     file: &ModuleView<'_>,
-    mut errors: Option<&mut Vec<DiagnosticRecord>>,
+    mut errors: Option<&mut Vec<Finding>>,
     cancel: &CancellationToken,
 ) -> Result<Vec<Scope>, LintError> {
     // Policy scopes are projected from HIR's typed attribute attachments.
@@ -73,7 +73,11 @@ pub(crate) fn scopes(
             Ok(rules) => rules,
             Err(message) => {
                 if let Some(errors) = errors.as_deref_mut() {
-                    errors.push(DiagnosticRecord { severity: Severity::Error, code: "KG_LINT_POLICY".into(), span: file.source().span(span), message, notes: vec!["invalid policy was not applied; required language diagnostics are never suppressed".into()], labels: Vec::new() });
+                    errors.push(Finding {
+                        kind: FindingKind::InvalidPolicy,
+                        span: file.source().span(span),
+                        message,
+                    });
                 }
                 continue;
             }
@@ -119,12 +123,7 @@ fn arguments(attribute: &AttributeFact) -> Result<Vec<LintId>, String> {
         .collect()
 }
 
-pub(crate) fn apply(
-    policy: &Policy,
-    scopes: &mut [Scope],
-    findings: Vec<Finding>,
-    cancel: &CancellationToken,
-) -> Result<Vec<DiagnosticRecord>, Cancelled> {
+pub(crate) fn order_scopes(scopes: &mut [Scope]) {
     scopes.sort_by_key(|scope| {
         (
             scope
@@ -136,46 +135,80 @@ pub(crate) fn apply(
             scope.order,
         )
     });
-    let mut records = Vec::new();
+}
+
+/// Keep only the last matching source override. An absent override must
+/// continue to follow project configuration on every replay.
+pub(crate) fn apply_source(
+    scopes: &[Scope],
+    module: &ModuleIdentity,
+    findings: &mut [Finding],
+    cancel: &CancellationToken,
+) -> Result<(), Cancelled> {
     for finding in findings {
         cancel.check()?;
-        let mut level = policy
-            .configured
-            .get(&finding.id)
-            .copied()
-            .unwrap_or(finding.id.rule().default_level);
-        for scope in scopes
-            .iter()
-            .filter(|scope| scope.rules.contains(&finding.id))
-        {
+        let (FindingKind::Rule { rule, source_level }, Some(span)) =
+            (&mut finding.kind, finding.span)
+        else {
+            continue;
+        };
+        for scope in scopes.iter().rev() {
             cancel.check()?;
+            if !scope.rules.contains(&rule.id) {
+                continue;
+            }
             let inherited = scope
                 .inherited
                 .as_ref()
-                .is_some_and(|module| finding.module.is_within(module));
-            let local = scope.location.file == finding.span.file
-                && scope.location.revision == finding.span.revision
-                && contains(scope.location.range, finding.span.range);
+                .is_some_and(|parent| module.is_within(parent));
+            let local = scope.location.file == span.file
+                && scope.location.revision == span.revision
+                && contains(scope.location.range, span.range);
             if inherited || local {
-                level = scope.level;
+                *source_level = Some(scope.level);
+                break;
             }
         }
-        level = policy.overrides.get(&finding.id).copied().unwrap_or(level);
-        let severity = match level {
-            Level::Allow => continue,
-            Level::Warn if !policy.deny_warnings => Severity::Warning,
-            Level::Warn | Level::Deny => Severity::Error,
-        };
-        records.push(DiagnosticRecord {
-            severity,
-            code: finding.id.rule().name.into(),
-            span: Some(finding.span),
-            message: finding.message,
-            notes: finding.notes,
-            labels: Vec::new(),
-        });
     }
-    Ok(records)
+    Ok(())
+}
+
+impl Policy {
+    pub(super) fn diagnostic(&self, finding: &Finding) -> Option<DiagnosticRecord> {
+        let (severity, note) = match finding.kind {
+            FindingKind::InvalidPolicy => (
+                Severity::Error,
+                "invalid policy was not applied; required language diagnostics are never suppressed",
+            ),
+            FindingKind::Rule { rule, source_level } => {
+                let level = self
+                    .overrides
+                    .get(&rule.id)
+                    .copied()
+                    .or(source_level)
+                    .or_else(|| self.configured.get(&rule.id).copied())
+                    .unwrap_or(rule.default_level);
+                let severity = match level {
+                    Level::Allow => return None,
+                    Level::Warn if !self.deny_warnings => Severity::Warning,
+                    Level::Warn | Level::Deny => Severity::Error,
+                };
+                (severity, rule.limitation)
+            }
+        };
+        Some(DiagnosticRecord {
+            severity,
+            code: finding.code().into(),
+            slug: None,
+            truncated: false,
+            span: finding.span,
+            message: finding.message.clone(),
+            notes: vec![note.into()],
+            helps: Vec::new(),
+            suggestions: Vec::new(),
+            labels: Vec::new(),
+        })
+    }
 }
 
 fn contains(outer: Span, inner: Span) -> bool {

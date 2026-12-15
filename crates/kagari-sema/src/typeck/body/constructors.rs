@@ -54,7 +54,7 @@ impl<'a> BodyChecker<'a> {
             let DeclarationId::Definition(id) = &variant.id else {
                 return None;
             };
-            let variant = self.aggregates.variant(id)?;
+            let variant = self.queries().variant(id)?;
             return Some((variant.owner.clone(), variant.name.clone()));
         }
         let member = self.names.qualified_member(expr)?;
@@ -310,9 +310,9 @@ impl<'a> BodyChecker<'a> {
                 self.check_arg_type(
                     &name,
                     &format!("payload[{index}]"),
-                    expected.substitute(&substitution),
-                    index,
-                    &actual,
+                    &expected.substitute(&substitution),
+                    actual.get(index),
+                    None,
                 );
             }
         } else {
@@ -625,7 +625,7 @@ impl<'a> BodyChecker<'a> {
             };
 
             let Some(expected) = self
-                .aggregates
+                .queries()
                 .field(field)
                 .map(|field| self.normalize_header(&field.ty.substitute(&substitution)))
             else {
@@ -640,7 +640,8 @@ impl<'a> BodyChecker<'a> {
                         expected: self.declarations.display_type(&expected),
                         found: self.declarations.display_type(value_ty),
                     })
-                    .with_span(self.lowered.module.expr_span(*value_expr)),
+                    .with_span(self.value_span(*value_expr))
+                    .with_field(field.clone()),
                 );
             }
         }

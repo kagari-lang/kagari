@@ -37,7 +37,7 @@ impl BodyChecker<'_> {
             return None;
         }
         let id = self.local_function_id(site)?;
-        let function = self.signatures.function(id)?;
+        let function = self.queries().local_function(id)?;
         let template = Ty::new(TyKind::Function {
             params: function.params.iter().map(|p| p.ty.clone()).collect(),
             result: Box::new(function.return_type.clone()),

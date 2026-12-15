@@ -62,9 +62,10 @@ and [examples](../../crates/kagari/examples).
 
 Core and Alloc are included. Defaults enable `source` and `native`. A host
 loading only binary packages or applications can turn defaults off. Select
-optional features on the same dependency, including when it is renamed. Add `derive`
-for `HostType`, `NativeData`, `KagariType` and `KagariValue`. Enable `serde`
-as well for `KagariSchema`. Derive expansions use the SDK's hidden support
+optional features on the same dependency, including when it is renamed.
+Add `derive` for `HostType`, `NativeType`, `SharedType`, `NativeData`,
+`KagariType` and `KagariValue`. Enable `serde` as well for `KagariSchema`.
+Derive expansions use the SDK's hidden support
 module so the host need not depend directly on implementation crates.
 `kagari::advanced` exposes explicit cancellation, conversion policies, reflection
 and Host adapters, source sessions and package inputs, and trusted AOT admission
@@ -99,6 +100,30 @@ and loaded bundle, a policy and a cancellation token. See the
 [trusted host](../../crates/kagari/examples/aot_host.rs). Native deployment
 requires separate trust in executable code.
 
+## Ownership models
+
+Choose a representation by deciding who keeps the data alive and where a
+write should land. A single call can combine all three models.
+
+| Model | Registration on `ModuleBuilder` | What the actor holds |
+| --- | --- | --- |
+| Value | `value_type::<T>()` | An ordinary script value converted directly from Rust fields. Changing a copied field leaves the Rust input unchanged. |
+| Native | `native_type::<T>()` or `shared_type::<T>()` | A managed object owning a Rust payload or a strong share of an immutable snapshot. Only an authorized exclusive loan can edit an owned payload. |
+| Host | `host_type::<T>()` | A checked proxy. An authorized write changes the live Rust object. The host controls the lifetime of the capability. |
+
+For example, copy a request into the actor, retain a configuration entry
+as `Shared<Skill>` and update a live player in a synchronous Host method.
+If the update depends on an asynchronous reply, send an owned player ID
+and acquire fresh checked access when applying the reply. Any reservation
+that spans the wait belongs to the service.
+
+Passing a DTO by value copies its ordinary data without an intermediate
+byte stream. Explicit `advanced::NativeRoot<T>` fields preserve object identity.
+Roots keep actor-local objects or [Host proxies](host-interop.md#external-host-access-and-scope)
+alive. A `NativeRef<'call, T>` lasts only for the callback. A
+[Shared snapshot](#rust-snapshot-ownership) has its own Rust owner and can
+outlive the actor.
+
 ## Registering modules and values
 
 ```rust
@@ -127,27 +152,243 @@ The analyzer can use the exported Host tree for navigation. Standalone
 an actual Host input supplied by the embedder. The editor tree alone grants
 no implementation. See [borrowed strings and owned results](../../crates/kagari/examples/typed_native.rs).
 
-Register a provider DTO with `module.dto::<T>()`. For a script-owned DTO, give
+Register an opaque actor-owned payload with `module.native_type::<T>()`
+and a Rust-owned Host object with `module.host_type::<T>()`. Derive
+`NativeType` on an edge-free `Copy + Debug + Send + 'static` struct or
+`HostType` on a Host object. Both use the Rust name in the registering
+module by default. Use `#[kagari(name = "Player")]` for a short rename or
+`#[kagari(path = "game::combat::Player")]` to require one exact path.
+If specified together, the names must agree. Native payloads also accept
+a `target` descriptor in place of a path. A manual `HostType` implementation
+must provide `NAME` and may set `PATH`. These names do not grant Host access.
+
+A module-relative Native type may have different owners in independent
+engines. One installation must resolve each Rust payload type uniquely.
+The builder indexes all Native registrations before resolving Value fields
+or callback types. A DTO can contain a `NativeRoot<T>` even when another
+module registers `T` later. Linked images admit only their own payloads.
+For low-level operations requiring a static `ManagedType`, supply an exact
+Native path or descriptor. `NativeData` still proves storage safety for
+nested data independent of its declaration.
+
+Register a provider DTO with `module.value_type::<T>()`. A nested DTO may
+also be registered explicitly once, before or after its containing type.
+Repeated explicit registration or conflicting Rust carriers and schemas fail.
+For a script-owned DTO, give
 the derive an exact `#[kagari(path = "game::players::Score")]` and opt in
 with `authorize_dto::<Score>()?`. Use `compile_module("game::players", text)`
 for a loose document with that identity. Matching field names alone never
 grant access. See [value interop](../../crates/kagari/examples/value_interop.rs)
 and [Serde](../../crates/kagari/examples/serde_interop.rs).
 
+### Value collections
+
+For direct `KagariValue` fields, owned calls and module callbacks, `Vec<T>`,
+`Box<[T]>`, `VecDeque<T>` and sets convert to packed `[T]`. Maps convert
+to `[(K, V)]`. Both tree and hash containers use their Rust iteration order.
+Hash order is unspecified. This representation needs only Core. A `Vec<u8>`
+preserves all byte values. An array can contain another collection, a
+registered record or a structural value such as `Option<Score>`. Nested
+declarations use the enclosing installation's bindings.
+
+Conversion charges the container and each child against the node budget.
+Depth and string byte limits apply recursively. Encoding roots reference
+elements before publishing the array. Decoding snapshots the immediate
+scalar values or references before visiting them. If a visitor replaces
+a later element through another alias, the decoder still visits the
+original element. This snapshot is shallow. For a map or
+set, a duplicate under the destination's key or element rules fails at the
+second occurrence. The error identifies its zero-based index and any
+enclosing fields. A failed output conversion discards the partial Rust
+collection and keeps script effects. See the
+[collection example](../../crates/kagari/tests/fixtures/sdk/values/packed-collections.kgr).
+
+A named `KagariValue` field can opt into the installed
+[`std::collections::HashMap`](collection-access.md) using
+`#[kagari(as = "std::collections::HashMap")]`. Enable `std-collections` and
+select `StdModule::Collections` on the engine. For example, a Rust
+`BTreeMap<i32, i64>` field then appears as a script `HashMap<i32, i64>`.
+The [script](../../crates/kagari/tests/fixtures/sdk/values/map-adapter.kgr)
+can use `get` and `insert` directly. Unannotated fields keep the array
+representation. The adapter accepts a pair-array carrier and follows the
+script map's equality and replacement rules when constructing the map.
+
+The compiler retains the public synchronous `HashMap<K, V>::from_entries`
+constructor and `to_entries(self)` exporter whenever the DTO's module
+participates, even if no script names them. Installation checks the exact
+provider, concrete type arguments and signatures in both directions,
+including when loading stripped bytecode. A matching record alone cannot
+provide a missing exporter. Encoding roots the pair array before calling
+the constructor. Decoding roots the exported array before visiting it.
+Each direction runs one ordinary script call per field, outside payload
+loans and borrowed string views. Both the collection and its temporary
+array consume a node and a level of nesting. A conversion error retains
+the field path and the failing script location when available.
+
+### Synchronous callbacks and typed calls
+
+Module callbacks registered with `func` or `func_with_ctx` accept up to
+eight user arguments. A Native or Host `method` accepts up to six. The injected
+context, cancellation token and receiver do not count toward these limits.
+Use a concrete error type when returning `Result` from a closure. For
+example, `Ok::<_, NativeFault>(score)` selects a fallible callback that
+returns `Score` to the script. An owned `Result<Score, String>` carries the
+script's business result instead.
+
 A context callback using a `NativeRef` can name the shared call lifetime
 explicitly, as in the [module tests](../../crates/kagari/src/module/tests.rs).
-The checked Native receiver loan may be shared or exclusive. It cannot escape
-the callback. Use `host_func` with a `HostFn` for checked Host borrows.
-An ordinary string callback can take `&str` directly.
+Register a synchronous `method` in the same module as its receiver. An
+owned Native or Host receiver can take `&T` or `&mut T` for one callback.
+A Shared receiver permits only `&T`. The declaration, Rust payload and
+access must match. For example, after
+`m.host_type::<Player>()?`, a method can take a borrowed message and return
+a registered score with `m.method("Player", "send", |p: &mut Player, text: &str| p.send(text))?`.
+The [Host call contract](host-interop.md#function-registration) stages owned
+arguments before taking the loan and releases it before encoding the result.
+Use `host_func` with a `HostFn` for explicit handle arguments and reentry.
 
 Use `T` for independent snapshots or `Root<T>` to preserve identity across
 calls and collections. Pass a root argument as `(&root,)`. `actor.root(value)`
-creates a lease and `actor.read_root(&root)` takes a fresh snapshot. Conversion
-failure during output decoding preserves completed script mutations. Inspect
-`ExecutionError::conversion_stage()` for the boundary. Configure
+creates a lease and `actor.read_root(&root)` takes a fresh snapshot. See
+[error boundaries](#error-boundaries) for conversion failures. Configure
 `with_conversion_limits` separately from `with_runtime_limits`. Both
-`actor()` and `actor_with_limits(limits)` inherit the conversion budget. An
-explicit actor override affects execution resources only.
+`actor()` and `actor_with_limits(limits)` inherit the conversion budget.
+Use `Runtime::with_conversion_limits` to override it on one actor.
+
+### Registered module identity
+
+The [resolved module declarations](../../crates/kagari/src/module.rs)
+describe the script-visible provider independently of its Rust callbacks.
+Source checking, editor export and the registration fingerprint use the
+same resolved owners. Module and method registration order is immaterial.
+Field, variant and parameter order within a declaration remains significant.
+In the [module example](../../crates/kagari/src/module/tests.rs), two
+receivers define `multiplier`. Their exact owners distinguish the calls
+even after source removal and registration in reverse order.
+
+With the `source` feature, `engine.registered_modules_fingerprint()` returns
+a 32-byte digest of the custom modules registered with the builder, or
+`None` if there are none. Compare digests within one SDK build. The
+[fingerprint](../../crates/kagari/src/module/fingerprint.rs) covers declaration
+identities, Value schemas, storage and field access, Shared projections,
+call signatures, receiver loans, async results and required collection
+operations. Changing the Rust type behind an identical Value schema, a
+callback capture, a spawner or the contents of a snapshot leaves it unchanged.
+
+Built-in providers, importer aliases, source documents and script-owned
+DTO authorizations are separate build inputs. An editor export can supply
+names and signatures for diagnostics. Neither that export nor a matching
+digest grants authority to call Rust or approves a reload. Each installation
+validates its own [bindings and imports](#authored-source-providers).
+
+### Compile-only Host contracts
+
+Use `Engine::host_contract()` with the `source` feature to borrow the resolved
+custom module declarations. It returns `None` without registrations. Clone
+the contract for a detached compiler or write its `to_bytes(cancel)` output
+for [CLI builds](toolchain-tools.md#host-contract-inputs). A caller can
+decode the same bytes with `kagari::module::HostContract::from_bytes`.
+
+The [contract reader](../../crates/kagari/src/module/contract/decode.rs)
+accepts one bounded record (up to 8 MiB) with a matching compiler identity.
+It checks the digest, canonical encoding, declaration order, portable
+definition references, schemas, callable policies and adapter requests.
+The digest detects mismatched data. It does not authenticate the publisher.
+Avoid using a declaration tree or an executable as a contract file.
+
+Call `SourceSession::bind_host_contract(alias, contract, cancel)` before
+compiling. A single package can be renamed. For multiple packages choose
+one by its top-level name. The others remain available to the provider
+graph without adding aliases to the script. Distinct imported contracts
+must have disjoint package owners. Only the selected root gets the alias.
+Package dependencies retain their own import scopes. The session checks
+the declarations with its selected Core and Std providers and compares
+them with the supplied callable evidence before accepting a binding.
+A failed binding preserves the previous selection.
+
+In the [batch example](../../crates/kagari/tests/sdk_values/automation.rs),
+the map conversion needs Std Collections even though no script explicitly
+invokes the adapter. The [purchase example](../../crates/kagari/tests/sdk_values/game.rs)
+checks a script without Rust services and executes the stripped package
+with the actual bindings. Changing a method parameter from `i32` to `i64`
+requires rechecking the caller and a compatible installation. A rejected
+reload preserves the old program.
+
+For editor integration, `Engine::export_declarations` prefixes each generated
+custom module with a [declaration digest](packages.md#editor-declaration-exports).
+To check another export tree against contracts loaded independently, bind them
+to a source session and pass `session.host_declarations(cancel)?` to
+`EditorWorkspace::set_host_declarations`. A mismatched selection remains active
+after the error. Refresh the declarations or replace the supplied evidence
+to reconcile them. An empty map clears the independent checks.
+
+### Rust snapshot ownership
+
+With the `derive` feature, `#[derive(SharedType)]` checks a nongeneric
+named record and generates a `shared_<field>()` selector with the field's
+Rust visibility. `#[kagari(skip)]` hides the selector while retaining the
+storage check. All fields must recursively be snapshot data. Locks, atomic
+mutation, actor roots, borrowed data and custom destructors are excluded.
+A compatible record may also derive `KagariValue` independently.
+
+Create a `Shared<T>` with `Shared::new(value)` or `Shared::from_arc(owner)`.
+Read through `as_ref()` and retain a field with
+`handle.project(Skill::shared_price())`. The child keeps the original
+allocation alive even after all parent handles are dropped. It can be
+sent to a different worker. Its strong reference can therefore retain a
+whole table beyond the lifetime of any particular actor.
+
+Register `module.shared_type::<Skill>()` to install the snapshot as a closed
+Native type. The provider chooses the script module. Its short name defaults
+to `Skill` and an explicit path must match. A Value and a Shared declaration
+with the same short name need distinct owners, for example `data::Skill`
+and `game::Skill`. The [reload scenario](../../crates/kagari/tests/sdk_values/shared.rs)
+uses both from one Rust record.
+
+Each selected field becomes a public readonly field and a shared Native
+getter in the script module. For example, `skill.damage` calls
+`skill.get_damage()`. Keep that method name free when registering other
+methods. Use `#[kagari(skip)]` to omit a field from both forms. A nested
+record needs its own Shared registration. A projected record retains
+the original owner. Field access evaluates its receiver once and keeps
+the field expression's location for failures. The linked operation calls
+the installed getter without embedding a Rust field offset. Reading a
+string materializes only that member, checking the actor's conversion
+limit before copying bytes.
+
+Use `module.method("Skill", "damage_at", |s: &Skill, level: i32| ...)`
+for a read. The adapter checks the payload tag and retains a snapshot
+before decoding other arguments. It cannot lend `&mut Skill`. Actor calls,
+callbacks and DTO fields carry `Shared<Skill>` by value. Encoding creates
+an actor-local Native slot. Decoding clones the handle after checking
+the installed type. Neither operation copies the table. GC releases each
+slot's share and an outstanding Rust handle remains valid independently.
+The host budgets the backing table separately from the actor's handles.
+See the [projection safety contract](host-interop.md#snapshot-projection-safety)
+and [reload rules](#hot-reload-api).
+
+[SharedList, SharedMap and SharedSet](../../crates/kagari-runtime/src/native/shared/collections.rs)
+are readonly Rust views constructed with `From` on a shared collection.
+List sources include vectors, boxed slices, fixed arrays and double-ended
+queues. Maps and sets accept standard tree or default hash storage with
+built-in ordered keys. List and map `get` return a projected handle or
+`None`. See the [nested selection example](../../crates/kagari-runtime/src/native/shared/tests.rs).
+
+A [script](../../crates/kagari/tests/fixtures/sdk/values/shared-collections.kgr)
+can read `table.skills.get(group)` and use the returned list directly.
+Every view offers `len() -> u64` and `is_empty() -> bool`. Maps have
+`contains_key`, sets have `contains` and lists support `get(index: u64)`
+and `list[index]`. Missing lookups return `None`. Only strict indexing
+traps on bounds failure. Scalar elements copy, strings obey conversion
+limits and projected records retain the original allocation.
+
+Let the compiler infer the view type. Each module generates names such as
+`SharedMap0` and `SharedList1` from its projected fields. Identical Rust
+views in different modules have distinct script identities and storage
+tags. A collision with an explicit declaration fails installation.
+Script views stay local to their actor and cannot serve as detached DTO
+fields. Pass a registered `Shared<T>` to a worker to share the underlying
+data across actors.
 
 ## Source packages
 
@@ -175,6 +416,80 @@ function, enclosing impl or storage declaration. Put generic algorithms in
 Script and use [closed helpers](../native-registration.md#closed-declarations-and-typed-calls)
 for operations with supported carriers. The [language-owned contracts](standard-declarations.md#language-owned-contracts)
 are not registration hooks.
+
+## Explicit source requests
+
+Choose a [SourceSession](../../crates/kagari/src/engine/source.rs) with Core,
+selected Std groups via `with_std_modules`, or the installed providers of an
+Engine. Use [analyze_standalone and compile_standalone](../../crates/kagari/src/engine/source/standalone.rs)
+for one file or one bounded module tree. Both return the actual source paths.
+For a freshness decision use `Driver::capture_standalone`, inspect `inputs()`
+and `fingerprint(cancel)`, then call `compile(cancel)` on that same capture.
+This fixes the documents and prepared providers across a disk edit. Changes
+to the session limits require a fresh capture. Include the requested delivery,
+toolchain and build options separately when keying a compiled product.
+Acquisition precedes replacement of the session's documents. A capture
+that succeeds can still produce diagnostics. Previous snapshots keep their
+own inputs. Package requests continue to use the complete `ProgramInputs`.
+
+Resolve the requested profile and optional overflow override through
+`ArtifactOptions::for_profile`. A live update uses the current program's
+policy. To inspect MIR and build a product together, call `checked.lower`
+once. The [lowered result](../../crates/kagari/src/engine/source/driver.rs)
+lends its verified bodies to `render_mir` and consumes them in `into_program`
+or `into_artifact`. The checked compilation and cancellation token remain
+the same throughout.
+
+For progress, borrow a [CompileObserver](../../crates/kagari/src/engine/source/observer.rs)
+through `Driver::new(Some(observer))`. Use that driver for analysis, checking
+and lowering. The driver reports parsing and HIR preparation once after the
+session borrow ends when those operations actually run. A reusable snapshot
+can omit both. Checking, MIR optimization and bytecode emission have distinct
+stage boundaries. Notify `CompileStage::Linking` before caller-owned linking.
+The observer can cancel through the request token. Independent drivers may
+call a shared observer concurrently. Checked modules and artifacts retain no
+observer or workspace progress state.
+
+`Driver::with_jobs` bounds simultaneous package checks in one selected
+program. The default SDK driver checks serially. Workers share the frozen
+view and prepared signatures. The caller retains the session. Diagnostics
+follow the checked program's logical order regardless of worker completion.
+
+For an artifact and optional local compiler records, use
+[Driver::build_package](../../crates/kagari/src/engine/source/driver/incremental.rs).
+Pass `None` to bypass persistent queries. Otherwise supply `QueryInputs`
+with the compiler build, target and effective codegen settings hashed
+into `toolchain` and up to two prior generations for this root, newest
+first. Use only records from a trusted local compiler store. The returned
+generation belongs to this successful product. Publish it alongside the
+delivery and retain its bytes for the next request. `Generation::bodies` counts
+actual checks, rebindings and retained tables for acquired packages.
+It excludes installed providers and in-memory memo hits. `Generation::mir`
+counts successfully rebound and retained unoptimized instances. A generic
+function can yield several concrete records. The SDK also binds the
+provider environment and limits, and rechecks recorded query dependencies.
+A rejected record falls back to ordinary compilation. These records are
+unsuitable for importing libraries or updating a live installation.
+
+### Independent libraries
+
+Use [StandaloneCapture](../../crates/kagari/src/engine/source/standalone.rs)
+with a named producer and call `compile_library(overflow, cancel)`. Transfer
+the two buffers returned by `LibraryUnit::into_parts`. The consumer supplies
+its own providers and calls `LibraryUnit::from_bytes` on the pair. Add each
+unit to [LibraryInputs](../../crates/kagari/src/engine/source/units.rs)
+with `insert(Some(alias), unit)` for a direct import or `insert(None, unit)`
+for a transitive supplier. Call `with_libraries(inputs, overflow, cancel)`
+on the consumer capture before fingerprinting and compilation. The effective
+overflow policy must also match at lowering.
+
+Pair decoding checks framing and identity. Compilation independently checks
+the [records](artifacts.md#compiler-inputs) with the supplied providers.
+Imported documents have generated locations and are read-only. The caller
+owns acquisition and may relocate the pair without changing the supplier.
+The `interface()` digest describes checked declarations and template
+dependencies after verification. Use the complete capture fingerprint
+and output settings for product reuse.
 
 ## Direct source preparation
 
@@ -322,8 +637,57 @@ functions retain a declaration and a binding domain rather than freezing its bod
 
 ## Error and diagnostic model
 
-SDK source preparation reports stable diagnostic codes and source revisions.
-Verification and linking report structured executable/admission failures.
+### Error boundaries
+
+Use the [SDK error variants](../../crates/kagari/src/failure.rs) to identify
+the failing operation. For instance, a script calling an unknown method
+gets a source diagnostic. A verified import whose installed receiver loan
+differs fails at link time. A live receiver already held under a conflicting
+loan produces `RuntimeErrorKind::HostBorrowConflict` during execution.
+
+| Boundary | How to handle failure |
+| --- | --- |
+| Engine setup, compilation, installation, linking or binding | Inspect `kagari::Error`. A rejected update leaves the published installation unchanged. |
+| Actor call or drive | Inspect `ExecutionError::kind()` and the available location. Preserve cancellation through the initiating API. |
+| Typed conversion | When present, `conversion_stage()` identifies `Input { index }` with a zero-based argument index or `Output` for a return or producer reply. The underlying cause still determines the error kind. |
+| Pending service failure | Publish transport errors with `Completion::fail(HostError)`. The caller sees `HostCallFailure` at the script await. |
+| Business rejection | Return a script `Result::Err`. The call succeeds with that value and script can use `match` or `?`. |
+
+Input conversion failure prevents entry into the requested function.
+Earlier effects, including those of a [collection adapter](#value-collections), survive.
+An output failure after a Host method changed a player leaves the change
+in place. The receiver loan has ended and a subsequent call can borrow
+the player again.
+
+### Source reports
+
+SDK source preparation reports [compiler codes, slugs and source revisions](error-reporting.md#source-tool-diagnostics).
+With the `source` feature, call `diagnostics()` on an `Error`, `EmbeddingError`
+or `SourceUpdateError` to borrow a failed candidate's report. Read the ordered
+records with `report.records()`. Use `report.is_truncated()` to detect
+[collection limits](error-reporting.md#diagnostic-recovery-and-collection).
+For a record's `FileSpan`, `report.source(span)`
+returns the captured source and `report.excerpt(span)` borrows the selected
+text. Both return `None` for unavailable files, other revisions, reversed or
+out-of-bounds ranges and offsets inside a UTF-8 character.
+
+For example, if a reload changes a function returning `i32` to return `false`,
+the running program keeps its last published body. The report still shows
+the rejected source after a corrected reload and after the session is dropped.
+Cloning the report shares its records and referenced source text. The last
+reader releases the report's references. Package discovery reports parser
+findings when syntax alone prevents capture. Acquisition and configuration
+errors, cancellation, link failures and runtime errors keep their own error
+kinds and return `None` from `diagnostics()`.
+
+Enable the optional `diagnostic-help` feature to call
+`kagari::error::explain("E0204")` or
+`kagari::error::explain("argument-type-mismatch")`. The result borrows
+static Markdown and is `None` for unknown queries, lint names and runtime
+codes. This feature can be selected independently of `source`.
+
+### Execution traces
+
 `ExecutionError` has a `RuntimeErrorKind`, the available origin, and optional
 bounded async provenance. Debug or attached source text can augment locations
 without changing executable results or authority.
@@ -356,6 +720,17 @@ Preserved statics and capabilities remain actor-local. An older
 execution or pending Future retains its body and environment, while ordinary
 inner calls select current implementations. See [module activation](module-activation.md).
 
+An engine fixes its Rust-provided types, fields, methods, payload layouts
+and access contracts at installation. A script update requiring a missing
+field or method fails before publication. Changing that Rust contract
+requires a new installation.
+
+For example, a reload can change `cfg.damage * 2` to `cfg.damage * 3`.
+Independently the host can replace the table used for new lookups. An
+existing `Shared<Skill>` still reads the original damage even when passed
+to the new formula. New lookups use the replacement table. Neither change
+migrates existing objects.
+
 ## Source updates
 
 `into_shared()` consumes the detached program. Previously created actors stay
@@ -370,6 +745,13 @@ publication boundary. Clones coordinate through the same revision.
 | `reload_package_from(path)` | Use a staged directory for the same logical manifest tree. Change the directory for subsequent reloads. |
 | `reload_bytes(bytes)`, `reload_file(path)` | Load one binary without external package inputs. |
 | `reload(input)` | Replace the complete graph using the [same inputs as initial loading](#artifact-api). |
+
+The replay context carries a bounded pool of detached semantic results.
+A source edit or package reacquisition binds eligible results to the new
+lowering and checks changed bodies against current declarations. Evicting
+a result cannot change an admitted call, the winning source baseline or a
+retained failure report. Candidates must still satisfy current retained
+demands, provider and reload checks.
 
 An artifact-only installation has no replay state. Successful binary publication
 clears source replay even when source is attached. Subsequent source edits return
@@ -472,8 +854,34 @@ not run script on the producer thread or grant access to actor-local objects.
 
 ## Typed async calls, scheduling and native waits
 
-`bind_async` verifies the async output type. An actor can create a cold Future,
-submit a task or start an entry, then use `drive_ready()`. It drains the ready FIFO
+`bind_async` checks the exact Future declaration and matches its single
+output argument against the installed result codec. Ordinary and async
+bindings accept the same typed inputs. The actor prepares the inputs once
+for the factory call. No argument bank or borrowed Rust value is saved in
+the suspended frame. A host can retain the resulting cold Future, submit it
+or admit it through a scope.
+
+`actor.call_async(function, inputs).await` submits once and drives until
+that call has an outcome, even when another invocation is still waiting.
+`call_async_with_cancel` takes a trailing token reference and forwards
+cancellation throughout the wait. Dropping a pending call requests
+cancellation. Subsequent driving performs cleanup. `actor.drive_async().await`
+waits for idle. Dropping this wait releases its wake registration
+and leaves task ownership unchanged.
+
+Both convenience futures borrow the actor exclusively. For concurrent
+admission, keep one actor owner, use `submit` and inspect `Task::outcome`.
+The token passed to `submit_with_cancel` covers factory execution and
+admission. Use `Task::cancel` after admission. `Outcome::result` remains
+available for direct carriers without borrowing the actor. Use
+`actor.read_outcome(&outcome)` or `read_outcome_with_cancel` to decode
+an owned reply. Only the owning actor can read a reference result.
+The outcome retains its raw root, so each read can make an independent
+copy of the current value. An execution failure keeps its original location.
+Decoding a business `Result::Err` succeeds with that value. Explicit host
+signatures can use `kagari::advanced::{FutureRoot, StringRoot, Outcome}`.
+
+`drive_ready()` drains the ready FIFO
 until all remaining work is waiting or finished; `drive_observed(observer)` uses
 the same policy with pre-instruction observation. Calls and loops do not yield
 automatically, and awaiting an already-ready result continues inline. There is
@@ -482,8 +890,92 @@ enabled, token cancellation and an armed watchdog provide cooperative interrupti
 not scheduling slices or hard deadlines. Default-off active execution has no
 interruption guarantee; ingress/lifecycle and queued/waiting retirement still
 check cancellation independently. GC is allocation-driven, not a fairness poll.
-`pending_scalar` and `pending_string` supply detached producer handles whose
-completion wakes the actor's installed waker. Host code observes task outcomes or
-drains bounded task failure events. Shared wait cancellation does not cancel its
+
+### Driving a long-running actor
+
+The [actor example](../../crates/kagari/examples/async_tasks/admission.rs)
+keeps a bounded inbox and retains a task per admitted player. The host
+chooses queue and in-flight limits, rejection and retry policy. Keep
+shutdown and worker notifications deliverable when the inbox is full.
+
+1. Admit a bounded batch, call `drive_ready()`, collect outcomes, release
+   capacity and drain task failures and overflow counts with `take_task_event()`.
+2. On `Waiting`, arm `set_task_waker` before sleeping. Registration rechecks
+   readiness. The one-shot wake requests another drive. Listen for new host
+   input and shutdown as well, even when all current tasks are parked.
+   On `Idle`, no active work remains.
+3. On shutdown, stop admission, cancel owned tasks or close their scopes,
+   then drive retirement. Late replies cannot resume retired work. The host
+   reconciles any external effects already completed.
+
+Limiting admission does not bound the duration of a drive.
+`advanced::TaskScopeRoot` carries a rooted scope when script code needs to
+spawn related work, as in the [two-service host](../../crates/kagari/examples/async_tasks/host.rs).
+
+### Registering asynchronous Native functions
+
+Both routes expose a cold `core::future::Future<R>`. Calling the Native
+function snapshots up to eight owned arguments before returning. A later
+mutation of the script request cannot change that snapshot. The first drive
+starts the producer once. Dropping a cold Future starts no work.
+
+- `module.async_func(name, callback)` accepts an optional leading
+  `advanced::CancellationToken` followed by the arguments. The callback
+  returns a `Send + 'static` Rust future with output `R`. Supply
+  `Engine::builder().with_async_spawner(spawn)`, where the executor accepts
+  an `advanced::BoxFuture`. Building without that executor fails. Retirement
+  of the last wait signals the worker token, including for a string output.
+- `module.pending_func(name, callback)` passes a `Completion<R>` and a
+  producer token before the arguments. The callback hands work to a host
+  queue and returns `Result<(), NativeFault>`. It needs no executor.
+  An explicit reply wins even if the callback later fails. If the queue
+  rejects the request and drops its endpoint during startup, the callback's
+  error takes precedence over cancellation.
+
+Installation checks both directions for detached values. The two routes
+have the same script contract for identical argument and result types.
+A business `Result::Err` crosses as data. A startup error, explicit Host
+failure or caught unwind in startup or worker polling reports
+`HostCallFailure` at the await. The panic hook still runs and aborting
+panics cannot be recovered. The [purchase example](../../crates/kagari/tests/sdk_values/purchase.rs)
+uses a spawned quote and queued payment.
+
+### Detached completions
+
+`actor.pending::<T>()` returns an actor-local Future input and a detached
+[`Completion<T>`](../../crates/kagari-runtime/src/api/runtime/completion.rs).
+A scalar input uses `FutureRoot<T>`. An owned Rust `String` uses
+`FutureRoot<StringRoot>`. Owned structural results including records,
+arrays, `Option` and `Result` use `FutureRoot<Root<T>>`. For example, the
+input for `pending::<Result<Wallet, String>>()` has type
+`FutureRoot<Root<Result<Wallet, String>>>`. The binding checks the entire
+result against the installed image. A Native provider can instead return
+`cx.pending::<T>(start)`. Its first drive calls `start` once with the
+completion and a producer cancellation token. No script runs on the sending
+thread. The actor materializes an accepted value when driven.
+
+The codec must support owned conversion and the Rust reply must be
+`Send + 'static`. Eligibility covers the complete schema, including all
+variants, recursive fields and collection entries. For example,
+`Result<Vec<Score>, String>` cannot cross if `Score` contains an actor-local
+Native root, even when the producer intends to send `Err`. An installed
+`Shared<T>` carries its independent immutable owner and is eligible, including
+as the direct output of `pending::<Shared<T>>()`. Missing or ineligible
+schemas reject pending input creation with `ModuleValidation`. Only the
+receiving actor retains the code lease needed to convert a structural
+reply. A parked await and a scheduled join both consume the Rust message
+once, check cancellation, enforce conversion limits and root the result
+before resuming. The sender never runs a script collection adapter.
+Conversion errors retain `ConversionStage::Output` and any earlier effects.
+
+`complete(value)` returns `Ok(true)` if publication won. Actor-side conversion
+can still fail. A duplicate or retired endpoint returns `Ok(false)`, including
+while the actor is converting the first reply. `fail(HostError)` competes
+for the same slot and reports whether it won. Dropping an unfinished endpoint cancels
+its waits. The winning publication wakes the registered driver. A string
+producer supports separate inputs via `actor.pending_string_waiter(&completion)`
+even after success. Cancelling one input leaves the producer available for
+cold or later waiters. Host code observes task outcomes or drains bounded
+task failure events. Shared wait cancellation does not cancel its
 producer. Task scopes and their parked work clean up at their documented
 termination boundaries. See [owned execution](execution.md#owned-interpreter-driving).

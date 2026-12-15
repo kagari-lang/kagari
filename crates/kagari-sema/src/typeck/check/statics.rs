@@ -34,25 +34,25 @@ pub(super) fn signatures(
     cancel: &CancellationToken,
 ) -> HashMap<StaticId, Ty> {
     let mut result = HashMap::default();
-    let mut local_names = HashSet::default();
+    let mut local_names = HashMap::default();
     for item in &lowered.module.headers.statics {
         if cancel.check().is_err() {
             break;
         }
-        if let Some(owner) = item.owner
-            && !local_names.insert((owner, item.name.as_str()))
-        {
-            diagnostics.push(
-                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
-                    name: item.name.clone(),
+        if let Some(owner) = item.owner {
+            local_names
+                .entry((owner, item.name.as_str()))
+                .and_modify(|&mut first| {
+                    let name = |id| lowered.module.item_site(Item::Static(id)).name_or_full();
+                    diagnostics.push(
+                        Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+                            name: item.name.clone(),
+                        })
+                        .with_span(name(item.id))
+                        .with_related(name(first)),
+                    );
                 })
-                .with_span(
-                    lowered
-                        .module
-                        .item_site(Item::Static(item.id))
-                        .name_or_full(),
-                ),
-            );
+                .or_insert(item.id);
         }
         let ty = if let Some(annotation) = item.ty {
             let ty = resolve_type(&lowered.module, annotation, declarations, table, cancel);
@@ -118,13 +118,15 @@ pub(super) fn initializers(
             indexes.cancel,
         )? && actual.conflicts_with(&expected)
         {
-            diagnostics.push(
-                Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
-                    expected: indexes.declarations.display_type(&expected),
-                    found: indexes.declarations.display_type(&actual),
-                })
-                .with_span(lowered.module.expr_span(initializer)),
-            );
+            let mut diagnostic = Diagnostic::error(DiagnosticKind::AssignmentTypeMismatch {
+                expected: indexes.declarations.display_type(&expected),
+                found: indexes.declarations.display_type(&actual),
+            })
+            .with_span(lowered.module.expr_span(initializer));
+            if let Some(annotation) = item.ty {
+                diagnostic = diagnostic.with_related(lowered.module.type_ref_span(annotation));
+            }
+            diagnostics.push(diagnostic);
         }
         table.record_body_diagnostics(
             &lowered.module,

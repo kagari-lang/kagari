@@ -1,9 +1,10 @@
 [
   {
-    "code": "KG_ATTRIBUTE_UNSUPPORTED",
+    "code": "E0060",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 23,
           "path": "locals.kgr",
@@ -11,8 +12,10 @@
         }
       }
     ],
-    "message": "attribute `@reflect` has no compiler behavior yet",
+    "message": "attribute `#[reflect]` has no compiler behavior yet",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 23,
       "path": "locals.kgr",

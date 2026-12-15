@@ -1,0 +1,24 @@
+mod hidden {
+    pub const POINTS: i32 = 7;
+}
+
+pub use crate::hidden::POINTS as REWARD;
+
+fn score() -> i32 {
+    hidden::POINTS
+}
+
+fn adjust<T>(value: T) -> T {
+    val _points = score();
+    value
+}
+
+pub fn calculate<T>(value: T) -> T {
+    adjust(value)
+}
+
+pub trait Bonus {
+    fn bonus(self) -> i32 {
+        score() + 1
+    }
+}

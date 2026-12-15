@@ -1,0 +1,198 @@
+use super::{MANIFEST, Target, clean, digest, sessions};
+use crate::{
+    args::ScriptBuild,
+    compact::{export_artifact, source_session},
+    delivery::Delivery,
+    progress::Request,
+    project::{Acquisition, tests::fixture},
+};
+use kagari::engine::source::driver::Driver;
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::artifact::ArtifactKind;
+use std::{fs, thread};
+
+#[test]
+fn competing_publications_read_one_generation_and_never_revive_a_cleaned_root() {
+    let workspace = fixture();
+    let request = Request::new("Building", Default::default());
+    let cancel = &request.cancel;
+    let acquired = Acquisition::load(&Default::default(), &workspace, &request).unwrap();
+    let inputs = acquired.project.roots["app"].program.as_ref().unwrap();
+    let session = source_session(cancel).unwrap();
+    let checked = session.compile_package(inputs, cancel).unwrap();
+    let script = ScriptBuild::default();
+    let artifact = export_artifact(Driver::default(), &checked, script, cancel).unwrap();
+    let kind = ArtifactKind::Package;
+    let encode = || Delivery::project(inputs, &artifact, kind, cancel).unwrap();
+    let target = Target::open(&workspace, None, script).unwrap();
+    let begin = || target.begin(inputs.root(), kind, cancel).unwrap();
+    let old = begin();
+    let first = begin();
+    let same = begin();
+    let manifest = first.dir.join(MANIFEST);
+    let history = first.dir.join(sessions::NAME);
+    let id = digest(b"first");
+    let left = encode();
+    let right = encode();
+    let (a, b) = thread::scope(|scope| {
+        let key = id.clone();
+        let pending = scope.spawn(move || {
+            first
+                .commit(key, left, Some(vec![1]), None, cancel)
+                .unwrap()
+        });
+        let b = same
+            .commit(id.clone(), right, Some(vec![1]), None, cancel)
+            .unwrap();
+        (pending.join().unwrap(), b)
+    });
+    assert_eq!(a.product.path, b.product.path);
+    assert_eq!(a.product.dependencies, b.product.dependencies);
+    assert_eq!(a.product.dependencies.len(), 1);
+    let committed = fs::read(&manifest).unwrap();
+    let stale = old
+        .commit(digest(b"stale"), encode(), Some(vec![9]), None, cancel)
+        .err()
+        .unwrap();
+    assert!(stale.to_string().contains("stale build"));
+    assert_eq!(fs::read(&manifest).unwrap(), committed);
+
+    let reader = begin();
+    let before = {
+        let _guard = target.store.read(cancel).unwrap();
+        reader.acquire(&id, cancel).unwrap().unwrap().1
+    };
+    // A cancelled candidate must neither replace the commit nor refresh a copy.
+    let pending = begin();
+    let cancelled = CancellationToken::default();
+    let output = workspace.join("later.kbc");
+    let next = digest(b"second");
+    let delivery = encode();
+    cancelled.cancel();
+    assert!(
+        pending
+            .commit(
+                next.clone(),
+                delivery,
+                Some(vec![9]),
+                Some(&output),
+                &cancelled
+            )
+            .is_err()
+    );
+    assert!(!output.exists());
+    assert_eq!(fs::read(&manifest).unwrap(), committed);
+    begin()
+        .build(next.clone(), None, true, cancel, |sessions| {
+            assert_eq!(sessions, [vec![1]]);
+            Ok((encode(), Some(vec![2])))
+        })
+        .unwrap();
+    assert!(reader.restore(&id, Some(&output), cancel).is_err());
+    assert!(!output.exists());
+    let latest = begin();
+    assert!(latest.restore(&id, None, cancel).unwrap().is_none());
+    let saved = fs::read(&history).unwrap();
+    let fresh = latest
+        .build(next.clone(), Some(&output), true, cancel, |_| {
+            panic!("unchanged build called the compiler")
+        })
+        .unwrap();
+    assert!(fresh.reused);
+    let forced = begin()
+        .build(next.clone(), None, false, cancel, |sessions| {
+            assert!(sessions.is_empty());
+            Ok((encode(), Some(vec![9])))
+        })
+        .unwrap();
+    assert!(!forced.reused);
+    assert_eq!(fs::read(&history).unwrap(), saved);
+    assert_eq!(fs::read(&output).unwrap(), before.root);
+    fs::File::options()
+        .write(true)
+        .open(&manifest)
+        .unwrap()
+        .set_len(super::MAX_RECORD as u64 + 1)
+        .unwrap();
+    let repaired = begin()
+        .build(next.clone(), None, true, cancel, |sessions| {
+            assert_eq!(sessions, [vec![2], vec![1]]);
+            Ok((encode(), Some(b"replacement".to_vec())))
+        })
+        .unwrap();
+    assert!(!repaired.reused);
+    assert!(
+        begin()
+            .restore(&next, None, cancel)
+            .unwrap()
+            .unwrap()
+            .reused
+    );
+
+    // The manifest stays current while its root and newest session need
+    // repair. The previous distinct generation remains independently usable.
+    fs::remove_file(&repaired.product.path).unwrap();
+    let mut damaged = fs::read(&history).unwrap();
+    let index = damaged
+        .windows(b"replacement".len())
+        .position(|s| s == b"replacement")
+        .unwrap();
+    damaged[index] ^= 1;
+    fs::write(&history, damaged).unwrap();
+    let rebuilt = begin()
+        .build(next.clone(), None, true, cancel, |sessions| {
+            assert_eq!(sessions, [vec![1]]);
+            Ok((encode(), Some(vec![3])))
+        })
+        .unwrap();
+    assert!(!rebuilt.reused);
+    assert_eq!(rebuilt.product.path, repaired.product.path);
+    begin()
+        .build(digest(b"third"), None, true, cancel, |sessions| {
+            assert_eq!(sessions, [vec![3], vec![1]]);
+            Ok((encode(), Some(vec![4])))
+        })
+        .unwrap();
+    assert_eq!(begin().sessions(cancel).unwrap(), [vec![4], vec![3]]);
+    fs::write(&history, b"truncated").unwrap();
+    assert!(begin().sessions(cancel).unwrap().is_empty());
+
+    // A second workspace still claims the same delivery in the shared target.
+    let peer = Target::open(
+        &workspace.join("app"),
+        Some(workspace.join("target")),
+        script,
+    )
+    .unwrap();
+    let ticket = peer.begin(inputs.root(), kind, cancel).unwrap();
+    let foreign = ticket.dir.join(sessions::NAME);
+    let receipt = ticket.dir.join("claims").join(sessions::NAME);
+    let published = ticket
+        .commit(next.clone(), encode(), Some(vec![0]), None, cancel)
+        .unwrap();
+    // Even a well-formed copy from the other workspace is ineligible.
+    fs::write(&foreign, saved).unwrap();
+    let mismatched = peer.begin(inputs.root(), kind, cancel).unwrap();
+    assert!(mismatched.sessions(cancel).unwrap().is_empty());
+    fs::remove_file(receipt).unwrap();
+    fs::write(&foreign, b"unclaimed").unwrap();
+    assert_eq!(published.product.path, a.product.path);
+    let before_clean = begin();
+    clean::remove(&target.store, &target.workspace, None, false, cancel).unwrap();
+    assert!(!manifest.exists());
+    assert!(!history.exists());
+    assert!(a.product.path.is_file());
+    assert!(a.product.dependencies[0].1.is_file());
+    clean::remove(&peer.store, &peer.workspace, None, false, cancel).unwrap();
+    assert!(!a.product.path.exists());
+    assert!(!a.product.dependencies[0].1.exists());
+    assert!(
+        before_clean
+            .commit(next, encode(), Some(vec![9]), None, cancel)
+            .is_err()
+    );
+    assert!(!history.exists());
+    assert_eq!(fs::read(foreign).unwrap(), b"unclaimed");
+    before.verify(kind, cancel).unwrap();
+    assert_eq!(fs::read(output).unwrap(), before.root);
+}

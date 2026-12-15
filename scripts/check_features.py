@@ -378,8 +378,7 @@ pub struct Player {
 }
 
 #[cfg(feature = "derive")]
-#[derive(Clone, Copy, Debug, NativeData, KagariType)]
-#[kagari(path = "game::damage::Config")]
+#[derive(Clone, Copy, Debug, NativeType)]
 pub struct Config {
     multiplier: i32,
 }
@@ -387,10 +386,10 @@ pub struct Config {
 #[cfg(feature = "derive")]
 pub fn install() -> kg::Result<Engine> {
     Engine::builder().module("game::damage", |module| {
-        module.host_type::<Player>("Player")?;
-        module.native_type::<Config>("Config")?;
+        module.host_type::<Player>()?;
+        module.native_type::<Config>()?;
         module.method("Config", "multiplier", |config: &Config| config.multiplier)?;
-        module.dto::<shadowed::Pick>()?;
+        module.value_type::<shadowed::Pick>()?;
         module.func("pick", |number: i32| shadowed::Pick::Left(number))
     })?.build()
 }
@@ -576,7 +575,7 @@ def run(mode: str) -> None:
         async_tasks.unlink(missing_ok=True)
         subprocess.run([
             "cargo", "run", "--locked", "--offline", "-p", "kagari",
-            "--no-default-features", "--features", "source,stdlib", "--example", "async_tasks",
+            "--no-default-features", "--features", "source", "--example", "async_tasks",
             "--", str(async_tasks),
         ], cwd=ROOT, check=True)
         test_env["KAGARI_ASYNC_TASKS_ARTIFACT"] = str(async_tasks)

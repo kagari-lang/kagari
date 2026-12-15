@@ -1,4 +1,4 @@
-use crate::source::elaborate::model::{HostField, IndexRead};
+use crate::source::elaborate::model::{CheckedCall, CheckedCallTarget, HostField, IndexRead};
 use crate::source::lower::{
     MirLoweringError,
     completion::{
@@ -11,7 +11,7 @@ use kagari_base::identity::definition::DefinitionId;
 
 use kagari_hir::hir::ids::ExprId;
 use kagari_mir::instruction::{Instruction, MirValue, StructFieldInit};
-use kagari_sema::types::TyExt;
+use kagari_sema::{callable::AppliedCallSignature, types::TyExt};
 use kagari_types::ty::TyKind;
 use smallvec::SmallVec;
 
@@ -174,13 +174,31 @@ impl FunctionLowerer<'_, '_> {
         expr_id: ExprId,
         receiver: ExprId,
         field: DefinitionId,
-    ) -> Lowered {
-        let Normal(base) = self.lower_expr(receiver)? else {
-            return Ok(Diverged);
-        };
+        demand: &Demand<'_>,
+    ) -> Lowered<Option<MirValue>> {
         let receiver_ty = self
             .expression_type(receiver)
             .ok_or(MirLoweringError::MissingExprType(receiver))?;
+        if matches!(receiver_ty.kind(), TyKind::NativeObject(_)) {
+            // The call owns receiver evaluation and retains the field's source span.
+            let call = CheckedCall {
+                target: CheckedCallTarget::Direct {
+                    declaration: self.planner.native_getter(&field)?,
+                    arguments: Vec::new(),
+                },
+                signature: AppliedCallSignature {
+                    params: vec![receiver_ty],
+                    return_type: self
+                        .expression_type(expr_id)
+                        .ok_or(MirLoweringError::MissingExprType(expr_id))?,
+                },
+                operands: vec![receiver],
+            };
+            return self.lower_call(expr_id, call, demand);
+        }
+        let Normal(base) = self.lower_expr(receiver)? else {
+            return Ok(Diverged);
+        };
         let field = self.aggregate_field_ref(&field, &receiver_ty)?;
         let ty = self.expr_semantic_type(expr_id)?;
         if ty.is_never() {
@@ -188,7 +206,7 @@ impl FunctionLowerer<'_, '_> {
         }
         let dst = self.alloc_temp(ty);
         self.emit(Instruction::ReadAggregateField { dst, base, field });
-        Ok(Normal(dst))
+        Ok(Normal(Some(dst)))
     }
 
     pub(super) fn lower_index(

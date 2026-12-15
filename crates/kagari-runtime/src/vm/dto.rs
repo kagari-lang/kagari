@@ -26,7 +26,11 @@ use super::{
     check_execution_cancel, valid_scalar,
 };
 
+mod adapter;
+mod array;
+mod collections;
 pub(crate) mod derive;
+pub(crate) mod element;
 pub(crate) mod named;
 pub(crate) mod schema;
 #[cfg(feature = "serde")]
@@ -35,7 +39,7 @@ pub(crate) mod serde;
 mod tests;
 pub(crate) mod types;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum DtoMember {
     Field(String),
     Element(usize),
@@ -294,11 +298,21 @@ impl Execution<'_> {
         }
     }
 
+    pub(crate) fn dto_construct(
+        &mut self,
+        layout: &DtoLayout,
+        values: &[DtoValue],
+    ) -> Result<TypedRoot, Fault> {
+        let lease = Arc::clone(self.native_lease());
+        self.dto_construct_in(&lease, layout, values)
+    }
+
     /// Validate every child and reserve the complete aggregate before publishing
     /// its sole result root. The staging values protect their references through
     /// the allocation poll and are owned by the calling conversion scope.
-    pub(crate) fn dto_construct(
+    fn dto_construct_in(
         &mut self,
+        lease: &CodeLease,
         layout: &DtoLayout,
         values: &[DtoValue],
     ) -> Result<TypedRoot, Fault> {
@@ -319,8 +333,8 @@ impl Execution<'_> {
                 DtoValue::Scalar { bits, .. } => scalars.push(*bits),
             }
         }
-        let storage = layout.storage(self.native_lease())?;
-        let slot = self.allocate_aggregate(layout.tag, storage, &refs, &scalars)?;
+        let storage = layout.storage(lease)?;
+        let slot = self.allocate_aggregate(layout.tag, storage, lease.epoch(), &refs, &scalars)?;
         Ok(TypedRoot {
             ty: layout.ty.clone(),
             // SAFETY: an existing edge is still protected by its input root.
@@ -331,10 +345,11 @@ impl Execution<'_> {
 
     /// Materialize after validating the exact field banks. The caller keeps all
     /// incoming edges rooted and roots the result before the next safepoint.
-    pub(super) fn allocate_aggregate(
+    fn allocate_aggregate(
         &mut self,
         tag: FieldTag,
         storage: EnumStorage,
+        epoch: u64,
         refs: &[GcSlot],
         scalars: &[u64],
     ) -> Result<GcSlot, Fault> {
@@ -365,7 +380,7 @@ impl Execution<'_> {
         Ok(unsafe {
             match tag {
                 FieldTag::Tuple => self.heap.alloc_tuple(refs, scalars),
-                FieldTag::Struct => self.heap.alloc_struct(self.image.epoch(), refs, scalars),
+                FieldTag::Struct => self.heap.alloc_struct(epoch, refs, scalars),
                 FieldTag::Enum(tag) => self.heap.alloc(tag, refs, scalars),
             }
         }?)

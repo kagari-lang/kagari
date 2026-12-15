@@ -235,23 +235,21 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
   embeddable host console sharing `SnippetCompiler` with debugger Tier 2
   evaluation; not implemented.
-- [Native interop ergonomics](native-interop-ergonomics-design.md) proposes
-  Value, Native and Host models, checked Host methods, DTO collection codecs,
-  shared Native snapshots via `Shared<T>` and typed async calls for long-running
-  actors. The [application scenarios](native-interop-ergonomics-design.md#application-scenarios)
-  cover game servers, UI events and Rust automation. NI01–NI04 remain proposals.
-- [Compiler diagnostics and build progress](compiler-diagnostics-ux-design.md)
-  proposes short compiler codes and `kg explain`, revision-bound reports for
-  the SDK, CLI and LSP, checked suggestions, deterministic machine output
-  and separate workspace and compiler progress observers. DX01–DX04 remain
-  proposals.
-- [Incremental builds, target layout and the kgc compiler](incremental-build-and-target-layout-design.md)
-  proposes a shared driver, atomic publication under `target/kagari/` and
-  cross-process reuse of complete roots. Later phases cover independent library
-  units, explicit Host contracts, package scheduling and reuse of checked bodies
-  and MIR. IB01–IB06 remain proposals. See the [shared sequence and acceptance
-  scenarios](implementation-roadmap.md#interop-diagnostics-and-incremental-builds)
-  for the interop, diagnostics and build proposals.
+- [Host integration follow-ups](implementation-roadmap.md#host-integration-follow-ups)
+  cover actor data, callback lifetimes and owned resources. See the
+  [embedding API](spec/embedding-api.md) for current behavior and
+  [Host interop measurements](../benchmarks/README.md#host-interop) for costs.
+- [Compiler diagnostics](spec/error-reporting.md#source-tool-diagnostics)
+  cover stable codes, source revisions and recovery. See [CLI output](spec/toolchain-tools.md#output-contracts)
+  for progress, error limits, products and deterministic JSON reports.
+- [Managed builds](spec/toolchain-tools.md#managed-build-products),
+  [worker limits](spec/toolchain-tools.md#project-check-workers) and
+  [exact build reuse](spec/toolchain-tools.md#exact-build-reuse) cover project
+  commands. The [explicit root compiler](spec/toolchain-tools.md#explicit-root-compiler)
+  accepts library units and Host contracts. See [local compiler sessions](architecture.md#local-compiler-sessions)
+  for checked body and MIR reuse, [integration scenarios](testing.md#incremental-build-and-host-scenarios)
+  for testing and [build measurements](../benchmarks/README.md#incremental-builds-and-source-reload)
+  for costs.
 - [Compiler, MIR & bytecode modernization plan](compiler-mir-modernization-plan.md):
   CM00–CM05 implemented: observation policy, context-aware lowering, pruned SSA,
   bounded memory forwarding, physical layout, typed slot reuse and dense interpreter

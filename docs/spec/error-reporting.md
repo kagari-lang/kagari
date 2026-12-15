@@ -144,15 +144,90 @@ retain script objects or execution leases.
 
 ## Source-tool diagnostics
 
-`kagari-source::presentation::DiagnosticRecord` owns detached source diagnostics:
-severity, stable code, message, optional revision-qualified `FileSpan`, secondary
-labels and notes. HIR and the SDK convert their errors at this boundary. The CLI
-renderer only needs these records and retained source text, never an analysis
-object or runtime. It validates file identity, revision, bounds and UTF-8 positions
-before rendering an excerpt; unavailable locations remain explicit.
+`kagari-source::presentation::DiagnosticRecord` owns the severity, stable code,
+optional slug, message, optional revision-qualified `FileSpan`, styled labels,
+notes, help and suggested edits. The primary label shares the diagnostic span.
+A secondary label may refer to another file. An empty label message requests
+an underline alone. The renderer validates identity, revision, bounds and UTF-8
+positions against retained source text. Unavailable locations stay explicit.
+
+For example, when `buy("42")` expects an `i32`, E0204 points to `"42"` and
+identifies the selected parameter. The checker retains the selected definition
+and parameter ordinal. The current snapshot supplies the location even after
+an edit above the declaration. A generated Host declaration gets a signature
+note instead of a location. A plain decimal string in range can offer `42` as
+a `MaybeIncorrect` edit on an editable caller. The user decides whether to use
+it. Each suggestion is an independent alternative whose edits belong together.
+Validate all affected documents and revisions again before applying one.
+
+For assignments and returns, the rejected value is primary. The target or
+return annotation supplies a secondary location when known. A branch
+conflict points back to a contributing value. Duplicate declarations and
+imports can point back to the first binding. Replaying a checked body
+projects both local sites from that body's current source map. A field
+in another module is looked up by its selected definition.
+
+A spelling suggestion requires a visible, unambiguous candidate and exact
+agreement with the current token. It is always `MaybeIncorrect`. An incomplete
+enum match can offer a final wildcard arm with `HasPlaceholders` when the
+insertion point is known. The user must supply the arm expression. Generated
+or read-only documents receive no executable edits.
+
+The [editor projection](../lsp-architecture-design.md#compiler-evidence-and-document-versions)
+retains secondary locations and uses each document's UTF-16 coordinates.
+Compiler quick fixes require versioned edits for every affected document.
+A missing version, an incomplete template or disagreement between owning
+projects leaves the advice visible without an executable fix.
+
+Each language diagnostic selects a registered rule from its typed cause.
+The [registry](../../crates/kagari-source/src/error_codes.rs) supplies the
+short code, slug, category and title. For example, a function argument of
+the wrong type has code `E0204` and slug `argument-type-mismatch`. Tools
+use the registered category directly. The digits do not encode a policy.
+A Rust Host registration error stays with the SDK. A forbidden assignment
+in the script is a language error. A conflict on a live Host loan remains
+an execution error. Lints keep their rule names when promoted to errors.
+Only compiler rules supply a slug.
 
 The [source-tool output contract](toolchain-tools.md#output-contracts) defines human
 and JSON positions, ordering, envelopes and summaries. Source-tool JSON uses
 zero-based UTF-8 byte columns; Compact runtime locations expose byte spans.
 Lint severity/suppression applies only to optional findings. Required language and
 input diagnostics never enter that policy.
+
+`kagari_lint::lint` and `lint_files` collect `LintEvidence` for the selected
+snapshot. Each optional finding retains the effective source override, if
+present. `replay(&policy, &cancel)` applies external configuration, explicit
+overrides and warning promotion to that same evidence. For example, a CLI
+override can reveal a suppressed finding without rerunning analysis.
+Invalid source policy remains an error on every replay. Recapture on changes
+to the selection, source revisions or analysis inputs.
+
+## Diagnostic recovery and collection
+
+Type checking suppresses conclusions that depend on a failed fact. For
+`fn take(value: (i32, i32)) {}`, `take((missing, 2))` reports the missing
+name. In `take((missing, true))`, the second element independently conflicts
+with `i32`. Both diagnostics survive. A single conflicting member of an
+equal-length tuple receives the primary underline. The whole-argument label
+keeps the known structure, displaying recovery holes as `_`. Several conflicts
+retain the enclosing tuple range. Two unresolved names produce separate
+errors. In `missing.foo().bar()`, the unresolved receiver alone cannot
+justify further missing-method errors. Retain neighboring types, resolutions
+and completion facts without admitting erroneous code for execution.
+
+Semantic analysis keeps up to 1,000 semantic diagnostics by default. On
+overflow it appends a limit notice, then attaches parser diagnostics.
+Parser and semantic collection limits mark the notice with
+`DiagnosticRecord.truncated`. Other limits such as nesting depth can share
+the same error code without setting the flag. The notice establishes that
+more findings may exist, with no estimate of their number. The
+[CLI display limit](toolchain-tools.md#output-contracts) is independent.
+
+Replayed reports require the same checked inputs, diagnostic schema and
+validated source identity for every referenced document. Reproject related
+labels and edit ranges against the captured revisions, including a changed
+callee even if the caller text did not change. Recompute evidence if any
+required mapping is missing, stale or ambiguous. Never persist process-local
+file IDs, rendered text or live analysis objects. Retain or recompute lint
+inputs before policy and apply the current policy once per relevant context.

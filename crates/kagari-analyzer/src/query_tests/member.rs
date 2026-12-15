@@ -466,7 +466,7 @@ fn duplicate_variants_remain_queryable_but_cannot_reach_codegen() {
         .signature_diagnostics(&Default::default())
         .unwrap()
         .iter()
-        .find(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_VARIANT")
+        .find(|d| d.kind.code() == "E0110")
         .unwrap();
     let offset = text.rfind("Ready").unwrap();
     assert_eq!(diagnostic.span, Some(Span::new(offset, offset + 5)));

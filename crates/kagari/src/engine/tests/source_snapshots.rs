@@ -429,20 +429,34 @@ fn diagnostics_preserve_source_revisions() {
         )
         .unwrap();
     let snapshot = engine.source_snapshot();
-    let Err(EmbeddingError::Diagnostics { diagnostics }) =
+    let Err(EmbeddingError::Diagnostics { report }) =
         engine.compile_snapshot(snapshot.clone(), id, &CancellationToken::default())
     else {
         panic!("expected source diagnostics")
     };
-    let diagnostic = diagnostics
+    let diagnostic = report
+        .records()
         .iter()
-        .find(|diagnostic| diagnostic.code == "KG_RESOLVE_UNKNOWN_NAME")
+        .find(|diagnostic| diagnostic.code == "E0101")
         .expect("source name error is preserved");
     let span = diagnostic
         .span
         .expect("authored source retains its location");
     assert!(snapshot.contains(span));
     assert!(diagnostic.labels.iter().any(|label| label.span == span));
+    engine.set_max_semantic_diagnostics(0);
+    let Err(EmbeddingError::Diagnostics { report: limited }) =
+        engine.compile_snapshot(snapshot.clone(), id, &Default::default())
+    else {
+        panic!("truncated errors must still block compilation");
+    };
+    let [notice] = limited.records() else {
+        panic!("only the semantic collection notice should remain");
+    };
+    assert_eq!(notice.code, "E0503");
+    assert!(notice.span.is_none());
+    assert!(notice.truncated && limited.is_truncated());
+    assert!(!report.is_truncated());
     engine
         .set_source(
             "memory://bad.kgr",
@@ -451,6 +465,7 @@ fn diagnostics_preserve_source_revisions() {
         )
         .unwrap();
     assert!(!engine.source_snapshot().contains(span));
+    assert_eq!(report.excerpt(span), Some("missing"));
 }
 
 #[test]
@@ -468,15 +483,17 @@ fn parser_budget_reports_revision_owned_limits_before_codegen() {
         )
         .unwrap();
     let source = engine.source_snapshot();
-    let Err(EmbeddingError::Diagnostics { diagnostics }) =
+    let Err(EmbeddingError::Diagnostics { report }) =
         engine.compile_snapshot(source.clone(), id, &Default::default())
     else {
         panic!("limited source must not reach code generation");
     };
-    let limit = diagnostics
+    let limit = report
+        .records()
         .iter()
-        .find(|d| d.code == "KG_COMPILE_LIMIT_EXCEEDED")
+        .find(|d| d.code == "E0503")
         .expect("structured parser limit");
+    assert!(limit.truncated && report.is_truncated());
     assert!(source.contains(limit.span.expect("revision-owned position")));
     let facts = engine.analyze(source, &Default::default()).unwrap();
     assert!(
@@ -521,13 +538,11 @@ fn nesting_budget_changes_invalidate_same_revision_analysis() {
         ..Default::default()
     });
     let result = engine.compile_snapshot(source.clone(), id, &Default::default());
-    let Err(EmbeddingError::Diagnostics { diagnostics }) = result else {
+    let Err(EmbeddingError::Diagnostics { report }) = result else {
         panic!("excessive nesting must be rejected before code generation: {result:?}");
     };
-    let limit = diagnostics
-        .iter()
-        .find(|d| d.code == "KG_COMPILE_LIMIT_EXCEEDED")
-        .unwrap();
+    let limit = report.records().iter().find(|d| d.code == "E0503").unwrap();
+    assert!(!limit.truncated && !report.is_truncated());
     assert!(source.contains(limit.span.unwrap()));
     assert!(before.check_program(id, &Default::default()).is_ok());
     engine.set_parse_limits(Default::default());
@@ -567,15 +582,12 @@ fn deep_iterative_source_is_rejected_with_queryable_prefix() {
                 .iter()
                 .any(|d| d.name == "good")
         );
-        let Err(EmbeddingError::Diagnostics { diagnostics }) =
+        let Err(EmbeddingError::Diagnostics { report }) =
             engine.compile_snapshot(source.clone(), id, &Default::default())
         else {
             panic!("deep source reached codegen")
         };
-        let limit = diagnostics
-            .iter()
-            .find(|d| d.code == "KG_COMPILE_LIMIT_EXCEEDED")
-            .unwrap();
+        let limit = report.records().iter().find(|d| d.code == "E0503").unwrap();
         assert!(source.contains(limit.span.unwrap()));
     }
 }
@@ -764,15 +776,17 @@ fn const_budgets_share_validation_and_evaluation_across_query_routes() {
     );
     assert!(limited.check_program(id, &Default::default()).is_err());
     assert!(complete.check_program(id, &Default::default()).is_ok());
-    let Err(EmbeddingError::Diagnostics { diagnostics }) =
+    let Err(EmbeddingError::Diagnostics { report }) =
         engine.compile_snapshot(source.clone(), id, &Default::default())
     else {
         panic!("limited const reached codegen")
     };
+    assert!(!report.is_truncated());
     assert!(
-        diagnostics
+        report
+            .records()
             .iter()
-            .any(|d| d.code == "KG_COMPILE_LIMIT_EXCEEDED" && source.contains(d.span.unwrap()))
+            .any(|d| d.code == "E0503" && source.contains(d.span.unwrap()))
     );
     engine.set_const_limits(ConstLimits {
         max_steps: 2,

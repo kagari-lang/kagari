@@ -9,6 +9,10 @@ impl InstalledBundle {
     pub(super) fn with_standard_defaults(owners: BTreeSet<PackageId>) -> CompileResult<Self> {
         Ok(Self {
             owners,
+            generated: Default::default(),
+            explicit: Default::default(),
+            contracts: Default::default(),
+            platform: None,
             aliases: documents::library().aliases(),
             prelude: documents::library()
                 .offered_preludes()

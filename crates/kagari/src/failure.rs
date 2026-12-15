@@ -15,6 +15,8 @@ use kagari_runtime::{
     compact::{BindError, ExecutionError, InherentBindError, InstallError, LinkError},
     error::RuntimeErrorKind,
 };
+#[cfg(feature = "source")]
+use kagari_source::presentation::DiagnosticReport;
 use std::io;
 use std::result::Result as RustResult;
 
@@ -85,6 +87,16 @@ impl From<Cancelled> for Error {
 }
 
 impl Error {
+    /// Inspect compile, check or reload diagnostics with the failed candidate's text.
+    /// Configuration, admission, runtime and cancellation errors have no report.
+    #[cfg(feature = "source")]
+    pub fn diagnostics(&self) -> Option<&DiagnosticReport> {
+        match self {
+            Self::Preparation(error) => error.diagnostics(),
+            _ => None,
+        }
+    }
+
     /// Report cancellation without erasing the original stage or diagnostic.
     pub fn is_cancelled(&self) -> bool {
         match self {

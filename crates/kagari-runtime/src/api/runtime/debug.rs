@@ -3,7 +3,7 @@
 use kagari_types::{scalar::BuiltinType, ty::Ty};
 
 use crate::{
-    api::value::{Parameter, StringRoot, ValueType, sealed::ValueType as _},
+    api::value::{Parameter, StringRoot, sealed::ValueType as _},
     scalar::Scalar,
     vm::{
         ExecutionError, Location, Value,
@@ -45,7 +45,7 @@ impl Runtime {
     }
 }
 
-impl<R: ValueType> Task<R> {
+impl<R> Task<R> {
     /// Borrow the task's debugger identity, without transferring task ownership.
     pub fn debug_target(&self) -> DebugTarget<'_> {
         DebugTarget::new(&self.handle)

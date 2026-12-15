@@ -152,6 +152,10 @@ fn direct_and_fallback_match_forced_solving_before_body_publication() {
             direct.diagnostics()[0].kind,
             DiagnosticKind::ReturnTypeMismatch { .. }
         ));
+        let tail = direct.diagnostics()[0].span.unwrap();
+        let annotation = direct.diagnostics()[0].related().unwrap();
+        assert_eq!(&source.text()[tail.start..tail.end], "true");
+        assert_eq!(&source.text()[annotation.start..annotation.end], "i32");
         if limit == usize::MAX {
             let has = |predicate: fn(&DiagnosticKind) -> bool| {
                 direct.diagnostics().iter().any(|d| predicate(&d.kind))
@@ -191,6 +195,9 @@ fn direct_and_fallback_match_forced_solving_before_body_publication() {
                 .typed
                 .type_table()
                 .body(BodyOwner::Function(function.id));
+            if function.name == "mismatch" {
+                assert!(!actual.unwrap().is_valid());
+            }
             let expected = legacy
                 .facts()
                 .typed

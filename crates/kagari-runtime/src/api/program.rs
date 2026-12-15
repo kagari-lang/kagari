@@ -214,8 +214,8 @@ impl Program {
         self.binding(path)?.typed(None)
     }
 
-    /// Bind the public factory with the exact `Future<R>` result.
-    pub fn bind_async<A: Parameters, R: ValueType>(
+    /// Bind a public Future factory, resolving its arguments and output against this image.
+    pub fn bind_async<A: CallParameters, R: CallResult>(
         &self,
         path: &str,
     ) -> Result<AsyncFunc<A, R>, BindError> {
@@ -316,8 +316,8 @@ impl SharedProgram {
         self.binding(path)?.typed(None)
     }
 
-    /// Bind the public `Future<R>` factory in the current publication.
-    pub fn bind_async<A: Parameters, R: ValueType>(
+    /// Bind a public Future factory, resolving its arguments and output in the current publication.
+    pub fn bind_async<A: CallParameters, R: CallResult>(
         &self,
         path: &str,
     ) -> Result<AsyncFunc<A, R>, BindError> {
@@ -432,13 +432,12 @@ impl ExportBinding {
         leading: Option<&Ty>,
     ) -> Result<TypedFunc<A, R>, BindError> {
         let signature = self.signature()?;
-        let schemas = &self.image.code.dto_schemas;
         let params = match (leading, signature.params.as_slice()) {
             (None, params) => params,
             (Some(expected), [first, tail @ ..]) if first == expected => tail,
             _ => return Err(BindError::Signature),
         };
-        if !A::accepts(params, schemas) || !R::accepts_result(&signature.result, schemas) {
+        if !A::accepts(params, &self.image) || !R::accepts_result(&signature.result, &self.image) {
             return Err(BindError::Signature);
         }
         Ok(TypedFunc {

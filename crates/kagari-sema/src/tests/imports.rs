@@ -51,26 +51,31 @@ fn wildcard_imports_detect_conflicts_and_reject_nonmodule_targets() {
     snapshot
         .check_program(independent, &Default::default())
         .unwrap();
-    let conflict = insert(
-        &mut db,
-        "conflict",
-        "use pkg::left::*; use pkg::right::*; fn main() -> i32 { same() }",
-    );
+    let imports =
+        "use pkg::left::*; use pkg::right::*; use pkg::left::*; fn main() -> i32 { same() }";
+    let conflict = insert(&mut db, "conflict", imports);
     let invalid = insert(
         &mut db,
         "invalid",
         "use pkg::left::same::*; fn main() -> i32 { 42 }",
     );
     let snapshot = analyze(&db);
-    assert!(
-        snapshot
-            .module(conflict)
-            .unwrap()
-            .analyze(&Default::default())
-            .unwrap()
-            .diagnostics()
-            .iter()
-            .any(|d| matches!(d.kind, DiagnosticKind::DuplicateImport { .. }))
+    let duplicate = snapshot
+        .module(conflict)
+        .unwrap()
+        .analyze(&Default::default())
+        .unwrap()
+        .diagnostics()
+        .iter()
+        .find(|d| matches!(&d.kind, DiagnosticKind::DuplicateImport { name } if name == "same"))
+        .unwrap();
+    let first = duplicate.related().unwrap();
+    let conflicting = duplicate.span.unwrap();
+    assert_eq!(first.start, imports.find("pkg::left").unwrap());
+    assert_eq!(&imports[first.start..first.end], "pkg::left::*");
+    assert_eq!(
+        &imports[conflicting.start..conflicting.end],
+        "pkg::right::*"
     );
     assert!(
         snapshot

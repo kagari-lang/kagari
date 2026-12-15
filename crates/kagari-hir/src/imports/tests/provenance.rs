@@ -192,10 +192,12 @@ fn duplicate_logical_modules_keep_source_units_and_reject_absolute_lookup() {
         assert!(facts.scope.lookup(other, NameNamespace::Value).is_none());
         let table = &graph.catalog.namespaces[&NamespaceId::Module(unit)];
         assert!(Arc::ptr_eq(&facts.scope, &table.names));
-        assert!(facts.diagnostics.iter().any(|d| matches!(
-            d.kind,
-            kagari_source::diagnostic::DiagnosticKind::DuplicateDeclaration { .. }
-        )));
+        let duplicate = facts
+            .diagnostics
+            .iter()
+            .find(|d| matches!(d.kind, DiagnosticKind::DuplicateDeclaration { .. }))
+            .unwrap();
+        assert_eq!((duplicate.span, duplicate.related()), (None, None));
     }
     assert!(matches!(
         graph.reachable_order(left.source.module_identity(), &Default::default()),

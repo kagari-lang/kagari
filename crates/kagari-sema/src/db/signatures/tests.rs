@@ -243,7 +243,7 @@ fn applied_bounds_are_signature_diagnostics_and_rebase_without_body_analysis() {
         file.signature_diagnostics(&Default::default())
             .unwrap()
             .iter()
-            .filter(|d| d.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED")
+            .filter(|d| d.kind.code() == "E0225")
             .count(),
         3
     );
@@ -405,7 +405,7 @@ fn imported_applied_bound_changes_invalidate_signature_diagnostics() {
             .unwrap()[0]
             .kind
             .code(),
-        "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED"
+        "E0225"
     );
     assert!(
         original
@@ -584,7 +584,7 @@ fn signature_bounds_stay_stable_across_body_edits_and_govern_calls() {
             .unwrap()
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED")
+            .any(|d| d.kind.code() == "E0225")
     );
     let fresh = query(&mut SemanticDb::default(), &sources);
     changed

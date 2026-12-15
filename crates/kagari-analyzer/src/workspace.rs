@@ -16,7 +16,8 @@ use kagari_source::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
+    error::Error,
+    fmt, fs,
     io::ErrorKind,
     path::Path,
 };
@@ -24,11 +25,41 @@ use std::{
 /// Detached filesystem discovery and root-scoped semantic inputs.
 pub mod discovery;
 mod disk_project;
+mod host_checks;
 mod local;
 mod project;
 
 #[cfg(test)]
 mod tests;
+
+/// Failure while binding one editor context to the current source snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectionError {
+    /// The selected packages or files could not be assembled.
+    Input(String),
+    /// A visible provider conflicts with its declaration evidence. Keep the
+    /// projected file IDs so workspace edits can recognize affected consumers.
+    StaleHost {
+        message: String,
+        files: BTreeSet<FileId>,
+    },
+}
+
+impl From<String> for ProjectionError {
+    fn from(message: String) -> Self {
+        Self::Input(message)
+    }
+}
+
+impl fmt::Display for ProjectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Input(message) | Self::StaleHost { message, .. } => f.write_str(message),
+        }
+    }
+}
+
+impl Error for ProjectionError {}
 
 /// Owns the live documents of a project and their analysis contexts.
 /// Analysis uses authored source, including the packaged foundation, not runtime registrations.

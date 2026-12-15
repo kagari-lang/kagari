@@ -86,14 +86,8 @@ pub struct SourceFile {
 impl Clone for SourceFile {
     fn clone(&self) -> Self {
         Self {
-            id: self.id,
-            extent: self.extent,
-            revision: self.revision,
-            module: self.module.clone(),
-            name: self.name.clone(),
-            content: self.content.clone(),
             copies: self.copies.clone(),
-            projections: OnceLock::new(),
+            ..self.clone_without_copies()
         }
     }
 }
@@ -278,6 +272,21 @@ impl SourceFile {
         Ok(())
     }
 
+    /// Keep the indexed text and its identity after span projection. Analysis
+    /// edges to other files are unnecessary once each location has its origin.
+    pub(crate) fn clone_without_copies(&self) -> Self {
+        Self {
+            id: self.id,
+            extent: self.extent,
+            revision: self.revision,
+            module: self.module.clone(),
+            name: self.name.clone(),
+            content: self.content.clone(),
+            copies: Vec::new(),
+            projections: OnceLock::new(),
+        }
+    }
+
     pub fn copied_sources(&self) -> impl Iterator<Item = &SourceFile> {
         self.copies.iter().map(|copy| copy.source.as_ref())
     }
@@ -299,6 +308,12 @@ impl SourceFile {
                     )
                 })
         })
+    }
+
+    /// Borrow a zero-based line from this revision without its LF or CRLF terminator.
+    /// A final line break leaves an empty last line. Out-of-range lines return `None`.
+    pub fn line_text(&self, line: usize) -> Option<&str> {
+        self.content.lines.line_text(self.text(), line)
     }
 
     pub fn position(&self, offset: usize, encoding: PositionEncoding) -> Option<Position> {
@@ -384,6 +399,10 @@ mod edits_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        diagnostic::{Diagnostic, DiagnosticKind},
+        presentation::{Applicability, DiagnosticRecord, DiagnosticReport, Suggestion, TextEdit},
+    };
 
     #[test]
     fn explicitly_owned_source_rejects_an_invalid_module_path() {
@@ -394,6 +413,68 @@ mod tests {
             SourceFile::new_in_module("memory://api", "", module),
             Err(ModuleIdentityError::InvalidSegment(segment)) if segment == "bad/name"
         ));
+    }
+
+    #[test]
+    fn diagnostic_reports_lease_only_projected_origins_until_the_last_reader_leaves() {
+        let authored = Arc::new(SourceFile::new("input.kgr", "π value"));
+        let authored_text = Arc::downgrade(&authored.content);
+        let mut view = SourceFile::new("generated.kgr", "private value");
+        let generated_text = Arc::downgrade(&view.content);
+        let local = Span::new(8, 13);
+        view.add_copy(local, authored.clone(), Span::new(3, 8))
+            .unwrap();
+        let diagnostic = Diagnostic::error(DiagnosticKind::UnexpectedToken).with_span(local);
+        let mut record = DiagnosticRecord::from_diagnostic(&diagnostic, &view);
+        let span = record.span.unwrap();
+        let related = SourceFile::new("consumer.kgr", "read(value)");
+        let edit_site = related.span(Span::new(5, 10)).unwrap();
+        let edit = |span| TextEdit {
+            span,
+            replacement: "count".into(),
+        };
+        record.suggestions.push(
+            Suggestion::new(
+                "rename both occurrences".into(),
+                vec![edit(span), edit(edit_site)],
+                Applicability::MaybeIncorrect,
+            )
+            .unwrap(),
+        );
+        let report = DiagnosticReport::capture(vec![record], |id| {
+            view.copied_sources()
+                .chain([&related])
+                .find(|source| source.id() == id)
+        });
+        drop((authored, view, related));
+        assert!(generated_text.upgrade().is_none());
+        let reader = report.clone();
+        drop(report);
+        assert!(authored_text.upgrade().is_some());
+        assert_eq!(reader.source(span).unwrap().name(), "input.kgr");
+        assert_eq!(reader.excerpt(span), Some("value"));
+        assert_eq!(reader.source(edit_site).unwrap().name(), "consumer.kgr");
+        assert_eq!(reader.excerpt(edit_site), Some("value"));
+        for (start, end) in [(1, 3), (5, 4), (8, 9)] {
+            assert!(
+                reader
+                    .excerpt(FileSpan {
+                        range: Span { start, end },
+                        ..span
+                    })
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            reader.excerpt(FileSpan {
+                range: Span::new(8, 8),
+                ..span
+            }),
+            Some("")
+        );
+        assert!(!format!("{reader:?}").contains("π value"));
+        drop(reader);
+        assert!(authored_text.upgrade().is_none());
     }
 
     #[test]

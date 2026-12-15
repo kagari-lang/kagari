@@ -477,6 +477,228 @@ callback can escape the outer observer. Observation disables self-tail frame
 reuse, so `tail_recursion` also records the observed total before subtracting
 one extra return per self-call to reconstruct the ordinary path.
 
+## Host interop
+
+Run the [interpreter workloads](examples/host_interop/main.rs) twice in
+separate builds. The second command counts allocation requests on the
+executing thread. Its compiler timings are instrumented.
+
+```text
+cargo run --locked -p kagari-bench --release --example host_interop
+cargo run --locked -p kagari-bench --release --example host_interop --features diagnostics
+```
+
+Local sample on Windows 11 x64 build 26300, Core i9-12900K, 24 logical
+processors, 63.7 GiB, rustc 1.100.0 (0ef1bc386) MSVC. Cargo used default
+parallelism, the workspace release profile and warm build artifacts.
+The benchmark links SDK source, derive, Std, JIT and Windows AOT build
+support. Execution uses one interpreter thread. Each process creates fresh
+engines and compiles the embedded sources in memory. Installation plus
+compilation took 106.4 ms for the world and 83.6 ms for the tables.
+Each timed case has two warmups and nine observations. The times below are
+medians of three process medians. Checks and teardown are outside timing.
+The allocator build records one observation after two warmups. Bytes are
+requested sizes. Net bytes at return include live results, heap capacity
+and uncollected objects, excluding allocator overhead and preexisting
+inputs. A warm scan can release earlier allocations during collection.
+
+### World updates
+
+Each sample creates the same world and calls one scoped script entry on a
+warm actor. The [script](examples/host_interop/world.kgr) updates positions
+in ascending slot order. The [host](examples/host_interop/world.rs) counts
+callbacks and checks every coordinate and commit. An untimed probe replaces
+the third target just before its write. Both routes stop there and preserve
+the first two writes, the replacement and the untouched suffix.
+
+| Targets | Route | Host calls | Time (µs) | Requests | Requested bytes | Net bytes |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | individual | 2 | 2.4 | 31 | 1468 | 20 |
+| 1 | batch | 2 | 3.3 | 47 | 2084 | 20 |
+| 128 | individual | 256 | 231.6 | 3462 | 183176 | 6816 |
+| 128 | batch | 2 | 218.1 | 3493 | 206296 | 7848 |
+
+Batching still converts each position in both directions and constructs
+arrays. At one target both paths make two Host calls. At 128 targets the
+process medians overlap (227.6–362.4 µs individual, 214.6–236.3 µs batch).
+The call count reduction is reproducible. Timing alone here provides weak
+evidence for a throughput gain.
+
+### Reusing a table
+
+Each [row](examples/host_interop/tables.rs) has four i32 fields. Building the
+common Rust source takes two allocations (296 or 65576 bytes, about 0.1 or
+1.9 µs). Setup creates an actor and roots a Value copy or a Shared handle.
+The source stays available to the host in both cases. A Shared handle also
+keeps that allocation alive if the host drops it.
+
+| Rows | Route | Setup (µs) | Requests | Requested bytes | Net bytes |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 16 | Value | 13.2 | 227 | 27276 | 14376 |
+| 16 | Shared | 0.4 | 8 | 4680 | 4680 |
+| 4096 | Value | 3214.2 | 49256 | 3774276 | 572496 |
+| 4096 | Shared | 0.5 | 8 | 4680 | 4680 |
+
+Each pair below gives **Value / Shared** in µs. A warm read uses the
+existing root. Totals measure a new setup and the indicated number of
+[scans](examples/host_interop/tables.kgr) together. Each scan selects the
+list once, then reads one or all four fields for a prefix of rows. The
+harness verifies the sum independently. Sub-microsecond timings have
+limited resolution. The totals are independent observations.
+
+| Rows | Rows read × fields | Warm read | Setup + one | Setup + eight |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 1 × 1 | 0.4 / 0.6 | 13.6 / 1.1 | 15.2 / 5.2 |
+| 16 | 16 × 1 | 0.8 / 5.4 | 13.8 / 4.7 | 17.6 / 31.9 |
+| 16 | 16 × 4 | 0.9 / 8.0 | 14.1 / 6.2 | 19.3 / 43.1 |
+| 4096 | 256 × 1 | 8.8 / 70.0 | 3116.2 / 62.5 | 3167.2 / 453.7 |
+| 4096 | 4096 × 1 | 81.4 / 933.0 | 3185.6 / 910.3 | 3782.4 / 8465.2 |
+| 4096 | 4096 × 4 | 135.7 / 1302.7 | 3231.9 / 1301.3 | 4214.7 / 10781.5 |
+
+Shared had the lower total for sparse reads at both reuse counts. Value
+had the lower total after eight dense scans at both sizes. The observations
+do not locate an exact crossover. A Value scan reuses script rows. A Shared
+scan creates projected handles and calls checked getters. For 4096 rows
+and four fields, a warm scan took 1 / 4139 allocation requests and
+96 / 331856 requested bytes. With setup and eight scans the live actors
+retained 572600 / 83656 net bytes, with peaks of 1289324 / 321344 bytes.
+The Shared actor can reclaim temporary projections before the last scan.
+Repeat on the application's own data and access pattern before choosing.
+
+## Incremental builds and source reload
+
+Use the [incremental example](examples/incremental/main.rs) to compare
+independent source sessions, an already checked graph and explicit
+[compiler records](../docs/architecture.md#local-compiler-sessions).
+Run from the repository root.
+
+```text
+cargo build --locked -p kagari-bench --example incremental
+target/debug/examples/incremental 7
+cargo build --locked -p kagari-cli --bin kg
+```
+
+The following local measurements used Windows 11 x64, Core i9-12900K
+(24 logical CPUs), 64 GiB RAM and Rust 1.100.0 MSVC. Cargo used the dev
+profile (opt-level 1), default features and default build parallelism.
+Script builds used dev checked arithmetic and stripped applications.
+The SDK benchmark links the benchmark crate's native dependencies and
+runs the interpreter. Rust compilation is outside the samples. One
+warmup precedes seven measurements. Times are medians in milliseconds
+with observed ranges where indicated. Time each phase separately.
+Medians of phases need not add to the median of a complete run.
+
+### Fresh CLI processes
+
+Copy the [four-package graph](../crates/kagari/tests/fixtures/sdk/graph/)
+and replace `src/lib.kgr` with the [CLI entry](../crates/kagari-cli/tests/fixtures/diamond-entry.kgr).
+Start each series with a new project, warm filesystem and empty target.
+Run `kg build --jobs 2 --app --message-format=json` in a new process
+per observation. Repeat unchanged, then restore that baseline at the
+same path for each independent [edit](examples/incremental/workload.rs).
+Alternate the order of incremental and `--no-incremental` for the same
+edit, restoring the original target for each. Compare application bytes.
+Exclude source copying and execution. Use one process at a time.
+
+| Input | Wall ms [min–max] | Forced ms [min–max] | Bodies checked / rebound | MIR rebound / retained | Roots rebuilt |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Empty target | 862 [764–886] | | 5 / 0 | 0 / 2 | 1 |
+| Unchanged | 417 [368–431] | | 0 / 0 | 0 / 0 | 0 |
+| Combat 19 → 20 | 794 [736–933] | 808 [694–883] | 1 / 4 | 2 / 2 | 1 |
+| Add a parameter and update the caller | 777 [725–839] | 788 [756–839] | 5 / 0 | 2 / 2 | 1 |
+| Also demand `bonus<f64>` | 794 [721–867] | 780 [747–837] | 1 / 4 | 2 / 3 | 1 |
+
+For phase attribution this run used temporary elapsed-time probes at
+[project acquisition and build boundaries](../crates/kagari-cli/src/project.rs)
+and around delivery verification in the [store](../crates/kagari-cli/src/project/store.rs).
+Capture wall time in the parent process, subtract time in `kg()` for
+process start and exit, and count the returned generation on a miss.
+On an exact hit, start and exit took 25 ms, discovery 4 ms, provider/session
+preparation and lock publication 347 ms, target setup and fingerprinting
+12 ms, verification and restoring outputs 25 ms. For the body edit the
+corresponding first four costs were 23, 4, 301 and 13 ms. Miss lookup
+took 4 ms, the SDK build 407 ms, delivery encoding 5 ms, delivery
+verification 21 ms and publication 13 ms. No build ran on the exact hit.
+Peak process working sets from Windows `GetProcessMemoryInfo` were
+46.2 MiB on exact hits and up to 76.7 MiB on edits. Median logical target
+size grew from 34,119 to 52,475 bytes on the body edit. One compiler
+generation was 3,314 bytes. Absolute paths affect these sizes.
+
+A separate single-root run used `kg build --jobs 2 --message-format=json
+--host-contract game=api.contract` with the
+[award caller](../crates/kagari/tests/fixtures/sdk/values/award.kgr).
+Changing the contract's gold parameter from `i32` to `i64` after the first
+successful package took 773 [756–868] ms to reject with E0204.
+No replacement was published.
+
+### Resident SDK and local queries
+
+The SDK entry calls `score` directly. It has six script functions including
+one generic instance. The example creates Std providers and an engine once
+(347 and 4 ms in this run). One worker captures virtual files. The
+filesystem read and the baseline check are outside each measured edit.
+For the body edit, discovery and capture took 0.175 ms. The additional
+fingerprint probe took 0.0014 ms. Peak working set for the complete
+process was 80.1 MiB.
+
+| Combat edit phase | Fresh session | After one baseline check |
+| --- | ---: | ---: |
+| Analyze | 22.89 | 15.84 |
+| Check | 252.77 [250–306] | 138.59 [115–150] |
+| Lower and verify MIR | 13.73 | 14.37 |
+| Emit and verify Compact | 0.389 | 0.393 |
+| Encode application | 0.117 | 0.121 |
+| Read and verify application | 0.355 | 0.348 |
+| Link | 0.072 | 0.068 |
+| First bound call | 0.0067 | 0.0066 |
+
+The following builds each use a new session. Supply either no prior
+records or one original generation in memory, without timing file I/O.
+Both lanes collect a new generation, rebuild one root and check bytes
+against an independent compilation. The SDK has no exact delivery store.
+The shift changes an origin while leaving the checked structure unchanged.
+
+| Edit | Empty ms | Previous ms [min–max] | Bodies checked / rebound | MIR rebound / retained | Functions emitted |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Unchanged | 333 | 322 [289–397] | 0 / 6 | 3 / 3 | 6 |
+| Body | 281 | 303 [265–339] | 1 / 5 | 3 / 3 | 6 |
+| Signature | 304 | 311 [285–334] | 6 / 0 | 3 / 3 | 6 |
+| Specialization | 317 | 321 [302–349] | 1 / 5 | 3 / 4 | 7 |
+| Source shift | 311 | 336 [312–364] | 0 / 6 | 3 / 3 | 6 |
+
+A signature edit can invalidate every checked body while fresh checking
+still proves the same three scalar MIR inputs. A second specialization
+adds a new instance. Compiler records grew from 3,478 to 3,558 bytes
+and the application from 1,819 to 1,898 bytes. A separate
+[Host edit](examples/incremental/host.rs) changed `score(i32)` to
+`score(i64)`. Session creation, decoding and binding took 134 ms.
+Checking rejected the unchanged argument with E0204 in 297 ms with
+empty inputs and 285 ms with the old generation.
+
+For each compatible edit the example also prepares a candidate from
+the checked edit against the original live installation, including
+retained demands. On the body edit preparation took 18.68 [15.40–29.40]
+ms, publication 0.0022 [0.0020–0.0036] ms and the first live call
+0.0066 ms. The live call returned 43 and the frozen runtime returned
+42. No update was attempted for the changed public signature.
+
+### Interpretation and next targets
+
+Exact delivery reuse skips compilation. Provider preparation still takes
+most of the hit time. In a resident session the main measured cost is
+checking. Local records skipped work, but the small graph showed overlapping
+edit times. Fresh declaration preparation, checking installed dependencies
+and admission remain on the build path. Measure these separately on a
+representative larger game before extending persistence. Compact emission
+and verification together cost under 0.5 ms on the median body edit.
+Keep regenerating Compact to preserve relocation and update evidence.
+
+For the same machine, profiles and fixtures, target medians under 450 ms
+for an unchanged CLI build, 150 ms for the resident body check, 25 ms for
+candidate preparation from checked inputs and 0.01 ms for publication.
+These are local investigation thresholds. A performance claim for partial
+reuse needs repeated paired improvements beyond run-to-run variation.
+
 ## Runtime
 
 ```sh

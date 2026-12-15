@@ -582,7 +582,7 @@ a diagnosis of the user's concurrent/CI environment.
 For example, rejecting `"{value + 1}"` previously built a fresh default SDK engine
 for each of 16 malformed spellings. The SDK now samples that one expression hole,
 uses the existing standard baseline with an independent source session, and
-requires `EmbeddingError::Diagnostics` containing `KG_TYPE_INVALID_LITERAL`.
+requires `EmbeddingError::Diagnostics` containing `E0213`.
 The 15 other SDK spellings (member/index/call/qualified/block holes, five whitespace
 forms, empty/unmatched braces, and `f`/`fr` prefixes) are no longer repeated here.
 Detailed parser rejection/recovery and incomplete-text cases remain at the syntax

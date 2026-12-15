@@ -10,7 +10,8 @@ pub use crate::{
         },
         program::{AsyncFunc, BindError, Program, ScopedFunc, SharedProgram, TypedFunc, Update},
         runtime::{
-            Outcome, Runtime, ScalarCompletion, StringCompletion, Task,
+            Outcome, Runtime, Task,
+            completion::Completion,
             conversion::{CallParameters, CallResult, Root},
             diagnostics::ConversionStage,
             dynamic::{Func, ValType, Value},
@@ -27,8 +28,9 @@ pub use crate::{
             storage::NativeStorageFault, typed,
         },
         bundled::CompactProviders,
-        managed::{ManagedType, NativeTarget},
+        managed::{ManagedType, ModuleRelative, NativeIdentity, NativeTarget},
         payload::NativeData,
+        shared::{SharedField, SharedType, Snapshot, projection::SnapshotFields},
     },
     scalar::Scalar,
     vm::{
@@ -65,7 +67,7 @@ pub use crate::{
 pub use crate::{
     api::value::DtoRoot,
     vm::dto::{
-        derive::{DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
+        derive::{DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoRegistration, DtoShape},
         named::{DtoReader, DtoRecord, DtoSchema, DtoWriter, NamedDto},
         types::{ConversionLimits, Dto, DtoDecode, DtoEncode, DtoReference, DtoType},
     },

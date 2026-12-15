@@ -1,9 +1,14 @@
 //! Host-defined modules. Keep declaration evidence independent of Rust callbacks.
+#[cfg(feature = "source")]
+mod contract;
+#[cfg(feature = "source")]
+pub(crate) mod fingerprint;
 mod resolve;
 #[cfg(feature = "source")]
 mod source;
 #[cfg(all(test, feature = "source", feature = "derive"))]
 mod tests;
+mod views;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,24 +20,57 @@ use kagari_base::{
     identifier::{is_identifier, is_package_alias},
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+#[cfg(feature = "source")]
+use kagari_exec::declarations::collection::CollectionDemand;
 use kagari_exec::declarations::{
     TypeDeclaration, TypeDef, TypeDefKind,
     executable::ExecutableModule,
     host::{HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy},
-    native::NativeStorageLayout,
+    native::{NativeStorageLayout, snapshot_getter},
 };
 use kagari_runtime::{
     compact::{
         self, CompactProviders, DtoDefinition, HostFn, HostPackage, HostType, InstallError,
-        ManagedType, NativeData,
+        NativeData, SnapshotFields,
     },
-    native::provider::{self, Callback, Context, DtoContract, IntoCallback, Method, Plain},
+    native::{
+        managed::{NativeIdentity, native_type},
+        provider::{
+            self, Async, Callback, Context, DtoContract, IntoCallback, Method, Pending, Plain,
+            ProviderIndex,
+        },
+        shared::{Shared, SharedType, projection::ViewRegistration},
+    },
 };
 #[cfg(feature = "source")]
 use kagari_source::source_database::SourceSnapshot;
+#[cfg(feature = "std-collections")]
+use kagari_stdlib::namespaces;
+#[cfg(feature = "source")]
+use std::sync::Arc;
 
-use self::resolve::{Callable, Implementation, TypeIndex};
+use self::resolve::{Callable, CallbackMode, Implementation, TypeIndex};
 use crate::{Error, Result};
+
+#[cfg(feature = "std-collections")]
+pub(crate) fn map_target() -> (&'static str, DefinitionId) {
+    let target = DefinitionId::root(namespaces::type_owner("HashMap"))
+        .and_then(|owner| owner.child(DefinitionKind::Struct, "HashMap", 0))
+        .expect("standard map declaration");
+    ("std::collections::HashMap", target)
+}
+
+/// Portable, callback-free declarations of the modules registered by one engine.
+///
+/// The contract carries schemas and borrowing policies. Installing or executing
+/// Rust code still requires independent bindings in the receiving engine.
+#[cfg(feature = "source")]
+#[derive(Clone, Debug)]
+pub struct HostContract {
+    specs: Arc<[ProviderSpec]>,
+    demands: Arc<[CollectionDemand]>,
+    fingerprint: [u8; 32],
+}
 
 /// A set of independently built modules. A bundle cannot alter engine policy.
 pub trait NativeBundle {
@@ -54,7 +92,9 @@ impl NativeModule {
             methods: BTreeSet::new(),
             declarations: Vec::new(),
             callbacks: Vec::new(),
-            dtos: Vec::new(),
+            values: BTreeMap::new(),
+            views: BTreeMap::new(),
+            receivers: Vec::new(),
             bindings: Vec::new(),
         }
     }
@@ -62,49 +102,84 @@ impl NativeModule {
 
 type Binding =
     Box<dyn FnOnce(&mut HostPackage<'_>) -> result::Result<(), InstallError> + Send + Sync>;
-type Prepare = Box<dyn FnOnce(&TypeIndex) -> Option<Callback> + Send + Sync>;
+type Prepare = Box<dyn FnOnce(&ProviderIndex) -> Option<Callback> + Send + Sync>;
 
-/// Builds a single provider. All registration methods reject invalid or
-/// conflicting local declarations before adding them.
+type PrepareValue = fn(&DefinitionId, &ProviderIndex) -> result::Result<DtoContract, InstallError>;
+
+struct ReceiverRegistration {
+    id: DefinitionId,
+    index: fn(&mut ProviderIndex, &DefinitionId) -> result::Result<(), InstallError>,
+}
+
+/// Builds one provider. Explicit names are reserved immediately. Nested
+/// declarations resolve after all modules have contributed their Native types.
 pub struct ModuleBuilder {
     path: String,
     names: BTreeSet<String>,
     methods: BTreeSet<(String, String)>,
     declarations: Vec<TypeDeclaration>,
     callbacks: Vec<Callable>,
-    dtos: Vec<DtoContract>,
+    values: BTreeMap<&'static str, PrepareValue>,
+    views: BTreeMap<(&'static str, &'static str), Vec<ViewRegistration>>,
+    receivers: Vec<ReceiverRegistration>,
     bindings: Vec<Binding>,
 }
 
 impl ModuleBuilder {
-    /// Register a reusable closure. Owned arguments are converted before
+    /// Register a closure with up to eight arguments. Owned arguments are converted before
     /// lending call-local strings; neither borrowed data nor VM access escapes.
     pub fn func<A>(&mut self, name: &str, callback: impl IntoCallback<Plain, A>) -> Result<()> {
-        self.callback(None, name, callback)
+        self.callback(CallbackMode::Direct, None, name, callback)
     }
 
-    /// Register a closure with a checked Native context and branded references.
+    /// Register a cold Future backed by a Rust future. The callback accepts an
+    /// optional leading cancellation token and owned arguments. Engine build
+    /// requires [`EngineBuilder::with_async_spawner`](crate::EngineBuilder::with_async_spawner)
+    /// and checks that all inputs and the result can leave the actor.
+    pub fn async_func<A>(
+        &mut self,
+        name: &str,
+        callback: impl IntoCallback<Async, A>,
+    ) -> Result<()> {
+        self.callback(CallbackMode::Async, None, name, callback)
+    }
+
+    /// Register a cold Future backed by a host queue. The callback receives
+    /// a completion endpoint, a producer cancellation token and owned arguments.
+    /// Engine build checks the same detached types as [`Self::async_func`].
+    /// The host is responsible for scheduling the producer.
+    pub fn pending_func<A>(
+        &mut self,
+        name: &str,
+        callback: impl IntoCallback<Pending, A>,
+    ) -> Result<()> {
+        self.callback(CallbackMode::Pending, None, name, callback)
+    }
+
+    /// Register a checked Native context closure with up to eight other arguments.
     pub fn func_with_ctx<A>(
         &mut self,
         name: &str,
         callback: impl IntoCallback<Context, A>,
     ) -> Result<()> {
-        self.callback(None, name, callback)
+        self.callback(CallbackMode::Direct, None, name, callback)
     }
 
-    /// Bind a method borrowing an installed opaque Native payload. Accept a
-    /// shared or exclusive receiver, optionally preceded by a cancellation token.
+    /// Borrow an installed Native or Host payload for a synchronous method. Accept a
+    /// shared or exclusive receiver, an optional leading cancellation token and
+    /// up to six user arguments.
     pub fn method<A>(
         &mut self,
         receiver: &str,
         name: &str,
         callback: impl IntoCallback<Method, A>,
     ) -> Result<()> {
-        self.callback(Some(receiver), name, callback)
+        self.callback(CallbackMode::Direct, Some(receiver), name, callback)
     }
 
     fn callback<M, A>(
         &mut self,
+        mode: CallbackMode,
         receiver: Option<&str>,
         name: &str,
         callback: impl IntoCallback<M, A>,
@@ -123,9 +198,10 @@ impl ModuleBuilder {
         self.callbacks.push(Callable {
             name: name.into(),
             receiver: receiver.map(str::to_owned),
-            implementation: Implementation::Closure(Box::new(move |index| {
-                callback.prepare(&index.dtos)
-            })),
+            implementation: Implementation::Closure {
+                mode,
+                prepare: Box::new(move |index| callback.prepare(index)),
+            },
         });
         Ok(())
     }
@@ -146,8 +222,18 @@ impl ModuleBuilder {
         Ok(())
     }
 
-    /// Declare external fields and install their checked Rust adapters.
-    pub fn host_type<T: HostType>(&mut self, name: &str) -> Result<()> {
+    /// Declare an external type in this module and install its checked field adapters.
+    /// Reject an explicit Host path that names a different declaration.
+    pub fn host_type<T: HostType>(&mut self) -> Result<()> {
+        let name = T::NAME;
+        if let Some(path) = T::PATH
+            && path.rsplit_once("::") != Some((self.path.as_str(), name))
+        {
+            return Err(Error::Configuration(format!(
+                "Host target {path} differs from {}::{name}",
+                self.path
+            )));
+        }
         let id = child(&owner(&self.path)?, DefinitionKind::HostType, name)?;
         let fields = T::host_fields();
         let mut definition = definition(
@@ -176,6 +262,10 @@ impl ModuleBuilder {
             declaration: id.clone(),
             definition,
         });
+        self.receivers.push(ReceiverRegistration {
+            id: id.clone(),
+            index: ProviderIndex::insert_host::<T>,
+        });
         self.bindings.push(Box::new(move |package| {
             package.bind_host_fields(&id, fields).map(|_| ())
         }));
@@ -183,9 +273,61 @@ impl ModuleBuilder {
     }
 
     /// Declare an opaque exact Native target with edge-free Rust payloads.
-    pub fn native_type<T: NativeData + ManagedType>(&mut self, name: &str) -> Result<()> {
+    pub fn native_type<T: NativeData + NativeIdentity>(&mut self) -> Result<()> {
+        self.payload::<T>(ProviderIndex::insert_native::<T>, |package, id| {
+            package.bind_native_storage::<T>(id)
+        })
+    }
+
+    /// Install an immutable Rust snapshot under the record's script name.
+    /// Each actor retains a separate handle. Shared receivers only lend `&T`.
+    /// An exact path supplied by the derive must match this module.
+    pub fn shared_type<T: SharedType>(&mut self) -> Result<()> {
+        let mut fields = SnapshotFields::new();
+        T::fields(&mut fields);
+        let mut names = BTreeSet::new();
+        let mut getters = Vec::new();
+        let mut views = BTreeMap::new();
+        for (field, prepare, nested) in fields.into_fields() {
+            if !nested.is_empty() {
+                views.insert((T::NAME, field), nested);
+            }
+            check_name(field)?;
+            let name = snapshot_getter(field);
+            let key = (T::NAME.to_owned(), name.clone());
+            if self.methods.contains(&key) || !names.insert(key) {
+                return Err(Error::Configuration(format!(
+                    "duplicate snapshot projection {}::{field}",
+                    T::NAME
+                )));
+            }
+            getters.push(Callable {
+                name,
+                receiver: Some(T::NAME.into()),
+                implementation: Implementation::Closure {
+                    mode: CallbackMode::Projection(field),
+                    prepare,
+                },
+            });
+        }
+        self.payload::<Shared<T>>(ProviderIndex::insert_native::<Shared<T>>, |package, id| {
+            package.bind_native_storage::<Shared<T>>(id)
+        })?;
+        self.views.extend(views);
+        self.methods.extend(names);
+        self.callbacks.extend(getters);
+        Ok(())
+    }
+
+    fn payload<T: NativeIdentity>(
+        &mut self,
+        index: fn(&mut ProviderIndex, &DefinitionId) -> result::Result<(), InstallError>,
+        bind: fn(&mut HostPackage<'_>, &DefinitionId) -> result::Result<(), InstallError>,
+    ) -> Result<()> {
+        let name = T::NAME;
+        check_name(name)?;
         let id = child(&owner(&self.path)?, DefinitionKind::NativeType, name)?;
-        if T::TARGET.declaration() != id || !T::type_arguments().is_empty() {
+        if native_type::<T>(&id).is_none() {
             return Err(Error::Configuration(format!(
                 "Native target differs from {}::{name}",
                 self.path
@@ -199,62 +341,21 @@ impl ModuleBuilder {
                 TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
             ),
         });
-        self.bindings.push(Box::new(move |package| {
-            package.bind_native_storage::<T>(&id)
-        }));
+        self.receivers.push(ReceiverRegistration {
+            id: id.clone(),
+            index,
+        });
+        self.bindings
+            .push(Box::new(move |package| bind(package, &id)));
         Ok(())
     }
 
-    /// Declare and authorize a derived DTO and its nested contracts.
-    pub fn dto<T: DtoDefinition>(&mut self) -> Result<()> {
-        let contract = DtoContract::prepare::<T>(&owner(&self.path)?)?;
-        let mut additions = BTreeMap::new();
-        for (id, key, value) in contract.declarations() {
-            let name = value.name.as_str();
-            check_name(name)?;
-            if self.names.contains(name) {
-                let existing = self.dtos.iter().flat_map(DtoContract::declarations).any(
-                    |(registered, rust_type, definition)| {
-                        registered == id && rust_type == key && definition == value
-                    },
-                );
-                if name == T::NAME || !existing {
-                    return Err(Error::Configuration(format!(
-                        "conflicting DTO declaration {name}"
-                    )));
-                }
-                continue;
-            }
-            let mut names = BTreeSet::new();
-            for field in value
-                .fields
-                .iter()
-                .map(|f| &f.name)
-                .chain(value.variants.iter().map(|v| &v.name))
-            {
-                check_name(field)?;
-                if !names.insert(field) {
-                    return Err(Error::Configuration(format!(
-                        "duplicate DTO member {name}::{field}"
-                    )));
-                }
-            }
-            if additions
-                .insert(
-                    name.to_owned(),
-                    TypeDeclaration {
-                        declaration: id.clone(),
-                        definition: value.clone(),
-                    },
-                )
-                .is_some()
-            {
-                return Err(Error::Configuration(format!("duplicate DTO type {name}")));
-            }
-        }
-        self.names.extend(additions.keys().cloned());
-        self.declarations.extend(additions.into_values());
-        self.dtos.push(contract);
+    /// Declare a provider value type and authorize conversions for its nested DTOs.
+    /// A nested type may also be declared explicitly once, in either order.
+    /// Engine construction checks nested fields against the resolved installation.
+    pub fn value_type<T: DtoDefinition>(&mut self) -> Result<()> {
+        self.reserve(T::NAME)?;
+        self.values.insert(T::NAME, DtoContract::prepare::<T>);
         Ok(())
     }
 
@@ -278,12 +379,13 @@ impl ModuleBuilder {
     pub fn build(self) -> Result<NativeModule> {
         let root = owner(&self.path)?;
         for (receiver, _) in &self.methods {
-            if !self.declarations.iter().any(|d| {
-                d.definition.name == *receiver
-                    && matches!(d.definition.kind, TypeDefKind::NativeStorage(_))
-            }) {
+            if !self
+                .receivers
+                .iter()
+                .any(|entry| entry.id.name() == Some(receiver.as_str()))
+            {
                 return Err(Error::Configuration(format!(
-                    "unknown Native receiver {receiver}"
+                    "unknown Native or Host receiver {receiver}"
                 )));
             }
         }
@@ -336,7 +438,10 @@ pub(crate) fn owner(path: &str) -> Result<DefinitionId> {
     DefinitionId::root(module).map_err(|error| Error::Configuration(error.to_string()))
 }
 
-pub(crate) struct DtoAuthorization(DtoContract);
+pub(crate) struct DtoAuthorization {
+    owner: DefinitionId,
+    prepare: PrepareValue,
+}
 
 pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
     let (path, name) = T::PATH
@@ -345,21 +450,42 @@ pub(crate) fn authorize_dto<T: DtoDefinition>() -> Result<DtoAuthorization> {
             Error::Configuration("script DTO authorization requires a full path".into())
         })?;
     check_name(name)?;
-    Ok(DtoAuthorization(DtoContract::prepare::<T>(&owner(path)?)?))
+    Ok(DtoAuthorization {
+        owner: owner(path)?,
+        prepare: DtoContract::prepare::<T>,
+    })
 }
 
+/// Callback-free facts for one resolved module. Rust bindings remain separate.
+#[derive(Debug)]
 struct ProviderSpec {
     executable: ExecutableModule,
     dtos: Vec<TypeDeclaration>,
+    /// Native storage remains opaque in the VM. Preserve its read-only
+    /// ownership policy for the provider contract even without methods.
+    #[cfg(feature = "source")]
+    snapshots: BTreeMap<String, BTreeMap<String, usize>>,
+    /// These impl occurrences implement the language Index protocol.
+    #[cfg(feature = "source")]
+    index_impls: BTreeSet<u32>,
 }
 
 pub(crate) struct Installation {
     pub(crate) engine: compact::Engine,
     #[cfg(feature = "source")]
-    pub(crate) source: Option<(SourceSnapshot, Vec<ExecutableModule>)>,
+    pub(crate) source: Option<RegisteredSource>,
+}
+
+#[cfg(feature = "source")]
+pub(crate) struct RegisteredSource {
+    pub(crate) snapshot: SourceSnapshot,
+    pub(crate) evidence: Vec<ExecutableModule>,
+    pub(crate) contract: Option<HostContract>,
+    pub(crate) demands: Vec<CollectionDemand>,
 }
 
 pub(crate) fn install(
+    index: ProviderIndex,
     providers: CompactProviders,
     mut modules: Vec<NativeModule>,
     dtos: Vec<DtoAuthorization>,
@@ -367,7 +493,7 @@ pub(crate) fn install(
 ) -> Result<Installation> {
     cancel.check()?;
     modules.sort_by(|a, b| a.root.cmp(&b.root));
-    let index = TypeIndex::new(&modules, &dtos, cancel)?;
+    let (index, dtos) = TypeIndex::new(index, &mut modules, dtos, cancel)?;
     let mut bindings = Vec::new();
     let mut callbacks = Vec::new();
     let mut specs = Vec::new();
@@ -376,9 +502,19 @@ pub(crate) fn install(
         specs.push(module.resolve(&index, &mut bindings, &mut callbacks, cancel)?);
     }
     #[cfg(feature = "source")]
-    let snapshot = (!specs.is_empty())
-        .then(|| source::render(&specs, cancel))
-        .transpose()?;
+    let source = if specs.is_empty() && index.demands.is_empty() {
+        None
+    } else {
+        let snapshot = source::render(&specs, &index.demands, cancel)?;
+        let demands = index.demands.into_values().collect::<Vec<_>>();
+        Some((snapshot, demands))
+    };
+    #[cfg(feature = "source")]
+    let evidence = specs
+        .iter()
+        .map(|spec| spec.executable.clone())
+        .collect::<Vec<_>>();
+    #[cfg(not(feature = "source"))]
     let evidence = specs
         .into_iter()
         .map(|spec| spec.executable)
@@ -391,15 +527,29 @@ pub(crate) fn install(
                 }
                 binding(package)?;
             }
-            for DtoAuthorization(contract) in dtos {
+            for contract in dtos {
                 package.bind_dto_contract(contract)?;
             }
             Ok(())
         })?;
+    #[cfg(feature = "source")]
+    let source = if let Some((snapshot, demands)) = source {
+        let contract = (!specs.is_empty())
+            .then(|| HostContract::registered(specs, &demands, cancel))
+            .transpose()?;
+        Some(RegisteredSource {
+            demands,
+            snapshot,
+            evidence,
+            contract,
+        })
+    } else {
+        None
+    };
     Ok(Installation {
         engine,
         #[cfg(feature = "source")]
-        source: snapshot.map(|source| (source, evidence)),
+        source,
     })
 }
 

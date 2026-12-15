@@ -2,6 +2,8 @@ use super::{HashTable, table_eq};
 
 use crate::collections::{Map, MutableMap};
 
+use alloc::buffer::Buffer;
+
 use alloc::string::{String, StringBuilder};
 
 use core::cmp::{Eq, PartialEq};
@@ -31,6 +33,36 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
     pub fn new() -> Self {
         val table: HashTable<K, V> = HashTable::new();
         HashMap<K, V> { table }
+    }
+
+    /// Inserts pairs in array order into independent map storage. Equal keys
+    /// retain the first key and the last value, as with repeated insertions.
+    pub fn from_entries(entries: [(K, V)]) -> Self {
+        val map: HashMap<K, V> = HashMap::new();
+        val length = entries.len();
+        var index = 0u64;
+        while index < length {
+            val (key, value) = entries[index];
+            map.insert(key, value);
+            index += 1u64;
+        }
+        map
+    }
+
+    /// Returns a shallow snapshot in unspecified order. The array and its
+    /// pairs are independent of the table. Referenced objects remain shared.
+    pub fn to_entries(self) -> [(K, V)] {
+        val table = self.table;
+        // The guarded length stays valid because copying rows invokes no user code.
+        val length = table.len();
+        val entries: Buffer<(K, V)> = Buffer::new(length);
+        var index = 0u64;
+        while index < length {
+            val row = table.row(index);
+            entries.write(index, (row.key, row.value));
+            index += 1u64;
+        }
+        entries.to_array(length)
     }
 
     /// Returns the number of entries.

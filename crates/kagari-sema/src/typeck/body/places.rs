@@ -5,11 +5,17 @@
 use crate::{
     aggregates::FieldSignature,
     resolver::resolved::ResolvedName,
-    typeck::{BodyTypeEnv, body::BodyChecker, completion, scalar::ScalarValue},
+    spelling::Search,
+    typeck::{
+        BodyTypeEnv, body::BodyChecker, completion, queries::SemaQueries, scalar::ScalarValue,
+    },
     typed_imports::types::aliases::resolved_alias,
-    types::{TyExt, TypeSubstitution},
+    types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
-use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+use kagari_base::{
+    identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
+    span::Span,
+};
 use kagari_hir::hir::{
     expr::ExprKind,
     ids::{ExprId, PlaceId},
@@ -23,6 +29,12 @@ use kagari_types::{
     ty::{NominalTy, Ty, TyKind},
 };
 use std::sync::LazyLock;
+
+struct ReceiverFields<'a> {
+    arguments: &'a [Ty],
+    generic_params: &'a [NamedGenericParam],
+    fields: &'a [FieldSignature],
+}
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn resolve_assignment_target_type(
@@ -48,9 +60,8 @@ impl<'a> BodyChecker<'a> {
                             self.lowered.module.static_item(id).writeability.is_var()
                         }
                         ResolvedName::Definition(id) => self
-                            .top_level_index
-                            .imported_statics
-                            .get(&id)
+                            .queries()
+                            .imported_static(&id)
                             .is_some_and(|item| item.writeability.is_var()),
                         _ => false,
                     });
@@ -143,8 +154,8 @@ impl<'a> BodyChecker<'a> {
         if candidates.next().is_some() {
             return None;
         }
-        let contract = self.aggregates.trait_(owner)?;
-        let method = self.aggregates.trait_method(member)?;
+        let contract = self.queries().trait_signature(owner)?;
+        let method = self.queries().trait_method(member)?;
         if method.generic_params != contract.generic_params
             || method.bounds.values().any(|bounds| !bounds.is_empty())
         {
@@ -187,12 +198,11 @@ impl<'a> BodyChecker<'a> {
                     .and_then(|resolved| match resolved {
                         ResolvedName::Param(id) => env.params.get(&id).cloned(),
                         ResolvedName::Local(id) => env.locals.get(&id).cloned(),
-                        ResolvedName::Const(id) => self.top_level_index.consts.get(&id).cloned(),
-                        ResolvedName::Static(id) => self.signatures.static_type(id).cloned(),
+                        ResolvedName::Const(id) => self.queries().constant_type(id).cloned(),
+                        ResolvedName::Static(id) => self.queries().static_type(id).cloned(),
                         ResolvedName::Definition(id) => self
-                            .top_level_index
-                            .imported_statics
-                            .get(&id)
+                            .queries()
+                            .imported_static(&id)
                             .map(|item| self.normalize_header(&item.ty)),
                         ResolvedName::Function(_)
                         | ResolvedName::Namespace(_)
@@ -276,7 +286,7 @@ impl<'a> BodyChecker<'a> {
                         }
                     }
                     ResolvedName::Definition(id)
-                        if self.top_level_index.imported_statics.get(&id).is_some() =>
+                        if self.queries().imported_static(&id).is_some() =>
                     {
                         "`static val` binding cannot be reassigned".to_string()
                     }
@@ -341,20 +351,43 @@ impl<'a> BodyChecker<'a> {
             return field.ty;
         }
         if !matches!((receiver).kind(), TyKind::Unknown | TyKind::Error) {
-            self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::UnknownName {
-                    name: name.to_owned(),
-                })
-                .with_span(self.lowered.module.expr_span(site)),
-            );
+            let site = self.lowered.module.expr_span(site);
+            let mut diagnostic = Diagnostic::error(DiagnosticKind::UnknownName {
+                name: name.to_owned(),
+            })
+            .with_span(site);
+            if let Some(start) = site.end.checked_sub(name.len())
+                && start >= site.start
+                && self.lowered.source.text().get(start..site.end) == Some(name)
+                && let Some(replacement) = self.field_spelling(receiver, name)
+            {
+                diagnostic = diagnostic
+                    .with_span(Span::new(start, site.end))
+                    .with_spelling(replacement);
+            }
+            self.diagnostics.push(diagnostic);
         }
         Ty::error()
     }
 
-    pub(super) fn resolve_field(&self, receiver: &Ty, field_name: &str) -> Option<FieldSignature> {
+    fn field_spelling(&self, receiver: &Ty, name: &str) -> Option<String> {
+        let mut search = Search::new(name, self.cancel)?;
+        for field in self.receiver_fields(receiver)?.fields {
+            search.consider(&field.name, || self.visible_field(field))?;
+        }
+        search.finish()
+    }
+
+    fn visible_field(&self, field: &FieldSignature) -> bool {
+        field
+            .visibility
+            .allows(field.owner.module(), self.lowered.source.module_identity())
+    }
+
+    fn receiver_fields<'b>(&'b self, receiver: &'b Ty) -> Option<ReceiverFields<'b>> {
         let (arguments, generic_params, fields) = match receiver.kind() {
             TyKind::Struct(id) => {
-                let owner = self.aggregates.structure(&id.declaration)?;
+                let owner = self.queries().struct_signature(&id.declaration)?;
                 (
                     id.arguments.as_slice(),
                     &owner.generic_params,
@@ -362,7 +395,7 @@ impl<'a> BodyChecker<'a> {
                 )
             }
             TyKind::NativeObject(id) => {
-                let owner = self.aggregates.native_type(&id.declaration)?;
+                let owner = self.queries().native_type(&id.declaration)?;
                 (
                     id.arguments.as_slice(),
                     &owner.generic_params,
@@ -370,14 +403,24 @@ impl<'a> BodyChecker<'a> {
                 )
             }
             TyKind::Host(id) => {
-                let owner = self.aggregates.native_type(id)?;
+                let owner = self.queries().native_type(id)?;
                 (&[][..], &owner.generic_params, &owner.fields)
             }
             _ => return None,
         };
-        if generic_params.len() != arguments.len() {
-            return None;
-        }
+        (generic_params.len() == arguments.len()).then_some(ReceiverFields {
+            arguments,
+            generic_params,
+            fields,
+        })
+    }
+
+    pub(super) fn resolve_field(&self, receiver: &Ty, field_name: &str) -> Option<FieldSignature> {
+        let ReceiverFields {
+            arguments,
+            generic_params,
+            fields,
+        } = self.receiver_fields(receiver)?;
         let substitution = generic_params
             .iter()
             .cloned()
@@ -385,12 +428,7 @@ impl<'a> BodyChecker<'a> {
             .collect();
         let mut field = fields
             .iter()
-            .find(|field| {
-                field.name == field_name
-                    && field
-                        .visibility
-                        .allows(field.owner.module(), self.lowered.source.module_identity())
-            })?
+            .find(|field| field.name == field_name && self.visible_field(field))?
             .clone();
         field.ty = self.normalize_header(&field.ty.substitute(&substitution));
         Some(field)

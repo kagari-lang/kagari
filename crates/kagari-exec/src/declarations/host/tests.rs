@@ -5,7 +5,8 @@ use crate::{
         executable::ExecutableModule,
         host::{
             HostCallPolicy, HostFieldPolicy, HostFieldRef, HostFunctionEffects, HostPassingStyle,
-            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
+            HostReflectionPolicy, HostTypeOwnership, HostTypePolicy, host_value_method,
+            host_value_policy,
         },
         verify::{
             DeclarationValidationError, aggregate_shape_valid, function_valid, trait_valid,
@@ -454,4 +455,66 @@ fn host_policy_rejects_invalid_borrow_access_and_immutable_configuration_shapes(
     assert!(!aggregate_shape_valid(&ordinary, &Default::default()));
     ordinary.fields[0].host_policy = None;
     assert!(aggregate_shape_valid(&ordinary, &Default::default()));
+}
+
+#[test]
+fn host_value_methods_confine_loans_to_the_receiver_and_borrowed_text() {
+    let mut native = fixture().native_declarations.remove(0);
+    let root = DefinitionId::root(native.declaration.module().clone()).unwrap();
+    let method = root
+        .child(DefinitionKind::Impl, "", 0)
+        .unwrap()
+        .child(DefinitionKind::Method, "heal", 0)
+        .unwrap();
+    native.declaration = method.clone();
+    native.function.implementation = CallableImplementation::Native(method);
+    native.function.signature.params[0].name = "self".into();
+    native.function.host_policy = Some(host_value_policy(vec![
+        HostPassingStyle::UniqueBorrow,
+        HostPassingStyle::Owned,
+    ]));
+    assert!(host_value_method(&native, |_| false));
+
+    let text = Ty::builtin(BuiltinType::String);
+    let values = |ty| binding::result(binding::option(Ty::array(Box::new(ty))), text.clone());
+    native.function.signature.params[1].ty = text.clone();
+    native.function.signature.return_type = values(Ty::builtin(BuiltinType::I64));
+    native.function.host_policy = Some(host_value_policy(vec![HostPassingStyle::SharedBorrow; 2]));
+    assert!(checked(&native.function) && host_value_method(&native, |_| false));
+
+    let mut forged = native.clone();
+    forged.function.host_policy.as_mut().unwrap().passing[0] = HostPassingStyle::Owned;
+    assert!(!host_value_method(&forged, |_| false));
+    let mut forged = native.clone();
+    forged.function.host_policy.as_mut().unwrap().passing[1] = HostPassingStyle::UniqueBorrow;
+    assert!(!host_value_method(&forged, |_| false));
+    let mut forged = native.clone();
+    forged
+        .function
+        .host_policy
+        .as_mut()
+        .unwrap()
+        .effects
+        .may_suspend = true;
+    assert!(!host_value_method(&forged, |_| false));
+    let mut forged = native.clone();
+    forged.function.signature.params[0].ty = Ty::host(foreign_player());
+    assert!(!host_value_method(&forged, |_| false));
+
+    for invalid in [
+        native.function.signature.params[0].ty.clone(),
+        Ty::native_object(NominalTy {
+            declaration: binding::future_declaration(),
+            arguments: vec![text.clone()],
+            associated_types: Default::default(),
+        }),
+        Ty::enumeration(NominalTy {
+            declaration: binding::option_declaration(),
+            arguments: vec![],
+            associated_types: Default::default(),
+        }),
+    ] {
+        native.function.signature.return_type = values(invalid);
+        assert!(!host_value_method(&native, |_| false));
+    }
 }

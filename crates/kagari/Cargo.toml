@@ -7,11 +7,12 @@ license.workspace = true
 [features]
 default = ["source", "native"]
 cancellation = ["kagari-exec/cancellation", "kagari-runtime/cancellation", "kagari-compiler?/cancellation", "kagari-codegen?/cancellation", "kagari-codegen-cranelift?/cancellation", "kagari-stdlib?/cancellation"]
-source = ["kagari-stdlib?/source", "dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:smallvec", "dep:blake3", "dep:bincode"]
+source = ["kagari-stdlib?/source", "dep:kagari-core-source", "dep:kagari-source", "dep:kagari-package", "dep:kagari-compiler", "kagari-compiler/source", "dep:kagari-hir", "dep:kagari-sema", "dep:kagari-syntax", "dep:kagari-mir", "dep:blake3", "dep:bincode", "dep:serde"]
 aot-load = ["dep:libloading", "dep:blake3"]
 aot-build = ["dep:kagari-codegen-cranelift", "aot-load"]
 serde = ["kagari-runtime/serde"]
 derive = ["dep:kagari-derive"]
+diagnostic-help = ["dep:kagari-source", "kagari-source/diagnostic-help"]
 std-modules = ["dep:kagari-stdlib"]
 std-collections = ["std-modules", "kagari-stdlib/collections"]
 std-math = ["std-modules", "kagari-stdlib/math"]
@@ -28,6 +29,7 @@ kagari-codegen-cranelift = { workspace = true, optional = true }
 libloading = { version = "0.9", optional = true }
 
 [dependencies]
+serde = { workspace = true, optional = true }
 kagari-core-image.workspace = true
 kagari-core-source = { workspace = true, optional = true }
 bincode = { workspace = true, optional = true }
@@ -48,7 +50,6 @@ kagari-sema = { workspace = true, optional = true }
 kagari-bytecode.workspace = true
 kagari-runtime.workspace = true
 kagari-syntax = { workspace = true, optional = true }
-smallvec = { workspace = true, optional = true }
 
 [dev-dependencies]
 kagari-analyzer.workspace = true
@@ -63,7 +64,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 
 [[example]]
 name = "async_tasks"
-required-features = ["source", "stdlib"]
+required-features = ["source"]
 
 [[example]]
 name = "runtime_initialization"

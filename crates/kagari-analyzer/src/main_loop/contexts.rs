@@ -5,11 +5,16 @@ use crate::{
     main_loop::{MainLoop, discovery::DiscoveryState},
     state::{ContextInput, ContextKey, ContextSlot, ContextVersion},
 };
-use kagari_analyzer::workspace::discovery::ProjectContext;
+use kagari_analyzer::workspace::{ProjectionError, discovery::ProjectContext};
 use kagari_base::cancellation::CancellationToken;
 use kagari_core_source::include_foundation;
 use kagari_sema::db::ProjectView;
 use kagari_source::{identity::FileId, source::SourceFile, source_database::SourceSnapshot};
+use lsp_server::Notification;
+use lsp_types::{
+    MessageType, ShowMessageParams,
+    notification::{Notification as NotificationMethod, ShowMessage},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -85,6 +90,16 @@ impl MainLoop<'_> {
         }
         self.contexts
             .retain(|key, _| files_by_context.contains_key(key));
+        // A projection error can affect many contexts and may originate in
+        // a closed document. Show it once while it blocks semantic requests.
+        let mut reported = self
+            .contexts
+            .values()
+            .filter_map(|slot| match &slot.input {
+                Err(ProjectionError::StaleHost { message, .. }) => Some(message.clone()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
         let cancel = CancellationToken::default();
         for (key, files) in files_by_context {
             let started = self.trace.is_enabled().then(Instant::now);
@@ -102,7 +117,8 @@ impl MainLoop<'_> {
                     .map_err(|error| error.to_string())
                     .and_then(|snapshot| {
                         include_foundation(snapshot, &cancel).map_err(|error| error.to_string())
-                    }),
+                    })
+                    .map_err(ProjectionError::Input),
                 ContextKey::RootLoose(id) | ContextKey::Package(id, _) => {
                     let root = &self.roots.entries[id];
                     if !matches!(root.state, DiscoveryState::Committed(_)) {
@@ -121,6 +137,20 @@ impl MainLoop<'_> {
             if let Some(started) = started {
                 let status = if source.is_ok() { "ok" } else { "error" };
                 self.record_phase("projectionAssembly", started.elapsed(), status, None);
+            }
+            if let Err(ProjectionError::StaleHost { message: error, .. }) = &source
+                && reported.insert(error.clone())
+            {
+                self.outgoing.push(
+                    Notification::new(
+                        ShowMessage::METHOD.into(),
+                        ShowMessageParams {
+                            typ: MessageType::ERROR,
+                            message: error.clone(),
+                        },
+                    )
+                    .into(),
+                );
             }
             self.update_context(key, files, source);
         }
@@ -163,11 +193,11 @@ impl MainLoop<'_> {
         &mut self,
         key: ContextKey,
         files: BTreeSet<FileId>,
-        source: Result<SourceSnapshot, String>,
+        source: Result<SourceSnapshot, ProjectionError>,
     ) {
-        let input = source.as_ref().ok().map(ContextInput::new);
+        let input = source.as_ref().map(ContextInput::new).map_err(Clone::clone);
         if let Some(existing) = self.contexts.get_mut(&key)
-            && input.is_some()
+            && input.is_ok()
             && input == existing.input
         {
             existing.files = files;
@@ -197,7 +227,7 @@ impl MainLoop<'_> {
                 })
                 .err()
                 .map(ContextOutcome::Failed),
-            Err(error) => Some(ContextOutcome::Failed(error)),
+            Err(error) => Some(ContextOutcome::Failed(error.to_string())),
         };
         self.contexts.insert(
             key,

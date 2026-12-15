@@ -251,7 +251,7 @@ analysis cancellation, including public-template indexing and each layout/member
 comparison, and caps its block/value dataflow matrix at 64 MiB. Failures
 carry `KG_IR_*` codes, function/block/instruction positions and available source
 spans. During source compilation, encoding or verification-state limits become
-`KG_COMPILE_LIMIT_EXCEEDED` diagnostics.
+`E0503` diagnostics.
 
 This boundary validates declared layouts but does not yet prove the exact nominal
 type of every heap-valued operand. Runtime host calls validate nominal object types
@@ -1127,6 +1127,15 @@ schemas and exact Host field requirements accompany the module. Loading checks t
 against installed common modules and pins the selected entries to the loaded
 version; diagnostic labels never select callbacks. Invocation retains effect,
 cancellation, roots, scoped borrow and result validation.
+
+For [synchronous Host methods](host-interop.md#function-registration) the
+Host passing vector carries receiver authority. The Native payload access
+slot stays empty. Value signatures beyond the handle and scalar ABI require
+a public inherent method on the exact Host schema. Verification follows DTO
+fields, core wrappers and collection arguments, checking both public batch
+operations for an adapted map. Installation independently checks the Rust
+payload and exact passing and effect policy. Rewriting a consistent set of
+records to request exclusive access cannot upgrade an installed shared loan.
 
 `VerifiedProgram` checks a complete bytecode dependency closure before splitting
 its modules into shared immutable code handles. Separate runtimes can link the

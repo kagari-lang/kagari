@@ -2,22 +2,27 @@
 
 use crate::{
     CompileResult,
-    engine::{source::analysis_error, source_bindings::BindingError},
+    engine::{
+        source::{analysis_error, assembly_error},
+        source_bindings::BindingError,
+    },
     error::EmbeddingError,
+    module::{
+        HostContract,
+        fingerprint::{write_demands, write_module},
+    },
 };
 use bincode::serialize_into;
 use blake3::Hasher;
 use kagari_base::{
     cancellation::CancellationToken,
-    identity::{
-        ModuleIdentity, PackageId, references::DefinitionReferences, wire::PortableDefinitionTable,
-    },
+    identifier::is_package_alias,
+    identity::{ModuleIdentity, PackageId},
 };
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
-use kagari_exec::declarations::{
-    executable::ExecutableModule,
-    wire::{declarations::TypeDeclarationRecord, native::NativeDeclarationRecord},
-};
+use kagari_core_source::LIBRARY as FOUNDATION;
+use kagari_exec::declarations::{collection::CollectionDemand, executable::ExecutableModule};
+use kagari_hir::host_declarations::Evidence;
 use kagari_sema::{
     analysis::error::AnalysisError, compile_input::program::SourceInputError,
     program::CheckedProgram,
@@ -38,7 +43,15 @@ mod standard;
 #[derive(Debug, Clone)]
 pub(super) struct InstalledBundle {
     owners: BTreeSet<PackageId>,
+    // Rendered Host declarations are semantic inputs without authored source sites.
+    generated: BTreeSet<ModuleIdentity>,
     pub(super) aliases: BTreeMap<String, PackageId>,
+    // Explicit aliases only apply to the selected root. Both binding paths
+    // retain policy even when the declaration has no visible fields.
+    pub(super) explicit: BTreeMap<String, PackageId>,
+    pub(super) contracts: BTreeSet<[u8; 32]>,
+    // Freeze the underlying installation before adding explicit Host inputs.
+    platform: Option<[u8; 32]>,
     pub(super) prelude: Option<ModuleIdentity>,
 }
 
@@ -65,6 +78,7 @@ pub(super) struct SourceProviders {
     standalone: bool,
     bundled: InstalledBundle,
     evidence: Arc<[ExecutableModule]>,
+    demands: Arc<[CollectionDemand]>,
     fingerprint: [u8; 32],
 }
 
@@ -95,16 +109,26 @@ impl SourceProviders {
         evidence: Vec<ExecutableModule>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
-        self.merge(source, evidence, self.bundled.clone(), cancel)
+        let mut bundle = self.bundled.clone();
+        bundle.platform = None;
+        self.merge(source, evidence, bundle, self.demands.clone(), cancel)
     }
 
     pub(super) fn install(
         &self,
         source: SourceSnapshot,
         evidence: Vec<ExecutableModule>,
+        demands: Vec<CollectionDemand>,
+        contract: Option<&HostContract>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let mut bundle = self.bundled.clone();
+        if let Some(contract) = contract {
+            bundle.contracts.insert(contract.fingerprint());
+        }
+        bundle
+            .generated
+            .extend(source.files().map(|file| file.module_identity().clone()));
         for package in source.package_ids() {
             if !bundle.owners.insert(package.clone())
                 || bundle
@@ -117,7 +141,94 @@ impl SourceProviders {
                 });
             }
         }
-        self.merge(source, evidence, bundle, cancel)
+        self.merge(source, evidence, bundle, demands.into(), cancel)
+    }
+
+    pub(super) fn bind(
+        &self,
+        alias: &str,
+        contract: &HostContract,
+        cancel: &CancellationToken,
+    ) -> CompileResult<Arc<Self>> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let mut bundle = self.bundled.clone();
+        if !is_package_alias(alias)
+            || bundle.aliases.contains_key(alias)
+            || FOUNDATION.aliases().contains_key(alias)
+            || bundle.explicit.contains_key(alias)
+        {
+            return Err(EmbeddingError::Source {
+                message: format!("invalid or conflicting Host contract alias {alias:?}"),
+            });
+        }
+        let mut packages = contract.packages();
+        let first = packages.next();
+        let selected = if packages.next().is_none() {
+            first
+        } else {
+            contract.packages().find(|owner| owner.as_str() == alias)
+        }
+        .ok_or_else(|| EmbeddingError::Source {
+            message: format!("Host contract must identify one package for alias {alias:?}"),
+        })?;
+        let (source, evidence, mut demands) = contract.project(cancel).map_err(|error| {
+            if cancel.check().is_err() {
+                EmbeddingError::Cancelled
+            } else {
+                EmbeddingError::Source {
+                    message: format!("invalid Host contract {alias}: {error}"),
+                }
+            }
+        })?;
+        for package in source.package_ids() {
+            if self.owns_package(&package) || !bundle.owners.insert(package.clone()) {
+                return Err(EmbeddingError::Source {
+                    message: format!("duplicate Host provider package {package}"),
+                });
+            }
+        }
+        bundle
+            .generated
+            .extend(source.files().map(|file| file.module_identity().clone()));
+        bundle.platform.get_or_insert(self.fingerprint);
+        bundle.explicit.insert(alias.into(), selected.clone());
+        bundle.contracts.insert(contract.fingerprint());
+        demands.extend(self.demands.iter().cloned());
+        demands.sort_by(|a, b| (&a.owner, &a.field).cmp(&(&b.owner, &b.field)));
+        self.merge(source, evidence, bundle, demands.into(), cancel)
+    }
+
+    pub(super) fn unit_platform(&self) -> [u8; 32] {
+        self.bundled.platform.unwrap_or(self.fingerprint)
+    }
+
+    pub(super) fn library_defaults(&self) -> &InstalledBundle {
+        &self.bundled
+    }
+
+    pub(super) fn host_declarations(
+        &self,
+        cancel: &CancellationToken,
+    ) -> CompileResult<BTreeMap<ModuleIdentity, Evidence>> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        if self.bundled.generated.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut assembly = SourceSnapshot::default()
+            .with_packages(self.packages.clone())
+            .assembly();
+        assembly.add_common_aliases(&FOUNDATION.aliases());
+        let prepared = assembly.finish(cancel).map_err(assembly_error)?;
+        self.bundled
+            .generated
+            .iter()
+            .map(|owner| {
+                let source = &self.files[owner];
+                let evidence = Evidence::capture(source, prepared.packages(), cancel)
+                    .map_err(|_| EmbeddingError::Cancelled)?;
+                Ok((owner.clone(), evidence))
+            })
+            .collect()
     }
 
     /// Export the frozen documents reached through host-facing aliases.
@@ -138,6 +249,7 @@ impl SourceProviders {
         source: SourceSnapshot,
         mut evidence: Vec<ExecutableModule>,
         bundled: InstalledBundle,
+        demands: Arc<[CollectionDemand]>,
         cancel: &CancellationToken,
     ) -> CompileResult<Arc<Self>> {
         let mut scopes = self.packages.scopes().clone();
@@ -156,6 +268,29 @@ impl SourceProviders {
             }
         }
 
+        // Only the merged environment contains both the generated provider
+        // and Std. Do not grant a dependency to a script-owned DTO or change
+        // the captured scope of a previously installed package.
+        for demand in demands.iter() {
+            let owner = demand.owner.module().package();
+            if !self.is_bundled(owner)
+                && bundled.owners.contains(owner)
+                && let Some(scope) = scopes.get_mut(owner)
+            {
+                let (alias, _) = demand.path().split_once("::").expect("registered path");
+                let target = demand.provider().package();
+                if bundled.aliases.get(alias) != Some(target)
+                    || scope
+                        .dependency_aliases
+                        .insert(alias.into(), target.clone())
+                        .is_some_and(|prior| prior != *target)
+                {
+                    return Err(EmbeddingError::Source {
+                        message: format!("conflicting collection provider for {demand}"),
+                    });
+                }
+            }
+        }
         let mut roots = self.roots.clone();
         for file in source.files() {
             cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
@@ -205,12 +340,13 @@ impl SourceProviders {
             standalone: true,
             bundled,
         };
-        Self::new(capture, evidence.into(), cancel).map(Arc::new)
+        Self::new(capture, evidence.into(), demands, cancel).map(Arc::new)
     }
 
     fn new(
         capture: ProviderCapture,
         evidence: Arc<[ExecutableModule]>,
+        demands: Arc<[CollectionDemand]>,
         cancel: &CancellationToken,
     ) -> CompileResult<Self> {
         let ProviderCapture {
@@ -248,6 +384,7 @@ impl SourceProviders {
             standalone,
             bundled,
             evidence,
+            demands,
         };
         providers.fingerprint = fingerprint(&providers, cancel)?;
         Ok(providers)
@@ -255,6 +392,10 @@ impl SourceProviders {
 
     pub(super) fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
+    }
+
+    pub(super) fn is_generated(&self, module: &ModuleIdentity) -> bool {
+        self.bundled.generated.contains(module)
     }
 
     pub(super) fn owns_package(&self, package: &PackageId) -> bool {
@@ -407,8 +548,13 @@ impl SourceProviders {
                 evidence.push((owner, &self.evidence[index]));
             }
         }
-        CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel)
-            .map(|checked| checked.with_bundled_platform(&self.bundled.owners))
+        CheckedCompilation::from_exact_provider_evidence(program, evidence, cancel).and_then(
+            |checked| {
+                checked
+                    .with_bundled_platform(&self.bundled.owners)
+                    .with_collection_demands(&self.demands, cancel)
+            },
+        )
     }
 }
 
@@ -431,6 +577,8 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
             Some((
                 &providers.bundled.owners,
                 &providers.bundled.aliases,
+                &providers.bundled.explicit,
+                &providers.bundled.contracts,
                 &providers.bundled.prelude,
             )),
             providers.packages.scopes().len(),
@@ -463,53 +611,9 @@ fn fingerprint(providers: &SourceProviders, cancel: &CancellationToken) -> Compi
         }
     }
     for module in providers.evidence.iter() {
-        let mut ids = BTreeSet::new();
-        module
-            .visit_definition_ids(
-                &mut |id| {
-                    ids.insert(id.clone());
-                    Ok(())
-                },
-                cancel,
-            )
-            .map_err(|e| error(&e))?;
-        let encoding = PortableDefinitionTable::encode(&ids).map_err(|e| error(&e))?;
-        let natives = module
-            .native_declarations
-            .iter()
-            .map(|item| NativeDeclarationRecord::encode(item, &encoding, cancel))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| error(&e))?;
-        let storage = module
-            .native_storage
-            .iter()
-            .map(|item| TypeDeclarationRecord::encode(item, &encoding, cancel))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| error(&e))?;
-        let schemas = module
-            .host_schemas
-            .iter()
-            .map(|item| TypeDeclarationRecord::encode(item, &encoding, cancel))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| error(&e))?;
-        let mut fields = Vec::with_capacity(module.host_fields.len());
-        for field in &module.host_fields {
-            check()?;
-            fields.push(encoding.reference(field.field()).map_err(|e| error(&e))?);
-        }
-        serialize_into(
-            &mut hasher,
-            &(
-                &module.identity,
-                &encoding.table,
-                natives,
-                storage,
-                schemas,
-                fields,
-            ),
-        )
-        .map_err(|e| error(&e))?;
+        write_module(&mut hasher, module, None, cancel)?;
     }
+    write_demands(&mut hasher, &providers.demands, cancel)?;
     check()?;
     Ok(*hasher.finalize().as_bytes())
 }

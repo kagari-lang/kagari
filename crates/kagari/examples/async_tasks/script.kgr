@@ -82,6 +82,10 @@ pub async fn handle_observed(scope: TaskScope) -> i32 {
     }
 }
 
+pub async fn purchase(id: i32) -> i32 {
+    rpc::request(id).await
+}
+
 pub fn ping() -> i32 {
     42
 }

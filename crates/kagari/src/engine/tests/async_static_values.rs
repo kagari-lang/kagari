@@ -57,8 +57,8 @@ fn persistent_static_future_and_task_keep_old_code_but_observe_shared_state(#[ca
     let scope = actor.task_scope();
     let scope_handle = scope.handle(&mut actor).unwrap();
 
-    let (future_input, future_reply) = actor.pending_scalar::<i32>().unwrap();
-    let (task_input, task_reply) = actor.pending_scalar::<i32>().unwrap();
+    let (future_input, future_reply) = actor.pending::<i32>().unwrap();
+    let (task_input, task_reply) = actor.pending::<i32>().unwrap();
     actor
         .call_with_cancel(save_future, (&future_input,), &cancel)
         .unwrap();

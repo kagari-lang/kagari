@@ -1,0 +1,7 @@
+fn choose<T>(left: T, right: T) -> T {
+    left
+}
+
+fn main() -> i32 {
+    choose(40, 42)
+}

@@ -1665,7 +1665,7 @@ When parser implementation begins:
 
 Parsing accepts a per-file `ParseLimits::max_diagnostics` (default 256). This is
 an ordinary-diagnostic budget: exactly that many diagnostics are allowed; the
-next diagnostic produces one additional `KG_COMPILE_LIMIT_EXCEEDED` error at
+next diagnostic produces one additional `E0503` error at
 its source location and stops grammar recovery. Zero accepts valid source and
 stops at the first error. The unparsed suffix is retained verbatim in a CST error
 node, including trivia and line endings; later declarations have no semantic
@@ -1684,7 +1684,7 @@ entries for expressions, prefix expressions, types, modules, import trees, block
 if expressions and match patterns (default 64). Fixed precedence helpers do not
 consume additional entries; entries are released when they return, so sibling
 expressions do not accumulate depth. Zero rejects any such entry. Exceeding the
-budget reports `KG_COMPILE_LIMIT_EXCEEDED` for `parser nesting` at the next token,
+budget reports `E0503` for `parser nesting` at the next token,
 then preserves the unparsed suffix using the same stop mechanism. This resource
 error is additional to the ordinary diagnostic budget. Hosts should choose
 conservative limits for their thread stack size; raising this limit does not make
@@ -1694,7 +1694,7 @@ parsing stackless.
 Tokens do not count; leaf nodes have depth one. The parser tracks subtree depths
 as it builds nodes, including checkpoint wrappers used by iterative binary and
 postfix parsing. The first completed node deeper than the budget reports
-`KG_COMPILE_LIMIT_EXCEEDED` for `syntax tree depth` and stops further grammar
+`E0503` for `syntax tree depth` and stops further grammar
 work. Remaining tokens are retained verbatim. Already open ancestors still close,
 so an error-bearing CST can exceed the budget by those enclosing nodes; it is
 never accepted for code generation. Wide sibling lists do not accumulate depth.

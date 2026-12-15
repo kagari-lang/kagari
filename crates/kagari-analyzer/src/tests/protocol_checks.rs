@@ -4,9 +4,9 @@ use super::harness::{Gate, Scratch, TestLspClient, file_uri};
 use crate::{diagnostics::DiagnosticUpdate, main_loop::Hooks, state::ContextKey};
 use lsp_types::{
     ClientCapabilities, DidChangeWatchedFilesParams, FileChangeType, FileEvent, HoverParams,
-    NumberOrString, Position, ProgressParamsValue, ProgressToken, TextDocumentIdentifier,
-    TextDocumentPositionParams, Uri, WindowClientCapabilities, WorkDoneProgress,
-    notification::DidChangeWatchedFiles, request::HoverRequest,
+    Location, NumberOrString, Position, ProgressParamsValue, ProgressToken, Range,
+    TextDocumentIdentifier, TextDocumentPositionParams, Uri, WindowClientCapabilities,
+    WorkDoneProgress, notification::DidChangeWatchedFiles, request::HoverRequest,
 };
 use std::{fs, path::PathBuf, sync::Arc};
 
@@ -109,12 +109,10 @@ impl Workspace {
 
 fn app_return_error(update: &DiagnosticUpdate) -> bool {
     matches!(&update.context, ContextKey::Package(_, selection) if selection.family.name() == "app")
-        && update.items.iter().any(|item| {
-            item.code
-                == Some(NumberOrString::String(
-                    "KG_TYPE_RETURN_TYPE_MISMATCH".into(),
-                ))
-        })
+        && update
+            .items
+            .iter()
+            .any(|item| item.code == Some(NumberOrString::String("E0229".into())))
 }
 
 fn begin(client: &mut TestLspClient, run: u64) -> ProgressToken {
@@ -188,12 +186,26 @@ fn same_revision_save_preempts_check_without_blocking_hover() {
     assert_eq!(published.len(), 1, "{published:?}");
     assert_eq!(published[0].version, None);
     assert_eq!(published[0].diagnostics.len(), 1);
+    let diagnostic = &published[0].diagnostics[0];
     assert_eq!(
-        published[0].diagnostics[0].code,
-        Some(NumberOrString::String(
-            "KG_TYPE_RETURN_TYPE_MISMATCH".into()
-        ))
+        diagnostic.code,
+        Some(NumberOrString::String("E0229".into()))
     );
+    assert!(
+        diagnostic.message.contains("expected `i32`, found `bool`"),
+        "{diagnostic:?}"
+    );
+    let Some([related]) = diagnostic.related_information.as_deref() else {
+        panic!("closed consumer needs its return annotation: {diagnostic:?}");
+    };
+    assert_eq!(
+        related.location,
+        Location::new(
+            workspace.app_file.clone(),
+            Range::new(Position::new(0, 18), Position::new(0, 21)),
+        )
+    );
+    assert_eq!(related.message, "return type `i32` established here");
 }
 
 #[test]

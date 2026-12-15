@@ -12,14 +12,22 @@ use kagari_types::{
 use crate::{
     api::value::NativeRoot,
     code::{CodeLease, aggregate::FieldTag},
-    heap::GcError,
-    native::binding::ReferenceType,
-    native::{managed::ManagedType, payload::NativeData},
+    heap::{GcError, storage::native::NativePayload},
+    native::{
+        binding::{NativeFault, ReferenceType},
+        managed::{ManagedType, NativeIdentity},
+        payload::NativeData,
+        shared::{Shared, SharedType},
+    },
     scalar::Scalar,
     vm::{Execution, Fault, TypedRoot, Vm, aggregate::enum_tag},
 };
 
-use super::{DtoAncestor, DtoLayout, DtoValue, enum_storage, schema::DtoSchemas};
+use super::{
+    DtoAncestor, DtoLayout, DtoValue,
+    element::{Element, Read, Resolve, Types, Write},
+    enum_storage,
+};
 
 /// An exact script-side type carried by an owned Rust DTO conversion.
 #[allow(
@@ -75,11 +83,11 @@ pub(crate) trait Codec: Sized {
     fn ty() -> Ty;
 }
 
-pub(crate) trait Encode: Codec {
+pub(crate) trait Encode<Route = ()>: Resolve<Route> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault>;
 }
 
-pub(crate) trait Decode: Codec {
+pub(crate) trait Decode<Route = ()>: Resolve<Route> {
     fn decode(value: DtoValue, scope: &mut Conversion<'_, '_>, depth: usize)
     -> Result<Self, Fault>;
 }
@@ -98,6 +106,14 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         limits: ConversionLimits,
     ) -> Self {
         let lease = Arc::clone(execution.native_lease());
+        Self::with_lease(execution, limits, lease)
+    }
+
+    fn with_lease(
+        execution: &'scope mut Execution<'vm>,
+        limits: ConversionLimits,
+        lease: Arc<CodeLease>,
+    ) -> Self {
         Self {
             execution,
             lease,
@@ -113,6 +129,30 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
             return Err(GcError::LimitExceeded.into());
         }
         self.nodes += 1;
+        Ok(())
+    }
+
+    pub(super) fn check_count(&self, len: usize, depth: usize) -> Result<(), Fault> {
+        if len > self.limits.max_nodes.saturating_sub(self.nodes)
+            || (len != 0 && depth > self.limits.max_depth)
+        {
+            return Err(GcError::LimitExceeded.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_ancestry(
+        &self,
+        root: &TypedRoot,
+        mut ancestor: Option<&DtoAncestor>,
+    ) -> Result<(), Fault> {
+        let slot = self.execution.heap.root_slot(root.root())?;
+        while let Some(current) = ancestor {
+            if self.execution.heap.root_slot(current.root.root())? == slot {
+                return Err(Fault::DtoCycle);
+            }
+            ancestor = current.parent.as_deref();
+        }
         Ok(())
     }
 
@@ -177,7 +217,7 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         values: &[DtoValue],
     ) -> Result<DtoValue, Fault> {
         self.execution
-            .dto_construct(layout, values)
+            .dto_construct_in(&self.lease, layout, values)
             .map(DtoValue::from_root)
     }
 
@@ -189,18 +229,11 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         let DtoValue::Ref(root, parent) = value else {
             return Err(Fault::InvalidAggregateLayout);
         };
-        let slot = self.execution.heap.root_slot(root.root())?;
         let storage = layout.storage(&self.lease)?;
         // A transparent enum aliases its payload. Check ancestry only when
         // visiting that child, after applying the logical enum's DTO limits.
         if storage.direct_tag().is_none() {
-            let mut ancestor = parent.as_deref();
-            while let Some(current) = ancestor {
-                if self.execution.heap.root_slot(current.root.root())? == slot {
-                    return Err(Fault::DtoCycle);
-                }
-                ancestor = current.parent.as_deref();
-            }
+            self.check_ancestry(&root, parent.as_deref())?;
         }
         if layout.fields.len() > self.limits.max_nodes.saturating_sub(self.nodes) {
             return Err(GcError::LimitExceeded.into());
@@ -235,6 +268,17 @@ pub(crate) fn reference(value: DtoValue) -> Result<TypedRoot, Fault> {
 }
 
 impl Execution<'_> {
+    /// The producer and the awaiting frame can belong to different publications.
+    /// Use the producer's retained layout and the receiving actor's limits.
+    pub(in crate::vm) fn encode_pending<T: Write>(
+        &mut self,
+        value: T,
+        lease: Arc<CodeLease>,
+    ) -> Result<TypedRoot, Fault> {
+        let mut scope = Conversion::with_lease(self, self.conversion_limits, lease);
+        reference(value.write(&mut scope, 0)?)
+    }
+
     pub(crate) fn encode_dto<T: DtoReference + DtoEncode>(
         &mut self,
         value: T,
@@ -257,8 +301,8 @@ impl Execution<'_> {
 }
 
 impl Vm {
-    pub(crate) fn dto_schemas(&self) -> &DtoSchemas {
-        &self.active.code.dto_schemas
+    pub(crate) fn dto_types(&self) -> Types<'_> {
+        Types::image(&self.active)
     }
 
     pub(crate) fn convert<T>(
@@ -280,9 +324,7 @@ impl Vm {
     ) -> Result<TypedRoot, Fault> {
         self.with_execution([0, 0], cancel, |execution| {
             let mut scope = Conversion::new(execution, limits);
-            scope.node(0)?;
-            scope.string_bytes(value.len())?;
-            reference(scope.make_string(value)?)
+            reference(scope.encode_str(value, 0)?)
         })
     }
 
@@ -311,6 +353,12 @@ impl Vm {
 
 macro_rules! scalars {
     ($($ty:ty),+ $(,)?) => {$(
+        impl Resolve for $ty {
+            fn resolve(_: Types<'_>) -> Option<Ty> {
+                Some(<Self as Codec>::ty())
+            }
+        }
+
         impl Codec for $ty {
             fn ty() -> Ty {
                 Ty::builtin(<Self as Scalar>::TYPE)
@@ -359,6 +407,12 @@ scalars!(
 
 macro_rules! host_width {
     ($ty:ty, $script:ty) => {
+        impl Resolve for $ty {
+            fn resolve(_: Types<'_>) -> Option<Ty> {
+                Some(<Self as Codec>::ty())
+            }
+        }
+
         impl Codec for $ty {
             fn ty() -> Ty {
                 <$script as Codec>::ty()
@@ -392,7 +446,57 @@ macro_rules! host_width {
 host_width!(isize, i64);
 host_width!(usize, u64);
 
-impl<T: NativeData + ManagedType> Reference for NativeRoot<T> {}
+fn payload_type<T: NativeIdentity>(types: Types<'_>) -> Option<Ty> {
+    match types {
+        Types::Preparing(index) => index.native::<T>(),
+        Types::Linked(_, storage) => storage.payload_type::<T>(),
+    }
+}
+
+impl<T: SharedType> Reference for Shared<T> {}
+
+impl<T: SharedType> Resolve for Shared<T> {
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        payload_type::<Self>(types)
+    }
+}
+
+impl<T: SharedType> Encode for Shared<T> {
+    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+        scope.node(depth)?;
+        let (ty, tag) = scope
+            .execution
+            .image
+            .native_storage()
+            .allocation::<Self>()
+            .map_err(|error| Fault::Native(error.into()))?;
+        let root = scope
+            .execution
+            .alloc_payload_root(tag, self)
+            .map_err(NativeFault::into_fault)?;
+        Ok(DtoValue::from_root(TypedRoot { ty, root }))
+    }
+}
+
+impl<T: SharedType> Decode for Shared<T> {
+    fn decode(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
+        scope.node(depth)?;
+        // Retain the Rust owner before releasing the actor-local root.
+        borrow_payload::<Self>(scope, &reference(value)?).cloned()
+    }
+}
+
+impl<T: NativeData + NativeIdentity> Reference for NativeRoot<T> {}
+
+impl<T: NativeData + NativeIdentity> Resolve for NativeRoot<T> {
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        payload_type::<T>(types)
+    }
+}
 
 impl<T: NativeData + ManagedType> Codec for NativeRoot<T> {
     fn ty() -> Ty {
@@ -400,32 +504,50 @@ impl<T: NativeData + ManagedType> Codec for NativeRoot<T> {
     }
 }
 
-impl<T: NativeData + ManagedType> Encode for NativeRoot<T> {
+impl<T: NativeData + NativeIdentity> Encode for NativeRoot<T> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        scope.node(depth)?;
-        check_payload::<T>(scope, &self.root)?;
-        Ok(DtoValue::from_root(self.root))
+        self.encode_payload(scope, depth)
     }
 }
 
-impl<T: NativeData + ManagedType> Decode for NativeRoot<T> {
+impl<T: NativeData + NativeIdentity> Decode for NativeRoot<T> {
     fn decode(
+        value: DtoValue,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<Self, Fault> {
+        Self::decode_payload(value, scope, depth)
+    }
+}
+
+impl<T: NativeData + NativeIdentity> NativeRoot<T> {
+    pub(super) fn encode_payload(
+        self,
+        scope: &mut Conversion<'_, '_>,
+        depth: usize,
+    ) -> Result<DtoValue, Fault> {
+        scope.node(depth)?;
+        borrow_payload::<T>(scope, &self.root)?;
+        Ok(DtoValue::from_root(self.root))
+    }
+
+    pub(super) fn decode_payload(
         value: DtoValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
         let root = reference(value)?;
-        check_payload::<T>(scope, &root)?;
+        borrow_payload::<T>(scope, &root)?;
         Ok(Self::new(root))
     }
 }
 
-fn check_payload<T: NativeData + ManagedType>(
-    scope: &Conversion<'_, '_>,
+fn borrow_payload<'a, T: NativePayload + NativeIdentity>(
+    scope: &'a Conversion<'_, '_>,
     root: &TypedRoot,
-) -> Result<(), Fault> {
-    if root.ty() != &T::ty() {
+) -> Result<&'a T, Fault> {
+    if T::exact_type().is_some_and(|ty| root.ty() != &ty) {
         return Err(Fault::InvalidAggregateLayout);
     }
     let tag = scope
@@ -434,11 +556,16 @@ fn check_payload<T: NativeData + ManagedType>(
         .native_storage()
         .tag::<T>(root.ty())
         .map_err(|error| Fault::Native(error.into()))?;
-    scope.execution.heap.borrow_native::<T>(root.root(), tag)?;
-    Ok(())
+    Ok(scope.execution.heap.borrow_native::<T>(root.root(), tag)?)
 }
 
 impl Reference for String {}
+
+impl Resolve for String {
+    fn resolve(_: Types<'_>) -> Option<Ty> {
+        Some(Self::ty())
+    }
+}
 
 impl Codec for String {
     fn ty() -> Ty {
@@ -448,9 +575,7 @@ impl Codec for String {
 
 impl Encode for String {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        scope.node(depth)?;
-        scope.string_bytes(self.len())?;
-        scope.make_string(&self)
+        scope.encode_str(&self, depth)
     }
 }
 
@@ -487,6 +612,13 @@ impl Decode for String {
 }
 
 impl Conversion<'_, '_> {
+    /// Admit a borrowed string before copying its bytes into the actor.
+    pub(crate) fn encode_str(&mut self, text: &str, depth: usize) -> Result<DtoValue, Fault> {
+        self.node(depth)?;
+        self.string_bytes(text.len())?;
+        self.make_string(text)
+    }
+
     pub(super) fn make_string(&mut self, text: &str) -> Result<DtoValue, Fault> {
         let slot = self.execution.native_string(text)?;
         // SAFETY: this fresh String has not crossed a collecting operation.
@@ -506,23 +638,29 @@ impl<T: Codec> Codec for Box<T> {
     }
 }
 
-impl<T: Encode> Encode for Box<T> {
-    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
-        T::encode(*self, scope, depth)
+impl<T: Element> Resolve for Box<T> {
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        T::element_type(types)
     }
 }
 
-impl<T: Decode> Decode for Box<T> {
+impl<T: Write> Encode for Box<T> {
+    fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
+        T::write(*self, scope, depth)
+    }
+}
+
+impl<T: Read> Decode for Box<T> {
     fn decode(
         value: DtoValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
-        T::decode(value, scope, depth).map(Box::new)
+        T::read(value, scope, depth).map(Box::new)
     }
 }
 
-impl<T: Codec> Reference for Option<T> {}
+impl<T> Reference for Option<T> {}
 
 impl<T: Codec> Codec for Option<T> {
     fn ty() -> Ty {
@@ -530,30 +668,36 @@ impl<T: Codec> Codec for Option<T> {
     }
 }
 
-impl<T: Encode> Encode for Option<T> {
+impl<T: Element> Resolve for Option<T> {
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        T::element_type(types).map(binding::option)
+    }
+}
+
+impl<T: Write> Encode for Option<T> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
         scope.node(depth)?;
-        let ty = Self::ty();
+        let ty = Self::checked(scope)?;
         let (none, some) = scope.option_tags(&ty)?;
         match self {
             None => scope.construct(&scope.enum_layout(ty, none)?, &[]),
             Some(value) => {
                 let layout = scope.enum_layout(ty, some)?;
-                let payload = value.encode(scope, depth + 1)?;
+                let payload = value.write(scope, depth + 1)?;
                 scope.construct(&layout, &[payload])
             }
         }
     }
 }
 
-impl<T: Decode> Decode for Option<T> {
+impl<T: Read> Decode for Option<T> {
     fn decode(
         value: DtoValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
-        let ty = Self::ty();
+        let ty = Self::checked(scope)?;
         let tag = scope.enum_tag(value.root()?, &ty)?;
         let (none, some) = scope.option_tags(&ty)?;
         let layout = scope.enum_layout(ty, tag)?;
@@ -562,14 +706,14 @@ impl<T: Decode> Decode for Option<T> {
             Ok(None)
         } else if tag == some {
             let value = members.pop().ok_or(Fault::InvalidAggregateLayout)?;
-            T::decode(value, scope, depth + 1).map(Some)
+            T::read(value, scope, depth + 1).map(Some)
         } else {
             Err(Fault::InvalidAggregateLayout)
         }
     }
 }
 
-impl<T: Codec, E: Codec> Reference for Result<T, E> {}
+impl<T, E> Reference for Result<T, E> {}
 
 impl<T: Codec, E: Codec> Codec for Result<T, E> {
     fn ty() -> Ty {
@@ -577,33 +721,42 @@ impl<T: Codec, E: Codec> Codec for Result<T, E> {
     }
 }
 
-impl<T: Encode, E: Encode> Encode for Result<T, E> {
+impl<T: Element, E: Element> Resolve for Result<T, E> {
+    fn resolve(types: Types<'_>) -> Option<Ty> {
+        Some(binding::result(
+            T::element_type(types)?,
+            E::element_type(types)?,
+        ))
+    }
+}
+
+impl<T: Write, E: Write> Encode for Result<T, E> {
     fn encode(self, scope: &mut Conversion<'_, '_>, depth: usize) -> Result<DtoValue, Fault> {
         scope.node(depth)?;
-        let layout = result_layout(scope, Self::ty(), u16::from(self.is_err()))?;
+        let layout = result_layout(scope, Self::checked(scope)?, u16::from(self.is_err()))?;
         let payload = match self {
-            Ok(value) => value.encode(scope, depth + 1)?,
-            Err(error) => error.encode(scope, depth + 1)?,
+            Ok(value) => value.write(scope, depth + 1)?,
+            Err(error) => error.write(scope, depth + 1)?,
         };
         scope.construct(&layout, &[payload])
     }
 }
 
-impl<T: Decode, E: Decode> Decode for Result<T, E> {
+impl<T: Read, E: Read> Decode for Result<T, E> {
     fn decode(
         value: DtoValue,
         scope: &mut Conversion<'_, '_>,
         depth: usize,
     ) -> Result<Self, Fault> {
         scope.node(depth)?;
-        let ty = Self::ty();
+        let ty = Self::checked(scope)?;
         let tag = scope.enum_tag(value.root()?, &ty)?;
         let layout = result_layout(scope, ty, tag)?;
         let mut members = scope.snapshot(&layout, value)?;
         let value = members.pop().ok_or(Fault::InvalidAggregateLayout)?;
         match tag {
-            0 => T::decode(value, scope, depth + 1).map(Ok),
-            1 => E::decode(value, scope, depth + 1).map(Err),
+            0 => T::read(value, scope, depth + 1).map(Ok),
+            1 => E::read(value, scope, depth + 1).map(Err),
             _ => Err(Fault::InvalidAggregateLayout),
         }
     }
@@ -635,7 +788,7 @@ fn result_layout(scope: &Conversion<'_, '_>, ty: Ty, tag: u16) -> Result<DtoLayo
 
 macro_rules! tuple {
     ($($ty:ident $value:ident),+ $(,)?) => {
-        impl<$($ty: Codec),+> Reference for ($($ty,)+) {}
+        impl<$($ty),+> Reference for ($($ty,)+) {}
 
         impl<$($ty: Codec),+> Codec for ($($ty,)+) {
             fn ty() -> Ty {
@@ -643,7 +796,13 @@ macro_rules! tuple {
             }
         }
 
-        impl<$($ty: Encode),+> Encode for ($($ty,)+) {
+        impl<$($ty: Element),+> Resolve for ($($ty,)+) {
+            fn resolve(types: Types<'_>) -> Option<Ty> {
+                Some(Ty::tuple(vec![$($ty::element_type(types)?),+]))
+            }
+        }
+
+        impl<$($ty: Write),+> Encode for ($($ty,)+) {
             fn encode(
                 self,
                 scope: &mut Conversion<'_, '_>,
@@ -651,22 +810,22 @@ macro_rules! tuple {
             ) -> Result<DtoValue, Fault> {
                 scope.node(depth)?;
                 let ($($value,)+) = self;
-                let layout = scope.tuple_layout([$($ty::ty()),+])?;
-                let children = [$($value.encode(scope, depth + 1)?),+];
+                let layout = scope.tuple_layout([$($ty::checked(scope)?),+])?;
+                let children = [$($value.write(scope, depth + 1)?),+];
                 scope.construct(&layout, &children)
             }
         }
 
-        impl<$($ty: Decode),+> Decode for ($($ty,)+) {
+        impl<$($ty: Read),+> Decode for ($($ty,)+) {
             fn decode(
                 value: DtoValue,
                 scope: &mut Conversion<'_, '_>,
                 depth: usize,
             ) -> Result<Self, Fault> {
                 scope.node(depth)?;
-                let layout = scope.tuple_layout([$($ty::ty()),+])?;
+                let layout = scope.tuple_layout([$($ty::checked(scope)?),+])?;
                 let mut children = scope.snapshot(&layout, value)?.into_iter();
-                Ok(($($ty::decode(
+                Ok(($($ty::read(
                     children.next().ok_or(Fault::InvalidAggregateLayout)?,
                     scope,
                     depth + 1,

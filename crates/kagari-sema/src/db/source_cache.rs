@@ -79,7 +79,7 @@ impl SourceCache {
         source: &Arc<SourceFile>,
         limits: ParseLimits,
         cancel: &CancellationToken,
-    ) -> Result<&mut CachedDocument, Cancelled> {
+    ) -> Result<(&mut CachedDocument, &mut SourceCacheStats), Cancelled> {
         cancel.check()?;
         let key = DocumentKey {
             source: source.clone(),
@@ -104,7 +104,10 @@ impl SourceCache {
             );
         }
         cancel.check()?;
-        Ok(self.documents.get_mut(&key).expect("cached source"))
+        Ok((
+            self.documents.get_mut(&key).expect("cached source"),
+            &mut self.stats,
+        ))
     }
 }
 
@@ -129,6 +132,7 @@ impl CachedDocument {
         source: Arc<SourceFile>,
         syntax: &ModuleSyntax,
         location: &ModuleLocation,
+        stats: &mut SourceCacheStats,
         cancel: &CancellationToken,
     ) -> Result<CachedLowering, Cancelled> {
         let file = source.id();
@@ -138,6 +142,7 @@ impl CachedDocument {
             cancel.check()?;
             return Ok(lowered.clone());
         }
+        stats.lowerings += 1;
         let lowered = Arc::new(lower_module_controlled(source, syntax, cancel));
         // Controlled lowering may return partial HIR on cancellation.
         cancel.check()?;

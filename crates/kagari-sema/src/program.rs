@@ -17,7 +17,7 @@ use {
     crate::{CheckedAnalysis, analysis::error::AnalysisError, db::ProjectView},
     kagari_base::cancellation::{CancellationToken, Cancelled},
     kagari_hir::imports::{ModuleOrderError, SourceDeclRef, SourceUnit},
-    std::ptr,
+    std::{num::NonZeroUsize, ptr},
 };
 
 /// An error diagnostic paired with the source file revision that produced it.
@@ -199,6 +199,21 @@ impl ProjectView {
         root: FileId,
         cancel: &CancellationToken,
     ) -> Result<CheckedProgram, ProgramCheckError> {
+        self.check_program_with_jobs(root, NonZeroUsize::MIN, cancel)
+    }
+
+    /// Check the same participating closure with up to `jobs` body workers,
+    /// including the caller. Independent packages may run concurrently after
+    /// signature and constant preparation. Diagnostics retain logical module
+    /// order, including errors from uncalled bodies and failed dependencies.
+    /// Returns the same graph, preparation, diagnostic or cancellation errors
+    /// as [Self::check_program].
+    pub fn check_program_with_jobs(
+        &self,
+        root: FileId,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> Result<CheckedProgram, ProgramCheckError> {
         cancel.check().map_err(|_| ProgramCheckError::Cancelled)?;
         let root_source = self
             .module(root)
@@ -210,16 +225,8 @@ impl ProjectView {
                 ModuleOrderError::Cancelled => ProgramCheckError::Cancelled,
                 error => ProgramCheckError::Graph(error),
             })?;
-        self.analyze_modules(
-            order.iter().map(|id| {
-                self.module_graph()
-                    .node(id)
-                    .expect("ordered graph node")
-                    .file
-            }),
-            cancel,
-        )
-        .map_err(preparation_error)?;
+        self.analyze_program(&order, jobs, cancel)
+            .map_err(preparation_error)?;
         let mut modules = Vec::with_capacity(order.len());
         let mut by_file = HashMap::default();
         let mut dependencies = HashMap::default();

@@ -35,15 +35,20 @@ pub use failure::{Error, Result};
 pub use kagari_bytecode::artifact::{ArtifactKind, PackageBytes};
 pub use kagari_runtime::{
     compact::{
-        AsyncFunc, DriveStatus, ExecutionError, Func, HostPackage, NativeCtx, NativeFault,
-        NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType, Value,
+        AsyncFunc, Completion, DriveStatus, ExecutionError, Func, HostPackage, NativeCtx,
+        NativeFault, NativeRef, Root, Runtime, RuntimeLimits, ScopedFunc, Task, TypedFunc, ValType,
+        Value,
     },
     error::RuntimeErrorKind,
+    native::shared::{
+        Shared,
+        collections::{SharedList, SharedMap, SharedSet},
+    },
 };
 pub use program::{Executable, Program, SharedProgram};
 
 #[cfg(feature = "derive")]
-pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData};
+pub use kagari_derive::{HostType, KagariType, KagariValue, NativeData, NativeType, SharedType};
 
 #[cfg(all(feature = "derive", feature = "serde"))]
 pub use kagari_derive::KagariSchema;

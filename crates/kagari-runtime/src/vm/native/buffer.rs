@@ -31,17 +31,12 @@ impl Execution<'_> {
                 if kind == ArrayKind::Never && count != 0 {
                     return Err(Fault::Trap);
                 }
-                let slot = self
-                    .heap
-                    .alloc_array(kind, count, |heap, bytes| {
-                        // SAFETY: the complete outgoing window is live until publication.
-                        unsafe { poll_heap(heap, &self.scratch.refs, bytes) }
-                    })
-                    .map_err(|error| match error {
-                        Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
-                        error => error,
-                    })?;
-                return Ok(Returned::Ref(slot));
+                return self.allocate_buffer(kind, count).map(Returned::Ref);
+            }
+            BufferOperation::ToArray => {
+                return self
+                    .buffer_prefix(kind, receiver(), index(0)?)
+                    .map(Returned::Ref);
             }
             BufferOperation::Capacity => {
                 // SAFETY: the linked receiver is a rooted Buffer in this actor.
@@ -105,6 +100,56 @@ impl Execution<'_> {
         .map_err(buffer_fault)?;
         Ok(Returned::Unit)
     }
+
+    fn allocate_buffer(&mut self, kind: ArrayKind, count: u32) -> Result<GcSlot, Fault> {
+        self.heap
+            .alloc_array(kind, count, |heap, bytes| {
+                // SAFETY: the complete outgoing window is live until publication.
+                unsafe { poll_heap(heap, &self.scratch.refs, bytes) }
+            })
+            .map_err(|error| match error {
+                Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
+                error => error,
+            })
+    }
+
+    fn buffer_prefix(
+        &mut self,
+        kind: ArrayKind,
+        source: GcSlot,
+        count: usize,
+    ) -> Result<GcSlot, Fault> {
+        // SAFETY: the receiver is a linked Buffer<T> rooted in the argument bank.
+        let capacity = unsafe { self.heap.array_len(source) }?;
+        if count > capacity {
+            return Err(Fault::ArrayIndexOutOfBounds);
+        }
+        const CHUNK: usize = 1024;
+        if kind == ArrayKind::Ref {
+            for start in (0..count).step_by(CHUNK) {
+                self.check_cancel()?;
+                for index in start..start.saturating_add(CHUNK).min(count) {
+                    // SAFETY: the receiver owns these edges. Check every slot before
+                    // allocating, since ordinary arrays cannot expose a vacancy.
+                    unsafe { self.heap.array_ref(source, index) }.map_err(buffer_fault)?;
+                }
+            }
+        }
+        let count = u32::try_from(count).map_err(|_| Fault::ArrayIndexOutOfBounds)?;
+        let target = self.allocate_buffer(kind, count)?;
+        if kind != ArrayKind::Unit {
+            for start in (0..count as usize).step_by(CHUNK) {
+                self.check_cancel()?;
+                let len = CHUNK.min(count as usize - start);
+                // SAFETY: this private Buffer has the exact source layout. The
+                // allocation poll cannot mutate the source. There is no further
+                // safepoint before publishing the fully initialized array.
+                unsafe { self.heap.array_copy(source, start, target, start, len) }
+                    .map_err(buffer_fault)?;
+            }
+        }
+        Ok(target)
+    }
 }
 
 impl PreparedBuffer {
@@ -160,7 +205,9 @@ mod tests {
 
     use super::{
         ArrayKind,
-        BufferOperation::{self, Copy, New, Read, Release, ShiftLeft, ShiftRight, Swap, Write},
+        BufferOperation::{
+            self, Copy, New, Read, Release, ShiftLeft, ShiftRight, Swap, ToArray, Write,
+        },
         Execution, Fault, PreparedBuffer, Returned,
     };
 
@@ -216,6 +263,13 @@ mod tests {
                     matches!(op(Read, &[index as u64]), Ok(Returned::Scalar(bits)) if bits == expected)
                 );
             }
+            assert!(matches!(
+                op(ToArray, &[4]),
+                Err(Fault::ArrayIndexOutOfBounds)
+            ));
+            let Returned::Ref(snapshot) = op(ToArray, &[2]).unwrap() else {
+                panic!("expected a packed array");
+            };
             let negative = -5_i64 as u64;
             op(ShiftRight, &[0, 2, negative]).unwrap();
             op(Swap, &[1, 2]).unwrap();
@@ -223,6 +277,13 @@ mod tests {
                 assert!(
                     matches!(op(Read, &[index as u64]), Ok(Returned::Scalar(bits)) if bits == expected)
                 );
+            }
+            // SAFETY: the intervening scalar edits and reads cannot collect.
+            // The copy preserves its own length and packed values.
+            unsafe {
+                assert_eq!(exec.heap.array_len(snapshot).unwrap(), 2);
+                assert_eq!(exec.heap.array_scalar(snapshot, 0).unwrap(), 7);
+                assert_eq!(exec.heap.array_scalar(snapshot, 1).unwrap(), 9);
             }
         });
     }
@@ -243,6 +304,11 @@ mod tests {
             call(exec, kind, Swap, &[2, 3]).unwrap();
             call(exec, kind, Swap, &[3, 3]).unwrap();
             assert!(matches!(call(exec, kind, Read, &[2]), Err(Fault::Trap)));
+            assert!(matches!(call(exec, kind, ToArray, &[4]), Err(Fault::Trap)));
+            assert!(matches!(
+                call(exec, kind, ToArray, &[2]),
+                Ok(Returned::Ref(_))
+            ));
             assert!(
                 matches!(call(exec, kind, Read, &[3]), Ok(Returned::Ref(edge)) if edge == first)
             );

@@ -17,6 +17,10 @@ impl<T> Buffer<T> {
     /// Initialize or replace an in-bounds slot.
     pub native fn write(self, index: u64, value: T);
 
+    /// Copy the first count elements into a fresh fixed-length array.
+    /// Trap if count exceeds capacity or the prefix contains a vacancy.
+    pub native fn to_array(self, count: u64) -> [T];
+
     /// Copy physical slots, including vacancies. Overlapping ranges are allowed.
     pub native fn copy(self, source: u64, dest: Buffer<T>, target: u64, count: u64);
 

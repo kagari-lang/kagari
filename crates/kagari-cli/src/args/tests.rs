@@ -1,6 +1,7 @@
-use super::{Cli, Command, DisassemblyMode, FormatArgs, ProjectAction, ProjectArgs};
-use crate::report::MessageFormat;
+use super::{Cli, Command, DisassemblyMode, FormatArgs, OutputOptions, ProjectAction, ProjectArgs};
+use crate::report::{Color, MessageFormat, terminal::Progress};
 use clap::{Error, error::ErrorKind};
+use kagari::engine::source::driver::Profile;
 use kagari_bytecode::artifact::ArtifactKind;
 use kagari_lint::{policy::Level, registry::LintId};
 use rstest::rstest;
@@ -68,7 +69,7 @@ fn argument_errors_do_not_echo_control_characters(#[case] args: &[&str]) {
 
 #[rstest]
 #[case::frozen_build(&["build", "--frozen", "-p", "game", "--manifest-path", "project/Kagari.toml"], Command::Project { action: ProjectAction::Build(ArtifactKind::Package), options: ProjectArgs { packages: vec!["game".into()], locked: true, offline: true, manifest: Some("project/Kagari.toml".into()), ..Default::default() } })]
-#[case::json_source_check(&["check", "main.kgr", "--message-format", "json"], Command::Check { source: "main.kgr".into(), format: MessageFormat::Json })]
+#[case::project_check(&["check", "--workspace"], Command::CheckProject { project: ProjectArgs { workspace: true, ..Default::default() } })]
 #[case::fmt_dash(&["fmt", "-", "--max-width", "80"], Command::Format { source: "-".into(), options: FormatArgs { max_width: Some(80), ..Default::default() } })]
 #[case::fmt_stdin_flag(&["fmt", "--stdin"], Command::Format { source: "-".into(), options: FormatArgs::default() })]
 fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Command) {
@@ -76,9 +77,136 @@ fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Comma
 }
 
 #[rstest]
+#[case::default(&[], Profile::Dev)]
+#[case::release(&["--release"], Profile::Release)]
+#[case::explicit(&["--profile=release", "--overflow-checks=on"], Profile::Release)]
+fn project_build_keeps_the_store_separate_from_the_export(
+    #[case] flags: &[&str],
+    #[case] profile: Profile,
+) {
+    let mut args = vec!["build", "--target-dir", "shared", "-o", "dist/game.kbc"];
+    args.extend_from_slice(flags);
+    let Command::Project {
+        action: ProjectAction::Build(ArtifactKind::Package),
+        options,
+    } = parse(&args).unwrap().command
+    else {
+        panic!("expected a project package build");
+    };
+    assert_eq!(options.target_dir, Some("shared".into()));
+    assert_eq!(options.output, Some("dist/game.kbc".into()));
+    assert_eq!(options.script.profile(), profile);
+}
+
+#[test]
+fn clean_defaults_to_every_member_and_both_profiles() {
+    let all = Command::Clean {
+        project: ProjectArgs {
+            workspace: true,
+            ..Default::default()
+        },
+        release: false,
+    };
+    assert_eq!(parse(&["clean"]).unwrap().command, all);
+    assert_eq!(parse(&["clean", "--workspace"]).unwrap().command, all);
+    let selected = parse(&[
+        "clean",
+        "--target-dir",
+        "shared",
+        "--release",
+        "--manifest-path",
+        "project/Kagari.toml",
+        "--input-root",
+        "project",
+        "-p",
+        "game",
+        "-p",
+        "tool",
+    ])
+    .unwrap();
+    assert_eq!(
+        selected.command,
+        Command::Clean {
+            project: ProjectArgs {
+                target_dir: Some("shared".into()),
+                manifest: Some("project/Kagari.toml".into()),
+                input_root: Some("project".into()),
+                packages: vec!["game".into(), "tool".into()],
+                ..Default::default()
+            },
+            release: true,
+        }
+    );
+}
+
+#[test]
+fn source_check_keeps_output_options_separate_from_the_command() {
+    let cli = parse(&["check", "main.kgr", "--message-format", "json"]).unwrap();
+    assert_eq!(
+        cli.command,
+        Command::Check {
+            source: "main.kgr".into()
+        }
+    );
+    assert_eq!(cli.output.message_format, MessageFormat::Json);
+    assert_eq!(cli.output.color, Color::Auto);
+    assert_eq!(cli.output.progress, Progress::Auto);
+    assert!(!cli.output.quiet);
+}
+
+#[rstest]
+#[case::lint(&["lint", "--message-format=short", "--color=always", "-q"], MessageFormat::Short, Color::Always, Progress::Auto, true)]
+#[case::build(&["build", "--color", "never", "--progress=always"], MessageFormat::Human, Color::Never, Progress::Always, false)]
+#[case::build_json(&["build", "main.kgr", "--message-format=json", "--quiet", "--progress=always"], MessageFormat::Json, Color::Auto, Progress::Always, true)]
+#[case::run(&["run", "main.kgr", "--message-format", "short", "--progress", "never"], MessageFormat::Short, Color::Auto, Progress::Never, false)]
+fn diagnostic_output_options(
+    #[case] args: &[&str],
+    #[case] message_format: MessageFormat,
+    #[case] color: Color,
+    #[case] progress: Progress,
+    #[case] quiet: bool,
+) {
+    assert_eq!(
+        parse(args).unwrap().output,
+        OutputOptions {
+            message_format,
+            color,
+            progress,
+            error_limit: None,
+            quiet,
+        }
+    );
+}
+
+#[rstest]
+#[case::run(&["run", "main.kgr", "--message-format=json"], ErrorKind::InvalidValue)]
+#[case::list_rules(&["lint", "--list-rules", "--color=auto"], ErrorKind::ArgumentConflict)]
+#[case::list_rules_progress(&["lint", "--list-rules", "--progress=auto"], ErrorKind::ArgumentConflict)]
+#[case::list_rules_quiet(&["lint", "--list-rules", "-q"], ErrorKind::ArgumentConflict)]
+#[case::fmt(&["fmt", "--color=always"], ErrorKind::UnknownArgument)]
+#[case::inspect(&["inspect", "main.kbc", "--message-format=short"], ErrorKind::UnknownArgument)]
+fn unsupported_diagnostic_output_is_a_usage_error(#[case] args: &[&str], #[case] kind: ErrorKind) {
+    let error = parse(args).unwrap_err();
+    assert_eq!(error.kind(), kind, "{args:?}: {error}");
+    assert_eq!(error.exit_code(), 2);
+}
+
+#[rstest]
 #[case::leading_option(&["--frozen", "build"])]
 #[case::source_with_lock(&["check", "main.kgr", "--locked"])]
+#[case::binding_without_alias(&["check", "--host-contract", "api.contract"])]
+#[case::binding_without_path(&["check", "--host-contract", "api="])]
+#[case::binding_on_source(&["build", "main.kgr", "--host-contract", "api=game"])]
+#[case::binding_on_syntax(&["check", "--syntax-only", "main.kgr", "--host-contract", "api=game"])]
+#[case::binding_on_rule_list(&["lint", "--list-rules", "--host-contract", "api=game"])]
+#[case::binding_on_application(&["build", "--app", "--host-contract", "api=game"])]
+#[case::binding_on_run(&["run", "--host-contract", "api=game"])]
 #[case::workspace_and_package(&["build", "--workspace", "-p", "game"])]
+#[case::source_with_target_dir(&["build", "main.kgr", "--target-dir", "shared"])]
+#[case::run_with_target_dir(&["run", "--target-dir", "shared"])]
+#[case::clean_workspace_and_package(&["clean", "--workspace", "-p", "game"])]
+#[case::clean_rejects_resolution(&["clean", "--frozen"])]
+#[case::clean_rejects_output(&["clean", "-o", "game.kbc"])]
 #[case::missing_manifest_value(&["run", "--manifest-path"])]
 #[case::build_requires_source(&["build", "main.kbc"])]
 #[case::wrong_output_kind(&["build", "--app", "main.kgr", "-o", "main.kbc"])]
@@ -86,6 +214,7 @@ fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Comma
 #[case::source_rejects_dependencies(&["run", "main.kgr", "--dep", "dep.kbc"])]
 #[case::project_rejects_dependencies(&["run", "--dep", "dep.kbc"])]
 #[case::release_on_artifact(&["run", "--release", "main.kbc"])]
+#[case::explicit_default_on_artifact(&["run", "--profile", "dev", "main.kbc"])]
 #[case::override_on_application(&["run", "main.kapp", "--overflow-checks=on"])]
 #[case::override_on_bundle(&["run", "--aot", "bundle", "--overflow-checks", "off"])]
 #[case::unknown_overflow_policy(&["build", "--overflow-checks", "fast"])]
@@ -101,8 +230,8 @@ fn project_source_and_stdin_modes(#[case] args: &[&str], #[case] expected: Comma
 #[case::fmt_rejects_resolution(&["fmt", "--workspace", "--frozen"])]
 #[case::zero_max_width(&["fmt", "file.kgr", "--max-width", "0"])]
 #[case::lint_help_with_resolution(&["lint", "--list-rules", "--locked"])]
-#[case::lint_help_with_json(&["lint", "--explain", "unused_binding", "--message-format", "json"])]
-#[case::lint_help_with_override(&["lint", "--explain", "unused_binding", "-D", "warnings"])]
+#[case::lint_help_with_json(&["lint", "--list-rules", "--message-format", "json"])]
+#[case::lint_help_with_override(&["lint", "--list-rules", "-D", "warnings"])]
 fn project_options_reject_invalid_combinations(#[case] args: &[&str]) {
     assert_eq!(parse(args).unwrap_err().exit_code(), 2, "{args:?}");
 }

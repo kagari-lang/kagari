@@ -6,7 +6,7 @@ use crate::{
         packages::PackageBuildInput,
         source::{
             CheckedModule, analysis::SourceAnalysis, analysis_error, is_foundation_file,
-            is_foundation_package,
+            is_foundation_package, units::LibraryContext,
         },
         source_providers::ProviderSelection,
     },
@@ -15,9 +15,13 @@ use crate::{
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_exec::source::MAX_SOURCE_BYTES;
-use kagari_sema::{analysis::inputs::AnalysisInputs, db::ProjectView};
+use kagari_sema::{
+    analysis::inputs::AnalysisInputs,
+    db::{ProjectView, SemanticReuse},
+};
 use kagari_source::{
     identity::FileId,
+    presentation::DiagnosticSource,
     source::SourceFile,
     source_database::{CapturedSource, SourceDatabase, SourceSnapshot},
 };
@@ -30,8 +34,12 @@ use std::{borrow::Cow, collections::BTreeSet, iter, sync::Arc};
 pub(crate) struct CheckedInputs {
     sources: SourceSnapshot,
     environment: Arc<AnalysisInputs>,
+    // Detached results are an optimization shared by candidates, never a
+    // source of inputs or evidence that a candidate was published.
+    pub(super) semantic_reuse: SemanticReuse,
     pub(super) source_providers: ProviderSelection,
     root: ModuleIdentity,
+    pub(super) libraries: Option<LibraryContext>,
     provenance: Option<PackageBuildInput>,
     edited: bool,
     compiler_contract: &'static str,
@@ -72,6 +80,7 @@ impl CheckedInputs {
         root: FileId,
         provenance: Option<PackageBuildInput>,
         source_providers: ProviderSelection,
+        libraries: Option<LibraryContext>,
     ) -> CompileResult<Arc<Self>> {
         let root = snapshot
             .module(root)
@@ -79,9 +88,11 @@ impl CheckedInputs {
         Ok(Arc::new(Self {
             sources: snapshot.physical_sources().clone(),
             environment: snapshot.inputs().clone(),
+            semantic_reuse: snapshot.semantic_reuse(),
             source_providers,
             root: root.source().module_identity().clone(),
             provenance,
+            libraries,
             edited: false,
             compiler_contract: COMPILER_FINGERPRINT,
         }))
@@ -115,8 +126,32 @@ impl CheckedInputs {
         SourceDatabase::new(self.environment().source_root()).map_err(Into::into)
     }
 
+    pub(super) fn diagnostic_source(&self, file: &SourceFile) -> DiagnosticSource {
+        if self
+            .libraries
+            .as_ref()
+            .is_some_and(|units| units.contains(file.module_identity().package()))
+            || self
+                .source_providers
+                .providers
+                .is_generated(file.module_identity())
+        {
+            DiagnosticSource::Generated
+        } else if self.is_foundation_document(file)
+            || file.module_identity().package() != self.root.package()
+        {
+            DiagnosticSource::ReadOnly
+        } else {
+            DiagnosticSource::Editable
+        }
+    }
+
     fn is_foundation_document(&self, file: &SourceFile) -> bool {
         is_foundation_file(file)
+            || self
+                .libraries
+                .as_ref()
+                .is_some_and(|units| units.contains(file.module_identity().package()))
             || is_foundation_package(file.module_identity().package())
             || self
                 .source_providers
@@ -268,9 +303,11 @@ impl CheckedInputs {
         Ok(Arc::new(Self {
             sources,
             environment: self.environment.clone(),
+            semantic_reuse: self.semantic_reuse.clone(),
             source_providers: self.source_providers.clone(),
             root: self.root.clone(),
             provenance: self.provenance.clone(),
+            libraries: self.libraries.clone(),
             edited: self.edited || !edits.is_empty(),
             compiler_contract: self.compiler_contract,
         }))
@@ -291,6 +328,7 @@ impl CheckedInputs {
         cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
         self.source_providers.validate(&self.sources, cancel)?;
         let mut database = self.environment.database()?;
+        database.set_semantic_reuse(&self.semantic_reuse);
         let snapshot = database
             .snapshot(self.sources.clone(), cancel)
             .map_err(analysis_error)?;
@@ -447,6 +485,8 @@ pub(super) fn source_error(message: impl Into<String>) -> EmbeddingError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "stdlib")]
+    use crate::Engine;
     use crate::engine::{
         core_engine,
         source::{SourceSession, prepare},
@@ -454,7 +494,7 @@ mod tests {
     use kagari_core_source::packaged_modules;
     #[cfg(feature = "stdlib")]
     use kagari_package::{modules::VirtualSources, project::ProjectInputs};
-    use kagari_sema::typeck::const_budget::ConstLimits;
+    use kagari_sema::{db::SemanticCacheLimits, typeck::const_budget::ConstLimits};
     use kagari_source::{
         package::{PackageEnvironment, PackageScope},
         source_database::SourceLayer,
@@ -564,9 +604,14 @@ mod tests {
             )
             .unwrap();
         let (snapshot, providers) = session
-            .analyze_inputs(session.source_snapshot(), false, &cancel)
+            .analyze_inputs(
+                session.source_snapshot(),
+                false,
+                Default::default(),
+                &cancel,
+            )
             .unwrap();
-        let analysis = SourceAnalysis::capture(snapshot, file, None, providers).unwrap();
+        let analysis = SourceAnalysis::capture(snapshot, file, None, providers, None).unwrap();
         let environment = analysis.inputs().environment().clone();
         session.set_const_limits(Default::default());
         session.set_parse_limits(Default::default());
@@ -677,19 +722,10 @@ mod tests {
             let direct = engine
                 .compile_source(SourceFile::new(&name, text))
                 .unwrap_err();
-            let (
-                EmbeddingError::Diagnostics {
-                    diagnostics: rebuilt,
-                },
-                EmbeddingError::Diagnostics {
-                    diagnostics: direct,
-                },
-            ) = (error, direct)
-            else {
-                panic!("both paths must report source diagnostics");
-            };
-            assert_eq!(rebuilt.len(), direct.len());
-            for (rebuilt, direct) in rebuilt.iter().zip(&direct) {
+            let rebuilt = error.diagnostics().expect("replacement diagnostics");
+            let direct = direct.diagnostics().expect("direct diagnostics");
+            assert_eq!(rebuilt.records().len(), direct.records().len());
+            for (rebuilt, direct) in rebuilt.records().iter().zip(direct.records()) {
                 assert_eq!(
                     (
                         &rebuilt.code,
@@ -761,14 +797,40 @@ mod tests {
         ], &cancel).unwrap().with_source_id("tests/capsule").unwrap();
         let project = ProjectInputs::load(&sources, "", &Default::default(), &cancel).unwrap();
         let package = project.programs().values().next().unwrap();
-        let engine = SourceSession::standard(None, &cancel).unwrap();
+        let game = Engine::builder()
+            .module("game", |m| m.func("score", || 42i32))
+            .unwrap()
+            .build()
+            .unwrap();
+        let contract = game.host_contract().unwrap();
+        let mut engine = SourceSession::standard(None, &cancel).unwrap();
+        let mut peer = engine.new_session();
+        peer.bind_host_contract("other", contract.clone(), &cancel)
+            .unwrap();
+        engine
+            .bind_host_contract("api", contract.clone(), &cancel)
+            .unwrap();
         let checked = engine.compile_package(package, &cancel).unwrap();
+        assert_ne!(
+            checked.package_fingerprint().unwrap(),
+            peer.package_fingerprint(package, &cancel).unwrap()
+        );
         let capture = checked.inputs();
         let packages = capture.sources().packages();
-        let rules = &packages
+        let aliases = &packages
             .scope(capture.root().package())
             .unwrap()
-            .dependency_aliases["rules"];
+            .dependency_aliases;
+        let rules = &aliases["rules"];
+        assert_eq!(aliases["api"].as_str(), "game");
+        assert!(!aliases.contains_key("game"));
+        assert!(
+            !packages
+                .scope(rules)
+                .unwrap()
+                .dependency_aliases
+                .contains_key("api")
+        );
         assert_eq!(
             capture
                 .sources()
@@ -828,7 +890,15 @@ mod tests {
 
     #[test]
     fn explicit_snapshot_replay_does_not_collapse_equal_display_origins() {
-        let engine = core_session();
+        let mut engine = core_session();
+        engine
+            .analysis
+            .get_mut()
+            .set_semantic_cache_limits(SemanticCacheLimits {
+                signatures: 1,
+                bodies: 1,
+                ..Default::default()
+            });
         let cancel = CancellationToken::default();
         let root = ModuleIdentity::root("app");
         let dep = ModuleIdentity::root("rules");
@@ -862,13 +932,13 @@ mod tests {
                         key: "host://app".into(),
                         display_name: "src/lib.kgr".into(),
                         module: root.clone(),
-                        text: "pub fn answer() -> i32 { rules::value() }".into(),
+                        text: "pub fn answer() -> i32 { rules::value(42) }".into(),
                     },
                     CapturedSource {
                         key: "host://rules".into(),
                         display_name: "src/lib.kgr".into(),
                         module: dep,
-                        text: "pub fn value() -> i32 { 42 }".into(),
+                        text: "pub fn value(count: i32) -> i32 { count }".into(),
                     },
                 ],
                 packages,
@@ -889,6 +959,61 @@ mod tests {
             2
         );
         assert!(rebuilt.package_inputs().is_none());
+
+        let invalid = checked
+            .inputs()
+            .with_edits(
+                &[SourceEdit::Document {
+                    file,
+                    text: r#"pub fn answer() -> i32 { rules::value("42") }"#.into(),
+                }],
+                &cancel,
+            )
+            .unwrap();
+        let failed = invalid.analyze(&cancel).unwrap();
+        let error = failed.check(&cancel).unwrap_err();
+        assert!(failed.snapshot().signature_reuse().unwrap().type_surfaces);
+        drop(failed);
+        drop(invalid);
+
+        // A new signature and body displace the failed candidate in both
+        // one-entry pools. Its report must still own both physical sources.
+        checked
+            .inputs()
+            .with_edits(
+                &[SourceEdit::Document {
+                    file,
+                    text: "pub fn answer() -> i64 { 43 }".into(),
+                }],
+                &cancel,
+            )
+            .unwrap()
+            .recheck(&cancel)
+            .unwrap();
+        let replay = checked.inputs().analyze(&cancel).unwrap();
+        let recovered = replay.check(&cancel).unwrap();
+        assert!(!replay.snapshot().signature_reuse().unwrap().type_surfaces);
+        assert_eq!(execute(&recovered), 42);
+
+        let report = error.diagnostics().expect("cross-package argument error");
+        let [record] = report.records() else {
+            panic!("{report:?}")
+        };
+        assert_eq!(record.code, "E0204");
+        let [argument, parameter] = record.labels.as_slice() else {
+            panic!("{record:?}")
+        };
+        assert_ne!(argument.span.file, parameter.span.file);
+        for span in [argument.span, parameter.span] {
+            assert_eq!(report.source(span).unwrap().name(), "src/lib.kgr");
+        }
+        assert_eq!(report.excerpt(argument.span), Some(r#""42""#));
+        assert_eq!(report.excerpt(parameter.span), Some("count: i32"));
+        let [suggestion] = record.suggestions.as_slice() else {
+            panic!("{record:?}")
+        };
+        assert_eq!(suggestion.edits()[0].span, argument.span);
+
         assert!(matches!(
             checked.inputs().with_edits(
                 &[SourceEdit::Replace {

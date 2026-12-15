@@ -141,6 +141,12 @@ fn parser_diagnostic_budget_stops_recovery_and_preserves_lossless_suffix() {
             .unwrap();
             assert_eq!(parsed.diagnostics().len(), max_diagnostics + 1);
             let last = parsed.diagnostics().last().unwrap();
+            assert!(last.is_truncation());
+            assert!(
+                parsed.diagnostics()[..max_diagnostics]
+                    .iter()
+                    .all(|diagnostic| !diagnostic.is_truncation())
+            );
             assert_eq!(
                 last.kind,
                 DiagnosticKind::CompileLimitExceeded {
@@ -178,12 +184,8 @@ fn parser_budget_allows_exact_limit_and_valid_source_at_zero() {
         )
         .unwrap();
         assert_eq!(parsed.diagnostics().len(), limit);
-        assert!(
-            parsed
-                .diagnostics()
-                .iter()
-                .all(|d| !matches!(d.kind, DiagnosticKind::CompileLimitExceeded { .. }))
-        );
+        assert!(parsed.diagnostics().iter().all(|d| !d.is_truncation()
+            && !matches!(d.kind, DiagnosticKind::CompileLimitExceeded { .. })));
     }
     let cancel = CancellationToken::default();
     cancel.cancel();

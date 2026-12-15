@@ -69,10 +69,7 @@ fn generic_binders_and_explicit_traits_use_ordinary_constraint_names() {
                 .unwrap()
                 .diagnostics()
                 .iter()
-                .any(|d| matches!(
-                    d.kind.code(),
-                    "KG_TYPE_INVALID_TRAIT_REFERENCE" | "KG_TYPE_INVALID_TRAIT_IMPL"
-                )),
+                .any(|d| matches!(d.kind.code(), "E0206" | "E0226")),
             "{text}: {:?}",
             analysis.analyze(&Default::default()).unwrap().diagnostics()
         );
@@ -342,7 +339,7 @@ fn imported_trait_parameter_bounds_reject_invalid_implementations() {
             .unwrap()
             .diagnostics()
             .iter()
-            .any(|diagnostic| { diagnostic.kind.code() == "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED" })
+            .any(|diagnostic| { diagnostic.kind.code() == "E0225" })
     );
     assert!(
         analysis

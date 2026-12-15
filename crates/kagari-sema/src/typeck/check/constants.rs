@@ -105,7 +105,13 @@ pub(super) fn validate_const_initializers(
         fn validate_const_inner(&mut self, const_id: ConstId, initializer: ExprId) {
             self.states.insert(const_id, ConstVisitState::Visiting);
             let const_item = self.lowered.module.constant(const_id);
+            // An unresolved head supplies no storage evidence. Keep checking
+            // the initializer for independent errors such as dependency cycles.
             if let Some(const_ty) = self.top_level_index.consts.get(&const_id)
+                && !matches!(
+                    const_ty.kind(),
+                    TyKind::Error | TyKind::Unknown | TyKind::Infer(_)
+                )
                 && !supports_const_type(const_ty)
             {
                 self.diagnostics.push(

@@ -1,9 +1,13 @@
 //! Prepare a finite Rust DTO dependency graph before installing any contracts.
 
-use std::{any::TypeId, collections::BTreeMap, iter};
+use std::{
+    any::TypeId,
+    collections::{BTreeMap, BTreeSet},
+    iter,
+};
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind};
+use kagari_exec::declarations::{FieldDef, TypeDef, TypeDefKind, collection::CollectionDemand};
 use kagari_types::{
     declaration::VariantDef,
     language::binding,
@@ -13,14 +17,26 @@ use kagari_types::{
 
 use crate::{
     api::{engine::registration::InstallError, value::NativeRoot},
-    native::binding::ReferenceType,
-    native::{managed::ManagedType, payload::NativeData},
+    native::{
+        managed::NativeIdentity,
+        payload::NativeData,
+        provider::ProviderIndex,
+        shared::{Shared, SharedType},
+    },
 };
 
 use super::{
+    element::{Types, detached_shape},
     named::{DtoSchema, NamedDto},
     types::Codec,
 };
+
+/// Select the checked codec used inside structural carriers. A derived record
+/// selects itself so nested uses retain its installation-local declaration.
+#[doc(hidden)]
+pub trait DtoCarrier {
+    type Route;
+}
 
 /// Rust's static record description, independent of an individual value.
 pub trait DtoDefinition: 'static {
@@ -113,43 +129,105 @@ impl DtoShape {
 /// recursive children, and an incomplete graph is discarded on error.
 pub struct DtoRegistration<'a> {
     owner: &'a DefinitionId,
+    providers: &'a ProviderIndex,
     drafts: BTreeMap<DefinitionId, Draft>,
-    depth: usize,
+    active: Vec<TypeId>,
 }
 
 struct Draft {
     data_type: TypeId,
     body: Option<TypeDef>,
+    demands: Vec<CollectionDemand>,
 }
 
-pub(crate) type DerivedSchemas = Vec<(DefinitionId, TypeId, TypeDef)>;
+pub(crate) struct DerivedSchemas {
+    pub(crate) records: Vec<(DefinitionId, TypeId, TypeDef)>,
+    pub(crate) demands: Vec<CollectionDemand>,
+    pub(crate) detached: BTreeSet<DefinitionId>,
+}
+
+/// Reject every record that can reach an actor-local capability. Propagating
+/// backwards from invalid leaves keeps independent recursive components valid
+/// and avoids approving a cycle before all its outgoing edges have been seen.
+fn detached_records(
+    providers: &ProviderIndex,
+    records: &[(DefinitionId, TypeId, TypeDef)],
+    demands: &[CollectionDemand],
+) -> BTreeSet<DefinitionId> {
+    let adapters: BTreeMap<_, _> = demands
+        .iter()
+        .map(|d| ((&d.owner, d.field.as_str()), d))
+        .collect();
+    let mut detached: BTreeSet<_> = records.iter().map(|(id, _, _)| id.clone()).collect();
+    let mut parents = BTreeMap::<_, Vec<_>>::new();
+    let mut local = Vec::new();
+    for (id, _, definition) in records {
+        // The worker receives packed entries, not the script collection object.
+        let fields = definition.fields.iter().map(|field| {
+            adapters
+                .get(&(id, field.name.as_str()))
+                .filter(|d| d.collection == field.ty)
+                .map_or(&field.ty, |d| &d.entries)
+        });
+        let payloads = definition
+            .variants
+            .iter()
+            .flat_map(|variant| &variant.payload);
+        if !fields.chain(payloads).all(|ty| {
+            detached_shape(Types::Preparing(providers), ty, |child| {
+                if !detached.contains(child) {
+                    return false;
+                }
+                parents.entry(child).or_default().push(id);
+                true
+            })
+        }) {
+            local.push(id);
+        }
+    }
+    while let Some(id) = local.pop() {
+        if detached.remove(id)
+            && let Some(dependents) = parents.remove(id)
+        {
+            local.extend(dependents);
+        }
+    }
+    detached
+}
 
 impl<'a> DtoRegistration<'a> {
     pub(crate) fn prepare<T: DtoDefinition>(
         target: &'a DefinitionId,
+        providers: &'a ProviderIndex,
     ) -> Result<DerivedSchemas, InstallError> {
         let owner = target
             .parent()
             .ok_or_else(|| InstallError::DtoSchema(target.clone()))?;
         let mut registration = Self {
             owner,
+            providers,
             drafts: BTreeMap::new(),
-            depth: 0,
+            active: Vec::new(),
         };
         if registration.target::<T>()? != *target {
             return Err(InstallError::DtoSchema(target.clone()));
         }
         registration.dependency::<T>()?;
-        registration
-            .drafts
-            .into_iter()
-            .map(|(id, draft)| {
-                let definition = draft
-                    .body
-                    .ok_or_else(|| InstallError::DtoSchema(id.clone()))?;
-                Ok((id, draft.data_type, definition))
-            })
-            .collect()
+        let mut records = Vec::with_capacity(registration.drafts.len());
+        let mut demands = Vec::new();
+        for (id, draft) in registration.drafts {
+            let definition = draft
+                .body
+                .ok_or_else(|| InstallError::DtoSchema(id.clone()))?;
+            records.push((id, draft.data_type, definition));
+            demands.extend(draft.demands);
+        }
+        let detached = detached_records(providers, &records, &demands);
+        Ok(DerivedSchemas {
+            records,
+            demands,
+            detached,
+        })
     }
 
     /// Include the ordinary schema of a named owned field or payload.
@@ -162,7 +240,7 @@ impl<'a> DtoRegistration<'a> {
             }
             return Ok(T::KIND.ty(id));
         }
-        if self.depth >= 64 || self.drafts.len() >= 4_096 {
+        if self.active.len() >= 64 || self.drafts.len() >= 4_096 {
             return Err(InstallError::DtoSchema(id));
         }
         self.drafts.insert(
@@ -170,22 +248,71 @@ impl<'a> DtoRegistration<'a> {
             Draft {
                 data_type,
                 body: None,
+                demands: Vec::new(),
             },
         );
-        self.depth += 1;
+        self.active.push(data_type);
         let body = T::dto_shape(self);
-        self.depth -= 1;
+        self.active.pop();
         let body = body?.definition(T::NAME);
-        if T::KIND.identity() != body.kind.definition_kind() {
+        let draft = self.drafts.get_mut(&id).expect("staged DTO header");
+        if T::KIND.identity() != body.kind.definition_kind()
+            || draft.demands.iter().any(|demand| {
+                !body
+                    .fields
+                    .iter()
+                    .any(|field| field.name == demand.field && field.ty == demand.collection)
+            })
+        {
             return Err(InstallError::DtoSchema(id));
         }
-        self.drafts.get_mut(&id).expect("staged DTO header").body = Some(body);
+        draft.body = Some(body);
         Ok(T::KIND.ty(id))
     }
 
     /// Include the exact declared type produced by a Rust field carrier.
     pub fn field<T: DtoFieldType>(&mut self) -> Result<Ty, InstallError> {
         T::dto_field_type(self)
+    }
+
+    fn payload<T: NativeIdentity>(&self) -> Result<Ty, InstallError> {
+        self.providers
+            .native::<T>()
+            .ok_or_else(|| InstallError::DtoSchema(self.owner.clone()))
+    }
+
+    /// Select a registered script collection for a named field. Its Rust
+    /// carrier supplies the packed entries for both conversion operations.
+    pub fn collection<O: DtoDefinition, T: DtoFieldType>(
+        &mut self,
+        field: &'static str,
+        path: &'static str,
+    ) -> Result<Ty, InstallError> {
+        let owner = self.target::<O>()?;
+        if self.active.last() != Some(&TypeId::of::<O>()) {
+            return Err(InstallError::DtoSchema(owner));
+        }
+        let target = self.providers.collection(path).cloned().ok_or_else(|| {
+            InstallError::DtoCollection {
+                owner: owner.clone(),
+                field,
+                path,
+            }
+        })?;
+        let entries = self.field::<T>()?;
+        let demand = CollectionDemand::new(owner.clone(), field, path, target, entries)
+            .ok_or_else(|| InstallError::DtoCollection {
+                owner: owner.clone(),
+                field,
+                path,
+            })?;
+        let draft = self.drafts.get_mut(&owner).expect("active DTO header");
+        if draft.demands.iter().any(|prior| prior.field == field) {
+            return Err(InstallError::DtoSchema(owner));
+        }
+        let ty = demand.collection.clone();
+        draft.demands.push(demand);
+        Ok(ty)
     }
 
     /// Describe a Serde field using the reviewed owned representation subset.
@@ -229,9 +356,15 @@ impl<S: DtoSchema, T: DtoDefinition> DtoFieldType for NamedDto<S, T> {
     }
 }
 
-impl<T: NativeData + ManagedType> DtoFieldType for NativeRoot<T> {
-    fn dto_field_type(_: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
-        Ok(T::ty())
+impl<T: NativeData + NativeIdentity> DtoFieldType for NativeRoot<T> {
+    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+        registration.payload::<T>()
+    }
+}
+
+impl<T: SharedType> DtoFieldType for Shared<T> {
+    fn dto_field_type(registration: &mut DtoRegistration<'_>) -> Result<Ty, InstallError> {
+        registration.payload::<Self>()
     }
 }
 
@@ -322,3 +455,105 @@ tuple!(A, B, C, D, E, F, G, H, I);
 tuple!(A, B, C, D, E, F, G, H, I, J);
 tuple!(A, B, C, D, E, F, G, H, I, J, K);
 tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+    use kagari_derive::{KagariValue, NativeType, SharedType};
+    use kagari_exec::declarations::{
+        TypeDeclaration, TypeDef, TypeDefKind, native::NativeStorageLayout,
+    };
+
+    use crate::{
+        api::value::NativeRoot,
+        native::{
+            binding::NativeBindings,
+            provider::{DtoContract, ProviderIndex},
+            shared::Shared,
+        },
+        vm::dto::{
+            element::{Element, Types},
+            schema::DtoSchemas,
+        },
+    };
+
+    #[derive(Clone, Copy, Debug, NativeType)]
+    struct Payload;
+
+    #[derive(SharedType)]
+    struct Leaf {}
+
+    #[derive(KagariValue)]
+    struct Tree {
+        leaf: Option<Shared<Leaf>>,
+        #[kagari(as = "std::collections::HashMap")]
+        children: BTreeMap<i32, Tree>,
+    }
+
+    #[derive(KagariValue)]
+    struct Branch {
+        tree: Tree,
+        back: Option<Box<Cycle>>,
+        #[kagari(as = "std::collections::HashMap")]
+        roots: BTreeMap<i32, NativeRoot<Payload>>,
+    }
+
+    #[derive(KagariValue)]
+    enum Cycle {
+        Next(Branch),
+    }
+
+    #[test]
+    fn detached_graph_propagates_local_capabilities_through_cycles() {
+        let owner = DefinitionId::root(ModuleIdentity::single_file("dto")).unwrap();
+        let mut providers = ProviderIndex::default();
+        providers.register_collection(
+            "std::collections::HashMap",
+            owner.child(DefinitionKind::Struct, "HashMap", 0).unwrap(),
+        );
+        let opaque = |name: &str| TypeDeclaration {
+            declaration: owner.child(DefinitionKind::NativeType, name, 0).unwrap(),
+            definition: TypeDef {
+                name: name.into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: Vec::new(),
+                bounds: Vec::new(),
+                fields: Vec::new(),
+                variants: Vec::new(),
+            },
+        };
+        let native = opaque("Payload");
+        let snapshot = opaque("Leaf");
+        providers
+            .insert_native::<Payload>(&native.declaration)
+            .unwrap();
+        providers
+            .insert_native::<Shared<Leaf>>(&snapshot.declaration)
+            .unwrap();
+        let graph = DtoContract::prepare::<Branch>(&owner, &providers).unwrap();
+        providers.insert(&graph).unwrap();
+        let mut schemas = DtoSchemas::default();
+        schemas
+            .bind_graph(&graph.root, graph.carrier, graph.derived)
+            .unwrap();
+        let mut bindings = NativeBindings::default();
+        bindings.bind_storage::<Payload>(&native).unwrap();
+        bindings.bind_storage::<Shared<Leaf>>(&snapshot).unwrap();
+        for types in [
+            Types::Preparing(&providers),
+            Types::Linked(&schemas, bindings.storage()),
+        ] {
+            let snapshot = Option::<Shared<Leaf>>::element_type(types).unwrap();
+            assert!(types.detached(&snapshot));
+            assert!(!types.detached(&NativeRoot::<Payload>::element_type(types).unwrap()));
+            let owned = Result::<Option<Vec<Tree>>, String>::element_type(types).unwrap();
+            assert!(types.detached(&owned));
+            assert!(!Types::Preparing(&ProviderIndex::default()).detached(&owned));
+            assert!(!types.detached(&Branch::element_type(types).unwrap()));
+            let local = Result::<Tree, Cycle>::element_type(types).unwrap();
+            assert!(!types.detached(&local));
+        }
+    }
+}

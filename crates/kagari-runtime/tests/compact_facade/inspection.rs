@@ -38,7 +38,7 @@ fn source_free_facade_steps_and_watches_exact_async_body() {
         .bind_async::<(FutureRoot<i32>, i32), i32>("delayed")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let (pending, complete) = actor.pending_scalar::<i32>().unwrap();
+    let (pending, complete) = actor.pending::<i32>().unwrap();
     let task = actor
         .submit_with_cancel(delayed, (&pending, 11), &cancel)
         .unwrap();

@@ -1,0 +1,5 @@
+use pkg::provider::buy;
+
+fn run() -> i32 {
+    buy("42")
+}

@@ -413,14 +413,14 @@ fn syntax_diagnostics_use_the_supplied_copy_mapping_even_for_the_same_revision()
         let diagnostic = parsed.diagnostics()[0].clone();
         let expected = origin.span(range).unwrap();
         assert_eq!(
-            DiagnosticRecord::from_diagnostic(diagnostic, parsed.source()).span,
+            DiagnosticRecord::from_diagnostic(&diagnostic, parsed.source()).span,
             Some(expected)
         );
         let diagnostic = view
             .diagnostics(original.id(), &Default::default())
             .unwrap()
             .remove(0);
-        let record = DiagnosticRecord::from_diagnostic(diagnostic, module.source());
+        let record = DiagnosticRecord::from_diagnostic(&diagnostic, module.source());
         assert_eq!(record.span, Some(expected));
         assert_eq!(view.source(expected.file).unwrap().name(), origin.name());
     }

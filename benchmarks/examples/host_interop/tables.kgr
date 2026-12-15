@@ -1,0 +1,35 @@
+use core::cmp::PartialOrd;
+
+use data::Table as ValueTable;
+
+use snapshots::Table as SharedTable;
+
+pub fn read_value(table: ValueTable, count: u64, all: bool) -> i32 {
+    val rows = table.rows;
+    var i = 0u64;
+    var sum = 0;
+    while i < count {
+        val row = rows[i];
+        sum += row.price;
+        if all {
+            sum += row.damage + row.delay + row.range;
+        }
+        i += 1u64;
+    }
+    sum
+}
+
+pub fn read_shared(table: SharedTable, count: u64, all: bool) -> i32 {
+    val rows = table.rows;
+    var i = 0u64;
+    var sum = 0;
+    while i < count {
+        val row = rows[i];
+        sum += row.price;
+        if all {
+            sum += row.damage + row.delay + row.range;
+        }
+        i += 1u64;
+    }
+    sum
+}

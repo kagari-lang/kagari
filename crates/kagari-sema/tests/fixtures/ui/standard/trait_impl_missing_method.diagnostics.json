@@ -1,9 +1,10 @@
 [
   {
-    "code": "KG_TYPE_TRAIT_METHOD_MISMATCH",
+    "code": "E0228",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 116,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "trait method `Display.show` mismatch: missing impl method",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 116,
       "path": "test.kg",

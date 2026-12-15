@@ -6,6 +6,7 @@ use crate::{
     declarations::{DeclarationId, Declarations},
     language::types::TypeConstructor,
     resolver::resolved::ResolvedName,
+    spelling::Search,
     typeck::{
         aliases::ExpansionBudget,
         associated,
@@ -24,9 +25,12 @@ use kagari_hir::hir::{
     path::PathNames,
     ty::{TypeArgument, TypeArguments, TypeKind},
 };
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use kagari_types::{
     language::Protocol,
+    names::NameNamespace,
     scalar::BuiltinType,
+    surface::builtin_types,
     ty::{NominalTy, Ty, TyKind},
 };
 use std::iter;
@@ -42,6 +46,67 @@ pub(super) struct TypeContext<'a> {
     pub self_type: Option<TraitId>,
     /// Enclosing implementation identity, when resolving implementation-specific types.
     pub implementation: Option<ImplId>,
+}
+
+impl TypeContext<'_> {
+    pub(super) fn unknown_type(
+        self,
+        module: &Module,
+        ty: TypeRefId,
+        kind: DiagnosticKind,
+        cancel: &CancellationToken,
+    ) -> Diagnostic {
+        let diagnostic = Diagnostic::error(kind).with_span(module.type_ref_span(ty));
+        if let TypeKind::Named(path) = module.type_ref(ty).kind
+            && let Some(name) = path.single_name()
+            && let Some(replacement) = self.type_spelling(module, name, cancel)
+        {
+            return diagnostic.with_spelling(replacement);
+        }
+        diagnostic
+    }
+
+    fn type_spelling(
+        self,
+        module: &Module,
+        name: &str,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        let mut search = Search::new(name, cancel)?;
+        for generic in self.generics {
+            search.consider(&module.headers.generic_parameter(*generic).name, || true)?;
+        }
+        for builtin in builtin_types() {
+            search.consider(builtin.name, || {
+                !matches!(
+                    builtin.ty,
+                    BuiltinType::String | BuiltinType::Never | BuiltinType::Unit
+                )
+            })?;
+        }
+        let names = self.declarations.names();
+        for spelling in names.spellings() {
+            search.consider(spelling, || {
+                matches!(
+                    names.candidates(spelling, NameNamespace::Type),
+                    Some(([_], _))
+                ) && names
+                    .lookup(spelling, NameNamespace::Type)
+                    .and_then(|hit| hit.target())
+                    .is_some()
+            })?;
+        }
+        let replacement = search.finish()?;
+        let reference = resolve_path_reference(module, PathNames::single(&replacement), self, true);
+        if reference.ty.is_unresolved()
+            || alias_target(reference.target.as_ref(), self.declarations)
+                .is_some_and(|alias| !alias.parameters.is_empty())
+            || matches!(reference.ty.kind(), TyKind::Struct(ty) | TyKind::Enum(ty) | TyKind::Trait(ty) | TyKind::NativeObject(ty) if !ty.arguments.is_empty())
+        {
+            return None;
+        }
+        Some(replacement)
+    }
 }
 
 fn alias_target<'a>(

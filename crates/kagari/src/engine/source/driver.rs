@@ -1,0 +1,281 @@
+//! One admission and lowering for every output of a checked source request.
+
+pub mod incremental;
+
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_compiler::{
+    bytecode::compact_emit::emit_with_level,
+    source::{admission::CheckedCompilation, lower::instances::MirLoweringOptions},
+};
+use kagari_exec::{exec_types::named::NamedDeclaration, updates::DemandEnvelope};
+use kagari_mir::program::VerifiedMirProgram;
+use kagari_package::snapshot::ProgramInputs;
+use kagari_sema::db::{ProjectView, persistence::BodySession};
+use kagari_source::{
+    source::SourceFile,
+    source_database::{SourceLayer, SourceSnapshot},
+};
+
+use std::num::NonZeroUsize;
+
+use crate::{CompileResult, engine::packages::PackageBuildInput, error::EmbeddingError};
+
+use super::{
+    ArtifactOptions, CheckedModule, SourceSession,
+    analysis::SourceAnalysis,
+    analysis_error,
+    compilation::lower_mir,
+    exports::{artifact, compact_error},
+    observer::{CompileObserver, CompileStage},
+};
+
+/// A source profile supplies defaults. Effective arithmetic policy survives
+/// independently in the verified program and every exported artifact.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    #[default]
+    Dev,
+    Release,
+}
+
+/// Drives a single compilation using an optional borrowed progress sink.
+/// The session and each input remain owned by the caller.
+#[derive(Default, Clone, Copy)]
+pub struct Driver<'a> {
+    observer: Option<&'a dyn CompileObserver>,
+    discovery_parsed: bool,
+    jobs: Option<NonZeroUsize>,
+    bodies: Option<&'a BodySession>,
+}
+
+impl<'a> Driver<'a> {
+    pub fn new(observer: Option<&'a dyn CompileObserver>) -> Self {
+        Self {
+            observer,
+            discovery_parsed: false,
+            jobs: None,
+            bodies: None,
+        }
+    }
+
+    /// Bound parallel checking of independent packages in a single root.
+    /// Defaults to one worker. This does not change the capture, semantic
+    /// environment, diagnostics or delivery identity.
+    #[must_use]
+    pub fn with_jobs(mut self, jobs: NonZeroUsize) -> Self {
+        self.jobs = Some(jobs);
+        self
+    }
+
+    /// Notify the observer at a stage boundary, including caller-owned linking.
+    /// A cancelled request admits no further stages.
+    pub fn stage(self, stage: CompileStage, cancel: &CancellationToken) -> CompileResult<()> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        if let Some(observer) = self.observer {
+            observer.observe(stage);
+            cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn parsed(&mut self, cancel: &CancellationToken) -> CompileResult<()> {
+        self.stage(CompileStage::Parsing, cancel)?;
+        self.discovery_parsed = true;
+        Ok(())
+    }
+
+    pub(super) fn snapshot(
+        self,
+        session: &SourceSession,
+        source: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> CompileResult<ProjectView> {
+        let mut db = session.analysis.borrow_mut();
+        let before = self.observer.map(|_| db.source_cache_stats());
+        let snapshot = db.snapshot_with_session(source, self.bodies, cancel);
+        // Per-document parsing and HIR lowering interleave during preparation.
+        // Only report actual work, after giving up the session's exclusive borrow.
+        if let Some(before) = before {
+            let after = db.source_cache_stats();
+            drop(db);
+            if !self.discovery_parsed && after.misses != before.misses {
+                self.stage(CompileStage::Parsing, cancel)?;
+            }
+            if after.lowerings != before.lowerings {
+                self.stage(CompileStage::HirLowering, cancel)?;
+            }
+        }
+        snapshot.map_err(analysis_error)
+    }
+
+    /// Retain an in-memory document's analysis for checking and optional tools.
+    pub fn analyze_source(
+        self,
+        session: &SourceSession,
+        source: SourceFile,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceAnalysis> {
+        cancel.check().map_err(|_| EmbeddingError::Cancelled)?;
+        let root =
+            session.set_source(source.name(), source.text().to_owned(), SourceLayer::Base)?;
+        let source = session.prepare_session_snapshot(cancel)?;
+        session.analyze_snapshot(source, root, self, cancel)
+    }
+
+    /// Analyze a complete package closure with its acquisition provenance.
+    pub fn analyze_package(
+        self,
+        session: &SourceSession,
+        inputs: &ProgramInputs,
+        cancel: &CancellationToken,
+    ) -> CompileResult<SourceAnalysis> {
+        let source = inputs.source_snapshot(&mut session.sources.borrow_mut(), cancel)?;
+        let root = ModuleIdentity::root(inputs.root().family.package_id());
+        let file = source
+            .module(&root)
+            .ok_or_else(|| EmbeddingError::Source {
+                message: format!("captured package root is absent: {root}"),
+            })?
+            .id();
+        let recipients = inputs.default_import_recipients();
+        let source = session.prepare_for_root(source, &recipients, Some(root.package()), cancel)?;
+        // Freeze the matching environment before any progress callback can
+        // change session settings for a later request.
+        let provenance = PackageBuildInput::capture(session, inputs, cancel)?;
+        let (snapshot, providers) = session.analyze_inputs(source, true, self, cancel)?;
+        SourceAnalysis::capture(snapshot, file, Some(provenance), providers, None)
+    }
+
+    /// Require a fully checked graph before lowering or exporting the package.
+    pub fn compile_package(
+        self,
+        session: &SourceSession,
+        inputs: &ProgramInputs,
+        cancel: &CancellationToken,
+    ) -> CompileResult<CheckedModule> {
+        let analysis = self.analyze_package(session, inputs, cancel)?;
+        self.check(&analysis, cancel)
+    }
+
+    /// Check the reachable program using the retained analysis.
+    pub fn check(
+        self,
+        analysis: &SourceAnalysis,
+        cancel: &CancellationToken,
+    ) -> CompileResult<CheckedModule> {
+        self.stage(CompileStage::TypeChecking, cancel)?;
+        analysis.check_with_jobs(self.jobs.unwrap_or(NonZeroUsize::MIN), cancel)
+    }
+
+    /// Lower once, retaining the observer only until emission.
+    pub fn lower<'input>(
+        self,
+        checked: &'input CheckedModule,
+        options: &'input MirLoweringOptions,
+    ) -> CompileResult<Lowered<'input>>
+    where
+        'a: 'input,
+    {
+        Lowered::new(checked, options, None, self)
+    }
+
+    /// Prepare a verified executable directly, without encoding a file.
+    pub fn prepare(
+        self,
+        checked: &CheckedModule,
+        lowering: &MirLoweringOptions,
+    ) -> CompileResult<VerifiedCompactProgram> {
+        self.lower(checked, lowering)?.into_program()
+    }
+
+    /// Build an artifact with the selected source retention policy.
+    pub fn export(
+        self,
+        checked: &CheckedModule,
+        options: ArtifactOptions,
+    ) -> CompileResult<CompactArtifact> {
+        self.lower(checked, &options.lowering)?
+            .into_artifact(options.retain_source)
+    }
+}
+
+/// A verified MIR product tied to the inputs that supplied its declarations.
+/// Optional text and executable outputs always refer to this exact lowering.
+pub struct Lowered<'a> {
+    compilation: CheckedCompilation<'a>,
+    mir: VerifiedMirProgram,
+    options: &'a MirLoweringOptions,
+    driver: Driver<'a>,
+}
+
+impl CheckedModule {
+    /// Lower a closed source graph, retaining the verified MIR for inspection
+    /// before consuming it for a program or a portable artifact.
+    pub fn lower<'a>(&'a self, options: &'a MirLoweringOptions) -> CompileResult<Lowered<'a>> {
+        Driver::default().lower(self, options)
+    }
+}
+
+impl<'a> Lowered<'a> {
+    pub(super) fn new(
+        checked: &'a CheckedModule,
+        options: &'a MirLoweringOptions,
+        retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+        driver: Driver<'a>,
+    ) -> CompileResult<Self> {
+        options
+            .cancel
+            .check()
+            .map_err(|_| EmbeddingError::Cancelled)?;
+        let compilation = checked.compilation_input(&options.cancel)?;
+        let compilation = match driver.bodies {
+            Some(session) => compilation.with_mir_session(session.derived()),
+            None => compilation,
+        };
+        let mir = lower_mir(checked, &compilation, options, retained, driver.observer)?;
+        Ok(Self {
+            compilation,
+            mir,
+            options,
+            driver,
+        })
+    }
+
+    /// Render the verified bodies without repeating source work.
+    pub fn render_mir(&self) -> CompileResult<String> {
+        self.mir
+            .render(&self.options.cancel)
+            .map_err(|_| EmbeddingError::Cancelled)
+    }
+
+    /// Emit and verify bytecode without constructing a file.
+    pub fn into_program(self) -> CompileResult<VerifiedCompactProgram> {
+        emit(self.mir, self.options, self.driver)
+    }
+
+    /// Attach exact source text only when requested by the caller.
+    pub fn into_artifact(self, retain_source: bool) -> CompileResult<CompactArtifact> {
+        let verified = emit(self.mir, self.options, self.driver)?;
+        artifact(
+            &self.compilation,
+            verified,
+            retain_source,
+            &self.options.cancel,
+        )
+    }
+}
+
+fn emit(
+    mir: VerifiedMirProgram,
+    options: &MirLoweringOptions,
+    driver: Driver<'_>,
+) -> CompileResult<VerifiedCompactProgram> {
+    let cancel = &options.cancel;
+    driver.stage(CompileStage::BytecodeEmission, cancel)?;
+    let program = emit_with_level(&mir, options.optimization.level, cancel)
+        .map_err(|error| compact_error("emission", error, cancel))?;
+    drop(mir);
+    VerifiedCompactProgram::new(program, cancel)
+        .map_err(|error| compact_error("verification", error, cancel))
+}

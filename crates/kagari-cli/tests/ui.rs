@@ -4,8 +4,9 @@ use rstest::rstest;
 use std::{path::PathBuf, process::Output};
 
 mod fixtures;
+mod limits;
 mod tests;
-mod wire;
+pub(super) mod wire;
 
 #[derive(Clone, Copy)]
 struct Case {

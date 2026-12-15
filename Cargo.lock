@@ -24,6 +24,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
+name = "anstyle-query"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -558,7 +567,6 @@ dependencies = [
  "libloading",
  "rstest",
  "serde",
- "smallvec",
  "thiserror",
  "tokio",
 ]
@@ -615,6 +623,7 @@ dependencies = [
  "kagari-bytecode",
  "kagari-codegen-cranelift",
  "kagari-exec",
+ "kagari-package",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",
@@ -642,6 +651,7 @@ dependencies = [
 name = "kagari-cli"
 version = "0.1.0"
 dependencies = [
+ "anstyle-query",
  "blake3",
  "clap",
  "kagari",
@@ -658,8 +668,12 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "strsim",
+ "terminal_size",
  "thiserror",
  "toml",
+ "unicode-segmentation",
+ "unicode-width",
  "windows-sys 0.61.2",
 ]
 
@@ -693,6 +707,7 @@ name = "kagari-compiler"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "blake3",
  "kagari-base",
  "kagari-bytecode",
  "kagari-core-image",
@@ -708,6 +723,7 @@ dependencies = [
  "kagari-syntax",
  "kagari-types",
  "rstest",
+ "serde",
  "smallvec",
  "thiserror",
 ]
@@ -852,6 +868,7 @@ dependencies = [
 name = "kagari-sema"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "blake3",
  "kagari-base",
  "kagari-core-source",
@@ -864,6 +881,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "strsim",
  "thiserror",
 ]
 
@@ -1551,6 +1569,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal_size"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
+dependencies = [
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1635,6 +1663,18 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
 
 [[package]]
 name = "wasm-bindgen"

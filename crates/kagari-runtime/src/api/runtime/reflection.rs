@@ -237,22 +237,22 @@ impl Runtime {
     }
 
     /// Evaluate the current method body once to obtain its exact Future.
-    pub fn create_method_future<A: Parameters, R: ValueType>(
+    pub fn create_method_future<A: CallParameters, R: CallResult>(
         &mut self,
         receiver: &StructRoot,
         method: &AsyncStructMethod<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<FutureRoot<R>, ExecutionError> {
         self.call_method_with_cancel(receiver, &method.0, inputs, cancel)
     }
 
     /// Evaluate the method factory and admit the resulting Future before returning.
-    pub fn submit_async_method<A: Parameters, R: ValueType>(
+    pub fn submit_async_method<A: CallParameters, R: CallResult>(
         &mut self,
         receiver: &StructRoot,
         method: &AsyncStructMethod<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_method_future(receiver, method, inputs, cancel)?;

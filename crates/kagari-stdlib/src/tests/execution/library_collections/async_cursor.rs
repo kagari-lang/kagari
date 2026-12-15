@@ -33,7 +33,7 @@ fn vec_nc06_owned_park_keeps_the_cursor_and_observes_alias_edits() {
             max_heap_bytes: 8 * 1024,
             ..RuntimeLimits::default()
         });
-        let (input, done) = actor.pending_scalar::<i32>().unwrap();
+        let (input, done) = actor.pending::<i32>().unwrap();
         let task = actor
             .submit_with_cancel(read, (&input, 41, edit.is_some()), &cancel)
             .unwrap();

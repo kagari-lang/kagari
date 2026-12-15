@@ -1,8 +1,10 @@
 //! Paths for generated implementations, limited to the derive contracts.
 pub use kagari_runtime::{
     compact::{
-        DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration, DtoShape,
-        DtoWriter, HostType, InstallError, ManagedType, NativeData, NativeFault, NativeTarget,
+        DtoCarrier, DtoDefinition, DtoFieldType, DtoKind, DtoReader, DtoRecord, DtoRegistration,
+        DtoShape, DtoWriter, HostType, InstallError, ManagedType, ModuleRelative, NativeData,
+        NativeFault, NativeIdentity, NativeTarget, SharedField, SharedType, Snapshot,
+        SnapshotFields,
     },
     host::HostField,
 };

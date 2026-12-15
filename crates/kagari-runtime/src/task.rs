@@ -7,8 +7,10 @@ pub(super) mod scope;
 pub(super) mod script;
 
 use std::{
+    any::Any,
     collections::HashMap,
     mem,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex, MutexGuard, Weak},
     task::Wake,
 };
@@ -20,8 +22,9 @@ use kagari_types::{
 };
 
 use crate::{
+    code::{CodeLease, ProgramImage},
     host::HostError,
-    vm::{Fault, Value, valid_scalar},
+    vm::{Fault, Value, dto::element::Types, futures::reply::OwnedReply, valid_scalar},
 };
 
 use self::ready::Ticket;
@@ -85,36 +88,73 @@ impl Drop for Registration {
     }
 }
 
-/// A checked external Future with a single cached producer outcome.
+/// The receiving actor alone retains the code selected for result conversion.
 #[derive(Clone)]
-pub(super) struct PendingFuture(Arc<PendingState>);
+pub(super) struct PendingFuture {
+    state: Arc<PendingState>,
+    lease: Option<Arc<CodeLease>>,
+}
+
+/// Only a host holding the endpoint can attach independent string inputs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProducerOwner {
+    Host,
+    Worker,
+}
 
 struct PendingState {
+    owner: ProducerOwner,
     result: Ty,
     wait: FutureWait,
     producer: Mutex<ProducerState>,
     cancellation: Option<CancellationToken>,
 }
 
-type Start = Box<dyn FnOnce(Completion) + Send>;
+type Start = Box<dyn FnOnce(Completion) -> Result<(), HostError> + Send>;
 
-struct ProducerState {
-    start: Option<Start>,
-    outcome: Option<PendingOutcome>,
+enum ProducerState {
+    /// Cold until the first drive takes the start callback.
+    Pending(Option<Start>),
+    /// The endpoint may drop while returning an error or unwinding. Only
+    /// explicit publication may win before we know the startup result.
+    Starting { abandoned: bool },
+    /// Taking an owned reply leaves a closed slot. No second publication
+    /// can win, even while the actor is still converting the first one.
+    Published(Option<PendingOutcome>),
 }
 
-#[derive(Clone)]
 pub(super) enum PendingOutcome {
     Unit,
     Scalar(u64),
     String(Arc<String>),
+    Owned(OwnedReply),
     HostFailure(Arc<HostError>),
     Cancelled,
 }
 
+impl ProducerState {
+    fn read(&mut self) -> Option<PendingOutcome> {
+        let Self::Published(outcome) = self else {
+            return None;
+        };
+        Some(match outcome.as_ref()? {
+            PendingOutcome::Unit => PendingOutcome::Unit,
+            PendingOutcome::Scalar(bits) => PendingOutcome::Scalar(*bits),
+            PendingOutcome::String(text) => PendingOutcome::String(text.clone()),
+            PendingOutcome::Owned(_) => return outcome.take(),
+            PendingOutcome::HostFailure(error) => PendingOutcome::HostFailure(error.clone()),
+            PendingOutcome::Cancelled => PendingOutcome::Cancelled,
+        })
+    }
+}
+
 /// The unique producer; dropping it without a result unblocks every consumer.
-pub(super) struct Completion {
-    pending: PendingFuture,
+pub(super) struct Completion(Endpoint);
+
+enum Endpoint {
+    Shared(Arc<PendingState>),
+    /// A detached worker must not retain an abandoned single-use message.
+    Owned(Weak<PendingState>),
 }
 
 impl PendingFuture {
@@ -122,40 +162,87 @@ impl PendingFuture {
         if !is_string(&result) && !valid_scalar(&result, 0) {
             return Err(Fault::InvalidEntry);
         }
-        let pending = Self::allocate(result, None, None);
-        Ok((pending.clone(), Completion { pending }))
+        let pending = Self::allocate(ProducerOwner::Host, result, None, None, None);
+        let completion = pending.completion();
+        Ok((pending, completion))
+    }
+
+    pub(super) fn owned(result: Ty, image: &ProgramImage) -> Result<(Self, Completion), Fault> {
+        let supported = matches!(
+            result.kind(),
+            TyKind::Struct(_) | TyKind::Enum(_) | TyKind::Tuple(_) | TyKind::Array(_)
+        ) || Types::image(image).is_snapshot(&result);
+        if !result.is_concrete() || !supported {
+            return Err(Fault::InvalidEntry);
+        }
+        let pending = Self::allocate(
+            ProducerOwner::Host,
+            result,
+            Some(image.code.clone()),
+            None,
+            None,
+        );
+        let completion = pending.completion();
+        Ok((pending, completion))
     }
 
     pub(super) fn cold(
+        owner: ProducerOwner,
         result: Ty,
-        cancellation: Option<CancellationToken>,
-        start: impl FnOnce(Completion) + Send + 'static,
+        lease: Option<Arc<CodeLease>>,
+        cancellation: CancellationToken,
+        start: impl FnOnce(Completion) -> Result<(), HostError> + Send + 'static,
     ) -> Self {
-        Self::allocate(result, Some(Box::new(start)), cancellation)
+        Self::allocate(
+            owner,
+            result,
+            lease,
+            Some(Box::new(start)),
+            Some(cancellation),
+        )
     }
 
-    fn allocate(result: Ty, start: Option<Start>, cancellation: Option<CancellationToken>) -> Self {
-        Self(Arc::new(PendingState {
-            result,
-            wait: FutureWait::default(),
-            producer: Mutex::new(ProducerState {
-                start,
-                outcome: None,
+    fn allocate(
+        owner: ProducerOwner,
+        result: Ty,
+        lease: Option<Arc<CodeLease>>,
+        start: Option<Start>,
+        cancellation: Option<CancellationToken>,
+    ) -> Self {
+        Self {
+            state: Arc::new(PendingState {
+                owner,
+                result,
+                wait: FutureWait::default(),
+                producer: Mutex::new(ProducerState::Pending(start)),
+                cancellation,
             }),
-            cancellation,
-        }))
+            lease,
+        }
+    }
+
+    fn completion(&self) -> Completion {
+        Completion(if self.lease.is_some() {
+            Endpoint::Owned(Arc::downgrade(&self.state))
+        } else {
+            Endpoint::Shared(self.state.clone())
+        })
+    }
+
+    pub(super) fn lease(&self) -> Option<&Arc<CodeLease>> {
+        self.lease.as_ref()
     }
 
     pub(super) fn wait(&self) -> FutureWait {
-        self.0.wait.clone()
+        self.state.wait.clone()
     }
 
     pub(super) fn result(&self) -> &Ty {
-        &self.0.result
+        &self.state.result
     }
 
     pub(super) fn outcome(&self) -> Option<PendingOutcome> {
-        lock(&self.0.producer).outcome.clone()
+        lock(&self.state.producer).read()
     }
 
     /// First drive alone takes a cold Native producer. Drop the mutex before
@@ -165,15 +252,30 @@ impl PendingFuture {
         cancel: &CancellationToken,
     ) -> Result<Option<PendingOutcome>, Fault> {
         let start = {
-            let mut producer = lock(&self.0.producer);
-            match producer.start.take() {
-                Some(start) => start,
-                None => return Ok(producer.outcome.clone()),
+            let mut producer = lock(&self.state.producer);
+            match &mut *producer {
+                ProducerState::Published(None) => return Err(Fault::InvalidEntry),
+                ProducerState::Published(Some(_)) => return Ok(producer.read()),
+                ProducerState::Starting { .. } => return Ok(None),
+                ProducerState::Pending(start) => {
+                    let Some(start) = start.take() else {
+                        return Ok(None);
+                    };
+                    *producer = ProducerState::Starting { abandoned: false };
+                    start
+                }
             }
         };
-        start(Completion {
-            pending: self.clone(),
-        });
+        let endpoint = self.completion();
+        match catch_unwind(AssertUnwindSafe(|| start(endpoint))) {
+            Ok(result) => self.state.finish_start(result),
+            Err(payload) => {
+                self.state.finish_start(Err(HostError::new(
+                    "Native producer panicked during startup",
+                )));
+                discard_panic(payload);
+            }
+        }
         if cancel.check().is_err() {
             // The Native start may cancel this drive before it can install a wait.
             self.retire();
@@ -182,73 +284,127 @@ impl PendingFuture {
         Ok(self.outcome())
     }
 
-    /// Retire an unresolved scalar/unit endpoint after its last waiter detaches.
-    /// A String producer is independently owned: peers can still be cold and
-    /// therefore invisible to the registration list.
+    /// Retire an unresolved exclusive endpoint after its last waiter detaches.
+    /// A host can still have cold string inputs invisible to the wait list.
+    /// An executor never receives the endpoint and cannot create peers.
     pub(super) fn retire(&self) -> bool {
-        if is_string(self.result()) {
+        if self.state.owner == ProducerOwner::Host && is_string(self.result()) {
             return false;
         }
-        let unstarted = {
-            let mut producer = lock(&self.0.producer);
-            let state = lock(&self.0.wait.0);
-            if producer.outcome.is_some() || !state.waiters.is_empty() {
+        let previous = {
+            let mut producer = lock(&self.state.producer);
+            let state = lock(&self.state.wait.0);
+            if matches!(*producer, ProducerState::Published(_)) || !state.waiters.is_empty() {
                 return false;
             }
-            producer.outcome = Some(PendingOutcome::Cancelled);
-            producer.start.take()
+            mem::replace(
+                &mut *producer,
+                ProducerState::Published(Some(PendingOutcome::Cancelled)),
+            )
         };
-        self.notify(true);
-        drop(unstarted);
+        self.state.notify(true);
+        drop(previous);
         true
+    }
+}
+
+impl PendingState {
+    fn finish_start(&self, result: Result<(), HostError>) {
+        if let Err(error) = result {
+            self.publish(PendingOutcome::HostFailure(Arc::new(error)));
+            return;
+        }
+        let mut producer = lock(&self.producer);
+        let ProducerState::Starting { abandoned } = *producer else {
+            // Explicit completion or retirement already won.
+            return;
+        };
+        if abandoned {
+            *producer = ProducerState::Published(Some(PendingOutcome::Cancelled));
+            drop(producer);
+            self.notify(true);
+        } else {
+            *producer = ProducerState::Pending(None);
+        }
     }
 
     fn publish(&self, outcome: PendingOutcome) -> bool {
         let cancelled = matches!(outcome, PendingOutcome::Cancelled);
         {
-            let mut producer = lock(&self.0.producer);
-            if producer.outcome.is_some() {
-                return false;
+            let mut producer = lock(&self.producer);
+            match &mut *producer {
+                ProducerState::Starting { abandoned } if cancelled => {
+                    *abandoned = true;
+                    return false;
+                }
+                ProducerState::Starting { .. } | ProducerState::Pending(None) => {}
+                ProducerState::Published(_) | ProducerState::Pending(Some(_)) => return false,
             }
-            producer.outcome = Some(outcome);
+            *producer = ProducerState::Published(Some(outcome));
         }
         self.notify(cancelled);
         true
     }
 
     fn notify(&self, cancelled: bool) {
-        if cancelled && let Some(cancellation) = &self.0.cancellation {
+        if cancelled && let Some(cancellation) = &self.cancellation {
             cancellation.cancel();
         }
-        self.0.wait.signal();
+        self.wait.signal();
     }
 }
 
 impl Completion {
+    fn shared(&self) -> Result<&Arc<PendingState>, Fault> {
+        match &self.0 {
+            Endpoint::Shared(state) => Ok(state),
+            Endpoint::Owned(_) => Err(Fault::InvalidEntry),
+        }
+    }
+
+    fn publish(&self, outcome: PendingOutcome) -> bool {
+        match &self.0 {
+            Endpoint::Shared(state) => state.publish(outcome),
+            Endpoint::Owned(state) => state.upgrade().is_some_and(|state| state.publish(outcome)),
+        }
+    }
+
     /// Create another one-shot input for the same String producer.
     pub(super) fn string_waiter(&self) -> Result<PendingFuture, Fault> {
-        if !is_string(self.pending.result()) {
+        let state = self.shared()?;
+        if state.owner != ProducerOwner::Host || !is_string(&state.result) {
             return Err(Fault::InvalidEntry);
         }
-        Ok(self.pending.clone())
+        Ok(PendingFuture {
+            state: state.clone(),
+            lease: None,
+        })
     }
 
     /// Publish a Rust-owned value without accessing any actor or managed result.
     pub(super) fn complete_string(&self, text: String) -> Result<bool, Fault> {
-        if !is_string(self.pending.result()) {
+        let state = self.shared()?;
+        if !is_string(&state.result) {
             return Err(Fault::InvalidEntry);
         }
-        Ok(self.pending.publish(PendingOutcome::String(Arc::new(text))))
+        Ok(state.publish(PendingOutcome::String(Arc::new(text))))
+    }
+
+    pub(super) fn complete_owned(&self, reply: OwnedReply) -> Result<bool, Fault> {
+        if !matches!(self.0, Endpoint::Owned(_)) {
+            return Err(Fault::InvalidEntry);
+        }
+        Ok(self.publish(PendingOutcome::Owned(reply)))
     }
 
     pub(super) fn fail(&self, error: HostError) -> bool {
-        self.pending
-            .publish(PendingOutcome::HostFailure(Arc::new(error)))
+        self.publish(PendingOutcome::HostFailure(Arc::new(error)))
     }
 
     /// `Ok(false)` means this endpoint was already completed or retired.
     pub(super) fn complete(&self, value: Value) -> Result<bool, Fault> {
-        let result = self.pending.result();
+        let state = self.shared()?;
+        let result = &state.result;
         let unit = matches!(result.kind(), TyKind::Builtin(BuiltinType::Unit));
         let outcome = match value {
             Value::Unit if unit => PendingOutcome::Unit,
@@ -257,18 +413,26 @@ impl Completion {
             }
             _ => return Err(Fault::InvalidEntry),
         };
-        Ok(self.pending.publish(outcome))
+        Ok(state.publish(outcome))
     }
 }
 
 impl Drop for Completion {
     fn drop(&mut self) {
-        self.pending.publish(PendingOutcome::Cancelled);
+        self.publish(PendingOutcome::Cancelled);
     }
 }
 
 fn is_string(ty: &Ty) -> bool {
     matches!(ty.kind(), TyKind::Builtin(BuiltinType::String))
+}
+
+/// The panic payload may itself have a panicking destructor. Contain that
+/// second unwind without running a third arbitrary destructor.
+pub(crate) fn discard_panic(payload: Box<dyn Any + Send>) {
+    if let Err(nested) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        mem::forget(nested);
+    }
 }
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -277,14 +441,25 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, thread};
+    use std::{
+        panic::panic_any,
+        sync::{Arc, mpsc},
+        thread,
+    };
 
     use kagari_base::cancellation::CancellationToken;
     use kagari_types::{scalar::BuiltinType, ty::Ty};
 
-    use crate::vm::{Fault, Value};
+    use crate::{
+        code::{
+            StagedProgram,
+            tests::{empty_product, verify},
+        },
+        host::HostError,
+        vm::{Fault, Value, futures::reply::OwnedReply},
+    };
 
-    use super::{PendingFuture, PendingOutcome, ready::ReadyQueue};
+    use super::{Completion, PendingFuture, PendingOutcome, ProducerOwner, ready::ReadyQueue};
 
     #[test]
     fn pending_completion_checks_scalar_width_and_is_shared_once() {
@@ -298,6 +473,10 @@ mod tests {
             completion.complete_string(String::new()),
             Err(Fault::InvalidEntry)
         ));
+        assert!(matches!(
+            completion.complete_owned(OwnedReply::new(vec![1_i32])),
+            Err(Fault::InvalidEntry)
+        ));
         assert!(pending.outcome().is_none());
         assert!(completion.complete(Value::Scalar(1)).unwrap());
         assert!(!completion.complete(Value::Scalar(0)).unwrap());
@@ -305,6 +484,54 @@ mod tests {
         drop(completion);
         assert!(matches!(pending.outcome(), Some(PendingOutcome::Scalar(1))));
         assert!(matches!(alias.outcome(), Some(PendingOutcome::Scalar(1))));
+    }
+
+    #[test]
+    fn owned_reply_is_consumed_once_and_its_producer_never_pins_actor_code() {
+        let cancel = CancellationToken::default();
+        let staged = StagedProgram::link(verify(empty_product("owned-reply")), &cancel).unwrap();
+        let code = Arc::downgrade(&staged.image.code);
+        let result = Ty::array(Box::new(Ty::builtin(BuiltinType::I32)));
+        let (pending, completion) = PendingFuture::owned(result.clone(), &staged.image).unwrap();
+        let (orphan, detached) = PendingFuture::owned(result, &staged.image).unwrap();
+        drop(staged);
+        drop(orphan);
+        assert!(
+            !detached
+                .complete_owned(OwnedReply::new(vec![1_i32]))
+                .unwrap()
+        );
+        assert!(Arc::ptr_eq(
+            pending.lease().unwrap(),
+            &code.upgrade().unwrap()
+        ));
+        assert!(matches!(
+            completion.complete(Value::Unit),
+            Err(Fault::InvalidEntry)
+        ));
+        let producer = thread::spawn(move || {
+            assert!(
+                completion
+                    .complete_owned(OwnedReply::new(vec![2_i32]))
+                    .unwrap()
+            );
+            completion
+        })
+        .join()
+        .unwrap();
+        assert!(matches!(pending.outcome(), Some(PendingOutcome::Owned(_))));
+        assert!(matches!(
+            pending.poll_outcome(&cancel),
+            Err(Fault::InvalidEntry)
+        ));
+        assert!(!pending.retire());
+        assert!(
+            !producer
+                .complete_owned(OwnedReply::new(vec![3_i32]))
+                .unwrap()
+        );
+        drop(pending);
+        assert!(code.upgrade().is_none());
     }
 
     #[test]
@@ -350,11 +577,14 @@ mod tests {
         let cancel_consumer = consumer.clone();
         let (send, receive) = mpsc::channel();
         let pending = PendingFuture::cold(
-            Ty::builtin(BuiltinType::I32),
-            Some(producer.clone()),
+            ProducerOwner::Worker,
+            Ty::builtin(BuiltinType::String),
+            None,
+            producer.clone(),
             move |completion| {
                 assert!(send.send(completion).is_ok());
                 cancel_consumer.cancel();
+                Ok(())
             },
         );
         assert!(matches!(
@@ -363,6 +593,82 @@ mod tests {
         ));
         assert!(producer.check().is_err());
         let detached = receive.try_recv().unwrap();
-        assert!(!detached.complete(Value::Scalar(42)).unwrap());
+        assert!(matches!(detached.string_waiter(), Err(Fault::InvalidEntry)));
+        assert!(!detached.complete_string("late".into()).unwrap());
+    }
+
+    fn start_unit(
+        start: impl FnOnce(Completion) -> Result<(), HostError> + Send + 'static,
+    ) -> (PendingOutcome, CancellationToken) {
+        let token = CancellationToken::default();
+        let pending = PendingFuture::cold(
+            ProducerOwner::Host,
+            Ty::builtin(BuiltinType::Unit),
+            None,
+            token.clone(),
+            start,
+        );
+        let outcome = pending
+            .poll_outcome(&CancellationToken::default())
+            .unwrap()
+            .unwrap();
+        (outcome, token)
+    }
+
+    #[test]
+    fn endpoint_drop_during_start_cancels_only_on_success() {
+        let (outcome, token) = start_unit(|endpoint| {
+            drop(endpoint);
+            Err(HostError::new("queue full"))
+        });
+        assert!(matches!(
+            outcome,
+            PendingOutcome::HostFailure(error) if error.message() == "queue full"
+        ));
+        assert!(token.check().is_ok());
+
+        let (outcome, token) = start_unit(|endpoint| {
+            thread::spawn(move || drop(endpoint)).join().unwrap();
+            Ok(())
+        });
+        assert!(matches!(outcome, PendingOutcome::Cancelled));
+        assert!(token.check().is_err());
+    }
+
+    #[test]
+    fn startup_failure_closes_a_transferred_endpoint_but_preserves_an_earlier_reply() {
+        let (send, receive) = mpsc::channel();
+        let (outcome, _) = start_unit(move |endpoint| {
+            assert!(send.send(endpoint).is_ok());
+            Err(HostError::new("dispatcher failed"))
+        });
+        assert!(matches!(
+            outcome,
+            PendingOutcome::HostFailure(error) if error.message() == "dispatcher failed"
+        ));
+        assert!(!receive.try_recv().unwrap().complete(Value::Unit).unwrap());
+
+        let (outcome, _) = start_unit(|endpoint| {
+            assert!(endpoint.complete(Value::Unit).unwrap());
+            Err(HostError::new("too late"))
+        });
+        assert!(matches!(outcome, PendingOutcome::Unit));
+    }
+
+    struct PanickingPayload;
+
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("payload destructor")
+        }
+    }
+
+    #[test]
+    fn startup_unwind_reports_host_failure_even_if_the_payload_panics_on_drop() {
+        let (outcome, _) = start_unit(|_endpoint| panic_any(PanickingPayload));
+        assert!(matches!(
+            outcome,
+            PendingOutcome::HostFailure(error) if error.message().contains("producer panicked")
+        ));
     }
 }

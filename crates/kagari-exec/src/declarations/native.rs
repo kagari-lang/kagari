@@ -12,6 +12,12 @@ use kagari_types::{
 };
 use serde::{Deserialize, Serialize};
 
+/// Canonical public Native method for one readonly field of its receiver.
+/// Admission must also verify the receiver, access and exact result type.
+pub fn snapshot_getter(field: &str) -> String {
+    format!("get_{field}")
+}
+
 /// Portable storage capabilities contain parameter positions, never Rust types,
 /// function pointers or container names interpreted by the compiler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +98,7 @@ pub enum BufferMethod {
     Swap,
     ShiftRight,
     ShiftLeft,
+    ToArray,
 }
 
 impl Provider {
@@ -128,6 +135,7 @@ impl Provider {
                 "new" => BufferMethod::New,
                 "capacity" => BufferMethod::Capacity,
                 "read" => BufferMethod::Read,
+                "to_array" => BufferMethod::ToArray,
                 "write" => BufferMethod::Write,
                 "copy" => BufferMethod::Copy,
                 "release" => BufferMethod::Release,
@@ -267,6 +275,7 @@ impl BufferMethod {
             Self::New => (vec![("capacity", uint)], buffer),
             Self::Capacity => (vec![receiver], uint),
             Self::Read => (vec![receiver, index], item),
+            Self::ToArray => (vec![receiver, count], Ty::array(Box::new(item))),
             Self::Write => (vec![receiver, index, ("value", item)], unit),
             Self::Copy => (
                 vec![

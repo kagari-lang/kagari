@@ -39,6 +39,12 @@ pub struct ImportSite {
     pub root: Span,
 }
 
+#[derive(Debug, Clone)]
+struct VariantSite {
+    declaration: DeclarationSite,
+    labels: Box<[Option<Span>]>,
+}
+
 /// Source-only tables paired with one module's declaration slots and authored order.
 ///
 /// Look up sites through [`Module`], which owns the matching inventory and validates
@@ -47,7 +53,7 @@ pub struct ImportSite {
 pub(crate) struct ModuleSourceMap {
     items: [Vec<DeclarationSite>; 10],
     fields: [Vec<Vec<DeclarationSite>>; 2],
-    variants: Vec<Vec<DeclarationSite>>,
+    variants: Vec<Vec<VariantSite>>,
     parameters: Vec<Vec<DeclarationSite>>,
     associated_types: [Vec<Vec<DeclarationSite>>; 2],
     associated_consts: [Vec<Vec<Option<DeclarationSite>>>; 2],
@@ -72,7 +78,11 @@ impl ModuleSourceMap {
                 push_member(&mut self.fields[kind], owner, id.slot(), site);
             }
             AttributeTarget::Variant(id) => {
-                push_member(&mut self.variants, id.owner().index(), id.slot(), site);
+                let variant = VariantSite {
+                    declaration: site,
+                    labels: Box::default(),
+                };
+                push_member(&mut self.variants, id.owner().index(), id.slot(), variant);
             }
             AttributeTarget::AssociatedType { owner, index } => {
                 let (kind, slot) = associated_slot(owner);
@@ -82,6 +92,10 @@ impl ModuleSourceMap {
                 unreachable!("these targets have dedicated site allocation")
             }
         }
+    }
+
+    pub(crate) fn record_variant_labels(&mut self, id: VariantId, labels: Vec<Option<Span>>) {
+        self.variants[id.owner().index()][id.slot()].labels = labels.into_boxed_slice();
     }
 
     pub(crate) fn record_associated_const(
@@ -145,7 +159,19 @@ impl Module {
     /// Returns the full and exact name sites for a variant. Checks the qualified ID.
     pub fn variant_site(&self, id: VariantId) -> DeclarationSite {
         self.variant(id);
+        self.item_sources.variants[id.owner().index()][id.slot()].declaration
+    }
+
+    /// Returns the identifier of a named payload field in payload order.
+    /// In `Hit { x: i32, y: i32 }`, slot 1 selects `y`. A missing name
+    /// during recovery keeps its slot. Positional fields have no label.
+    pub fn variant_label_span(&self, id: VariantId, slot: usize) -> Option<Span> {
+        self.variant(id);
         self.item_sources.variants[id.owner().index()][id.slot()]
+            .labels
+            .get(slot)
+            .copied()
+            .flatten()
     }
 
     /// Returns the method's canonical function site. Checks the qualified method ID.

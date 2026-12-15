@@ -837,10 +837,7 @@ fn stdio_save_checks_closed_workspace_files() {
     let expected_uri = check_file_uri(Path::new(&normalized));
     assert_eq!(message["params"]["uri"], expected_uri);
     assert!(message["params"]["version"].is_null());
-    assert_eq!(
-        message["params"]["diagnostics"][0]["code"],
-        "KG_TYPE_RETURN_TYPE_MISMATCH"
-    );
+    assert_eq!(message["params"]["diagnostics"][0]["code"], "E0229");
     assert_eq!(message["params"]["diagnostics"][0]["severity"], 1);
     server.shutdown(2);
     server.notify("exit", Value::Null);

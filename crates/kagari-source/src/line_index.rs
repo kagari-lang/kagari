@@ -34,6 +34,11 @@ impl LineIndex {
         Self { starts, ends }
     }
 
+    /// Return a zero-based line without its LF or CRLF terminator.
+    pub(crate) fn line_text<'a>(&self, text: &'a str, line: usize) -> Option<&'a str> {
+        text.get(*self.starts.get(line)?..*self.ends.get(line)?)
+    }
+
     pub fn position(
         &self,
         text: &str,
@@ -78,8 +83,8 @@ impl LineIndex {
         encoding: PositionEncoding,
         clamp: bool,
     ) -> Option<usize> {
-        let start = *self.starts.get(position.line)?;
-        let line = text.get(start..*self.ends.get(position.line)?)?;
+        let line = self.line_text(text, position.line)?;
+        let start = self.starts[position.line];
         match encoding {
             PositionEncoding::Utf8 => line
                 .is_char_boundary(position.character)

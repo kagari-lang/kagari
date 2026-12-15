@@ -518,8 +518,9 @@ Exported `.kgr` supports navigation, completion, signatures and documentation.
 The editor parses it as ordinary source under its own import scopes. The export
 is not an independently installable library or a second signature authority;
 compilation uses its captured authored documents, not the export tree. Both compiler and editor check complete Script defaults
-and their helper calls. No helper selector, HIR IDs or hidden contract
-accompanies the exported text.
+and their helper calls. Authored library documents contain no helper selector
+or HIR IDs. For generated custom Host documents, the editor can verify a
+[declaration digest](packages.md#editor-declaration-exports) in a source comment.
 Authored core declarations and members own their source ranges and documentation,
 including when reached through an installed `std` re-export. They need no generated view. Runtime registration metadata does not supply
 editor syntax or physical locations. Analyzer query views over a declaration snapshot provide

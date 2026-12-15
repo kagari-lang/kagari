@@ -23,12 +23,19 @@ use kagari_hir::hir::{
     expr::{ExprKind, ExprList},
     ids::ExprId,
 };
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, ParameterOrigin};
 use kagari_types::{
     language::Protocol,
     ty::{Ty, TyKind},
 };
 use std::{fmt::Display, iter};
+
+/// A checked call and its parameter slot before filtering implicit receivers.
+pub(super) struct SelectedParameter<'a> {
+    pub(super) call: ExprId,
+    pub(super) ordinal: usize,
+    pub(super) receiver: Option<&'a Ty>,
+}
 
 impl<'a> BodyChecker<'a> {
     pub(super) fn infer_function_call_type(
@@ -47,14 +54,7 @@ impl<'a> BodyChecker<'a> {
                     return None;
                 };
                 // The lexical resolution above already checked access to this identity.
-                self.imported_functions
-                    .target(&id)
-                    .map(SourceFunction::from)
-                    .or_else(|| {
-                        self.aggregates
-                            .inherent_method_by_id(&id)
-                            .map(SourceFunction::from)
-                    })
+                self.queries().source_function(&id)
             })
             .or_else(|| self.associated_function(callee).map(SourceFunction::from))
         {
@@ -95,9 +95,9 @@ impl<'a> BodyChecker<'a> {
                     self.check_arg_type(
                         "closure",
                         &format!("arg{index}"),
-                        ty.clone(),
-                        index,
-                        &arguments,
+                        ty,
+                        arguments.get(index),
+                        None,
                     );
                 }
                 return result.as_ref().clone();
@@ -112,9 +112,9 @@ impl<'a> BodyChecker<'a> {
                     self.check_arg_type(
                         "callable",
                         &format!("arg{index}"),
-                        ty.clone(),
-                        index,
-                        &arguments,
+                        ty,
+                        arguments.get(index),
+                        None,
                     );
                 }
                 return result.as_ref().clone();
@@ -211,7 +211,7 @@ impl<'a> BodyChecker<'a> {
             return None;
         }
         let mut selected = None;
-        for method in self.aggregates.inherent_methods_for(&ty, self.cancel) {
+        for method in self.queries().inherent_methods(&ty, self.cancel) {
             let method = method.ok()?;
             if method.function.name != member
                 || !method.visibility.allows(
@@ -323,8 +323,14 @@ impl<'a> BodyChecker<'a> {
                 .call_resolution(call_expr)
                 .is_some_and(|call| call.receiver.is_some()),
         );
-        let signature =
-            self.check_function_arguments(function, &substitution, callee, &arg_tys, implicit);
+        let signature = self.check_function_arguments(
+            function,
+            &substitution,
+            call_expr,
+            callee,
+            &arg_tys,
+            implicit,
+        );
         self.record_applied_signature(call_expr, signature)
     }
 
@@ -342,7 +348,7 @@ impl<'a> BodyChecker<'a> {
                 .clone(),
             _ => return None,
         };
-        let method = self.aggregates.inherent_method_by_id(&declaration)?;
+        let method = self.queries().inherent_method_by_id(&declaration)?;
         members::inherent_substitution(self.aggregates, method, &alias.target, self.cancel)
     }
 
@@ -372,10 +378,10 @@ impl<'a> BodyChecker<'a> {
         let CallTarget::TraitMethod { method, interface } = &call.target else {
             return;
         };
-        let Some(method) = self.aggregates.trait_method(method) else {
+        let Some(method) = self.queries().trait_method(method) else {
             return;
         };
-        let Some(owner) = self.aggregates.trait_(&method.owner) else {
+        let Some(owner) = self.queries().trait_signature(&method.owner) else {
             return;
         };
         let mut substitution: TypeSubstitution = owner
@@ -467,8 +473,8 @@ impl<'a> BodyChecker<'a> {
                         || Protocol::from_definition(&trait_type.declaration).is_some())
                 {
                     let trait_name = self
-                        .aggregates
-                        .trait_(&trait_type.declaration)
+                        .queries()
+                        .trait_signature(&trait_type.declaration)
                         .map(|contract| contract.declaration.name.clone())
                         .or_else(|| trait_type.declaration.name().map(str::to_owned))
                         .unwrap_or_default();
@@ -488,6 +494,7 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         function: &impl CallableSignature,
         substitution: &TypeSubstitution,
+        call: ExprId,
         callee: ExprId,
         arg_tys: &[(ExprId, Ty)],
         implicit: usize,
@@ -504,11 +511,25 @@ impl<'a> BodyChecker<'a> {
             );
         }
         let signature = self.apply_callable_signature(function, substitution);
+        let mut receiver = None;
         for (index, ((name, _), ty)) in parameters.zip(&signature.params).enumerate() {
             if self.interrupted() {
                 break;
             }
-            self.check_arg_type(function.name(), name, ty.clone(), index, arg_tys);
+            if index == 0 && name == "self" {
+                receiver = Some(ty);
+            }
+            self.check_arg_type(
+                function.name(),
+                name,
+                ty,
+                arg_tys.get(index),
+                Some(SelectedParameter {
+                    call,
+                    ordinal: index,
+                    receiver,
+                }),
+            );
         }
         signature
     }
@@ -517,11 +538,11 @@ impl<'a> BodyChecker<'a> {
         &mut self,
         function_name: &str,
         parameter_name: &str,
-        expected: Ty,
-        index: usize,
-        args: &[(ExprId, Ty)],
+        expected: &Ty,
+        argument: Option<&(ExprId, Ty)>,
+        parameter: Option<SelectedParameter<'_>>,
     ) {
-        let Some((arg_expr, found)) = args.get(index) else {
+        let Some((arg_expr, found)) = argument else {
             return;
         };
         let Ok(completes) = completion::expr_can_complete(
@@ -536,18 +557,69 @@ impl<'a> BodyChecker<'a> {
         if !completes {
             return;
         }
-        self.constrain_types(&expected, found);
-        if found.conflicts_with(&expected) {
-            self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::ArgumentTypeMismatch {
-                    function_name: function_name.to_owned(),
-                    parameter_name: parameter_name.to_owned(),
-                    expected: self.declarations.display_type(&expected),
-                    found: self.declarations.display_type(found),
-                })
-                .with_span(self.lowered.module.expr_span(*arg_expr)),
-            );
+        self.constrain_types(expected, found);
+        if found.conflicts_with(expected) {
+            let site = self.argument_conflict_site(*arg_expr, expected, found);
+            let numeric_replacement = self.unquoted_integer(*arg_expr, found, expected);
+            let origin = parameter.and_then(|parameter| {
+                let definition = self.type_table.call_definition(parameter.call)?;
+                Some(Box::new(ParameterOrigin {
+                    definition: definition.clone(),
+                    ordinal: parameter.ordinal,
+                    receiver: parameter
+                        .receiver
+                        .map(|ty| self.declarations.display_type(ty)),
+                }))
+            });
+            let mut diagnostic = Diagnostic::error(DiagnosticKind::ArgumentTypeMismatch {
+                function_name: function_name.to_owned(),
+                parameter_name: parameter_name.to_owned(),
+                expected: self.declarations.display_type(expected),
+                found: self.declarations.display_type(found),
+                origin,
+                numeric_replacement,
+            })
+            .with_span(self.lowered.module.expr_span(site));
+            if site != *arg_expr {
+                // The two type spellings describe the complete argument.
+                diagnostic = diagnostic.with_related(self.lowered.module.expr_span(*arg_expr));
+            }
+            self.diagnostics.push(diagnostic);
         }
+    }
+
+    /// Descend only through unambiguous tuple members. A shape mismatch
+    /// or several conflicting members belongs to their enclosing expression.
+    fn argument_conflict_site(
+        &mut self,
+        mut site: ExprId,
+        mut expected: &Ty,
+        mut found: &Ty,
+    ) -> ExprId {
+        let lowered = self.lowered;
+        while let (ExprKind::Tuple(items), TyKind::Tuple(left), TyKind::Tuple(right)) = (
+            lowered.module.expr(site).kind,
+            expected.kind(),
+            found.kind(),
+        ) {
+            if items.len() != left.len() || items.len() != right.len() {
+                break;
+            }
+            let mut conflict = None;
+            for ((item, expected), found) in items.iter().zip(left).zip(right) {
+                if self.interrupted() {
+                    return site;
+                }
+                if found.conflicts_with(expected)
+                    && conflict.replace((item, expected, found)).is_some()
+                {
+                    return site;
+                }
+            }
+            let Some(member) = conflict else { break };
+            (site, expected, found) = member;
+        }
+        site
     }
 
     pub(super) fn finish_inferred_arguments(

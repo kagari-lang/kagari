@@ -1,0 +1,3 @@
+pub fn score() -> i32 {
+    formula::calculate(35) + formula::REWARD
+}

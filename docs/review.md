@@ -779,8 +779,9 @@ records across lowerings. It does not eliminate all preparation on warm queries:
 
 Measure these costs on a representative warm editor workload before changing
 scheduling, key granularity or cache capacities. Preserve checked admission and
-retained snapshot behavior. Persistent reuse is a separate
-[roadmap follow-up](implementation-roadmap.md#post-fa06-on-disk-red-green-cache).
+retained snapshot behavior. [Local compiler sessions](architecture.md#local-compiler-sessions)
+serve project builds. The [build follow-ups](implementation-roadmap.md#incremental-build-follow-ups)
+cover their distinct measurement needs.
 
 ## Syntax and HIR follow-ups
 

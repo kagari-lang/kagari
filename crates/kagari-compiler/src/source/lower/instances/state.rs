@@ -3,8 +3,9 @@
 use crate::source::lower::{
     BoxingProofs,
     instances::{Instance, InstanceKey, InterfaceBridgeRequest, lexical_sites::LexicalSites},
+    layouts::LayoutRoot,
 };
-use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     exec_types::InterfaceTableApplication, native_import::NativeImport, statics::StaticDescriptor,
 };
@@ -18,7 +19,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 pub(in crate::source::lower) struct InstanceState {
     pub instances: Vec<Instance>,
     pub static_slots: Vec<StaticDescriptor<InstanceId>>,
-    pub layout_roots: Vec<(Ty, Span)>,
+    pub layout_roots: Vec<LayoutRoot>,
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,

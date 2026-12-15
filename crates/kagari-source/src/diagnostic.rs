@@ -1,11 +1,23 @@
 use std::fmt::{self, Display, Formatter};
 
-use kagari_base::span::Span;
+use kagari_base::{identity::definition::DefinitionId, span::Span};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
     Error,
     Warning,
+}
+
+/// The parameter selected by checking, independent of any source revision.
+/// Resolve its declaration in the snapshot that presents the diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterOrigin {
+    /// Canonical identity of the selected function or method.
+    pub definition: DefinitionId,
+    /// Zero-based position in the declaration, including any receiver.
+    pub ordinal: usize,
+    /// Display type of a known receiver for a signature without authored source.
+    pub receiver: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,20 +54,13 @@ pub enum DiagnosticKind {
     ExpectedEnumKeyword,
     ExpectedTraitBodyStart,
     ExpectedBindingKeyword,
-    ExpectedReturnKeyword,
-    ExpectedBreakKeyword,
-    ExpectedContinueKeyword,
     ExpectedFunctionName,
     ExpectedConstName,
     ExpectedStructName,
     ExpectedEnumName,
     ExpectedFieldName,
     ExpectedVariantName,
-    ExpectedIfKeyword,
-    ExpectedMatchKeyword,
     ExpectedElseBranch,
-    ExpectedWhileKeyword,
-    ExpectedLoopKeyword,
     ExpectedFunctionParameterListStart,
     ExpectedFunctionParameterListEnd,
     ExpectedClosingParen,
@@ -75,6 +80,7 @@ pub enum DiagnosticKind {
     ExpectedConstInitializer,
     ExpectedFunctionBodyStart,
     ExpectedStructBodyStart,
+    ExpectedEnumBodyStart,
     ExpectedBlockEnd,
     ExpectedStatementTerminator,
     ExpectedExpression,
@@ -96,9 +102,6 @@ pub enum DiagnosticKind {
     },
     GenericHostType {
         name: String,
-    },
-    InvalidReference {
-        reason: &'static str,
     },
     DuplicateImport {
         name: String,
@@ -203,6 +206,9 @@ pub enum DiagnosticKind {
         parameter_name: String,
         expected: String,
         found: String,
+        origin: Option<Box<ParameterOrigin>>,
+        /// An unquoted decimal spelling checked against the expected integer type.
+        numeric_replacement: Option<String>,
     },
     StandardConstraintNotSatisfied {
         type_name: String,
@@ -303,11 +309,57 @@ pub enum TypePosition {
     Return,
 }
 
+/// Additional producer facts. Local ranges are relative to the same logical
+/// module as the diagnostic. Selected fields have their own defining module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Evidence<S = Span> {
+    Related(S),
+    Field(DefinitionId),
+    Spelling(String),
+    /// This collection stopped retaining diagnostics at its producer's budget.
+    Truncated,
+    /// Insertion after the final arm or the opening brace of an empty match.
+    MatchFallback {
+        insertion: S,
+        needs_comma: bool,
+    },
+}
+
+impl<S: Copy> Evidence<S> {
+    /// Project only local positions. Symbols and spellings are source-independent.
+    pub fn map_site<T>(&self, map: impl FnOnce(S) -> Option<T>) -> Option<Evidence<T>> {
+        Some(match self {
+            Self::Related(site) => Evidence::Related(map(*site)?),
+            Self::MatchFallback {
+                insertion,
+                needs_comma,
+            } => Evidence::MatchFallback {
+                insertion: map(*insertion)?,
+                needs_comma: *needs_comma,
+            },
+            Self::Field(field) => Evidence::Field(field.clone()),
+            Self::Spelling(replacement) => Evidence::Spelling(replacement.clone()),
+            Self::Truncated => Evidence::Truncated,
+        })
+    }
+
+    pub fn local_site(&self) -> Option<S> {
+        match self {
+            Self::Related(site)
+            | Self::MatchFallback {
+                insertion: site, ..
+            } => Some(*site),
+            Self::Field(_) | Self::Spelling(_) | Self::Truncated => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,
     pub kind: DiagnosticKind,
     pub span: Option<Span>,
+    pub evidence: Option<Box<Evidence>>,
 }
 
 impl Diagnostic {
@@ -316,151 +368,51 @@ impl Diagnostic {
             severity: Severity::Error,
             kind,
             span: None,
+            evidence: None,
         }
+    }
+
+    /// Report that a diagnostic collection budget excluded at least one finding.
+    pub fn truncation(resource: &'static str, limit: usize) -> Self {
+        Self {
+            evidence: Some(Box::new(Evidence::Truncated)),
+            ..Self::error(DiagnosticKind::CompileLimitExceeded { resource, limit })
+        }
+    }
+
+    /// Other compilation limits share the code but do not imply lost findings.
+    pub fn is_truncation(&self) -> bool {
+        matches!(self.evidence.as_deref(), Some(Evidence::Truncated))
     }
 
     pub fn with_span(mut self, span: Span) -> Self {
         self.span = Some(span);
         self
     }
-}
 
-impl DiagnosticKind {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::AmbiguousImport { .. } => "KG_RESOLVE_AMBIGUOUS_IMPORT",
-            Self::ImportNotPublic { .. } => "KG_RESOLVE_IMPORT_NOT_PUBLIC",
-            Self::UnexpectedToken => "KG_PARSE_UNEXPECTED_TOKEN",
-            Self::ExpectedTopLevelItem => "KG_PARSE_EXPECTED_TOP_LEVEL_ITEM",
-            Self::ExpectedModuleKeyword => "KG_PARSE_EXPECTED_MODULE_KEYWORD",
-            Self::ExpectedModuleName => "KG_PARSE_EXPECTED_MODULE_NAME",
-            Self::ExpectedModuleBodyStart => "KG_PARSE_EXPECTED_MODULE_BODY_START",
-            Self::ExpectedUseKeyword => "KG_PARSE_EXPECTED_USE_KEYWORD",
-            Self::ExpectedUseTree => "KG_PARSE_EXPECTED_USE_TREE",
-            Self::ExpectedUseAlias => "KG_PARSE_EXPECTED_USE_ALIAS",
-            Self::ExpectedPath => "KG_PARSE_EXPECTED_PATH",
-            Self::ExpectedTraitKeyword => "KG_PARSE_EXPECTED_TRAIT_KEYWORD",
-            Self::ExpectedTraitName => "KG_PARSE_EXPECTED_TRAIT_NAME",
-            Self::ExpectedImplKeyword => "KG_PARSE_EXPECTED_IMPL_KEYWORD",
-            Self::ExpectedImplBodyStart => "KG_PARSE_EXPECTED_IMPL_BODY_START",
-            Self::ExpectedForKeyword => "KG_PARSE_EXPECTED_FOR_KEYWORD",
-            Self::ExpectedGenericParameterName => "KG_PARSE_EXPECTED_GENERIC_PARAMETER_NAME",
-            Self::ExpectedWherePredicateSeparator => "KG_PARSE_EXPECTED_WHERE_PREDICATE_SEPARATOR",
-            Self::ExpectedFunctionKeyword => "KG_PARSE_EXPECTED_FUNCTION_KEYWORD",
-            Self::ExpectedConstKeyword => "KG_PARSE_EXPECTED_CONST_KEYWORD",
-            Self::ExpectedStructKeyword => "KG_PARSE_EXPECTED_STRUCT_KEYWORD",
-            Self::ExpectedEnumKeyword => "KG_PARSE_EXPECTED_ENUM_KEYWORD",
-            Self::ExpectedTraitBodyStart => "KG_PARSE_EXPECTED_TRAIT_BODY_START",
-            Self::ExpectedBindingKeyword => "KG_PARSE_EXPECTED_BINDING_KEYWORD",
-            Self::ExpectedReturnKeyword => "KG_PARSE_EXPECTED_RETURN_KEYWORD",
-            Self::ExpectedBreakKeyword => "KG_PARSE_EXPECTED_BREAK_KEYWORD",
-            Self::ExpectedContinueKeyword => "KG_PARSE_EXPECTED_CONTINUE_KEYWORD",
-            Self::ExpectedFunctionName => "KG_PARSE_EXPECTED_FUNCTION_NAME",
-            Self::ExpectedConstName => "KG_PARSE_EXPECTED_CONST_NAME",
-            Self::ExpectedStructName => "KG_PARSE_EXPECTED_STRUCT_NAME",
-            Self::ExpectedEnumName => "KG_PARSE_EXPECTED_ENUM_NAME",
-            Self::ExpectedFieldName => "KG_PARSE_EXPECTED_FIELD_NAME",
-            Self::ExpectedVariantName => "KG_PARSE_EXPECTED_VARIANT_NAME",
-            Self::ExpectedIfKeyword => "KG_PARSE_EXPECTED_IF_KEYWORD",
-            Self::ExpectedMatchKeyword => "KG_PARSE_EXPECTED_MATCH_KEYWORD",
-            Self::ExpectedElseBranch => "KG_PARSE_EXPECTED_ELSE_BRANCH",
-            Self::ExpectedWhileKeyword => "KG_PARSE_EXPECTED_WHILE_KEYWORD",
-            Self::ExpectedLoopKeyword => "KG_PARSE_EXPECTED_LOOP_KEYWORD",
-            Self::ExpectedFunctionParameterListStart => {
-                "KG_PARSE_EXPECTED_FUNCTION_PARAMETER_LIST_START"
-            }
-            Self::ExpectedFunctionParameterListEnd => {
-                "KG_PARSE_EXPECTED_FUNCTION_PARAMETER_LIST_END"
-            }
-            Self::ExpectedClosingParen => "KG_PARSE_EXPECTED_CLOSING_PAREN",
-            Self::ExpectedClosingBracket => "KG_PARSE_EXPECTED_CLOSING_BRACKET",
-            Self::ExpectedParameterName => "KG_PARSE_EXPECTED_PARAMETER_NAME",
-            Self::ExpectedParameterTypeSeparator => "KG_PARSE_EXPECTED_PARAMETER_TYPE_SEPARATOR",
-            Self::ExpectedFieldTypeSeparator => "KG_PARSE_EXPECTED_FIELD_TYPE_SEPARATOR",
-            Self::ExpectedStructLiteralBodyStart => "KG_PARSE_EXPECTED_STRUCT_LITERAL_BODY_START",
-            Self::RepeatedConstructorTypeArguments => {
-                "KG_PARSE_REPEATED_CONSTRUCTOR_TYPE_ARGUMENTS"
-            }
-            Self::ExpectedMatchBodyStart => "KG_PARSE_EXPECTED_MATCH_BODY_START",
-            Self::ExpectedMatchPattern => "KG_PARSE_EXPECTED_MATCH_PATTERN",
-            Self::ExpectedMatchArmArrow => "KG_PARSE_EXPECTED_MATCH_ARM_ARROW",
-            Self::ExpectedType => "KG_PARSE_EXPECTED_TYPE",
-            Self::ExpectedBindingName => "KG_PARSE_EXPECTED_BINDING_NAME",
-            Self::ExpectedAssignmentOperator => "KG_PARSE_EXPECTED_ASSIGNMENT_OPERATOR",
-            Self::ExpectedFieldBinding => "KG_PARSE_EXPECTED_FIELD_BINDING",
-            Self::ExpectedConstInitializer => "KG_PARSE_EXPECTED_CONST_INITIALIZER",
-            Self::ExpectedFunctionBodyStart => "KG_PARSE_EXPECTED_FUNCTION_BODY_START",
-            Self::ExpectedStructBodyStart => "KG_PARSE_EXPECTED_STRUCT_BODY_START",
-            Self::ExpectedBlockEnd => "KG_PARSE_EXPECTED_BLOCK_END",
-            Self::ExpectedStatementTerminator => "KG_PARSE_EXPECTED_STATEMENT_TERMINATOR",
-            Self::ExpectedExpression => "KG_PARSE_EXPECTED_EXPRESSION",
-            Self::MissingFunctionName => "KG_RESOLVE_MISSING_FUNCTION_NAME",
-            Self::UnknownName { .. } => "KG_RESOLVE_UNKNOWN_NAME",
-            Self::InvalidLanguageRole { .. } => "KG_LANGUAGE_ROLE",
-            Self::UnknownAttribute { .. } => "KG_ATTRIBUTE_UNKNOWN",
-            Self::UnsupportedAttribute { .. } => "KG_ATTRIBUTE_UNSUPPORTED",
-            Self::UnsupportedSyntax { .. } => "KG_SYNTAX_UNSUPPORTED",
-            Self::InvalidGlobTarget { .. } => "KG_RESOLVE_INVALID_GLOB_TARGET",
-            Self::GenericHostType { .. } => "KG_TYPE_GENERIC_HOST_TYPE",
-            Self::InvalidReference { .. } => "KG_TYPE_INVALID_REFERENCE",
-            Self::DuplicateImport { .. } => "KG_RESOLVE_DUPLICATE_IMPORT",
-            Self::UnknownTypeAnnotation { .. } => "KG_TYPE_UNKNOWN_ANNOTATION",
-            Self::InvalidNumericCast { .. } => "KG_TYPE_INVALID_NUMERIC_CAST",
-            Self::InvalidNativeSignature { .. } => "KG_NATIVE_SIGNATURE_INVALID",
-            Self::InvalidCallTarget { .. } => "KG_TYPE_INVALID_CALL_TARGET",
+    /// Attach the other site of a local conflict, such as a first declaration.
+    pub fn with_related(mut self, span: Span) -> Self {
+        self.evidence = Some(Box::new(Evidence::Related(span)));
+        self
+    }
 
-            Self::AwaitOutsideAsync => "KG_AWAIT_OUTSIDE_ASYNC",
-            Self::InvalidAwaitOperand { .. } => "KG_TYPE_INVALID_AWAIT_OPERAND",
-            Self::InvalidValueTarget { .. } => "KG_TYPE_INVALID_VALUE_TARGET",
-            Self::InvalidTraitReference { .. } => "KG_TYPE_INVALID_TRAIT_REFERENCE",
-            Self::InvalidTypeAlias { .. } => "KG_TYPE_INVALID_TYPE_ALIAS",
-            Self::InvalidAssociatedType { .. } => "KG_TYPE_INVALID_ASSOCIATED_TYPE",
-            Self::InvalidAssociatedConst { .. } => "KG_TYPE_INVALID_ASSOCIATED_CONST",
-            Self::InvalidIndexTarget { .. } => "KG_TYPE_INVALID_INDEX_TARGET",
-            Self::InvalidForIterable { .. } => "KG_TYPE_INVALID_FOR_ITERABLE",
-            Self::BreakValueOutsideLoopExpression => "KG_TYPE_BREAK_VALUE_OUTSIDE_LOOP_EXPRESSION",
-            Self::BreakValueTypeMismatch { .. } => "KG_TYPE_BREAK_VALUE_MISMATCH",
-            Self::DuplicateDeclaration { .. } => "KG_RESOLVE_DUPLICATE_DECLARATION",
-            Self::DuplicateField { .. } => "KG_RESOLVE_DUPLICATE_FIELD",
-            Self::DuplicateVariant { .. } => "KG_RESOLVE_DUPLICATE_VARIANT",
-            Self::DuplicateMethod { .. } => "KG_RESOLVE_DUPLICATE_METHOD",
-            Self::AmbiguousMethod { .. } => "KG_TYPE_AMBIGUOUS_METHOD",
-            Self::UnknownType { .. } => "KG_TYPE_UNKNOWN_TYPE",
-            Self::UnknownConstType { .. } => "KG_TYPE_UNKNOWN_CONST_TYPE",
-            Self::InvalidConstInitializer { .. } => "KG_TYPE_INVALID_CONST_INITIALIZER",
-            Self::InvalidLiteral { .. } => "KG_TYPE_INVALID_LITERAL",
-            Self::PatternTypeMismatch { .. } => "KG_TYPE_PATTERN_MISMATCH",
-            Self::ConstCycle { .. } => "KG_TYPE_CONST_CYCLE",
-            Self::CallArityMismatch { .. } => "KG_TYPE_CALL_ARITY_MISMATCH",
-            Self::ArgumentTypeMismatch { .. } => "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
-            Self::StandardConstraintNotSatisfied { .. } => {
-                "KG_TYPE_STANDARD_CONSTRAINT_NOT_SATISFIED"
-            }
-            Self::InvalidAssignmentTarget { .. } => "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
-            Self::CompoundAssignmentToHostField => "KG_TYPE_COMPOUND_ASSIGNMENT_TO_HOST_FIELD",
-            Self::AssignmentTypeMismatch { .. } => "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
-            Self::ConditionTypeMismatch { .. } => "KG_TYPE_CONDITION_TYPE_MISMATCH",
-            Self::BinaryOperandTypeMismatch { .. } => "KG_TYPE_BINARY_OPERAND_TYPE_MISMATCH",
-            Self::UnaryOperandTypeMismatch { .. } => "KG_TYPE_UNARY_OPERAND_TYPE_MISMATCH",
-            Self::ArrayElementTypeMismatch { .. } => "KG_TYPE_ARRAY_ELEMENT_TYPE_MISMATCH",
-            Self::InvalidStructInitializer { .. } => "KG_TYPE_INVALID_STRUCT_INITIALIZER",
-            Self::UnknownTrait { .. } => "KG_TYPE_UNKNOWN_TRAIT",
-            Self::InvalidBoundTarget { .. } => "KG_TYPE_INVALID_BOUND_TARGET",
-            Self::CannotInferGenericArgument { .. } => "KG_TYPE_CANNOT_INFER_GENERIC_ARGUMENT",
-            Self::GenericBoundNotSatisfied { .. } => "KG_TYPE_GENERIC_BOUND_NOT_SATISFIED",
-            Self::CompileLimitExceeded { .. } => "KG_COMPILE_LIMIT_EXCEEDED",
-            Self::UnresolvedConcreteType { .. } => "KG_COMPILE_UNRESOLVED_TYPE",
-            Self::InvalidTraitImpl { .. } => "KG_TYPE_INVALID_TRAIT_IMPL",
-            Self::InvalidInterfaceType { .. } => "KG_TYPE_INVALID_INTERFACE_TYPE",
-            Self::TraitMethodMismatch { .. } => "KG_TYPE_TRAIT_METHOD_MISMATCH",
-            Self::IfBranchTypeMismatch { .. } => "KG_TYPE_IF_BRANCH_TYPE_MISMATCH",
-            Self::MatchArmTypeMismatch { .. } => "KG_TYPE_MATCH_ARM_TYPE_MISMATCH",
-            Self::NonExhaustiveEnumMatch { .. } => "KG_TYPE_NON_EXHAUSTIVE_ENUM_MATCH",
-            Self::ReturnTypeMismatch { .. } => "KG_TYPE_RETURN_TYPE_MISMATCH",
-            Self::BindingElseMustDiverge => "KG_TYPE_BINDING_ELSE_MUST_DIVERGE",
-            Self::BreakOutsideLoop => "KG_TYPE_BREAK_OUTSIDE_LOOP",
-            Self::ContinueOutsideLoop => "KG_TYPE_CONTINUE_OUTSIDE_LOOP",
+    pub fn related(&self) -> Option<Span> {
+        match self.evidence.as_deref()? {
+            Evidence::Related(span) => Some(*span),
+            _ => None,
         }
+    }
+
+    /// Record the checked field independently of the declaration's current revision.
+    pub fn with_field(mut self, field: DefinitionId) -> Self {
+        self.evidence = Some(Box::new(Evidence::Field(field)));
+        self
+    }
+
+    /// Replace the spelling named by this diagnostic at its primary location.
+    pub fn with_spelling(mut self, replacement: String) -> Self {
+        self.evidence = Some(Box::new(Evidence::Spelling(replacement)));
+        self
     }
 }
 
@@ -498,20 +450,13 @@ impl Display for DiagnosticKind {
             Self::ExpectedEnumKeyword => write!(f, "expected `enum`"),
             Self::ExpectedTraitBodyStart => write!(f, "expected `{{` to start trait body"),
             Self::ExpectedBindingKeyword => write!(f, "expected `val` or `var`"),
-            Self::ExpectedReturnKeyword => write!(f, "expected `return`"),
-            Self::ExpectedBreakKeyword => write!(f, "expected `break`"),
-            Self::ExpectedContinueKeyword => write!(f, "expected `continue`"),
             Self::ExpectedFunctionName => write!(f, "expected function name"),
             Self::ExpectedConstName => write!(f, "expected const name"),
             Self::ExpectedStructName => write!(f, "expected struct name"),
             Self::ExpectedEnumName => write!(f, "expected enum name"),
             Self::ExpectedFieldName => write!(f, "expected field name"),
             Self::ExpectedVariantName => write!(f, "expected variant name"),
-            Self::ExpectedIfKeyword => write!(f, "expected `if`"),
-            Self::ExpectedMatchKeyword => write!(f, "expected `match`"),
             Self::ExpectedElseBranch => write!(f, "expected `if` or block after `else`"),
-            Self::ExpectedWhileKeyword => write!(f, "expected `while`"),
-            Self::ExpectedLoopKeyword => write!(f, "expected `loop`"),
             Self::ExpectedFunctionParameterListStart => {
                 write!(f, "expected `(` after function name")
             }
@@ -546,6 +491,7 @@ impl Display for DiagnosticKind {
             Self::ExpectedStructBodyStart => {
                 write!(f, "expected `{{` to start struct body")
             }
+            Self::ExpectedEnumBodyStart => write!(f, "expected `{{` to start enum body"),
             Self::ExpectedBlockEnd => write!(f, "expected `}}` to end block"),
             Self::ExpectedStatementTerminator => write!(f, "expected `;` after statement"),
             Self::ExpectedExpression => write!(f, "expected expression"),
@@ -554,9 +500,9 @@ impl Display for DiagnosticKind {
             Self::InvalidLanguageRole { role, reason } => {
                 write!(f, "invalid language role `{role}`: {reason}")
             }
-            Self::UnknownAttribute { name } => write!(f, "unknown attribute `@{name}`"),
+            Self::UnknownAttribute { name } => write!(f, "unknown attribute `#[{name}]`"),
             Self::UnsupportedAttribute { name } => {
-                write!(f, "attribute `@{name}` has no compiler behavior yet")
+                write!(f, "attribute `#[{name}]` has no compiler behavior yet")
             }
             Self::UnsupportedSyntax { feature } => {
                 write!(f, "cannot execute {feature} yet")
@@ -567,7 +513,6 @@ impl Display for DiagnosticKind {
             Self::GenericHostType { name } => {
                 write!(f, "host struct `{name}` cannot declare generic parameters")
             }
-            Self::InvalidReference { reason } => write!(f, "invalid scoped reference: {reason}"),
             Self::DuplicateImport { name } => {
                 write!(f, "import `{name}` conflicts with another declaration")
             }
@@ -682,6 +627,7 @@ impl Display for DiagnosticKind {
                 parameter_name,
                 expected,
                 found,
+                ..
             } => write!(
                 f,
                 "argument type mismatch for parameter `{parameter_name}` in `{function_name}`: expected `{expected}`, found `{found}`"
@@ -832,16 +778,13 @@ mod tests {
 
     #[test]
     fn diagnostic_kinds_expose_stable_codes() {
-        assert_eq!(
-            DiagnosticKind::ExpectedBindingKeyword.code(),
-            "KG_PARSE_EXPECTED_BINDING_KEYWORD"
-        );
+        assert_eq!(DiagnosticKind::ExpectedBindingKeyword.code(), "E0023");
         assert_eq!(
             DiagnosticKind::DuplicateDeclaration {
                 name: "main".to_owned()
             }
             .code(),
-            "KG_RESOLVE_DUPLICATE_DECLARATION"
+            "E0108"
         );
         assert_eq!(
             DiagnosticKind::UnknownType {
@@ -850,7 +793,7 @@ mod tests {
                 position: TypePosition::Return,
             }
             .code(),
-            "KG_TYPE_UNKNOWN_TYPE"
+            "E0113"
         );
     }
 }

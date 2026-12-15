@@ -1,22 +1,19 @@
 //! Debounced Lane 2 diagnostics and admission against live inputs.
 
 use crate::{
+    check_runner::CheckAnalysis,
     coordinator::ContextOutcome,
     diagnostics::{
         DiagnosticInputStamp, DiagnosticSource, DiagnosticStore, DiagnosticUpdate, LiveDocument,
     },
-    language,
+    language::diagnostics::project,
     main_loop::{Event, MainLoop},
     protocol::source_uri,
     state::{ContextKey, ContextVersion, RunId},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_lint::{lint_files, policy::Policy};
-use kagari_sema::db::ProjectView;
-use kagari_source::{
-    diagnostic::Diagnostic as SourceDiagnostic, identity::FileId, presentation::DiagnosticRecord,
-    source::SourceFile,
-};
+use kagari_source::{identity::FileId, source::SourceFile};
 use lsp_server::Notification;
 use lsp_types::{
     Diagnostic, PublishDiagnosticsParams, Uri,
@@ -27,8 +24,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-
-type Records = BTreeMap<FileId, Vec<SourceDiagnostic>>;
 
 #[derive(Default)]
 pub(super) struct Publication {
@@ -78,12 +73,6 @@ impl Publication {
     }
 }
 
-#[derive(Clone)]
-enum Analysis {
-    View(Arc<ProjectView>),
-    Recovery(Arc<Records>),
-}
-
 impl MainLoop<'_> {
     pub(super) fn schedule_diagnostics(&mut self) {
         if self
@@ -108,9 +97,9 @@ impl MainLoop<'_> {
                 continue;
             }
             let analysis = match &slot.outcome {
-                Some(ContextOutcome::Ready(view)) => Analysis::View(view.clone()),
+                Some(ContextOutcome::Ready(view)) => CheckAnalysis::View(view.clone()),
                 Some(ContextOutcome::RecoveryDiagnostics(records)) => {
-                    Analysis::Recovery(Arc::new(records.clone()))
+                    CheckAnalysis::Recovery(Arc::new(records.clone()))
                 }
                 _ => continue,
             };
@@ -138,7 +127,8 @@ impl MainLoop<'_> {
                 if let Some(hook) = hook {
                     hook(&key);
                 }
-                let mut records = match diagnostics_for(&analysis, &files, &cancel) {
+                let inputs = files.iter().map(|(file, _)| file.as_ref());
+                let mut records = match analysis.diagnostics_for(inputs, &cancel) {
                     Ok(records) => records,
                     Err(error) => {
                         if cancel.check().is_ok() {
@@ -152,12 +142,7 @@ impl MainLoop<'_> {
                     if cancel.check().is_err() {
                         break;
                     }
-                    let items = records
-                        .remove(&file.id())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|record| language::diagnostic(&file, record))
-                        .collect();
+                    let items = records.remove(&file.id()).unwrap_or_default();
                     let update = |source, items| DiagnosticUpdate {
                         run: run_id,
                         file: file.id(),
@@ -177,12 +162,7 @@ impl MainLoop<'_> {
                     }
                     let mut updates = vec![sema];
                     if lint_enabled {
-                        let items = lint
-                            .remove(&file.id())
-                            .unwrap_or_default()
-                            .into_iter()
-                            .filter_map(|record| language::lint_diagnostic(&file, record))
-                            .collect();
+                        let items = lint.remove(&file.id()).unwrap_or_default();
                         updates.push(update(DiagnosticSource::Lint, items));
                     }
                     if let Some(started) = started {
@@ -313,38 +293,32 @@ impl MainLoop<'_> {
     }
 }
 
-fn diagnostics_for(
-    analysis: &Analysis,
-    files: &[(Arc<SourceFile>, i32)],
-    cancel: &CancellationToken,
-) -> Result<Records, String> {
-    // Prepare shared semantic prerequisites once for the entire context.
-    let ids = files.iter().map(|(file, _)| file.id());
-    match analysis {
-        Analysis::View(view) => view
-            .diagnostics_for(ids, cancel)
-            .map(|batch| batch.into_diagnostics())
-            .map_err(|error| error.to_string()),
-        Analysis::Recovery(records) => Ok(ids
-            .filter_map(|id| Some((id, records.get(&id)?.clone())))
-            .collect()),
-    }
-}
-
 fn lint_for(
-    analysis: &Analysis,
+    analysis: &CheckAnalysis,
     files: &[(Arc<SourceFile>, i32)],
     enabled: bool,
     cancel: &CancellationToken,
-) -> BTreeMap<FileId, Vec<DiagnosticRecord>> {
+) -> BTreeMap<FileId, Vec<Diagnostic>> {
     let mut by_file = BTreeMap::<_, Vec<_>>::new();
-    if enabled && let Analysis::View(view) = analysis {
-        let ids = files.iter().map(|(file, _)| file.id());
-        match lint_files(view, ids, &Policy::default(), cancel) {
+    if enabled && let CheckAnalysis::View(view) = analysis {
+        let selected: BTreeMap<_, _> = files
+            .iter()
+            .map(|(file, _)| (file.id(), file.as_ref()))
+            .collect();
+        match lint_files(view, selected.keys().copied(), cancel)
+            .and_then(|evidence| evidence.replay(&Policy::default(), cancel))
+        {
             Ok(records) => {
                 for record in records {
-                    if let Some(span) = record.span {
-                        by_file.entry(span.file).or_default().push(record);
+                    if cancel.check().is_err() {
+                        return BTreeMap::new();
+                    }
+                    if let Some(span) = record.span
+                        && let Some(file) = selected.get(&span.file)
+                        && let Some(item) =
+                            project(file, "kagari-lint", record, |id| view.source(id))
+                    {
+                        by_file.entry(span.file).or_default().push(item);
                     }
                 }
             }

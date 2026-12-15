@@ -714,6 +714,43 @@ pub(crate) struct DiagnosticStore {
    `(start.line, start.character, end.line, end.character, source, code, message)`
    and deduplicated before emitting `textDocument/publishDiagnostics`.
 
+#### Compiler evidence and document versions
+
+The open-file worker and the in-process workspace checker share
+[one projection](../crates/kagari-analyzer/src/check_runner.rs) from a
+physical batch of checked diagnostics. Inline modules share byte offsets
+with their containing document. The [LSP adapter](../crates/kagari-analyzer/src/language/diagnostics.rs)
+converts each [detached record](spec/error-reporting.md#source-tool-diagnostics)
+to UTF-16 using the matching source revision for each location. Only a real
+primary location can identify a document diagnostic. The primary label,
+notes, help and suggested changes remain readable in the diagnostic.
+Valid secondary locations become `relatedInformation`. A missing secondary
+location retains its explanation. Lints use the same projection with the
+`kagari-lint` source. External diagnostics still require their input receipts.
+
+The [code action handler](../crates/kagari-analyzer/src/handlers/code_actions.rs)
+checks selected diagnostics against each owning context. It combines
+compiler alternatives with the existing import, trait and lint plans.
+Compare evidence across owners before deduplicating identical edits.
+A fix proposed for one root alone cannot change a file shared with a
+disagreeing root. Each request pins the physical snapshot, open document
+versions and committed ownership graphs. Workers check editability only
+for actual targets. A code action does not wait for unrelated roots.
+
+Compiler fixes require `workspace.workspaceEdit.documentChanges` and an
+open editable document with a known client version for every edit. An
+alternative is one group. One stale, overlapping or invalid edit withholds
+the entire group. `MaybeIncorrect` requires a choice and is never preferred.
+Templates and advice remain text. Existing single-file IDE actions can
+still use `changes` on clients without versioned edits.
+
+With `dataSupport` and `resolveSupport.properties` containing `edit`, the
+server returns a deferred action. On resolution it recomputes the plan and
+checks its identity against current inputs, including related locations.
+An unchanged source revision can have a new document version after an
+identical text change. Only the actual LSP version belongs in each
+`TextDocumentEdit`. The client uses those versions when applying the group.
+
 ### 5.5 Two-Stage Lexical Index & Sound Rename Model (`kagari-analyzer/src/lexical_index.rs`)
 
 ```rust

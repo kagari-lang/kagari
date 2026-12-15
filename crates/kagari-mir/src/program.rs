@@ -7,6 +7,7 @@ pub mod construction;
 mod native;
 mod proofs;
 pub mod records;
+mod render;
 #[cfg(test)]
 mod type_exports;
 pub mod updates;

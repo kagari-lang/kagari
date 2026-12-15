@@ -1,9 +1,10 @@
 [
   {
-    "code": "KG_RESOLVE_UNKNOWN_NAME",
+    "code": "E0101",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 51,
           "path": "locals.kgr",
@@ -13,6 +14,8 @@
     ],
     "message": "unknown name `x`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 51,
       "path": "locals.kgr",

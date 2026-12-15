@@ -352,7 +352,7 @@ fn configuration_restarts_debounced_diagnostics_but_rejects_invalid_updates() {
     let publication = client.wait_diagnostics(&file, 1);
     assert_eq!(
         publication.diagnostics[0].code,
-        Some(NumberOrString::String("KG_RESOLVE_UNKNOWN_NAME".into()))
+        Some(NumberOrString::String("E0101".into()))
     );
     client.shutdown();
     assert_eq!(starts.load(Ordering::Relaxed), 2);

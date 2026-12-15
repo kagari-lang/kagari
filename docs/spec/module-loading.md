@@ -122,8 +122,9 @@ and continue executable validation.
 
 The CLI uses the same loader model as embedded hosts.
 
-The `kagari-cli` package provides the `kg` executable. A subcommand is required;
-there is no implicit file execution. See [CLI help and source tools](toolchain-tools.md)
+The `kagari-cli` package provides `kg` and the
+[explicit root compiler](toolchain-tools.md#explicit-root-compiler) `kgc`.
+Only `kg` discovers projects and runs scripts. It requires a subcommand. See [CLI help and source tools](toolchain-tools.md)
 for help, formatting, linting and offline inspection.
 
 - `kg check [FILE.kgr]` checks a file or the selected package closures;
@@ -176,11 +177,13 @@ Embedding hosts supply their own approved providers. Only declared module trees
 and dependencies are captured, with the loader's canonical-path and resource limits.
 Workspace ownership, dependency names and source visibility remain package/HIR rules.
 
-Project `build` defaults to `<workspace>/target/kagari/programs`. An explicit
-`-o PATH` overrides only the selected root's path. Dependency files stay in
-shared storage. Publication there is atomic and checks existing bytes before
-reuse. See [build inputs and updates](packages.md#build-inputs-and-updates) for
-output identity. Source and project `run` prepare verified code directly without
+Project `build` publishes a [complete generation](toolchain-tools.md#managed-build-products)
+under `<workspace>/target/kagari/` by default. Use `--target-dir DIR` to
+select another parent. An explicit `-o PATH` requests an additional copy
+of the selected root. See [build inputs and updates](packages.md#build-inputs-and-updates)
+for the identities of the generation and its products.
+
+Source and project `run` prepare verified code directly without
 publishing a build product or printing a `built` path. Both project commands use
 the same package acquisition, lockfile policy and structured registrations.
 Neither reads or writes generated Native declarations. `run --output` is invalid.

@@ -193,21 +193,15 @@ fn host_facades_do_not_override_local_shadowing_or_duplicate_export_errors() {
 #[test]
 fn invalid_imports_and_calls_keep_neighbor_facts_but_block_codegen() {
     let cases = [
-        (
-            "use missing::echo; fn good() -> i32 { 42 }",
-            "KG_RESOLVE_UNKNOWN_NAME",
-        ),
+        ("use missing::echo; fn good() -> i32 { 42 }", "E0101"),
         (
             "use demo::echo as same; use demo::echo as same; fn good() -> i32 { 42 }",
-            "KG_RESOLVE_DUPLICATE_IMPORT",
+            "E0106",
         ),
-        (
-            "use demo::echo as good; fn good() -> i32 { 42 }",
-            "KG_RESOLVE_DUPLICATE_IMPORT",
-        ),
+        ("use demo::echo as good; fn good() -> i32 { 42 }", "E0106"),
         (
             "fn bad() { demo::echo(true); } fn good() -> i32 { 42 }",
-            "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
+            "E0204",
         ),
     ];
     for (text, code) in cases {

@@ -9,8 +9,7 @@ use crate::{
     tests::{authored_sources, with_foundation_sources, with_standard_sources},
     typeck::table::CallTarget,
 };
-use kagari_base::cancellation::CancellationToken;
-use kagari_base::identity::ModuleIdentity;
+use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity, span::Span};
 use kagari_hir::hir::ids::BodyOwner;
 use kagari_source::identity::FileId;
 use kagari_source::{
@@ -333,7 +332,7 @@ fn method_catalog_preserves_checked_bounds_beside_an_invalid_constraint() {
         file.analyze(&Default::default()).unwrap().diagnostics()[0]
             .kind
             .code(),
-        "KG_TYPE_UNKNOWN_TRAIT"
+        "E0114"
     );
     let authoring_facts = file.analyze(&Default::default()).unwrap().clone();
     let facts = authoring_facts.facts();
@@ -381,13 +380,18 @@ fn duplicate_trait_and_impl_methods_are_diagnosed_before_codegen() {
         let file = insert(&mut sources, "root", text);
         let snapshot = analyze(&mut SemanticDb::default(), &sources);
         let file = snapshot.module(file).unwrap();
-        assert!(
-            file.analyze(&Default::default())
-                .unwrap()
-                .diagnostics()
-                .iter()
-                .any(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_METHOD")
-        );
+        let duplicate = file
+            .analyze(&Default::default())
+            .unwrap()
+            .diagnostics()
+            .iter()
+            .find(|d| d.kind.code() == "E0111")
+            .unwrap();
+        let mut sites = text
+            .match_indices("get")
+            .map(|(index, _)| Span::new(index, index + 3));
+        assert_eq!(duplicate.related(), sites.next());
+        assert_eq!(duplicate.span, sites.next());
         assert!(
             file.analyze(&Default::default())
                 .unwrap()
@@ -501,7 +505,7 @@ fn imported_method_contract_edits_invalidate_consumers_and_preserve_old_snapshot
         invalidated
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_TYPE_RETURN_TYPE_MISMATCH")
+            .any(|d| d.kind.code() == "E0229")
     );
     let mut fresh_db = SemanticDb::default();
     let fresh_declarations = fresh_db

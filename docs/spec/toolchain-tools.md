@@ -1,7 +1,7 @@
 # Toolchain tools
 
-`kg` requires one of six explicit subcommands: `run`, `build`, `check`, `fmt`,
-`lint` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list;
+Run `kg` with an explicit subcommand such as `run`, `build`, `check`, `fmt`,
+`lint`, `explain` or `inspect`. `kg --help`, `kg -h` and `kg help` print the command list.
 `kg help <COMMAND>` and `kg <COMMAND> --help` (or `-h`) print command-specific
 help. Help goes to stdout and exits 0. With no arguments, `kg` prints usage to
 stderr and exits 2. Unknown subcommands and bare file paths are usage errors.
@@ -14,10 +14,82 @@ and required language checks as CLI compilation; neither emits MIR, bytecode or
 native products. See [CLI loading](module-loading.md#cli-loading) for dependency
 resolution, filesystem boundaries, output defaults and execution commands.
 
+## Explicit root compiler
+
+`kgc` compiles one explicit root without searching for projects, locks or
+implicit libraries. It follows declared modules within the parent directory
+of the input. `--single-file` reads only the named source. Without an explicit
+`--name`, this mode has the same identity and stripped output as `kg build FILE`.
+Library roots always have a name. For named and module tree roots the
+compiler derives identity from the physical source origin and the logical
+name, defaulting to the input stem.
+
+```sh
+kgc main.kgr --kind app --std io --emit kapp,mir,dep-info --out-dir build
+kgc rules.kgr --name combat --kind pkg --strip-debug -o combat.kbc
+kgc standalone.kgr --single-file --profile release --overflow-checks on
+```
+
+- `--kind pkg` (default) emits a package. `--kind app` requires a runnable
+  application. Use `--emit` to request a comma-separated subset of the
+  matching binary (`kbc` or `kapp`), `mir` and `dep-info`. MIR text describes
+  the same verified lowering used for bytecode. A dep-info-only request
+  checks the sources without generating code.
+- Choose `--std all` (default), `--std none`, or a comma-separated list of
+  `collections`, `math`, `json`, `random`, `debug` and `io`. Required group
+  dependencies, Core and Alloc remain available.
+- Module tree builds retain optional source text by default. Use
+  `--strip-debug` to omit it. Required anchors and verification evidence
+  remain in the product. A single-file build always omits source text.
+- `-o` accepts one output with the corresponding extension. Otherwise the
+  compiler writes `NAME.kbc`, `NAME.kapp`, `NAME.mir` or `NAME.d` beside the
+  root or under `--out-dir`. All requested outputs are prepared before
+  replacement. Each file is replaced independently. A write failure can
+  leave previously replaced files available.
+- The UTF-8 depfile has one GNU Make rule with the output paths and all
+  physical source prerequisites. Use ordinary single expansion. The writer
+  escapes spaces, `#`, `$` and drive colons, uses forward slashes on Windows
+  and rejects ambiguous filenames, including control characters and wildcard
+  syntax. Embedded providers, absent candidates and unreferenced files do
+  not appear. An external build rule must detect new module candidates.
+
+### Library units
+
+Use a [compiler pair](artifacts.md#compiler-inputs) to build another root
+without the upstream source tree. For example, after the first two commands
+the server needs only its own sources and the two unit directories.
+
+```sh
+kgc rules/src/lib.kgr --name rules --kind lib --emit unit,dep-info --out-dir build/rules
+kgc combat/src/lib.kgr --name combat --kind lib --extern formula=build/rules --out-dir build/combat
+kgc server.kgr --extern combat=build/combat --dep-unit build/rules --out-dir build/server
+```
+
+- `--kind lib` writes `unit.kmeta` and `unit.kimpl` in `--out-dir`, defaulting
+  to `NAME.unit` beside the source. Select `unit` (default), `metadata` or
+  `dep-info` with `--emit`. A unit already includes metadata. Metadata alone
+  defaults to `NAME.kmeta` and supports `-o`. A library has no MIR or
+  `--strip-debug` output option.
+- Repeat `--extern ALIAS=DIR` for direct imports. Supply the rest of the
+  selected closure once per package using `--dep-unit DIR`. Only combat sees
+  `formula` above. Supply the same Std selection, effective overflow policy
+  and any required [Host aliases and contracts](#host-contract-inputs).
+  Missing, duplicate, unrelated or conflicting units fail the request.
+- The compiler reads the two fixed members of each explicit directory.
+  Paths must be stable during acquisition. Links, reparse points and
+  non-regular members are rejected. A depfile includes both member paths,
+  contract files and actual root sources. It omits the library's original
+  source paths. Even an incremental hit requires the current inputs.
+- A package with companions writes each `dep-DIGEST.kbc` beside the root.
+  Use `--out-dir` for multi-file output. Companions are replaced before
+  their root. Pass each reported dependency to `kg run` with `--dep`.
+  An application combines its selected suppliers into one file.
+
 ## Script integer overflow
 
-`kg build` and `kg run` on source files or projects default to the checked
-development profile. `--release` selects the wrapping script profile.
+`kgc`, `kg build` and `kg run` on source files or projects default to
+`--profile dev` with checked arithmetic. Use `--profile release` or its
+shortcut `--release` for the wrapping script profile.
 `--overflow-checks on|off` overrides the profile in either argument order.
 These options also apply when building an application or trusted AOT bundle.
 
@@ -29,7 +101,7 @@ kg run main.kbc
 ```
 
 The last two commands inspect and execute the checked artifact. Running a
-`.kbc`, `.kapp` or AOT bundle rejects both build flags. Inspect reports
+`.kbc`, `.kapp` or AOT bundle rejects source build flags. Inspect reports
 `integer_overflow`. For the embedding API, use
 `Engine::builder().with_overflow_checks(false)` for source builds or
 `ArtifactOptions::release().with_overflow_checks(true)` for a checked export.
@@ -61,6 +133,93 @@ For one standalone file, `kg build --app main.kgr` writes `main.kapp` next
 to the source. Use `kg build main.kgr` to emit a package, including a library
 without an entry.
 
+## Managed build products
+
+Project builds publish under `<target-dir>/kagari/`. The default target
+directory is the workspace's `target/`. Use the same `--target-dir DIR`
+for building and cleaning a shared target. For example, to build a release
+application and later reclaim this package's managed release products, use
+
+```sh
+kg build -p server --release --app --target-dir out -o server.kapp
+kg clean -p server --release --target-dir out
+```
+
+Within `dev/` or `release/`, `deps/<digest>.kbc` and `deps/<digest>.kapp` are
+immutable products. Each `roots/<scope>/` belongs to one workspace, package
+selection, profile and delivery kind. A build replaces `current.build.json`
+only after the entire root and companion set is available. Under the same
+lock it refreshes a convenience copy such as `server.kapp`, then any explicit
+`-o` copy. Keep explicit outputs outside the managed store. Use paths from
+one report together and copy them before cleaning if they must outlive the
+build. Running an existing artifact never searches these directories.
+
+A failed export returns a nonzero status with `KG_OUTPUT` and the destination.
+The committed products remain available under their immutable paths. Retry
+the request to restore a missing output from a validated generation. An
+earlier failure before commit leaves the previous generation in place and
+omits it from this request's report. No build installs code in a live host.
+
+`kg clean` defaults to both profiles and all roots of the current workspace.
+Use `--release` for release alone or `-p NAME` to restrict package ownership.
+Cleanup validates the store and accounts for other roots before deleting
+recognized products. It leaves the permanent lock, ownership metadata,
+SDK declarations, other workspaces, unrelated files and explicit copies
+alone. Managed paths reject symbolic links and Windows reparse points.
+The host must control the target tree and prevent outside processes from
+replacing directories while commands run.
+
+### Project check workers
+
+For a project build, `kg build -j N` or `--jobs N` sets a positive limit on
+simultaneous package checks, including the caller. The default uses available
+parallelism. Each root checks up to 32 packages concurrently. Lower the limit
+to reduce the number of worker stacks. A limit of one checks serially.
+The scheduler joins each ready group before starting the next. Package
+cycles fall back to serial checking. Workers share resolved declarations
+and constant prerequisites. Each ready package runs once in a selected
+closure. Packaging, publication and reporting retain selection order.
+The limit does not affect the cache key.
+
+If checking fails only in [participating dependencies](packages.md#graph-resolution-and-locking),
+`KG_BLOCKED` names the blockers. The build omits the affected product even
+when a previous successful generation remains on disk.
+
+## Exact build reuse
+
+For a project, `kg build` reuses a verified generation by default in dev.
+Use `--incremental` to opt in for release or `--no-incremental` to force
+compilation. Both paths publish managed outputs. For explicit files use
+`kgc --incremental DIR` to cache successful products under
+`DIR/kagari/standalone/`. The default `--no-incremental` bypasses that store.
+Hits recheck complete library pairs or executable graphs and regenerate
+dep-info for the current inputs and destinations. Metadata and dep-info
+without another product bypass this cache. Oversized products
+can still be written without entering the standalone cache.
+
+Every request repeats discovery and matches captured content, provider
+identity, effective options, toolchain and requested products. A hit checks
+the complete delivery before recreating exports. Missing or damaged cache
+data triggers recomputation. Unsafe paths or invalid ownership can still
+fail the request. Failed builds supply no hits. Check and lint perform their
+own analysis. An executable hit supplies no SDK source replay state.
+
+After a project miss, incremental builds can rebind selected
+[checked functions and MIR instances](../architecture.md#local-compiler-sessions)
+from up to two successful builds of the same root. Keep the target
+directory private to trusted local writers. Checksums detect corruption,
+which causes a miss. They do not authenticate a writer. Each root can own
+a `sessions.bin` with two bounded records (at most 32 MiB each) and a
+separate ownership claim. The manifest commits before session replacement.
+An interrupted replacement may lose reuse. A verified delivery remains
+available. Cleanup checks the claim even for a damaged session.
+
+For example, editing the value returned by a helper can leave the caller's
+checked body valid. Changing the helper signature can invalidate all bodies
+in the capture. The build still acquires current sources, binds declarations,
+checks unsupported bodies, plans concrete demands and verifies the result.
+Partial reuse reports a built root. Only a complete verified hit is fresh.
+
 ## Native execution options
 
 With the CLI `jit` feature, `kg run --jit <FILE.kgr>` checks and prepares Compact
@@ -79,6 +238,30 @@ other bodies may interpret. The `Some(Native): VALUE` label describes the entry
 route, not the backend of every callee. The [JIT](jit.md) and [AOT](aot.md)
 contracts describe preparation and deployment limits.
 
+## Host contract inputs
+
+Supply [SDK contracts](embedding-api.md#compile-only-host-contracts) to a
+single project root selected by `kg check`, `kg lint` or `kg build`. Use
+`kgc` for a source file. For example, to expose the exported game package
+as `api` to the caller, use
+
+```sh
+kg check -p rules --host-contract api=game.contract
+kg lint -p rules --host-contract api=game.contract
+kg build -p rules --host-contract api=game.contract
+kgc rules.kgr --host-contract api=game.contract --emit kbc,dep-info --out-dir out
+```
+
+Repeat the option for independent providers. Paths resolve from the current
+directory and respect an explicit project input root. The import cannot
+shadow a manifest dependency, acquire a Host source package or replace a
+lock entry. The alias and the complete provider evidence participate in
+build identity. Moving an unchanged contract updates dep-info.
+
+The contract has no Rust callbacks. Use a package and load it in a host
+that supplies compatible implementations. The option is unavailable for
+applications or `kg run`. A missing runtime binding remains a link error.
+
 ## Editor declaration inputs
 
 The editor checks effective project buffers, bundled core/alloc and authored
@@ -94,6 +277,11 @@ revisions and scopes.
 The checker reads `host struct Player` from the exported declaration. It
 does not infer a Host handle from the URI, an import alias or a hidden schema.
 An exported document has an ordinary editor overlay over its disk text.
+For SDK-generated declarations, a [conflict](packages.md#editor-declaration-exports)
+with published or independently supplied evidence blocks affected semantic
+requests, including edits. The language server reports the stale module and
+checks again after the document or its scope changes. Other project contexts
+can continue using their own declarations.
 Navigation uses the real file URI and parsed range, never Rust locations or
 synthetic registration spans. None of this publishes files on behalf of CLI
 `check`, `lint`, `build` or `run`, or installs a callback.
@@ -112,7 +300,9 @@ kg check --syntax-only script.kgr
 kg lint -p app -D warnings
 kg lint script.kgr -A unused_binding
 kg lint --list-rules
-kg lint --explain unnecessary_var
+kg explain E0204
+kg explain argument-type-mismatch
+kg explain unnecessary_var
 ```
 
 Without a file, discovery starts at the nearest `Kagari.toml`, or the manifest
@@ -140,8 +330,14 @@ before semantic checking. CLI source commands analyze Native registrations direc
 check and lint do not publish generated declaration files or emit executables.
 
 Only fmt supports stdin (`--stdin` or `-`). It writes formatted text to stdout
-and diagnostics to stderr; `--check` is rejected with stdin. Check/lint support
-`--message-format human|json`; fmt reports to stderr. `check --syntax-only`
+and diagnostics to stderr. It rejects `--check` with stdin. Check, lint, build
+and `kgc` support `--message-format human|short|json`. Run accepts human and
+short diagnostics during compilation. These commands accept `--color auto|always|never`,
+`--progress auto|always|never` and `--quiet` (also `-q`).
+For human or short diagnostics, `--error-limit N` defaults to 30. Zero shows
+every collected error. An explicit limit conflicts with JSON, which always
+reports every collected diagnostic. Formatting and inspection keep their
+own output options. `check --syntax-only`
 requires one `.kgr` file and reports parser diagnostics without resolving imports,
 installing providers or checking types. Rule help loads no project or engine.
 These tools reject execution/JIT/output options. There is no autofix mode.
@@ -208,7 +404,14 @@ resolution, typing, declaration and boundary diagnostics never enter lint policy
 
 All six default to **warn**. Findings include source locations and explanatory
 notes, with no executable edits. The static [registry](../../crates/kagari-lint/src/registry.rs)
-is also exposed by `--list-rules` and `--explain RULE`.
+is also exposed by `kg lint --list-rules` and `kg explain RULE`.
+
+`kg explain` works outside a project. It accepts a compiler code such as
+`E0204` or `e0204`, an exact slug such as `argument-type-mismatch`, or a
+lint name. Compiler entries include an example and a correction. An unknown
+query is a usage error (exit 2) and may include one nearby spelling.
+Human check and lint output can end with one explanation hint for a
+reported compiler rule or lint.
 
 | Rule | Scope and rationale | Warn / accepted example | Limits and exemptions |
 | --- | --- | --- | --- |
@@ -301,34 +504,94 @@ applicable filesystem permissions is not promised.
 
 ## Output contracts
 
-Source-tool human diagnostics use retained source excerpts and one-based positions; tabs use
-four-column stops and Unicode text is preserved. The presentation record and
-renderer require neither HIR objects nor a runtime. See [diagnostic ownership](error-reporting.md#source-tool-diagnostics).
+Human and short diagnostics go to stderr. Both use one-based line numbers
+and UTF-8 byte columns. Short output emits one escaped line per diagnostic,
+including its primary label and any distinct root context. A successful
+check with no diagnostics is silent in short mode. For example, checking
+`fn f() -> i32 { true }` can report the following.
+
+```text
+/work/main.kgr:1:17: error[E0229]: return type mismatch in function `f`: expected `i32`, found `bool` (main.kgr)
+```
+
+Human output groups labels by physical revision, shows primary ranges with
+`^` and related ones with `-`, and previews each suggested alternative as a
+group. It reads retained text through the line index. Tabs advance to the
+next four-cell stop. Markers follow whole grapheme clusters and escaped
+controls, including in cropped excerpts. Narrow terminals can show just
+locations and messages. See [diagnostic ownership](error-reporting.md#source-tool-diagnostics).
+
+Color defaults to auto on capable interactive stderr outside CI. A nonempty
+`NO_COLOR` disables auto color, including when a nonempty `CLICOLOR_FORCE`
+other than `0` requests color on a pipe. Explicit `always` or `never` overrides
+these environment defaults for text diagnostics. JSON is always uncolored.
+
+Live progress uses stderr only in human mode with cursor support and at
+least 40 columns. Auto disables progress in CI. Explicit `always` overrides
+CI suppression but still requires a suitable terminal. The CLI draws at
+most once every 50 ms except to restore status after a diagnostic batch.
+Color and cursor motion are independent. Quiet suppresses routine status,
+product lines and routine summaries. Diagnostics and machine records remain.
+Run clears the display before executing and leaves program streams alone.
 
 JSON output is newline-delimited objects on stdout, ending with one summary.
-Diagnostics have `type`, `context` (selected root), `code`, `severity`, `message`,
-nullable `location`, `labels` and `notes`. Labels contain nullable `location` and
-`message`. Locations contain slash-normalized display `path`, `revision`,
+A build emits sorted diagnostics, then one `artifact` per available product
+in context and path order. Each has a `context` (package name, explicit root
+name or standalone file), `kind` (`kbc`, `kapp`, `unit`, `metadata`,
+`mir`, `dep-info` or `aot`), `path` and ordered `dependencies` containing paths.
+A `unit` reports its metadata path with the implementation as its dependency. A failed replacement
+never advertises the failed destination or its previous contents. Already
+published products remain visible even if a later output fails.
+Every diagnostic includes `slug`, which is null for lints and operational
+errors. Diagnostics also have `type`, `context` (selected root), `code`, `severity`, `message`,
+nullable `location` and ordered arrays `labels`, `notes`, `helps` and `suggestions`.
+Labels contain nullable `location`, `style` (`primary` or `secondary`) and `message`.
+A suggestion has a `message`, an `applicability` of `machine_applicable`,
+`maybe_incorrect`, `has_placeholders` or `unspecified` and a nonempty array
+of `edits`. Each edit has a validated `location` and a `replacement` string.
+If any location fails validation, the entire alternative is omitted with a note.
+Locations contain slash-normalized display `path`, `revision`,
 `byte_start`, `byte_end`, and `start`/`end` objects with `line` and `column`.
 Ranges are end-exclusive; lines and UTF-8 byte columns are zero-based. No
 process-local file ID is serialized. A missing/stale revision or invalid range
 produces a null location with a note, never an excerpt from unrelated source.
 
 Records sort by display path, byte offset, severity, code, root context and message.
+Live human output applies that order within each completed root in selection
+order. Static and machine output apply it across the entire request.
 Root-dependent diagnostics remain separate. Spanless IO/cancellation errors use the
-same envelope. Summary counts selected roots for check/lint and captured files for
-fmt; incomplete formatting operations/discovery are separate from the file count,
+same envelope. `errors` and `warnings` count diagnostic records after applying the
+requested lint policy. One root can have several diagnostics. A denied warning
+counts once as an error and an allowed finding contributes to neither total.
+Apply the display limit after sorting, once per invocation across all
+roots. Denied lints consume the error budget. Warnings, operational errors,
+cancellation and [collection truncation](error-reporting.md#diagnostic-recovery-and-collection)
+notices remain visible. A final omission notice counts undisplayed collected
+errors, even in quiet or short output. Filtering never changes compilation,
+eligibility, counts or exit status.
+
+JSON summaries include `errors_by_code` and `warnings_by_code`, objects mapping
+each observed code to the number of findings at that final severity. The
+boolean `truncated` means a producer exceeded its diagnostic collection
+budget. In that case the totals cover the collected records only. A display
+limit never sets this flag.
+
+The summary counts selected roots for check, lint and build. A single
+standalone compilation counts once even with several outputs. Formatting
+counts captured files. Incomplete formatting operations and discovery are separate,
 not a census of unknown children. Configuration failures may have no selected root.
 Messages and excerpts are human text; codes and structured positions identify the
 machine-readable finding. For a successful standalone check:
 
 ```json
-{"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"exit_code":0}
+{"type":"summary","command":"check","succeeded":1,"failed":0,"incomplete":0,"errors":0,"warnings":0,"errors_by_code":{},"warnings_by_code":{},"truncated":false,"exit_code":0}
 ```
 
 The summary's `exit_code` matches the process result. Argument parsing errors occur
-before a report exists and use the ordinary stderr usage/error path. A failing
-reported command may additionally print its short final error on stderr.
+before a report exists and use the ordinary stderr usage/error path. After
+writing a report the command returns its status without printing a second
+error. Stream write failures remain errors. A failed compilation never
+starts the requested program.
 
 ## Static initializer tooling
 

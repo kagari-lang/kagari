@@ -1,9 +1,10 @@
 [
   {
-    "code": "KG_TYPE_INVALID_ASSIGNMENT_TARGET",
+    "code": "E0217",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 21,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "invalid assignment target: function item is not assignable",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 21,
       "path": "test.kg",

@@ -6,25 +6,23 @@ use crate::{
     aggregates::{CatalogView, implementations::search::BoundCheck},
     declarations::Declarations,
     resolver::resolved::{ResolvedName, ResolvedNames},
-    semantic::signatures::BodySignatures,
     typeck::{
-        BodyTypeEnv, TopLevelTypeIndex, TypeIndexes, applications, completion,
+        BodyTypeEnv, TypeIndexes, applications, completion,
         diagnostics::expr_diagnostic_span,
         inference::InferenceTable,
-        queries::BorrowedSema,
+        queries::{BorrowedSema, Recorder, SemaQueries},
         scalar::ScalarValue,
         state::TypeCheckState,
         trait_solver::{BODY_SEARCH_LIMITS, TraitSolver},
         ty::{TypeContext, resolve_type_in},
     },
-    typed_imports::functions::ImportedFunctions,
     types::TyExt,
 };
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
         expr::{ExprKind, literal::LiteralKind},
-        ids::{BlockId, ConstId, ExprId},
+        ids::{BlockId, ExprId},
     },
     lower::LoweredModule,
 };
@@ -35,7 +33,10 @@ use kagari_types::{
     ty::{Ty, TyKind, access::supports_array_repetition},
 };
 
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    span::Span,
+};
 use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
 use smallvec::SmallVec;
 
@@ -72,6 +73,13 @@ struct LoopValue {
     found: Option<Ty>,
 }
 
+struct ClosureReturn {
+    ty: Ty,
+    span: Span,
+    /// Expected type already reported for this explicit return during traversal.
+    reported: Option<Ty>,
+}
+
 /// Per-function/constant semantic traversal state borrowing prepared catalogs.
 ///
 /// The checker reads lowered nodes and resolved names, updates the body environment,
@@ -85,7 +93,7 @@ struct LoopValue {
 pub(crate) struct BodyChecker<'a> {
     aggregates: &'a CatalogView<'a>,
     trait_solver: TraitSolver<'a>,
-    imported_functions: &'a ImportedFunctions,
+    queries: BorrowedSema<'a>,
     declarations: &'a Declarations,
     cancel: &'a CancellationToken,
     /// Sticky stop state; recovery placeholders are discarded at the stage exit.
@@ -94,9 +102,6 @@ pub(crate) struct BodyChecker<'a> {
     visits_until_poll: u8,
     lowered: &'a LoweredModule,
     names: &'a ResolvedNames,
-    signatures: &'a BodySignatures,
-    top_level_index: &'a TopLevelTypeIndex,
-    const_values: Option<&'a HashMap<ConstId, ScalarValue>>,
     diagnostics: &'a mut SmallVec<[Diagnostic; 4]>,
     /// Mutable semantic output; node keys belong to `lowered`.
     type_table: &'a mut TypeCheckState,
@@ -110,7 +115,7 @@ pub(crate) struct BodyChecker<'a> {
     /// Expression-inference recursion depth, limited before nested inference proceeds.
     inference_depth: usize,
     /// Nested closure return observations, separate from the enclosing function.
-    closure_returns: Vec<Vec<Ty>>,
+    closure_returns: Vec<Vec<ClosureReturn>>,
     /// Body-local variables and constraints, never a reusable signature object.
     inference: InferenceTable,
     mode: CheckingMode,
@@ -143,14 +148,11 @@ impl CheckingMode {
 
 impl<'a> BodyChecker<'a> {
     fn queries(&self) -> BorrowedSema<'a> {
-        BorrowedSema {
-            aggregates: self.aggregates,
-            declarations: self.declarations,
-            signatures: self.signatures,
-            imported_functions: self.imported_functions,
-            imported_constants: &self.top_level_index.imported_constants,
-            const_values: self.const_values,
-        }
+        self.queries
+    }
+
+    pub(crate) fn record_reads(&mut self, recorder: Option<&'a Recorder>) {
+        self.queries.recorder = recorder;
     }
 
     /// Observes cancellation at a root/algorithm boundary and retains the stop state.
@@ -213,7 +215,10 @@ impl<'a> BodyChecker<'a> {
         expected_return: Ty,
     ) -> Self {
         Self {
-            imported_functions: indexes.imported_functions,
+            queries: BorrowedSema {
+                inputs: indexes,
+                recorder: None,
+            },
             aggregates: indexes.aggregates,
             trait_solver: TraitSolver::new(indexes.aggregates, indexes.cancel),
             declarations: indexes.declarations,
@@ -222,9 +227,6 @@ impl<'a> BodyChecker<'a> {
             visits_until_poll: 0,
             lowered,
             names,
-            signatures: indexes.signatures,
-            top_level_index: indexes.top_level_index,
-            const_values: indexes.const_values,
             diagnostics,
             type_table,
             function_name,
@@ -400,16 +402,15 @@ impl<'a> BodyChecker<'a> {
                 .and_then(|resolved| match resolved {
                     ResolvedName::Param(id) => env.params.get(&id).cloned(),
                     ResolvedName::Local(id) => env.locals.get(&id).cloned(),
-                    ResolvedName::Const(id) => self.top_level_index.consts.get(&id).cloned(),
-                    ResolvedName::Static(id) => self.signatures.static_type(id).cloned(),
+                    ResolvedName::Const(id) => self.queries().constant_type(id).cloned(),
+                    ResolvedName::Static(id) => self.queries().static_type(id).cloned(),
                     ResolvedName::Definition(id) => {
-                        if let Some(item) = self.top_level_index.imported_constants.get(&id) {
-                            self.type_table.insert_scalar(expr_id, item.value.clone());
-                            Some(item.value.ty())
+                        if let Some(value) = self.queries().imported_constant(&id) {
+                            self.type_table.insert_scalar(expr_id, value.clone());
+                            Some(value.ty())
                         } else {
-                            self.top_level_index
-                                .imported_statics
-                                .get(&id)
+                            self.queries()
+                                .imported_static(&id)
                                 .map(|item| self.normalize_header(&item.ty))
                         }
                     }
@@ -424,14 +425,17 @@ impl<'a> BodyChecker<'a> {
                 })
                 .unwrap_or_else(|| {
                     let name = path.names(&self.lowered.module.nodes).to_string();
-                    self.diagnostics.push(
+                    let mut diagnostic =
                         Diagnostic::error(if self.names.expr_resolution(expr_id).is_some() {
                             DiagnosticKind::InvalidValueTarget { name }
                         } else {
                             DiagnosticKind::UnknownName { name }
                         })
-                        .with_span(self.lowered.module.expr_span(expr_id)),
-                    );
+                        .with_span(self.lowered.module.expr_span(expr_id));
+                    if let Some(replacement) = self.names.spellings.get(&expr_id) {
+                        diagnostic = diagnostic.with_spelling(replacement.clone());
+                    }
+                    self.diagnostics.push(diagnostic);
                     Ty::error()
                 }),
             ExprKind::Literal(literal)
@@ -646,7 +650,7 @@ impl<'a> BodyChecker<'a> {
                 else_branch,
             } => self.infer_if_type(condition, *then_branch, *else_branch, env, expected),
             ExprKind::Match { scrutinee, arms } => {
-                self.infer_match_type(*scrutinee, *arms, env, expected)
+                self.infer_match_type(expr_id, *scrutinee, *arms, env, expected)
             }
             ExprKind::StructInit {
                 path, fields, base, ..
@@ -702,7 +706,7 @@ impl<'a> BodyChecker<'a> {
                             if self.interrupted() {
                                 return None;
                             }
-                            let contract = self.aggregates.enumeration(&instance.declaration)?;
+                            let contract = self.queries().enum_signature(&instance.declaration)?;
                             let substitution = contract
                                 .generic_params
                                 .iter()

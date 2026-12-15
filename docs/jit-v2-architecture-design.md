@@ -5130,3 +5130,26 @@ the cost of scanning separately from the number of cycles. Then
 move the dense-choice proof ahead of call planning if it can replace
 the late recognizer. Revisit mutable fields and indexed windows with
 the original checked paths as recovery.
+
+### JV102 Refresh the compiler and embedding baseline
+
+Merge `b1232e37e` after JV101. Reconcile two import groups in
+[Native execution](../crates/kagari-runtime/src/vm/native.rs).
+Preserve the checked interface carrier and scalar predicate alongside
+the new heap and DTO type context. The [binding owner](../crates/kagari-runtime/src/native/binding.rs)
+still owns the installed Ordering result and its optional wrapper.
+The new [concrete body reuse](../crates/kagari-compiler/src/source/lower/function/reuse.rs)
+is a source compilation decision. No new source dependency at load.
+Rebuild the workers and compare their own checked products. The
+Buffer and HashMap declarations changed. Treat the initial collector
+controls on `d6cfffdc4` as historical.
+
+Five Native interface cases and rooted Host reentry, five compact
+JIT cases, five SDK snapshot, UI and async cases, three incremental
+compiler cases and three cancellation cases passed. The source removal
+test is a module of the CLI toolchain target. After correcting the
+target name that test passed as well. Local gates passed. Full and
+other platform combinations remain with CI. The eight-crate count
+went from 121252 to 129123 production lines and 93179 to 96978
+test lines across this upstream integration. Keep this increase
+separate from optimization changes.

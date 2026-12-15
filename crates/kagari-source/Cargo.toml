@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+diagnostic-help = []
+
 [dependencies]
 kagari-base.workspace = true
 serde.workspace = true

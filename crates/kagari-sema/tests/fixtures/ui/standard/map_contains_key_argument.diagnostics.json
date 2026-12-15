@@ -1,18 +1,30 @@
 [
   {
-    "code": "KG_TYPE_ARGUMENT_TYPE_MISMATCH",
+    "code": "E0204",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "expected `String`, found `i32`",
         "span": {
           "end": 106,
           "path": "test.kg",
           "start": 105
         }
+      },
+      {
+        "style": "secondary",
+        "message": "parameter `key` expects `String`",
+        "span": {
+          "end": 2464,
+          "path": "kagari-std:///std/collections/hash/map.kgr",
+          "start": 2458
+        }
       }
     ],
-    "message": "argument type mismatch for parameter `key` in `contains_key`: expected `String`, found `i32`",
+    "message": "argument type mismatch for parameter `key` in `contains_key`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 106,
       "path": "test.kg",

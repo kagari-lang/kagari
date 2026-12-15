@@ -30,6 +30,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
+    declarations::collection::CollectionDemand,
     decode_limits::MAX_FUNCTIONS,
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     heap::ArrayKind,
@@ -50,6 +51,7 @@ use self::{
     constants::Constants,
     control::Projection,
     demand::{PublicationDemands, RetainedDemands},
+    entry::{CollectionBindings, EntryLink},
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     inline::ScalarAction,
@@ -76,6 +78,7 @@ pub(crate) mod compiled;
 mod constants;
 mod control;
 mod demand;
+pub(crate) mod entry;
 pub(super) mod hashing;
 mod host;
 pub(super) mod inline;
@@ -202,6 +205,12 @@ pub enum LinkError {
     #[error("cannot link DTO schema {0:?}: its declaration differs from the installation")]
     DtoSchema(DefinitionId),
 
+    #[error("cannot link {operation} for {demand}")]
+    DtoCollection {
+        demand: Box<CollectionDemand>,
+        operation: &'static str,
+    },
+
     #[error("compact lineage native slot limit exceeded")]
     NativeSlotLimit,
 
@@ -224,6 +233,7 @@ impl From<DefinitionReferenceError> for LinkError {
 
 /// A checked named binding holds a lineage-stable slot, not a raw authored
 /// occurrence (which might identify a different implementation next epoch).
+#[derive(Debug)]
 pub(super) struct NamedEntry {
     lineage_id: u64,
     slot: FunctionRef,
@@ -286,6 +296,7 @@ pub(super) struct CodeLease {
     bodies: Box<[PreparedFunc]>,
     pub(super) aggregates: AggregateContracts,
     pub(super) dto_schemas: DtoSchemas,
+    pub(super) collections: CollectionBindings,
     pub(super) compiled: CompiledCode,
     closure_tags: Option<ClosureTags>,
 }
@@ -347,23 +358,6 @@ impl ProgramImage {
 
     pub(super) fn epoch(&self) -> u64 {
         self.code.epoch()
-    }
-
-    fn bind_named(&self, slot: FunctionRef) -> Option<NamedEntry> {
-        let active = self.active_funcs.get(slot.index())?;
-        Some(NamedEntry {
-            lineage_id: self.code.lineage_id(),
-            slot,
-            introduced_in: active.introduced_in,
-        })
-    }
-
-    /// Only compatible signatures can inherit a slot. The introduction proof
-    /// additionally rejects a binding made against a sibling candidate.
-    pub(super) fn resolve_named(&self, entry: &NamedEntry) -> Option<FunctionRef> {
-        let active = self.active_funcs.get(entry.slot.index())?;
-        (entry.lineage_id == self.code.lineage_id() && entry.introduced_in == active.introduced_in)
-            .then_some(entry.slot)
     }
 
     pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
@@ -752,6 +746,15 @@ impl StagedProgram {
 
         poll(cancel)?;
         let active_funcs = slots.active_slots(previous, image_id, cancel)?;
+        let lineage_id = previous.map_or(image_id, |base| base.image.code.lineage_id());
+        let collections = EntryLink {
+            lineage_id,
+            active: &active_funcs,
+            slots: &slots.by_identity,
+            bodies: &bodies,
+            facts: &facts,
+        }
+        .collections(&dto_schemas, cancel)?;
         control::select_calls(
             &mut bodies,
             &active_funcs,
@@ -766,11 +769,12 @@ impl StagedProgram {
                 overflow,
                 code: Arc::new(CodeLease {
                     image_id,
-                    lineage_id: previous.map_or(image_id, |base| base.image.code.lineage_id()),
+                    lineage_id,
                     epoch,
                     bodies: bodies.into_boxed_slice(),
                     aggregates,
                     dto_schemas,
+                    collections,
                     compiled,
                     closure_tags,
                 }),
@@ -811,28 +815,6 @@ impl StagedProgram {
             self.static_prefix,
             &self.image.static_bindings()[self.static_prefix..],
         )
-    }
-
-    pub(super) fn function_ref(&self, identity: &ConcreteFunctionIdentity) -> Option<FunctionRef> {
-        self.reload.slots.get(identity).copied()
-    }
-
-    pub(super) fn bind_named(&self, identity: &ConcreteFunctionIdentity) -> Option<NamedEntry> {
-        self.image.bind_named(self.function_ref(identity)?)
-    }
-
-    /// Resolve a verified public path, then require a closed named body.
-    pub(super) fn bind_export(&self, path: &str) -> Option<NamedEntry> {
-        let declaration = self
-            .reload
-            .facts
-            .exports()
-            .function(&self.reload.root, path)?;
-        self.bind_named(&ConcreteFunctionIdentity {
-            declaration,
-            arguments: Vec::new(),
-            generated: None,
-        })
     }
 }
 

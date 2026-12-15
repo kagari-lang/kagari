@@ -391,20 +391,8 @@ fn constructors_retain_nominal_targets_through_argument_errors() {
         .iter()
         .map(|d| d.kind.code())
         .collect::<Vec<_>>();
-    assert_eq!(
-        codes
-            .iter()
-            .filter(|code| **code == "KG_TYPE_CALL_ARITY_MISMATCH")
-            .count(),
-        1
-    );
-    assert_eq!(
-        codes
-            .iter()
-            .filter(|code| **code == "KG_TYPE_ARGUMENT_TYPE_MISMATCH")
-            .count(),
-        1
-    );
+    assert_eq!(codes.iter().filter(|code| **code == "E0215").count(), 1);
+    assert_eq!(codes.iter().filter(|code| **code == "E0204").count(), 1);
     let targets = facts
         .lowered
         .module

@@ -10,7 +10,8 @@ use std::slice;
 
 use super::*;
 use crate::source::lower::{
-    ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions, module_contract,
+    MirLoweringError, ModuleLowering, ModuleLoweringInputs, instances::MirLoweringOptions,
+    module_contract,
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
@@ -29,6 +30,7 @@ use kagari_exec::{
     },
 };
 use kagari_sema::program::CheckedProgram;
+use kagari_source::diagnostic::DiagnosticKind;
 
 fn inventory(module: &CheckedProgram) -> Vec<NamedDeclaration> {
     let input = compilation(module);
@@ -212,13 +214,21 @@ fn contract_batches_materialize_each_concrete_demand_product() {
         max_generic_instances: 0,
         ..Default::default()
     };
-    assert!(
-        ModuleLowering::initialize(module, &inputs, &limited)
-            .and_then(|mut state| {
-                state.process(&delta, &inputs, &limited)?;
-                state.finish(&inputs, &limited)
-            })
-            .is_err()
+    let mut state = ModuleLowering::initialize(module, &inputs, &limited).unwrap();
+    let Err(MirLoweringError::Diagnostic(diagnostic)) = state.process(&delta, &inputs, &limited)
+    else {
+        panic!("expected the retained request to exceed the instance limit");
+    };
+    assert_eq!(
+        diagnostic.kind,
+        DiagnosticKind::CompileLimitExceeded {
+            resource: "generic instances",
+            limit: 0,
+        }
+    );
+    assert_eq!(
+        diagnostic.span, None,
+        "retained requests have no caller span"
     );
 }
 

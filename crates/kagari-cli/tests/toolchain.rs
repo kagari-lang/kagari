@@ -1,11 +1,8 @@
 //! Actual command/output contracts; semantic rule cases live in kagari-lint.
 
-use kagari::{
-    engine::source::{SourceSession, prepare, standard},
-    error::EmbeddingError,
-};
+use kagari::engine::source::{SourceSession, prepare, standard};
 use kagari_base::{cancellation::CancellationToken, identity::MAX_IDENTITY_PATH_BYTES};
-use kagari_bytecode::artifact::{ArtifactKind, CompactArtifact};
+use kagari_bytecode::artifact::CompactArtifact;
 use kagari_package::{
     filesystem::FilesystemSources,
     project::{ProjectInputs, ProjectOptions},
@@ -17,173 +14,203 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_stdlib::{io, portable};
-use serde_json::{Value as JsonValue, from_slice};
-use std::{collections::BTreeMap, fs, path::Path, process::Output};
+use std::{fs, path::Path};
 
+mod contracts;
+mod libraries;
+mod managed;
 mod support;
 mod ui;
 
 use support::Project;
-
-fn records(output: &Output) -> Vec<JsonValue> {
-    output
-        .stdout
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| from_slice(line).unwrap())
-        .collect()
-}
+use ui::wire;
 
 #[test]
-fn modular_project_runs_with_explicit_packages_or_a_copied_application() {
-    let source = Project::new();
-    let graph = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kagari/tests/fixtures/sdk/graph");
-    let copy = |path: &str| source.write(path, &fs::read_to_string(graph.join(path)).unwrap());
-    copy("Kagari.toml");
-    source.write("src/lib.kgr", include_str!("fixtures/diamond-entry.kgr"));
-    for name in ["combat", "loot", "rules"] {
-        copy(&format!("{name}/Kagari.toml"));
-        copy(&format!("{name}/src/lib.kgr"));
-    }
-    let built = source.run(&["build", "-o", "server.kbc"]);
-    assert!(built.status.success(), "{built:?}");
-    let report = String::from_utf8(built.stdout).unwrap();
-    let mut lines = report.lines();
-    let root = lines
-        .next()
-        .unwrap()
-        .strip_prefix("built server: ")
-        .unwrap();
-    assert_eq!(
-        Path::new(root).canonicalize().unwrap(),
-        source.0.join("server.kbc")
-    );
-    let dependencies: BTreeMap<_, _> = lines
-        .map(|line| {
-            line.strip_prefix("  dependency ")
-                .unwrap()
-                .split_once(": ")
-                .unwrap()
-        })
-        .collect();
-    assert_eq!(
-        dependencies.keys().copied().collect::<Vec<_>>(),
-        ["combat", "loot", "rules"]
-    );
-    assert_eq!(report.lines().count(), 4);
-    let mut args = vec![
-        "inspect",
-        root,
-        "--dep",
-        dependencies["loot"],
-        "--dep",
-        dependencies["combat"],
-    ];
-    let missing = source.run(&args);
-    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
-    assert!(
-        missing.stdout.is_empty(),
-        "missing dependency must prevent disassembly"
-    );
-    let diagnostic = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        diagnostic.contains("artifact dependency") && diagnostic.contains("--dep PATH"),
-        "{missing:?}"
-    );
-    args.extend(["--dep", dependencies["rules"], "--list-functions"]);
-    let inspection = source.run(&args);
-    assert!(inspection.status.success(), "{inspection:?}");
-    let listing = String::from_utf8(inspection.stdout).unwrap();
-    assert!(listing.contains("delivery: Package"), "{listing}");
-    assert_eq!(listing.matches("dependency: ").count(), 3, "{listing}");
-    assert!(
-        listing.contains("main") && listing.contains("bonus"),
-        "{listing}"
-    );
-    args[0] = "run";
-    args.pop();
-    let run = source.run(&args);
-    assert!(run.status.success(), "{run:?}");
-    assert_eq!(run.stdout, b"score=42\n");
+fn kgc_emits_one_explicit_module_tree_without_workspace_discovery() {
+    let project = Project::new();
+    project.write("Kagari.toml", "[broken");
+    project.write("Kagari.lock", "[broken");
+    project.write("unused.kgr", "fn (");
+    project.write("main.kgr", include_str!("fixtures/standalone/main.kgr"));
+    project.write("bonus.kgr", include_str!("fixtures/standalone/bonus.kgr"));
 
-    let app = source.run(&["build", "--app", "-o", "server.kapp"]);
-    assert!(app.status.success(), "{app:?}");
-    assert_eq!(String::from_utf8(app.stdout).unwrap().lines().count(), 1);
-    let clean = Project::new();
-    fs::copy(source.0.join("server.kapp"), clean.0.join("server.kapp")).unwrap();
-    let package = fs::read(root).unwrap();
-    drop(source);
-    let app = clean.run(&["run", "server.kapp"]);
-    assert!(app.status.success(), "{app:?}");
-    assert_eq!(app.stdout, run.stdout);
-    let inspection = clean.run(&["inspect", "server.kapp", "--list-functions"]);
-    assert!(inspection.status.success(), "{inspection:?}");
-    let listing = String::from_utf8(inspection.stdout).unwrap();
-    assert!(listing.contains("delivery: Application"), "{listing}");
-    assert!(!listing.contains("dependency: "), "{listing}");
-    assert!(
-        listing.contains("main") && listing.contains("bonus"),
-        "{listing}"
-    );
-    let bytes = fs::read(clean.0.join("server.kapp")).unwrap();
-    assert_eq!(
-        ArtifactKind::detect(&bytes).unwrap(),
-        ArtifactKind::Application
-    );
-    fs::write(clean.0.join("renamed.kapp"), package).unwrap();
-    fs::write(clean.0.join("renamed.kbc"), bytes).unwrap();
-    for args in [["run", "renamed.kapp"], ["inspect", "renamed.kbc"]] {
-        let error = clean.run(&args);
-        assert_eq!(error.status.code(), Some(1), "{error:?}");
-        assert!(error.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&error.stderr).contains("header and suffix disagree"),
-            "{error:?}"
+    let compile = |providers: &str, dir: &str, format: &str| {
+        project.kgc(&[
+            "main.kgr",
+            "--name",
+            "rules",
+            "--kind",
+            "app",
+            "--profile",
+            "release",
+            "--std",
+            providers,
+            "--incremental",
+            "cache",
+            "--emit",
+            "kapp,mir,dep-info",
+            "--out-dir",
+            dir,
+            "--message-format",
+            format,
+            "--progress",
+            "always",
+        ])
+    };
+    let built = compile("io", "out", "json");
+    assert!(built.status.success(), "{built:?}");
+    let json = wire::report(&built, "build", [1, 0, 0]);
+    let expected = [
+        ("dep-info", "rules.d"),
+        ("kapp", "rules.kapp"),
+        ("mir", "rules.mir"),
+    ];
+    assert_eq!(json.artifacts.len(), expected.len(), "{json:?}");
+    for (artifact, (kind, file)) in json.artifacts.iter().zip(expected) {
+        assert_eq!(artifact.context, "rules");
+        assert_eq!(artifact.kind, kind);
+        assert!(artifact.dependencies.is_empty(), "{artifact:?}");
+        assert_eq!(
+            project.0.join(&artifact.path).canonicalize().unwrap(),
+            project.0.join("out").join(file)
         );
     }
-    let error = clean.run(&["run", "server.kapp", "--dep", "absent.kbc"]);
-    assert_eq!(error.status.code(), Some(2), "{error:?}");
-    assert!(error.stdout.is_empty());
+    let mir = fs::read_to_string(project.0.join("out/rules.mir")).unwrap();
+    assert!(mir.contains("overflow=Wrapping"));
     assert!(
-        String::from_utf8_lossy(&error.stderr).contains("cannot supplement"),
-        "{error:?}"
+        mir.lines()
+            .any(|line| line.starts_with("fn ") && line.contains("main"))
     );
+    let dep_info = fs::read_to_string(project.0.join("out/rules.d")).unwrap();
+    let (targets, inputs) = dep_info.split_once(": ").unwrap();
+    assert!(
+        targets.contains("rules.kapp") && targets.contains("rules.mir"),
+        "{targets}"
+    );
+    for expected in ["main.kgr", "bonus.kgr"] {
+        assert!(inputs.contains(expected), "{inputs}");
+    }
+    for excluded in ["unused.kgr", "Kagari.toml", "Kagari.lock"] {
+        assert!(!inputs.contains(excluded), "{inputs}");
+    }
+    let cache_entries = || {
+        fs::read_dir(project.0.join("cache/kagari/standalone"))
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "cache"))
+            .collect::<Vec<_>>()
+    };
+    let initial = cache_entries();
+    assert_eq!(initial.len(), 1);
+    let replay = compile("io", "copy", "json");
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(cache_entries(), initial);
+    let copied = wire::report(&replay, "build", [1, 0, 0]);
+    assert_eq!(copied.artifacts.len(), expected.len());
+    for (artifact, (_, file)) in copied.artifacts.iter().zip(expected) {
+        assert_eq!(
+            project.0.join(&artifact.path).canonicalize().unwrap(),
+            project.0.join("copy").join(file)
+        );
+    }
+    for file in ["rules.kapp", "rules.mir"] {
+        let bytes = |dir: &str| fs::read(project.0.join(dir).join(file)).unwrap();
+        assert!(
+            bytes("out") == bytes("copy"),
+            "{file} changed during replay"
+        );
+    }
+    let updated = fs::read_to_string(project.0.join("copy/rules.d")).unwrap();
+    let (new_targets, new_inputs) = updated.split_once(": ").unwrap();
+    assert!(
+        new_targets.contains("copy/rules.kapp") && !new_targets.contains("out/rules.kapp"),
+        "{updated}"
+    );
+    assert_eq!(new_inputs, inputs);
+
+    let cancel = CancellationToken::default();
+    let load = |file: &str| {
+        CompactArtifact::from_bytes(&fs::read(project.0.join(file)).unwrap(), &cancel).unwrap()
+    };
+    let original = load("out/rules.kapp");
+    assert!(original.source_package().is_some());
+    let stripped = project.kgc(&[
+        "main.kgr",
+        "--name",
+        "rules",
+        "--kind",
+        "app",
+        "--std",
+        "io",
+        "--release",
+        "--no-incremental",
+        "--strip-debug",
+        "-o",
+        "stripped.kapp",
+    ]);
+    assert!(stripped.status.success(), "{stripped:?}");
+    let stripped = load("stripped.kapp");
+    assert!(stripped.source_package().is_none());
+    assert_eq!(
+        stripped.executable_fingerprint(),
+        original.executable_fingerprint()
+    );
+
+    let missing = compile("none", "unavailable", "short");
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("std::io::println"),
+        "{missing:?}"
+    );
+    assert!(!project.0.join("unavailable/rules.kapp").exists());
+
+    fs::remove_file(project.0.join("bonus.kgr")).unwrap();
+    let missing = compile("io", "out", "json");
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    let reported = wire::report(&missing, "build", [0, 1, 0]);
+    assert!(reported.artifacts.is_empty());
+    assert!(
+        reported
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("bonus")),
+        "{reported:?}"
+    );
+    fs::remove_file(project.0.join("main.kgr")).unwrap();
+    let output = project.run(&["run", "out/rules.kapp"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"score=-2147483648\n");
 }
 
 #[test]
-fn project_build_freezes_the_script_overflow_policy() {
+fn kgc_rejects_conflicting_outputs_before_writing() {
     let project = Project::new();
-    project.write(
-        "Kagari.toml",
-        "[package]\nname = 'app'\nversion = '1.0.0'\n",
-    );
-    project.write("src/lib.kgr", include_str!("fixtures/tail-trap.kgr"));
-    let run = project.run(&["run", "--overflow-checks", "off"]);
-    assert!(run.status.success(), "{run:?}");
-
-    let build = |args: &[&str]| {
-        let output = project.run(args);
-        assert!(output.status.success(), "{output:?}");
-        let report = String::from_utf8(output.stdout).unwrap();
-        report
-            .trim_end()
-            .strip_prefix("built app: ")
-            .unwrap()
-            .to_owned()
-    };
-    let checked = build(&["build"]);
-    let wrapping = build(&["build", "--release"]);
-    assert_ne!(checked, wrapping);
-    fs::remove_file(project.0.join("src/lib.kgr")).unwrap();
-
-    let trap = project.run(&["run", &checked]);
-    assert_eq!(trap.status.code(), Some(1), "{trap:?}");
-    assert!(
-        String::from_utf8_lossy(&trap.stderr).contains("integer overflow"),
-        "{trap:?}"
-    );
-    let run = project.run(&["run", &wrapping]);
-    assert!(run.status.success(), "{run:?}");
+    project.write("main.kgr", include_str!("fixtures/scalar-main.kgr"));
+    project.write("chosen.kbc", "original");
+    for (args, expected) in [
+        (["main.kgr", "--emit", "kbc,mir", "-o", "chosen.kbc"], "-o"),
+        (
+            ["main.kgr", "--out-dir", "out", "-o", "chosen.kbc"],
+            "--out-dir",
+        ),
+        (["main.kgr", "--kind", "app", "--emit", "kbc"], "--kind"),
+        (
+            ["main.kgr", "--kind", "app", "--host-contract", "api=game"],
+            "--host-contract",
+        ),
+    ] {
+        let rejected = project.kgc(&args);
+        assert_eq!(rejected.status.code(), Some(2), "{args:?}: {rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains(expected),
+            "{rejected:?}"
+        );
+    }
+    assert_eq!(fs::read(project.0.join("chosen.kbc")).unwrap(), b"original");
+    for path in ["out", "main.kbc", "main.kapp", "main.mir"] {
+        assert!(!project.0.join(path).exists(), "{path}");
+    }
 }
 
 #[test]
@@ -191,15 +218,50 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
     let project = Project::new();
     project.write("single/output.kgr", include_str!("fixtures/std-io.kgr"));
 
-    let output = project.run(&["run", "single/output.kgr"]);
+    let output = project.run(&["run", "single/output.kgr", "--progress", "always"]);
     assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(
         output.stdout,
         "hello 😀 from std::io\ndone -42 true '\\n' \"🦀\\n\"".as_bytes()
     );
 
+    let rejected = project.run(&["run", "single/output.kgr", "--message-format", "json"]);
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(rejected.stdout.is_empty(), "{rejected:?}");
+
+    // A valid source may still fail at the final file replacement.
+    fs::create_dir(project.0.join("blocked.kbc")).unwrap();
+    let failed = project.run(&[
+        "build",
+        "single/output.kgr",
+        "-o",
+        "blocked.kbc",
+        "--message-format",
+        "json",
+    ]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    let json = wire::report(&failed, "build", [0, 1, 0]);
+    assert!(json.artifacts.is_empty(), "{json:?}");
+    assert!(
+        json.diagnostics
+            .iter()
+            .any(|d| d.severity == "error" && d.message.contains("blocked.kbc")),
+        "{json:?}"
+    );
+    assert!(project.0.join("blocked.kbc").is_dir());
+
     let built = project.run(&["build", "single/output.kgr"]);
     assert!(built.status.success(), "{built:?}");
+    let standalone = project.kgc(&[
+        "single/output.kgr",
+        "--single-file",
+        "--profile",
+        "dev",
+        "-o",
+        "standalone.kbc",
+    ]);
+    assert!(standalone.status.success(), "{standalone:?}");
     assert!(!project.0.join("target/kagari-declarations").exists());
     fs::remove_file(project.0.join("single/output.kgr")).unwrap();
     let artifact = project.run(&["run", "single/output.kbc"]);
@@ -208,6 +270,10 @@ fn std_io_writes_exact_stdout_from_source_and_artifact() {
 
     let cancel = CancellationToken::default();
     let bytes = fs::read(project.0.join("single/output.kbc")).unwrap();
+    assert!(
+        bytes == fs::read(project.0.join("standalone.kbc")).unwrap(),
+        "kg build and kgc --single-file produced different packages"
+    );
     let decoded = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(decoded.source_package().is_none());
     let (verified, _) = decoded.into_parts();
@@ -321,9 +387,26 @@ fn std_tasks_from_cli_artifact_run_in_a_host_scope() {
 
     let output = project.run(&["run", "tasks.kgr"]);
     assert!(output.status.success(), "{output:?}");
-    let built = project.run(&["build", "tasks.kgr", "-o", "standalone.kbc"]);
+    let built = project.run(&[
+        "build",
+        "tasks.kgr",
+        "-o",
+        "standalone.kbc",
+        "--message-format",
+        "json",
+    ]);
     assert!(built.status.success(), "{built:?}");
+    let report = wire::report(&built, "build", [1, 0, 0]);
+    let [artifact] = report.artifacts.as_slice() else {
+        panic!("{report:?}")
+    };
+    assert_eq!(artifact.kind, "kbc");
+    assert_eq!(
+        project.0.join(&artifact.path).canonicalize().unwrap(),
+        project.0.join("standalone.kbc")
+    );
     assert!(!project.0.join("tasks.kbc").exists());
+    assert!(!project.0.join("target/kagari").exists());
     fs::remove_file(project.0.join("tasks.kgr")).unwrap();
     let cancel = CancellationToken::default();
     let decoded = CompactArtifact::from_bytes(
@@ -380,7 +463,11 @@ fn help_is_discoverable_and_does_not_require_a_target() {
     for heading in ["Core:", "Code Quality:", "Inspection:"] {
         assert!(top.contains(heading), "{top}");
     }
-    for command in ["run", "build", "check", "fmt", "lint", "inspect"] {
+    assert!(top.contains("explain"), "{top}");
+    assert!(top.contains("clean"), "{top}");
+    for command in [
+        "run", "build", "clean", "check", "fmt", "lint", "explain", "inspect",
+    ] {
         let command_help = help(&["help", command]);
         assert_eq!(help(&[command, "--help"]), command_help);
         assert_eq!(help(&[command, "-h"]), command_help);
@@ -389,7 +476,26 @@ fn help_is_discoverable_and_does_not_require_a_target() {
             "{command_help}"
         );
         match command {
-            "build" => assert!(command_help.contains("--app"), "{command_help}"),
+            "build" => {
+                for phrase in [
+                    "--app",
+                    "--target-dir",
+                    "target/kagari/<profile>",
+                    "immutable paths",
+                ] {
+                    assert!(command_help.contains(phrase), "{command_help}");
+                }
+            }
+            "clean" => {
+                assert!(
+                    command_help.contains("--target-dir") && command_help.contains("--release"),
+                    "{command_help}"
+                );
+            }
+            "explain" => assert!(
+                command_help.contains("argument-type-mismatch"),
+                "{command_help}"
+            ),
             "run" | "inspect" => assert!(command_help.contains("--dep"), "{command_help}"),
             _ => {}
         }
@@ -468,16 +574,99 @@ fn syntax_only_reports_parse_errors_without_semantic_checking() {
         "json",
     ]);
     assert_eq!(syntax.status.code(), Some(0), "{syntax:?}");
-    let json = records(&syntax);
-    assert_eq!(json.len(), 1, "{json:?}");
-    assert_eq!(json[0]["succeeded"], 1);
-
-    let semantic = project.run(&["check", "ill-typed.kgr", "--message-format", "json"]);
-    assert_eq!(semantic.status.code(), Some(1), "{semantic:?}");
-    assert_eq!(
-        records(&semantic)[0]["code"],
-        "KG_TYPE_RETURN_TYPE_MISMATCH"
+    assert!(
+        wire::report(&syntax, "check", [1, 0, 0])
+            .diagnostics
+            .is_empty()
     );
+
+    let semantic = project.run(&[
+        "check",
+        "ill-typed.kgr",
+        "--message-format",
+        "json",
+        "--color",
+        "always",
+        "--progress",
+        "always",
+    ]);
+    assert_eq!(semantic.status.code(), Some(1), "{semantic:?}");
+    let json = wire::report(&semantic, "check", [0, 1, 0]);
+    assert_eq!(json.diagnostics[0].code, "E0229");
+    assert_eq!(
+        json.diagnostics[0].slug.as_deref(),
+        Some("return-type-mismatch")
+    );
+
+    let build = project.run(&[
+        "build",
+        "ill-typed.kgr",
+        "--color",
+        "never",
+        "--progress",
+        "always",
+    ]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    assert!(build.stdout.is_empty(), "{build:?}");
+    let message = String::from_utf8(build.stderr).unwrap();
+    assert!(!message.contains(['\r', '\x1b']), "{message:?}");
+    assert_eq!(
+        message
+            .matches("error[E0229]: return type mismatch")
+            .count(),
+        1,
+        "{message}"
+    );
+    assert_eq!(message.matches("expected `i32`, found `bool`").count(), 1);
+    assert!(
+        message.contains("--- return type `i32` established here"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("For more information, try `kg explain E0229`.\n"),
+        "{message}"
+    );
+
+    let short = project.run(&[
+        "run",
+        "ill-typed.kgr",
+        "--message-format",
+        "short",
+        "--color",
+        "never",
+    ]);
+    assert_eq!(short.status.code(), Some(1));
+    assert!(short.stdout.is_empty());
+    let line = String::from_utf8(short.stderr).unwrap();
+    assert_eq!(line.lines().count(), 1, "{line}");
+    for output in [
+        project.run(&["build", "ill-typed.kgr", "--message-format", "short"]),
+        project.kgc(&[
+            "ill-typed.kgr",
+            "--single-file",
+            "--message-format",
+            "short",
+        ]),
+    ] {
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), line);
+    }
+    assert!(line.ends_with("ill-typed.kgr:1:18: error[E0229]: return type mismatch in function `broken`: expected `i32`, found `bool`\n"), "{line}");
+
+    let colored = project.run(&[
+        "check",
+        "ill-typed.kgr",
+        "--color",
+        "always",
+        "--progress",
+        "always",
+    ]);
+    assert_eq!(colored.status.code(), Some(1));
+    assert!(colored.stdout.is_empty());
+    let colored = String::from_utf8(colored.stderr).unwrap();
+    assert!(colored.contains("\x1b[31m^^^^\x1b[0m"), "{colored}");
+    assert!(!colored.contains('\r') && !colored.contains("\x1b[2K"));
 
     let malformed = project.run(&[
         "check",
@@ -487,34 +676,69 @@ fn syntax_only_reports_parse_errors_without_semantic_checking() {
         "json",
     ]);
     assert_eq!(malformed.status.code(), Some(1), "{malformed:?}");
-    let json = records(&malformed);
-    assert!(json.iter().any(|record| {
-        record["code"]
-            .as_str()
-            .is_some_and(|code| code.starts_with("KG_PARSE_"))
-    }));
-    assert_eq!(json.last().unwrap()["failed"], 1);
+    let json = wire::report(&malformed, "check", [0, 1, 0]);
+    assert!(
+        json.diagnostics.iter().any(|record| {
+            record.code == "E0027" && record.slug.as_deref() == Some("expected-function-name")
+        }),
+        "{json:?}"
+    );
+}
+
+#[test]
+fn explain_resolves_codes_slugs_and_lints_without_a_project() {
+    let project = Project::new();
+    let explain = |query| {
+        let output = project.run(&["explain", query]);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let compiler = explain("E0204");
+    assert!(
+        compiler.starts_with("E0204 (argument-type-mismatch) — "),
+        "{compiler}"
+    );
+    assert!(compiler.contains("```"), "{compiler}");
+    assert_eq!(explain("e0204"), compiler);
+    assert_eq!(explain("argument-type-mismatch"), compiler);
+    let lint = explain("unused_binding");
+    assert!(
+        lint.starts_with("unused_binding (default: Warn, stage: Semantic)"),
+        "{lint}"
+    );
+    assert!(lint.contains("effects"), "{lint}");
+
+    for (query, suggestion) in [
+        ("argument-type-mismach", Some("argument-type-mismatch")),
+        ("Argument-type-mismatch", Some("argument-type-mismatch")),
+        ("Unused_binding", Some("unused_binding")),
+        ("E9999", None),
+    ] {
+        let output = project.run(&["explain", query]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains(query), "{message}");
+        if let Some(name) = suggestion {
+            assert!(
+                message.contains(&format!("`kg explain {name}`")),
+                "{message}"
+            );
+        } else {
+            assert!(!message.contains("kg explain"), "{message}");
+        }
+    }
+    assert!(!project.0.join("target").exists());
 }
 
 #[test]
 fn lint_cli_policy_required_errors_and_rule_help() {
     let project = Project::new();
-    // Help needs neither a manifest nor provider/declaration-cache preparation.
     let list = project.run(&["lint", "--list-rules"]);
     assert!(list.status.success());
     assert_eq!(String::from_utf8(list.stdout).unwrap().lines().count(), 6);
-    let explain = project.run(&["lint", "--explain", "unused_binding"]);
-    assert!(explain.status.success());
-    assert!(
-        String::from_utf8(explain.stdout)
-            .unwrap()
-            .contains("effects")
-    );
     assert!(!project.0.join("target").exists());
-    assert_eq!(
-        project.run(&["lint", "--explain", "missing"]).status.code(),
-        Some(2)
-    );
     assert_eq!(
         project
             .run(&["check", "-A", "unused_binding"])
@@ -526,18 +750,22 @@ fn lint_cli_policy_required_errors_and_rule_help() {
         "script.kgr",
         include_str!("fixtures/ui/lint/unused-binding.kgr"),
     );
+    let allowed = project.run(&[
+        "lint",
+        "script.kgr",
+        "-A",
+        "unused_binding",
+        "-D",
+        "warnings",
+        "--quiet",
+        "--message-format",
+        "json",
+    ]);
+    assert!(allowed.status.success());
     assert!(
-        project
-            .run(&[
-                "lint",
-                "script.kgr",
-                "-A",
-                "unused_binding",
-                "-D",
-                "warnings"
-            ])
-            .status
-            .success()
+        wire::report(&allowed, "lint", [1, 0, 0])
+            .diagnostics
+            .is_empty()
     );
 }
 
@@ -551,18 +779,18 @@ fn lint_identity_overflow_is_reported_as_a_source_error() {
     );
     let output = project.run(&["lint", "script.kgr", "--message-format", "json"]);
     assert_eq!(output.status.code(), Some(1));
-    let diagnostics = records(&output);
+    let diagnostics = wire::report(&output, "lint", [0, 1, 0]).diagnostics;
     assert!(diagnostics.iter().any(|record| {
-        record["code"] == "KG_SOURCE_INPUT"
-            && record["message"]
-                .as_str()
-                .unwrap()
+        record.code == "KG_SOURCE_INPUT"
+            && record.slug.is_none()
+            && record
+                .message
                 .contains("module identity path byte length limit exceeded")
     }));
     assert!(
         !diagnostics
             .iter()
-            .any(|record| record["code"] == "KG_ANALYSIS_CANCELLED")
+            .any(|record| record.code == "KG_ANALYSIS_CANCELLED")
     );
 }
 
@@ -579,29 +807,38 @@ fn lint_project_scope_and_configuration_precedence() {
     );
     project.write("dep/Kagari.toml", "[package]\nname='dep'\nversion='1.0.0'");
     project.write("dep/src/lib.kgr", "pub fn answer()->i32{val not_used=1;42}");
+    let collision = project.run(&["lint", "--host-contract", "dep=game.contract"]);
+    assert_eq!(collision.status.code(), Some(2), "{collision:?}");
+    assert!(
+        String::from_utf8_lossy(&collision.stderr).contains("manifest dependency"),
+        "{collision:?}"
+    );
+    assert!(!project.0.join("Kagari.lock").exists());
     project.write(
         "Kagari.tools.toml",
         "[lint]\nunused_parameter='allow'\nunused_binding='allow'",
     );
     let output = project.run(&["lint", "--message-format", "json"]);
     assert!(output.status.success(), "{output:?}");
-    let json = records(&output);
-    assert_eq!(json.len(), 2, "{json:?}");
-    assert_eq!(json[0]["code"], "unused_parameter");
+    let json = wire::report(&output, "lint", [1, 0, 0]);
+    assert_eq!(json.diagnostics.len(), 1, "{json:?}");
+    assert_eq!(json.diagnostics[0].code, "unused_parameter");
     assert!(project.0.join("Kagari.lock").is_file());
     let override_level =
         project.run(&["lint", "-D", "unused_parameter", "--message-format", "json"]);
     assert_eq!(override_level.status.code(), Some(1));
-    assert_eq!(records(&override_level)[0]["severity"], "error");
+    let promoted = wire::report(&override_level, "lint", [0, 1, 0]).diagnostics;
+    assert_eq!(promoted[0].severity, "error");
+    assert_eq!(promoted[0].code, "unused_parameter");
+    assert_eq!(promoted[0].slug, None);
     // Required dependency errors remain visible even when every optional rule is allowed.
     project.write("dep/src/lib.kgr", "pub fn answer()->i32{true}");
-    assert_eq!(
-        project
-            .run(&["lint", "-A", "unused_parameter"])
-            .status
-            .code(),
-        Some(1)
-    );
+    let quiet = project.run(&["lint", "-A", "unused_parameter", "-q"]);
+    assert_eq!(quiet.status.code(), Some(1), "{quiet:?}");
+    assert!(quiet.stdout.is_empty());
+    let errors = String::from_utf8(quiet.stderr).unwrap();
+    assert!(errors.contains("error[E0229]"), "{errors}");
+    assert!(!errors.contains("succeeded"), "{errors}");
     project.write("Kagari.tools.toml", "[lint]\nunknown='allow'");
     assert_eq!(project.run(&["lint"]).status.code(), Some(2));
 }
@@ -611,12 +848,12 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     let project = Project::new();
     project.write(
         "Kagari.toml",
-        "[workspace]\nmembers=['app','broken']\ndefault-members=['app']",
+        "[workspace]\nmembers=['admin','app']\ndefault-members=['app']",
     );
     project.write("app/Kagari.toml", "[package]\nname='app'\nversion='1.0.0'");
     project.write(
-        "broken/Kagari.toml",
-        "[package]\nname='broken'\nversion='1.0.0'",
+        "admin/Kagari.toml",
+        "[package]\nname='admin'\nversion='1.0.0'",
     );
     project.write(
         "Kagari.tools.toml",
@@ -628,8 +865,30 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
         "app/src/child.kgr",
         "pub fn value()->i32{40}// keep this comment\n",
     );
+    // Strict build acquisition cannot publish even the complete app root.
+    project.write("admin/src/lib.kgr", "mod missing;");
+    let ambiguous = project.run(&["check", "--workspace", "--host-contract", "api=game"]);
+    assert_eq!(ambiguous.status.code(), Some(2), "{ambiguous:?}");
+    assert!(
+        String::from_utf8_lossy(&ambiguous.stderr).contains("-p NAME"),
+        "{ambiguous:?}"
+    );
+    let build = ["build", "--workspace", "--message-format", "json"];
+    let incomplete = project.run(&build);
+    assert_eq!(incomplete.status.code(), Some(1), "{incomplete:?}");
+    let reported = wire::report(&incomplete, "build", [0, 0, 2]);
+    assert!(reported.artifacts.is_empty());
+    assert!(
+        reported
+            .diagnostics
+            .iter()
+            .any(|d| d.context == "admin" && d.code == "KG_INPUT_INCOMPLETE")
+    );
+    assert!(!project.0.join("Kagari.lock").exists());
+    assert!(!project.0.join("target/kagari/dev").exists());
+
     project.write(
-        "broken/src/lib.kgr",
+        "admin/src/lib.kgr",
         "fn broken()->i32{true} fn healthy(){val unused=1;}",
     );
     let input = FilesystemSources::new(&project.0).unwrap();
@@ -670,23 +929,33 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     assert_eq!(execute(&session, &engine, &after.programs()["app"]), 43);
     let cli = project.run(&["check", "--workspace", "--message-format", "json"]);
     assert_eq!(cli.status.code(), Some(1));
-    let json = records(&cli);
-    assert_eq!(json.last().unwrap()["succeeded"], 1);
-    assert_eq!(json.last().unwrap()["failed"], 1);
-    assert_eq!(json.last().unwrap()["incomplete"], 0);
+    let json = wire::report(&cli, "check", [1, 1, 0]);
     for (member, inputs) in after.programs() {
         let result = session.compile_package(inputs, &cancel);
         let errors: Vec<_> = json
+            .diagnostics
             .iter()
-            .filter(|record| record["context"] == *member && record["severity"] == "error")
+            .filter(|record| record.context == *member && record.severity == "error")
             .collect();
         assert_eq!(result.is_ok(), errors.is_empty());
-        if let Err(EmbeddingError::Diagnostics { diagnostics }) = result {
-            for diagnostic in diagnostics {
+        if let Err(error) = result {
+            let report = error.diagnostics().expect("workspace source diagnostics");
+            assert!(!report.records().is_empty());
+            for diagnostic in report.records() {
+                let span = diagnostic.span.expect("authored error location");
+                let source = report.source(span).expect("retained workspace source");
+                let path = source.name().replace('\\', "/");
+                assert!(path.ends_with("/admin/src/lib.kgr"), "{path}");
                 assert!(
-                    errors
-                        .iter()
-                        .any(|record| record["code"] == diagnostic.code)
+                    errors.iter().any(|record| record.code == diagnostic.code
+                        && record.slug.as_deref() == diagnostic.slug
+                        && record
+                            .location
+                            .as_ref()
+                            .is_some_and(|location| location.path == path
+                                && location.byte_start == span.range.start
+                                && location.byte_end == span.range.end)),
+                    "{errors:?}"
                 );
             }
         }
@@ -694,18 +963,179 @@ fn workspace_tools_preserve_semantics_and_agree_with_direct_sdk_checking() {
     let lint = project.run(&["lint", "--workspace", "--message-format", "json"]);
     assert_eq!(lint.status.code(), Some(1));
     assert!(
-        records(&lint)
+        wire::report(&lint, "lint", [1, 1, 0])
+            .diagnostics
             .iter()
-            .any(|record| record["code"] == "unused_binding" && record["context"] == "broken")
+            .any(|record| record.code == "unused_binding" && record.context == "admin")
     );
-    assert!(!project.0.join("target/kagari/programs").exists());
+    assert!(!project.0.join("target/kagari/dev").exists());
 
     let run = project.run(&["run", "-p", "app"]);
     assert!(run.status.success(), "{run:?}");
-    assert!(!project.0.join("target/kagari/programs").exists());
-    let built = project.run(&["build", "-p", "app", "-o", "app.kbc"]);
+    assert!(!project.0.join("target/kagari/dev").exists());
+    let built = project.run(&["build", "-p", "app", "-o", "app.kbc", "--quiet"]);
     assert!(built.status.success(), "{built:?}");
+    assert!(
+        built.stdout.is_empty() && built.stderr.is_empty(),
+        "{built:?}"
+    );
     assert!(project.0.join("app.kbc").is_file());
+
+    // With complete inputs, a type error in admin must not block the later app.
+    let mixed = project.run(&build);
+    assert_eq!(mixed.status.code(), Some(1), "{mixed:?}");
+    let reported = wire::report(&mixed, "build", [1, 1, 0]);
+    assert!(
+        reported
+            .diagnostics
+            .iter()
+            .any(|d| d.context == "admin" && d.code == "E0229")
+    );
+    let [app] = reported.artifacts.as_slice() else {
+        panic!("{reported:?}")
+    };
+    assert_eq!(app.context, "app");
+    assert_eq!(app.kind, "kbc");
+    assert!(app.dependencies.is_empty());
+    let managed = project.0.join(&app.path);
+    let bytes = fs::read(&managed).unwrap();
+    assert!(fs::read(project.0.join("app.kbc")).unwrap() == bytes);
+    // A previously absent candidate is also part of discovery.
+    let child = fs::read_to_string(project.0.join("app/src/child.kgr")).unwrap();
+    project.write("app/src/child/mod.kgr", &child);
+    let ambiguous = project.run(&["build", "-p", "app", "--message-format", "json"]);
+    assert_eq!(ambiguous.status.code(), Some(1), "{ambiguous:?}");
+    let report = wire::report(&ambiguous, "build", [0, 0, 1]);
+    assert!(report.artifacts.is_empty());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.context == "app" && d.message.contains("ambiguous module child")),
+        "{report:?}"
+    );
+    assert!(fs::read(&managed).unwrap() == bytes);
+    fs::remove_file(project.0.join("app/src/child/mod.kgr")).unwrap();
+    let clean = project.run(&["clean", "-p", "app"]);
+    assert!(clean.status.success(), "{clean:?}");
+    assert!(!managed.exists());
+    assert!(fs::read(project.0.join("app.kbc")).unwrap() == bytes);
+
+    fs::remove_file(project.0.join("app/src/child.kgr")).unwrap();
+    let missing = project.run(&["check", "--workspace", "--message-format", "json"]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    let reported = wire::report(&missing, "check", [0, 1, 1]);
+    assert!(
+        reported
+            .diagnostics
+            .iter()
+            .any(|d| d.context == "app" && d.code == "KG_INPUT_INCOMPLETE")
+    );
+}
+
+#[test]
+fn participating_dependency_blocks_one_root_and_keeps_its_sibling() {
+    let project = Project::new();
+    // Both branches use rules. The uncalled error is confined to admin.
+    // Check the entire report, including the immutable successful sibling.
+    project.write(
+        "Kagari.toml",
+        "[workspace]\nmembers=['admin','app','monitor','rules']",
+    );
+    project.write(
+        "app/Kagari.toml",
+        "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nadmin={path='../admin'}\nmonitor={path='../monitor'}",
+    );
+    for branch in ["admin", "monitor"] {
+        project.write(
+            &format!("{branch}/Kagari.toml"),
+            &format!("[package]\nname='{branch}'\nversion='1.0.0'\n[dependencies]\nrules={{path='../rules'}}"),
+        );
+    }
+    project.write(
+        "rules/Kagari.toml",
+        include_str!("../../kagari/tests/fixtures/sdk/graph/rules/Kagari.toml"),
+    );
+    project.write(
+        "rules/src/lib.kgr",
+        include_str!("../../kagari/tests/fixtures/sdk/graph/rules/src/lib.kgr"),
+    );
+    project.write(
+        "monitor/src/lib.kgr",
+        include_str!("../../kagari/tests/fixtures/sdk/graph/loot/src/lib.kgr"),
+    );
+    project.write(
+        "admin/src/lib.kgr",
+        include_str!("fixtures/blocked/admin.kgr"),
+    );
+    // Acquire the invalid admin package without participating. Adding just
+    // the import must block app even with the earlier product in the store.
+    let source = include_str!("fixtures/blocked/app.kgr");
+    project.write(
+        "app/src/lib.kgr",
+        source.strip_prefix("use admin as _;\n").unwrap(),
+    );
+    let build = |jobs: &str, cache: &str, counts| {
+        let run = project.run(&[
+            "build",
+            "--workspace",
+            "--jobs",
+            jobs,
+            "--message-format=json",
+            cache,
+        ]);
+        assert_eq!(run.status.code(), Some(1), "{run:?}");
+        wire::report(&run, "build", counts)
+    };
+    let previous = build("1", "--incremental", [3, 1, 0]);
+    let app = previous
+        .artifacts
+        .iter()
+        .find(|a| a.context == "app")
+        .unwrap();
+    assert_eq!(app.dependencies.len(), 2);
+    project.write("app/src/lib.kgr", source);
+    let parallel = build("4", "--incremental", [2, 1, 1]);
+    assert_eq!(parallel, build("1", "--no-incremental", [2, 1, 1]));
+    assert!(Path::new(&app.path).is_file());
+    assert!(
+        parallel
+            .artifacts
+            .iter()
+            .all(|product| previous.artifacts.contains(product))
+    );
+    assert_eq!(
+        parallel
+            .artifacts
+            .iter()
+            .map(|a| a.context.as_str())
+            .collect::<Vec<_>>(),
+        ["monitor", "rules"]
+    );
+    assert_eq!(parallel.artifacts[0].dependencies.len(), 1);
+    assert!(
+        parallel
+            .artifacts
+            .iter()
+            .all(|a| Path::new(&a.path).is_file())
+    );
+    let blocked = parallel
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "KG_BLOCKED")
+        .unwrap();
+    assert_eq!(blocked.context, "app");
+    assert!(blocked.message.contains("admin@1.0.0"), "{blocked:?}");
+    for root in ["admin", "app"] {
+        assert!(
+            parallel.diagnostics.iter().any(|d| d.context == root
+                && d.code == "E0229"
+                && d.location
+                    .as_ref()
+                    .is_some_and(|loc| loc.path.ends_with("admin/src/lib.kgr"))),
+            "{parallel:?}"
+        );
+    }
 }
 
 fn execute(session: &SourceSession, engine: &Engine, inputs: &ProgramInputs) -> i32 {

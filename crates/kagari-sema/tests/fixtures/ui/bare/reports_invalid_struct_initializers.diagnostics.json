@@ -1,18 +1,30 @@
 [
   {
-    "code": "KG_TYPE_ASSIGNMENT_TYPE_MISMATCH",
+    "code": "E0218",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "expected `i32`, found `bool`",
         "span": {
           "end": 82,
           "path": "test.kg",
           "start": 78
         }
+      },
+      {
+        "style": "secondary",
+        "message": "`i32` required here",
+        "span": {
+          "end": 21,
+          "path": "test.kg",
+          "start": 20
+        }
       }
     ],
-    "message": "assignment type mismatch: expected `i32`, found `bool`",
+    "message": "assignment type mismatch",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 82,
       "path": "test.kg",
@@ -21,10 +33,11 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_STRUCT_INITIALIZER",
+    "code": "E0222",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 88,
           "path": "test.kg",
@@ -34,6 +47,8 @@
     ],
     "message": "invalid struct initializer for `Point`: unknown field `z`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 88,
       "path": "test.kg",
@@ -42,10 +57,11 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_STRUCT_INITIALIZER",
+    "code": "E0222",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 94,
           "path": "test.kg",
@@ -55,6 +71,8 @@
     ],
     "message": "invalid struct initializer for `Point`: duplicate field `x`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 94,
       "path": "test.kg",
@@ -63,10 +81,11 @@
     "severity": "error"
   },
   {
-    "code": "KG_TYPE_INVALID_STRUCT_INITIALIZER",
+    "code": "E0222",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 96,
           "path": "test.kg",
@@ -76,6 +95,8 @@
     ],
     "message": "invalid struct initializer for `Point`: missing field `y`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 96,
       "path": "test.kg",

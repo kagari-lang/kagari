@@ -22,7 +22,7 @@ use crate::host::HostError;
 
 use super::{
     BoundHostField, HostBindings, HostBorrow, HostFault, HostFieldBinding, HostHandle, HostKind,
-    HostSchema, HostStore,
+    HostSchema, HostStore, store::loans::HostLoans,
 };
 
 pub(super) fn declaration(
@@ -309,21 +309,32 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
     let (bindings, schema, field) = counter();
     let mut store = HostStore::new(&bindings);
     let handle = store.insert_host(&schema, 11).unwrap();
-    let access = store.access();
+    let mut access = store.access();
+    // A reentrant HostFn has finished its payload accessor but still holds
+    // the shared reservation. A nested method sees that same store slot.
+    let mut outer = HostLoans::new(1).unwrap();
+    outer
+        .admit(&access, handle, schema.ty(), Some(HostBorrow::Shared))
+        .unwrap();
+    assert_eq!(access.get_scalar(handle.readonly(), &field), Ok(11));
     assert_eq!(
-        access.with_reservation(handle, HostBorrow::Shared, |nested| {
-            assert_eq!(nested.get_scalar(handle.readonly(), &field), Ok(11));
-            assert_eq!(
-                nested.check_retention(handle),
-                Err(HostFault::BorrowConflict)
-            );
-            nested.with_reservation(handle, HostBorrow::Unique, |_| Ok(()))
-        }),
+        access.check_retention(handle),
         Err(HostFault::BorrowConflict)
     );
+    assert_eq!(
+        access
+            .method_receiver(handle, schema.ty())
+            .unwrap()
+            .write::<i32, ()>(|_| panic!("borrow conflict must precede method entry")),
+        Err(HostFault::BorrowConflict)
+    );
+    outer.release(&access);
     assert_eq!(access.check_retention(handle), Ok(()));
     assert_eq!(
-        access.with_reservation(handle.readonly(), HostBorrow::Unique, |_| Ok(())),
+        access
+            .method_receiver(handle.readonly(), schema.ty())
+            .unwrap()
+            .write::<i32, ()>(|_| panic!("a readonly alias cannot lend a mutable receiver")),
         Err(HostFault::Readonly)
     );
     assert!(
@@ -339,7 +350,12 @@ fn operation_reservations_overlap_for_reads_and_unwind_without_leaking() {
         .is_err()
     );
     assert_eq!(access.check_retention(handle), Ok(()));
-    assert_eq!(access.get_scalar(handle, &field), Ok(11));
+    access
+        .method_receiver(handle, schema.ty())
+        .unwrap()
+        .write::<i32, _>(|value| *value += 1)
+        .unwrap();
+    assert_eq!(access.get_scalar(handle, &field), Ok(12));
 }
 
 #[test]

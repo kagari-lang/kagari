@@ -3,16 +3,22 @@
 use super::source_providers::SourceProviders;
 #[cfg(any(feature = "source", feature = "std-io"))]
 use crate::Error;
-#[cfg(feature = "source")]
-use crate::declaration_export::{self, ModuleDecl};
 use crate::{
     ModuleBuilder, NativeBundle, NativeModule, Result, RuntimeLimits,
     error::EmbeddingError,
     module::{self, DtoAuthorization},
     program::Limits,
 };
+#[cfg(feature = "source")]
+use crate::{
+    declaration_export::{self, ModuleDecl},
+    module::HostContract,
+};
 use kagari_base::cancellation::CancellationToken;
-use kagari_runtime::compact::{self, CompactProviders, ConversionLimits};
+use kagari_runtime::{
+    compact::{self, CompactProviders, ConversionLimits},
+    native::provider::{AsyncSpawner, BoxFuture, ProviderIndex},
+};
 #[cfg(feature = "std-io")]
 use kagari_stdlib::io;
 #[cfg(feature = "std-modules")]
@@ -39,6 +45,8 @@ pub(crate) struct Installation {
     pub(super) providers: Arc<SourceProviders>,
     #[cfg(feature = "source")]
     pub(super) overflow: OverflowPolicy,
+    #[cfg(feature = "source")]
+    registered_modules: Option<HostContract>,
 }
 
 /// Configure one engine. Core and Alloc are always present.
@@ -47,6 +55,7 @@ pub(crate) struct Installation {
 pub struct EngineBuilder {
     modules: Vec<NativeModule>,
     dtos: Vec<DtoAuthorization>,
+    async_spawner: Option<AsyncSpawner>,
     limits: Limits,
     #[cfg(feature = "source")]
     overflow: OverflowPolicy,
@@ -59,15 +68,43 @@ pub struct EngineBuilder {
 }
 
 impl Engine {
+    /// Fingerprint the script-visible contracts of explicitly registered modules.
+    ///
+    /// Returns `None` without custom modules. The digest excludes Core, Std,
+    /// script DTO authorizations, callback bodies and captured state. Compare
+    /// within one SDK build only. A match does not authorize an installation
+    /// or establish that a live program can reload.
+    #[cfg(feature = "source")]
+    pub fn registered_modules_fingerprint(&self) -> Option<[u8; 32]> {
+        self.host_contract().map(HostContract::fingerprint)
+    }
+
+    /// Return the declaration contract for explicitly registered modules.
+    /// A compiler can import this without access to callback bodies or host state.
+    #[cfg(feature = "source")]
+    pub fn host_contract(&self) -> Option<&HostContract> {
+        self.0.registered_modules.as_ref()
+    }
+
     /// Publish selected Std and authored Rust provider documents for source tooling.
     #[cfg(feature = "source")]
     pub fn export_declarations(&self, dir: impl AsRef<Path>) -> Result<()> {
+        let evidence = self
+            .0
+            .providers
+            .host_declarations(&CancellationToken::default())?;
         let declarations = self
             .0
             .providers
             .declarations()
             .map(|file| {
-                ModuleDecl::from_source(file.module_identity().clone(), file.text())
+                let owner = file.module_identity();
+                let mut text = evidence
+                    .get(owner)
+                    .map(|record| record.header())
+                    .unwrap_or_default();
+                text.push_str(file.text());
+                ModuleDecl::from_source(owner.clone(), text)
                     .map_err(|error| Error::Configuration(error.to_string()))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -113,6 +150,14 @@ impl EngineBuilder {
     pub fn authorize_dto<T: compact::DtoDefinition>(mut self) -> Result<Self> {
         self.dtos.push(module::authorize_dto::<T>()?);
         Ok(self)
+    }
+
+    /// Select the host executor for callbacks registered with [`ModuleBuilder::async_func`].
+    /// The spawner receives owned work when a script first drives the Future.
+    /// Manual completion callbacks do not require an executor.
+    pub fn with_async_spawner(mut self, spawn: impl Fn(BoxFuture) + Send + Sync + 'static) -> Self {
+        self.async_spawner = Some(Arc::new(spawn));
+        self
     }
 
     /// Set default execution quotas for new actors.
@@ -196,7 +241,17 @@ impl EngineBuilder {
         };
         #[cfg(not(feature = "std-modules"))]
         let providers = CompactProviders::core(cancel);
+        let mut index = ProviderIndex::default();
+        if let Some(spawner) = self.async_spawner {
+            index.set_async_spawner(spawner);
+        }
+        #[cfg(feature = "std-collections")]
+        if self.selection.contains(StdModule::Collections) {
+            let (path, target) = module::map_target();
+            index.register_collection(path, target);
+        }
         let installed = module::install(
+            index,
             providers.map_err(|error| EmbeddingError::Registration { error })?,
             self.modules,
             self.dtos,
@@ -215,10 +270,19 @@ impl EngineBuilder {
             SourceProviders::load_core(cancel)
         }?;
         #[cfg(feature = "source")]
-        let providers = if let Some((snapshot, evidence)) = installed.source {
-            providers.install(snapshot, evidence, cancel)?
+        let (providers, registered_modules) = if let Some(source) = installed.source {
+            (
+                providers.install(
+                    source.snapshot,
+                    source.evidence,
+                    source.demands,
+                    source.contract.as_ref(),
+                    cancel,
+                )?,
+                source.contract,
+            )
         } else {
-            providers
+            (providers, None)
         };
         #[cfg(all(feature = "jit", not(target_family = "wasm")))]
         let engine = if self.jit {
@@ -234,6 +298,8 @@ impl EngineBuilder {
             providers,
             #[cfg(feature = "source")]
             overflow: self.overflow,
+            #[cfg(feature = "source")]
+            registered_modules,
         })))
     }
 }

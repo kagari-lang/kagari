@@ -120,6 +120,17 @@ exports cannot add or replace core/alloc modules. Published `kagari-std`
 declarations are copies of optional std documents for editor use. Publication
 grants no Runtime authority and does not affect executable package resolution.
 
+SDK-generated Host documents can carry a first-line `// kagari-host-v1`
+comment with the [declaration digest](../../crates/kagari-hir/src/host_declarations.rs).
+For a marked module the editor checks its effective text against the published
+base's digest. An embedding can also [supply independent evidence](embedding-api.md#compile-only-host-contracts)
+for the same module identities. The comparison includes the owner, non-trivia
+tokens of the generated declarations and targets of qualified package names.
+A renamed parameter or a changed imported type owner invalidates the evidence.
+Ordinary formatting and documentation changes leave it intact. Reordering
+declarations can also require a fresh export. The digest cannot authenticate
+an editor tree or check a newer contract that the editor has never received.
+
 Add a `declaration_imports` table to the project manifest only if an exported
 importer needs an ordinary package alias. For example, if the `acme-game` document
 uses `health_api::traits` to refer to `acme-health`, add:
@@ -325,6 +336,24 @@ Check/lint may report incomplete roots and continue independent complete roots,
 without publishing a lock for a partially acquired request. Manifest/resolution
 failure is still request-wide.
 
+Project build and run require complete capture for every selected root
+before publishing the lock or compiling anything. If a required source is
+missing, all selected roots count as incomplete for build. After acquisition
+a local compilation or publication failure affects only its root. For example,
+if `admin` fails type checking and `app` succeeds, a workspace build reports
+one failed and one successful root, lists the new `app` product and exits
+with status 1. No earlier `admin` product appears in that report.
+
+Declaring `admin` as a dependency still permits that result if `app` makes
+no reference to it. Adding `use admin as _;` to `app` can bring the failing
+package into its participating closure. A build whose only checking errors
+belong to dependencies keeps their diagnostics in the root context,
+identifies the blocking packages with `KG_BLOCKED` and counts the root as
+incomplete. A root with its own errors counts once as failed. Independent
+roots can still publish. Cancellation
+stops admission of remaining roots. The [output contract](toolchain-tools.md#output-contracts)
+defines product and diagnostic ordering.
+
 The workspace loader's `MemberDiscovery::Declared` policy selects explicit workspace
 members/default-members and the root package without importing implicit local path
 dependencies. Formatting uses this policy; ordinary resolution uses
@@ -407,16 +436,30 @@ tooling origins and Runtime callback captures are excluded. HIR fingerprints bun
 core and query settings separately; the package map belongs to the request. Checked results retain
 the identity of their actual environment. Artifact output identity also includes
 emitted bytes; input hashes alone grant no executable validity or compiler-revision
-compatibility promise. Current CLI storage always checks and compiles its inputs.
+compatibility promise.
 
-For each selected root, [`kg build`](module-loading.md#cli-loading) addresses the
-root `.kbc` or `.kapp` in shared storage by the checked package input fingerprint
-and emitted bytes. A dependency `.kbc` uses its own captured package fingerprint
-and emitted bytes so identical dependency products can be shared across roots.
+[Managed builds](toolchain-tools.md#managed-build-products) bind the SDK
+key to the compiler executable digest, target architecture and OS, resolved
+profile and arithmetic, delivery kind, source retention and the mapping
+from modules to physical origins. Executable anchors can change when an
+origin changes even if source bytes stay identical. The executable digest
+also covers the CLI's fixed lowering defaults. Keep the local compiler
+installation stable throughout the command.
+
+The storage digest is BLAKE3 over the exact emitted bytes of each product.
+An ordered generation record binds a selected input and delivery to the
+immutable root and each of its companions. Identical products can share
+storage across roots in a profile. A stable export is a separate copy.
 The root determines which generic instances and records are needed. Equal package
 names or family IDs alone do not authorize substitution. Supply the dependency
 files reported for the selected root when loading its package. A packed application
 already includes its script dependencies.
+
+On an exact miss, [local compiler records](../architecture.md#local-compiler-sessions)
+may avoid selected body checks and concrete lowering work. Changes to
+callee implementations still require a new delivery for the current root.
+Rebuild source locations from the new capture. Compiled libraries, Host
+contracts and live source replay each keep their own admission checks.
 
 `PackageBuildSet::capture` snapshots selected roots with their complete input keys.
 `changes_since` reports newly selected/changed families in `rebuild` and deselected

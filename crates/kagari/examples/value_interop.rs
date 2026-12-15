@@ -1,11 +1,10 @@
 //! A derived request retains the identity of an opaque Native payload.
 use kagari::{
     advanced::{CancellationToken, NativeRoot},
-    prelude::{Engine, Executable, KagariType, KagariValue, NativeData, Root},
+    prelude::{Engine, Executable, KagariValue, NativeType, Root},
 };
 
-#[derive(Clone, Copy, Debug, NativeData, KagariType)]
-#[kagari(path = "game::damage::Config")]
+#[derive(Clone, Copy, Debug, NativeType)]
 struct Config {
     multiplier: i32,
 }
@@ -31,10 +30,10 @@ enum Outcome {
 fn main() -> kagari::Result<()> {
     let engine = Engine::builder()
         .module("game::damage", |m| {
-            m.native_type::<Config>("Config")?;
+            m.value_type::<Request>()?;
+            m.native_type::<Config>()?;
             m.method("Config", "multiplier", |config: &Config| config.multiplier)?;
-            m.dto::<Request>()?;
-            m.dto::<Outcome>()?;
+            m.value_type::<Outcome>()?;
             m.func("process", |damage: i32, multiplier: i32| {
                 if damage == 0 {
                     Outcome::Empty

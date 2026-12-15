@@ -193,7 +193,7 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
         .bind_async::<(FutureRoot<i32>,), i32>("wait")
         .unwrap();
     let mut runtime = program.runtime(Default::default());
-    let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
+    let (pending, complete) = runtime.pending::<i32>().unwrap();
     let waiter = runtime
         .submit_with_cancel(wait, (&pending,), &cancel)
         .unwrap();
@@ -228,7 +228,7 @@ fn entry_outcome_is_independent_of_a_real_waiting_task() {
     );
     assert!(!complete.complete(7).unwrap());
 
-    let (pending, complete) = runtime.pending_scalar::<i32>().unwrap();
+    let (pending, complete) = runtime.pending::<i32>().unwrap();
     let retired = runtime
         .submit_with_cancel(wait, (&pending,), &cancel)
         .unwrap();
@@ -258,10 +258,12 @@ fn compact_source_runs_bounded_stdout_and_string_and_reports_diagnostics() {
     );
     let failed = response(browser.compile("// 😀\r\nfn main() -> i32 { missing }"));
     assert_eq!(failed["status"], "error");
+    assert_eq!(failed["error"]["message"], "source diagnostics emitted");
     let diagnostic = &failed["diagnostics"][0];
     assert_eq!(diagnostic["severity"], "error");
     assert_eq!(diagnostic["code"], failed["error"]["code"]);
     let location = &diagnostic["location"];
+    assert_eq!(diagnostic["labels"][0]["location"], *location);
     assert_eq!(location["origin"], "memory://main.kgr");
     assert_eq!(location["byte_start"], 28);
     assert_eq!(

@@ -1,13 +1,23 @@
 //! Project commands reuse package acquisition and the SDK compilation pipeline.
 
-mod output;
+mod store;
 #[cfg(test)]
 mod tests;
 
+use self::store::{Published, Target};
 use crate::{
     CliError,
-    args::{ProjectAction, ProjectArgs},
-    checking, compact, print_source_error,
+    args::{OutputOptions, ProjectAction, ProjectArgs},
+    compact,
+    delivery::Delivery,
+    embedding_error,
+    progress::{Request, Unit},
+    report::Report,
+    toolchain::Toolchain,
+};
+use kagari::engine::source::{
+    SourceSession,
+    driver::{Profile, incremental::QueryInputs},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::ArtifactKind;
@@ -16,24 +26,63 @@ use kagari_package::{
     filesystem::FilesystemSources,
     lock::ResolutionOptions,
     manifest::MANIFEST_NAME,
-    project::{ProjectInputs, ProjectOptions},
+    project::{ProjectDiscovery, ProjectOptions},
+    snapshot::{ProgramCapture, ProgramInputs},
     workspace::MemberSelection,
 };
+use kagari_source::{
+    diagnostic::Severity,
+    presentation::{DiagnosticRecord, DiagnosticReport},
+};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, ErrorKind},
+    num::NonZeroUsize,
     path::{Path, PathBuf},
+    thread::available_parallelism,
 };
 
-pub(crate) fn run(action: ProjectAction, args: ProjectArgs, jit: bool) -> Result<(), CliError> {
-    let cwd = env::current_dir().map_err(io_error)?;
-    for product in run_from(action, args, jit, &cwd)? {
-        println!("built {}: {}", product.name, product.path.display());
-        for (name, path) in product.dependencies {
-            println!("  dependency {name}: {}", path.display());
+pub(crate) fn clean(args: &ProjectArgs, release: bool, cwd: &Path) -> Result<(), CliError> {
+    store::clean_project(args, release, cwd, &CancellationToken::default())
+}
+
+pub(crate) fn run(
+    action: ProjectAction,
+    args: ProjectArgs,
+    jit: bool,
+    options: OutputOptions,
+) -> Result<(), CliError> {
+    let request = Request::new(
+        if matches!(action, ProjectAction::Run) {
+            "Compiling"
+        } else {
+            "Building"
+        },
+        options,
+    );
+    let mut report = Report::new(if matches!(action, ProjectAction::Run) {
+        "run"
+    } else {
+        "build"
+    });
+    let result = env::current_dir()
+        .map_err(io_error)
+        .and_then(|cwd| run_from(action, args, jit, &cwd, &request, &mut report));
+    if matches!(action, ProjectAction::Run) && report.summary.incomplete == 0 {
+        if result.is_err() {
+            request.finish()?;
         }
+        return result;
     }
-    Ok(())
+    if let Err(error) = result {
+        if error.exit_code() == 2 {
+            request.finish()?;
+            return Err(error);
+        }
+        report.request_error(error);
+    }
+    report.complete(&request)
 }
 
 fn run_from(
@@ -41,78 +90,287 @@ fn run_from(
     args: ProjectArgs,
     jit: bool,
     cwd: &Path,
-) -> Result<Vec<output::Product>, CliError> {
-    if action == ProjectAction::Check {
-        checking::project(&args, cwd)?;
-        return Ok(Vec::new());
-    }
-    let cancel = CancellationToken::default();
-    let (source, directory) = locate(&args, cwd)?;
-    let options = ProjectOptions {
-        selection: if args.workspace {
-            MemberSelection::Workspace
-        } else if args.packages.is_empty() {
-            MemberSelection::Default
-        } else {
-            MemberSelection::Names(args.packages)
-        },
-        resolution: ResolutionOptions {
-            locked: args.locked,
-            offline: args.offline,
-        },
-        ..Default::default()
-    };
-    let project =
-        ProjectInputs::load(&source, &directory, &options, &cancel).map_err(package_error)?;
-    if project.programs().is_empty() {
-        return Err(CliError::message(2, "no packages selected"));
-    }
+    request: &Request,
+    report: &mut Report,
+) -> Result<(), CliError> {
+    let cancel = &request.cancel;
+    let acquired = Acquisition::load(&args, cwd, request)?;
+    let project = &acquired.project;
+    let total = project.roots.len();
     if (matches!(
         action,
         ProjectAction::Run | ProjectAction::Build(ArtifactKind::Application)
     ) || args.output.is_some())
-        && project.programs().len() != 1
+        && total != 1
     {
         return Err(CliError::message(
             2,
             "run, --app and --output require exactly one selected package; use -p NAME",
         ));
     }
-    project
-        .lockfile()
-        .publish(
-            &source,
-            &project.workspace().directory,
-            options.resolution,
-            &cancel,
-        )
-        .map_err(package_error)?;
-    let workspace = source.root().join(&project.workspace().directory);
-    let session = compact::source_session(&cancel)?;
-    let mut products = Vec::new();
-    let output = args.output.map(|path| cwd.join(path));
-    for inputs in project.programs().values() {
-        let checked = session
-            .compile_package(inputs, &cancel)
-            .map_err(|error| print_source_error(&session, error))?;
-        let ProjectAction::Build(kind) = action else {
-            compact::run_checked(&session, &checked, args.script, jit, &cancel)?;
-            return Ok(Vec::new());
-        };
-        let artifact = compact::export_artifact(&session, &checked, args.script, &cancel)?;
-        products.push(output::build(
-            &workspace,
-            output.as_deref(),
-            inputs,
-            checked
-                .package_fingerprint()
-                .expect("checked package inputs"),
-            &artifact,
-            kind,
-            &cancel,
-        )?);
+    // No selected root may publish against a partially captured workspace.
+    if !project.is_complete() {
+        report.summary.incomplete += total;
+        for (member, capture) in &project.roots {
+            if capture.program.is_none() {
+                incomplete(
+                    report,
+                    project.graph.members()[member].family.name(),
+                    capture,
+                    "module discovery is incomplete; no selected root was compiled",
+                );
+            }
+        }
+        return Ok(());
     }
-    Ok(products)
+    let session = acquired.session(&args, cwd, request)?;
+    acquired.publish_lock(request)?;
+    let mut roots = project
+        .roots
+        .values()
+        .map(|capture| capture.program.as_ref().expect("complete project capture"));
+    let ProjectAction::Build(kind) = action else {
+        let inputs = roots.next().expect("one selected root");
+        let name = inputs.root().family.name();
+        request.plan(1);
+        let unit = request.unit(0, name);
+        let driver = unit.driver();
+        let program = driver
+            .compile_package(&session, inputs, cancel)
+            .map_err(embedding_error)
+            .and_then(|checked| compact::prepare_run(driver, &checked, args.script, jit, cancel));
+        unit.finish(program.is_ok());
+        return compact::run_prepared(program, request, name);
+    };
+    let workspace = acquired.workspace();
+    let output = args.output.map(|path| cwd.join(path));
+    let target = Target::open(
+        &workspace,
+        args.target_dir.map(|path| cwd.join(path)),
+        args.script,
+    )?;
+    let toolchain = Toolchain::capture(cancel)?;
+    let reuse = args
+        .incremental
+        .unwrap_or(args.script.profile() == Profile::Dev);
+    let jobs = args
+        .jobs
+        .unwrap_or_else(|| available_parallelism().unwrap_or(NonZeroUsize::MIN));
+    build_roots(roots, request, report, |unit, inputs| {
+        let ticket = target.begin(inputs.root(), kind, cancel)?;
+        let package = session
+            .package_fingerprint(inputs, cancel)
+            .map_err(embedding_error)?;
+        let input = toolchain.fingerprint(inputs, &package, args.script, kind, cancel)?;
+        ticket.build(input, output.as_deref(), reuse, cancel, |previous| {
+            let driver = unit.driver().with_jobs(jobs);
+            let options = args.script.options(cancel);
+            let queries = reuse.then(|| QueryInputs {
+                toolchain: *toolchain
+                    .key(
+                        "kagari CLI package queries v1",
+                        inputs.root().family.name(),
+                        args.script,
+                        kind.extension(),
+                        options.retain_source,
+                        cancel,
+                    )
+                    .finalize()
+                    .as_bytes(),
+                previous,
+            });
+            let product = driver
+                .build_package(&session, inputs, options, queries)
+                .map_err(embedding_error)?;
+            if product.fingerprint != package {
+                return Err(CliError::message(
+                    1,
+                    "compiler inputs changed during project build",
+                ));
+            }
+            let delivery = Delivery::project(inputs, &product.artifact, kind, cancel)?;
+            Ok((
+                delivery,
+                product.generation.map(|generation| generation.bytes),
+            ))
+        })
+    });
+    Ok(())
+}
+
+fn build_roots<'a>(
+    roots: impl ExactSizeIterator<Item = &'a ProgramInputs>,
+    request: &Request,
+    report: &mut Report,
+    mut build: impl FnMut(&Unit<'_>, &ProgramInputs) -> Result<Published, CliError>,
+) {
+    let total = roots.len();
+    request.plan(total);
+    for (index, inputs) in roots.enumerate() {
+        if request.cancel.check().is_err() {
+            report.summary.incomplete += total - index;
+            report.operational("", "KG_CANCELLED", "build cancelled");
+            break;
+        }
+        let name = inputs.root().family.name();
+        let unit = request.unit(index, name);
+        let result = build(&unit, inputs);
+        let cancelled = request.cancel.check().is_err();
+        let failed = result.is_err();
+        match result {
+            Ok(published) => {
+                if published.reused {
+                    unit.fresh();
+                } else {
+                    unit.finish(true);
+                }
+                report.published(published.product, published.export);
+            }
+            Err(CliError::Source(diagnostics))
+                if !cancelled
+                    && let Some(blockers) = blocking_dependencies(inputs, &diagnostics) =>
+            {
+                unit.skipped();
+                report.summary.incomplete += 1;
+                report.extend(name, &diagnostics);
+                report.operational(
+                    name,
+                    "KG_BLOCKED",
+                    format!("cannot build {name} because checking failed in {blockers}"),
+                );
+            }
+            Err(error) => {
+                unit.finish(false);
+                report.built(name, Err(error));
+            }
+        }
+        report.flush_root(request, index + 1 < total && !cancelled);
+        if failed && cancelled {
+            report.summary.incomplete += total - index - 1;
+            break;
+        }
+    }
+}
+
+// The checked program has already selected the participating closure. Inspect
+// only primary error owners. An error in the root itself (or an unknown owner)
+// is a root failure, even if other diagnostics point into dependencies.
+fn blocking_dependencies(inputs: &ProgramInputs, report: &DiagnosticReport) -> Option<String> {
+    let dependencies = inputs
+        .packages()
+        .keys()
+        .filter(|selection| *selection != inputs.root())
+        .map(|selection| (selection.family.package_id(), selection))
+        .collect::<BTreeMap<_, _>>();
+    let mut blocked = BTreeSet::new();
+    for record in report
+        .records()
+        .iter()
+        .filter(|record| record.severity == Severity::Error)
+    {
+        let source = report.source(record.span?)?;
+        let selection = dependencies.get(source.module_identity().package())?;
+        blocked.insert(format!("{}@{}", selection.family.name(), selection.version));
+    }
+    (!blocked.is_empty()).then(|| blocked.into_iter().collect::<Vec<_>>().join(", "))
+}
+
+/// Capture once. The command chooses whether incomplete inputs block all roots.
+pub(crate) struct Acquisition {
+    source: FilesystemSources,
+    resolution: ResolutionOptions,
+    pub project: ProjectDiscovery,
+}
+
+impl Acquisition {
+    pub fn load(args: &ProjectArgs, cwd: &Path, request: &Request) -> Result<Self, CliError> {
+        request.selecting();
+        let (source, directory) = locate(args, cwd)?;
+        let options = ProjectOptions {
+            selection: if args.workspace {
+                MemberSelection::Workspace
+            } else if args.packages.is_empty() {
+                MemberSelection::Default
+            } else {
+                MemberSelection::Names(args.packages.clone())
+            },
+            resolution: ResolutionOptions {
+                locked: args.locked,
+                offline: args.offline,
+            },
+            ..Default::default()
+        };
+        request.resolving();
+        let project = ProjectDiscovery::load(&source, &directory, &options, &request.cancel)
+            .map_err(package_error)?;
+        if project.roots.is_empty() {
+            return Err(CliError::message(2, "no packages selected"));
+        }
+        args.contracts.check_project(&project)?;
+        Ok(Self {
+            source,
+            resolution: options.resolution,
+            project,
+        })
+    }
+
+    pub fn workspace(&self) -> PathBuf {
+        self.source.root().join(&self.project.workspace.directory)
+    }
+
+    pub fn session(
+        &self,
+        args: &ProjectArgs,
+        cwd: &Path,
+        request: &Request,
+    ) -> Result<SourceSession, CliError> {
+        let mut session = compact::source_session(&request.cancel)?;
+        let boundary = args.input_root.as_ref().map(|_| self.source.root());
+        args.contracts
+            .bind(&mut session, cwd, boundary, &request.cancel)?;
+        Ok(session)
+    }
+
+    pub fn publish_lock(&self, request: &Request) -> Result<(), CliError> {
+        if self.project.is_complete() {
+            self.project
+                .lock
+                .publish(
+                    &self.source,
+                    &self.project.workspace.directory,
+                    self.resolution,
+                    &request.cancel,
+                )
+                .map_err(package_error)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn incomplete(
+    report: &mut Report,
+    member: &str,
+    capture: &ProgramCapture,
+    reason: &str,
+) {
+    for discovery in capture.discoveries.values() {
+        for (source, diagnostics) in discovery.diagnostics() {
+            for diagnostic in diagnostics {
+                report.source_diagnostic(
+                    member,
+                    DiagnosticRecord::from_diagnostic(diagnostic, source),
+                    source,
+                );
+            }
+        }
+        for error in discovery.errors() {
+            report.operational(member, "KG_INPUT", error.to_string());
+        }
+    }
+    for error in &capture.errors {
+        report.operational(member, "KG_INPUT", error.to_string());
+    }
+    report.operational(member, "KG_INPUT_INCOMPLETE", reason);
 }
 
 /// The CLI admits explicitly declared local inputs on the invoking filesystem

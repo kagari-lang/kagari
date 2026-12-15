@@ -1,26 +1,62 @@
 //! The SDK's typed conversions use the same actor as dynamic roots and callbacks.
 #![cfg(feature = "source")]
 
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+#[path = "sdk_values/automation.rs"]
+mod automation;
+#[cfg(feature = "derive")]
+#[path = "sdk_values/game.rs"]
+mod game;
+#[cfg(feature = "derive")]
+#[path = "sdk_values/purchase.rs"]
+mod purchase;
+#[cfg(feature = "derive")]
+#[path = "sdk_values/shared.rs"]
+mod shared;
+#[cfg(feature = "derive")]
+#[path = "sdk_values/ui.rs"]
+mod ui;
+
+#[cfg(feature = "derive")]
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    thread,
+};
+
 use kagari::advanced::BindError;
 #[cfg(feature = "derive")]
-use kagari::advanced::LinkError;
+use kagari::advanced::{FutureRoot, LinkError, NativeRoot};
 use kagari::{
     Error, RuntimeErrorKind,
     advanced::{CancellationToken, ConversionLimits, ConversionStage},
     prelude::*,
 };
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari::{advanced::InstallError, engine::source::export};
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari_base::identity::ModuleIdentity;
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+use kagari_source::source::SourceFile;
 
 #[cfg(feature = "derive")]
-#[derive(Debug, PartialEq, KagariValue)]
+#[derive(Clone, Copy, Debug, NativeType)]
+struct Config {
+    multiplier: i32,
+}
+
+#[cfg(feature = "derive")]
+#[derive(KagariValue)]
 struct Score {
     points: i32,
+    config: NativeRoot<Config>,
 }
 
 #[cfg(feature = "derive")]
 #[test]
 fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kagari::Result<()> {
     let engine = Engine::builder()
-        .module("game", |m| m.dto::<Score>())?
+        .module("game", |m| m.value_type::<Score>())?
+        .module("game::settings", |m| m.native_type::<Config>())?
         .build()?;
     let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/provider.kgr"))?;
     let program = engine.load_bytes(&bytes)?;
@@ -29,17 +65,404 @@ fn registered_score_supports_copies_and_identity_through_one_named_slot() -> kag
     let reuse = program.bind::<(Root<Score>,), Root<Score>>("echo")?;
     let increment = program.bind::<(Root<Score>,), Score>("increment")?;
     let mut actor = program.actor();
-    let owned = actor.call(copy, (Score { points: 7 },))?;
+    // Score is legal for an actor-local call. Its nested Native root
+    // prevents detachment even inside otherwise owned containers.
+    assert!(matches!(
+        actor.pending::<Result<Vec<Score>, String>>(),
+        Err(error) if error.kind() == RuntimeErrorKind::ModuleValidation
+    ));
+    let config = actor.root_native(Config { multiplier: 2 }, &CancellationToken::default())?;
+    let owned = actor.call(copy, (Score { points: 7, config },))?;
     assert_eq!(owned.points, 7);
     let root = actor.call(keep, (owned,))?;
     let same = actor.call(reuse, (&root,))?;
-    assert_eq!(actor.call(increment, (&root,))?.points, 8);
-    assert_eq!(actor.read_root(&same)?.points, 8);
+    let updated = actor.call(increment, (&root,))?;
+    assert_eq!(updated.points, 8);
+    actor.edit_native(&updated.config, |config| config.multiplier += 1)?;
+    let observed = actor.read_root(&same)?;
+    assert_eq!(observed.points, 8);
+    assert_eq!(
+        actor.read_native(&observed.config, |config| config.multiplier)?,
+        3
+    );
     let mut other = program.actor();
     assert_eq!(
         other.call(reuse, (&root,)).unwrap_err().kind(),
         RuntimeErrorKind::StaleHandle
     );
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[derive(Debug, PartialEq, KagariValue)]
+struct Wallet {
+    player: String,
+    coins: i32,
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn async_outcome_decodes_registered_values_only_on_the_owning_actor() -> kagari::Result<()> {
+    type Inputs = (Wallet, FutureRoot<i32>);
+    let engine = Engine::builder()
+        .module("game", ModuleBuilder::value_type::<Wallet>)?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/async-outcome.kgr");
+    let compiled = engine.compile(source)?;
+    assert!(matches!(
+        compiled.bind_async::<Inputs, Result<Wallet, i32>>("buy"),
+        Err(Error::Bind(BindError::Signature))
+    ));
+    let bytes = engine.export_bytes(source)?;
+    for program in [compiled, engine.load_bytes(&bytes)?] {
+        let buy = program.bind_async::<Inputs, Result<Wallet, String>>("buy")?;
+        let submit = |actor: &mut Runtime, player: &str| -> kagari::Result<_> {
+            let wallet = Wallet {
+                player: player.into(),
+                coins: 10,
+            };
+            let (price, reply) = actor.pending::<i32>()?;
+            let task = actor.submit(buy, (wallet, &price))?;
+            Ok((task, reply))
+        };
+        let mut actor = program.actor();
+        let (first, offer) = submit(&mut actor, "Mira")?;
+        let (second, expensive) = submit(&mut actor, "Eli")?;
+        assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+        assert!(first.outcome().is_none() && second.outcome().is_none());
+        assert!(offer.complete(3)?);
+        assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+        let outcome = first.outcome().expect("first purchase completed");
+        drop(first);
+        assert!(second.outcome().is_none());
+        assert!(expensive.complete(12)?);
+        assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+        assert_eq!(
+            actor.read_outcome(&second.outcome().unwrap())?,
+            Err("insufficient funds".into())
+        );
+        assert_eq!(
+            program.actor().read_outcome(&outcome).unwrap_err().kind(),
+            RuntimeErrorKind::StaleHandle
+        );
+        assert_eq!(
+            actor.read_outcome_with_cancel(&outcome, &CancellationToken::default())?,
+            Ok(Wallet {
+                player: "Mira".into(),
+                coins: 7
+            })
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn owned_replies_convert_at_the_await_or_the_joined_endpoint() -> kagari::Result<()> {
+    type Reply = Result<Wallet, String>;
+    type Input = FutureRoot<Root<Reply>>;
+    let engine = Engine::builder()
+        .module("game", ModuleBuilder::value_type::<Wallet>)?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/async-outcome.kgr");
+    let program = engine.load_bytes(&engine.export_bytes(source)?)?;
+    let receive = program.bind_async::<(Input,), i32>("receive")?;
+    let credited = program.bind_async::<(Input, FutureRoot<i32>), i32>("credited")?;
+    let mut actor = program.actor().with_conversion_limits(ConversionLimits {
+        max_string_bytes: 4,
+        ..ConversionLimits::default()
+    });
+    let (reply, send) = actor.pending::<Reply>()?;
+    let waiting = actor.submit(receive, (&reply,))?;
+    assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+    thread::spawn(move || {
+        assert!(
+            send.complete(Ok(Wallet {
+                player: "Mira".into(),
+                coins: 8
+            }))
+            .unwrap()
+        );
+        assert!(!send.complete(Err("late".into())).unwrap());
+    })
+    .join()
+    .unwrap();
+    assert!(waiting.outcome().is_none());
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    assert_eq!(waiting.outcome().unwrap().result().unwrap(), 8);
+
+    let (reply, send) = actor.pending::<Reply>()?;
+    let (bonus, add) = actor.pending::<i32>()?;
+    let joined = actor.submit(credited, (&reply, &bonus))?;
+    assert!(send.complete(Err("busy".into()))?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+    assert!(add.complete(5)?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    assert_eq!(joined.outcome().unwrap().result().unwrap(), 4);
+
+    // The worker accepts the message. Only the actor can enforce its
+    // conversion limit. The scalar script result never needs a string codec.
+    let (reply, send) = actor.pending::<Reply>()?;
+    let waiting = actor.submit(receive, (&reply,))?;
+    assert!(send.complete(Ok(Wallet {
+        player: "oversized".into(),
+        coins: 9
+    }))?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    let failed = waiting.outcome().unwrap();
+    let error = failed.result().unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
+    let span = error.location().unwrap().source().unwrap().span();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "reply.await"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Result<()> {
+    #[derive(Clone, Debug, PartialEq, KagariValue)]
+    struct Item {
+        count: i32,
+    }
+
+    #[derive(Clone, Debug, PartialEq, KagariValue)]
+    enum Reward {
+        Empty,
+        Granted(Item),
+    }
+
+    #[derive(Clone, Debug, PartialEq, KagariValue)]
+    struct Inventory {
+        items: Vec<Item>,
+        featured: Option<Item>,
+        reward: Reward,
+        bytes: Vec<u8>,
+        slots: Box<[i32]>,
+        waiting: VecDeque<i32>,
+        prices: BTreeMap<i32, i32>,
+        labels: HashMap<i32, String>,
+        zones: BTreeSet<i32>,
+        badges: HashSet<i32>,
+    }
+
+    let engine = Engine::builder()
+        .module("game", |module| {
+            module.value_type::<Inventory>()?;
+            module.func("restock", |mut items: Vec<Item>| {
+                items.push(Item {
+                    count: items[0].count + items[1].count,
+                });
+                items
+            })
+        })?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/packed-collections.kgr");
+    let input = Inventory {
+        items: vec![Item { count: 2 }, Item { count: 7 }],
+        featured: Some(Item { count: 4 }),
+        reward: Reward::Granted(Item { count: 11 }),
+        bytes: vec![0, 0xff, 0x80, 0],
+        slots: Box::new([20, 5]),
+        waiting: VecDeque::from([9, 1]),
+        prices: BTreeMap::from([(8, 3), (2, 17)]),
+        labels: HashMap::from([(4, "ring".into()), (9, "gem".into())]),
+        zones: BTreeSet::from([6, 3]),
+        badges: HashSet::from([42, 11, 27]),
+    };
+    let mut expected = input.clone();
+    expected.bytes[0] = 0xff;
+    expected.items.push(Item { count: 9 });
+    expected.items[0].count += 17 + 5 + 9 + 3;
+    let compiled = engine.compile(source)?;
+    let update = compiled.bind::<(Inventory, i32), Inventory>("update")?;
+    assert_eq!(compiled.actor().call(update, (input.clone(), 0))?, expected);
+
+    let bytes = engine.export_bytes(source)?;
+    let program = engine.load_bytes(&bytes)?;
+    let update = program.bind::<(Inventory, i32), Inventory>("update")?;
+    let calls = program.bind::<(), i32>("calls")?;
+    let mut actor = program.actor().with_conversion_limits(ConversionLimits {
+        max_nodes: 128,
+        ..ConversionLimits::default()
+    });
+
+    let mut oversized = input.clone();
+    oversized.bytes.resize(128, 0xff);
+    let error = actor.call(update, (oversized, 0)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(
+        error.conversion_stage(),
+        Some(ConversionStage::Input { index: 0 })
+    );
+    assert_eq!(actor.call(calls, ())?, 0);
+
+    for (mode, reason) in [
+        (1, "DTO field prices: DTO element 1: duplicate map key"),
+        (2, "DTO field badges: DTO element 2: duplicate set element"),
+    ] {
+        let error = actor.call(update, (input.clone(), mode)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ModuleValidation);
+        assert_eq!(error.conversion_stage(), Some(ConversionStage::Output));
+        assert!(error.to_string().contains(reason), "{error}");
+        assert_eq!(actor.call(calls, ())?, mode);
+    }
+    assert_eq!(actor.call(update, (input, 0))?, expected);
+    assert_eq!(actor.call(calls, ())?, 3);
+    Ok(())
+}
+
+#[cfg(all(feature = "derive", feature = "std-collections"))]
+#[test]
+fn map_adapter_keeps_implicit_batch_operations_in_stripped_bytecode() -> kagari::Result<()> {
+    #[derive(Debug, KagariValue)]
+    #[kagari(path = "game::Ranking")]
+    struct Ranking {
+        #[kagari(as = "std::collections::HashMap")]
+        scores: BTreeMap<i32, i64>,
+    }
+
+    #[derive(HostType)]
+    struct Referee {
+        bonus: i64,
+    }
+
+    let missing = Engine::builder()
+        .module("game", ModuleBuilder::value_type::<Ranking>)?
+        .build();
+    let Err(Error::Installation(error)) = missing else {
+        panic!("an uninstalled collection adapter must fail during registration");
+    };
+    assert!(matches!(*error, InstallError::DtoCollection { .. }));
+    let message = error.to_string();
+    assert!(message.contains("Ranking.scores"), "{message}");
+    assert!(message.contains("std::collections::HashMap"), "{message}");
+
+    let engine = Engine::builder()
+        .with_std_modules([StdModule::Collections])
+        .module("game", |module| {
+            module.value_type::<Ranking>()?;
+            module.host_type::<Referee>()?;
+            module.method(
+                "Referee",
+                "apply_bonus",
+                |cancel: &CancellationToken,
+                 referee: &mut Referee,
+                 label: &str,
+                 key: i32,
+                 mut board: Ranking| {
+                    assert!(cancel.check().is_ok());
+                    assert_eq!(label, "final");
+                    *board.scores.get_mut(&key).unwrap() += referee.bonus;
+                    referee.bonus = 0;
+                    board
+                },
+            )?;
+            module.func("award", |name: &str, mut board: Ranking| {
+                assert_eq!(name, "winner");
+                board.scores.insert(9, 14);
+                board
+            })
+        })?
+        .build()?;
+    let source = include_str!("fixtures/sdk/values/map-adapter.kgr");
+    let bytes = engine.export_bytes(source)?;
+    let compiled = engine.compile(source)?;
+    let promote = compiled.bind::<(Ranking,), Ranking>("promote")?;
+    let mut constrained = compiled.actor_with_limits(RuntimeLimits {
+        frames: 1,
+        ..RuntimeLimits::default()
+    });
+    let error = constrained
+        .call(
+            promote,
+            (Ranking {
+                scores: BTreeMap::new(),
+            },),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(
+        error.conversion_stage(),
+        Some(ConversionStage::Input { index: 0 })
+    );
+    assert_eq!(
+        error
+            .location()
+            .and_then(|loc| loc.function().declaration.name()),
+        Some("from_entries")
+    );
+    assert!(error.to_string().contains("DTO field scores"), "{error}");
+    let stripped = engine.load_bytes(&bytes)?;
+    // Restoring a parked frame must leave its banks rooted when from_entries
+    // reenters script. The exporter then reads the resulting map on the actor.
+    let deliver = stripped.bind_async::<(FutureRoot<Root<Ranking>>,), Ranking>("deliver")?;
+    let mut actor = stripped.actor();
+    let (input, producer) = actor.pending::<Ranking>()?;
+    let delivery = actor.submit(deliver, (&input,))?;
+    assert_eq!(actor.drive_ready()?, DriveStatus::Waiting);
+    let expected = BTreeMap::from([(8, 5_000_000_000)]);
+    assert!(producer.complete(Ranking {
+        scores: expected.clone()
+    })?);
+    assert_eq!(actor.drive_ready()?, DriveStatus::Idle);
+    assert_eq!(
+        actor.read_outcome(&delivery.outcome().unwrap())?.scores,
+        expected
+    );
+
+    for program in [compiled, stripped] {
+        let promote = program.bind::<(Ranking,), Ranking>("promote")?;
+        let input = Ranking {
+            scores: BTreeMap::from([(4, 11), (7, 4_294_967_296)]),
+        };
+        let output = program.actor().call(promote, (input,))?;
+        assert_eq!(
+            output.scores,
+            BTreeMap::from([(4, 11), (7, 4_294_967_297), (8, 4_294_967_298), (9, 14)])
+        );
+        // Both map conversions execute script around a single scoped receiver loan.
+        let settle = program.bind_scoped::<Referee, (Ranking,), Ranking>("settle")?;
+        let mut referee = Referee { bonus: 5 };
+        let updated = program
+            .actor()
+            .scope_host(&settle, &mut referee, (output,))?;
+        assert_eq!(referee.bonus, 0);
+        assert_eq!(updated.scores[&7], 4_294_967_302);
+        assert_eq!(updated.scores[&9], 14);
+    }
+    // An independent producer can supply the identical record and even
+    // construct the map while omitting the exporter needed by the host.
+    let producer = Engine::builder()
+        .with_std_modules([StdModule::Collections])
+        .build()?;
+    let session = producer.source_session(Some("/"))?;
+    let name = "memory:///game/main.kgr";
+    session.bind_module(name, ModuleIdentity::root("game"))?;
+    let script = include_str!("fixtures/sdk/values/map-constructor.kgr");
+    let checked = session.compile_source(SourceFile::new(name, script))?;
+    let incomplete =
+        export(&checked, Default::default())?.to_bytes(&CancellationToken::default())?;
+    let consumer = Engine::builder()
+        .with_std_modules([StdModule::Collections])
+        .authorize_dto::<Ranking>()?
+        .build()?;
+    let Err(Error::Link(error)) = consumer.load_bytes(&incomplete) else {
+        panic!("the exporter is absent from the stripped program");
+    };
+    assert!(
+        matches!(&*error, LinkError::DtoCollection { operation: "to_entries", demand }
+        if demand.field == "scores" && demand.owner.name() == Some("Ranking")),
+        "{error}"
+    );
+    let program = consumer.compile_module("game", script)?.into_shared();
+    let build = program.bind::<(Vec<(i32, i64)>,), Ranking>("build")?;
+    program.reload_source(script)?;
+    let board = program.actor().call(build, (vec![(2, 3), (2, 7)],))?;
+    assert_eq!(board.scores, BTreeMap::from([(2, 7)]));
     Ok(())
 }
 
@@ -93,6 +516,70 @@ fn borrowed_callback_returns_a_structural_result() -> kagari::Result<()> {
         program.actor().call(run, ())?,
         Some(("a".into(), "b".into()))
     );
+    Ok(())
+}
+
+#[cfg(feature = "derive")]
+#[test]
+fn wide_callbacks_preserve_banks_and_injected_parameters() -> kagari::Result<()> {
+    #[derive(Clone, Copy, Debug, NativeType)]
+    #[kagari(name = "Counter")]
+    struct GameCounter {
+        total: i32,
+    }
+
+    let engine = Engine::builder()
+        .module("game", |m| {
+            m.native_type::<GameCounter>()?;
+            m.func(
+                "seed",
+                |a: i32, b: &str, c: i32, d: String, e: i32, f: &str, g: i32, h: String| {
+                    assert_eq!([a, c, e, g], [1, 3, 5, 7]);
+                    assert_eq!(
+                        [b, d.as_str(), f, h.as_str()],
+                        ["two", "four", "six", "eight"]
+                    );
+                    a + c + e + g
+                },
+            )?;
+            m.func_with_ctx(
+                "counter",
+                |cx: &mut NativeCtx<'_, '_>,
+                 seed: i32,
+                 a: i32,
+                 b: i32,
+                 c: i32,
+                 d: i32,
+                 e: i32,
+                 f: i32,
+                 g: i32| {
+                    assert_eq!([a, b, c, d, e, f, g], [2, 3, 4, 5, 6, 7, 8]);
+                    cx.alloc_payload(GameCounter { total: seed + g })
+                },
+            )?;
+            m.method(
+                "Counter",
+                "add",
+                |cancel: &CancellationToken,
+                 counter: &mut GameCounter,
+                 a: i32,
+                 b: i32,
+                 c: i32,
+                 d: i32,
+                 e: i32,
+                 f: i32| {
+                    assert!(cancel.check().is_ok());
+                    assert_eq!([a, b, c, d, e, f], [1, 2, 3, 4, 5, 6]);
+                    counter.total += f;
+                    counter.total
+                },
+            )
+        })?
+        .build()?;
+    let bytes = engine.export_bytes(include_str!("fixtures/sdk/values/wide-callbacks.kgr"))?;
+    let program = engine.load_bytes(&bytes)?;
+    let run = program.bind::<(), i32>("run")?;
+    assert_eq!(program.actor().call(run, ())?, 30);
     Ok(())
 }
 

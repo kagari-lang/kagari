@@ -5,7 +5,7 @@
 use crate::{
     aggregates::EnumSignature,
     resolver::resolved::ResolvedName,
-    typeck::{body::BodyChecker, completion, scalar::ScalarValue},
+    typeck::{body::BodyChecker, completion, queries::SemaQueries, scalar::ScalarValue},
     types::{NamedGenericParam, TyExt, TypeSubstitution},
 };
 use kagari_hir::{
@@ -22,8 +22,8 @@ use kagari_types::{
 };
 use std::iter;
 
-use kagari_base::identity::definition::DefinitionId;
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind};
+use kagari_base::{identity::definition::DefinitionId, span::Span};
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, Evidence};
 
 // Pattern matrices can encode exponential searches. Exhaustion is a limit
 // diagnostic, never evidence that the match covers (or misses) a value.
@@ -70,11 +70,17 @@ struct Coverage<'a, 'db> {
 }
 
 impl BodyChecker<'_> {
-    pub(super) fn check_enum_coverage(&mut self, site: ExprId, ty: &Ty, arms: MatchArms<'_>) {
+    pub(super) fn check_enum_coverage(
+        &mut self,
+        expression: ExprId,
+        site: ExprId,
+        ty: &Ty,
+        arms: MatchArms<'_>,
+    ) {
         let TyKind::Enum(owner) = ty.kind() else {
             return;
         };
-        let Some(signature) = self.aggregates.enumeration(&owner.declaration) else {
+        let Some(signature) = self.queries().enum_signature(&owner.declaration) else {
             return;
         };
         let mut coverage = Coverage {
@@ -96,8 +102,54 @@ impl BodyChecker<'_> {
                 limit: WORK_LIMIT,
             },
         };
-        self.diagnostics
-            .push(Diagnostic::error(kind).with_span(self.lowered.module.expr_span(site)));
+        let mut diagnostic = Diagnostic::error(kind).with_span(self.lowered.module.expr_span(site));
+        if matches!(
+            diagnostic.kind,
+            DiagnosticKind::NonExhaustiveEnumMatch { .. }
+        ) {
+            diagnostic.evidence = self.fallback_site(expression, site, arms).map(Box::new);
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    // Insert after the last expression. A trailing comma will still follow the
+    // new arm. Omit the edit on recovered delimiters or uncertain trivia.
+    fn fallback_site(
+        &self,
+        expression: ExprId,
+        scrutinee: ExprId,
+        arms: MatchArms<'_>,
+    ) -> Option<Evidence> {
+        let module = &self.lowered.module;
+        let end = module.expr_span(expression).end;
+        let last = arms.iter().next_back();
+        let start = module
+            .expr_span(last.as_ref().map_or(scrutinee, |arm| arm.expr))
+            .end;
+        if end.checked_sub(start)? > 512 {
+            return None;
+        }
+        let tail = self
+            .lowered
+            .source
+            .text()
+            .get(start..end)?
+            .strip_suffix('}')?;
+        let offset = if last.is_some() {
+            if !matches!(tail.trim(), "" | ",") {
+                return None;
+            }
+            start
+        } else {
+            if tail.trim() != "{" {
+                return None;
+            }
+            start + tail.find('{')? + 1
+        };
+        Some(Evidence::MatchFallback {
+            insertion: Span::new(offset, offset),
+            needs_comma: last.is_some(),
+        })
     }
 }
 
@@ -152,7 +204,7 @@ impl Coverage<'_, '_> {
                     .checker
                     .type_table
                     .pattern_variant(id)
-                    .and_then(|v| self.checker.aggregates.variant(v))
+                    .and_then(|v| self.checker.queries().variant(v))
                     && variant.owner == owner.declaration
                 {
                     let (slot, ctor, arity) = (
@@ -207,9 +259,12 @@ impl Coverage<'_, '_> {
                         .checker
                         .type_table
                         .expr_field(id)
-                        .and_then(|field| self.checker.aggregates.field(field))
+                        .and_then(|field| self.checker.queries().field(field))
                         .is_some_and(|field| {
-                            self.checker.aggregates.structure(&field.owner).is_some()
+                            self.checker
+                                .queries()
+                                .struct_signature(&field.owner)
+                                .is_some()
                         }) =>
                 {
                     id = *receiver
@@ -302,7 +357,7 @@ impl Coverage<'_, '_> {
             }
             let writable = if has_barrier
                 && let TyKind::Struct(owner) = ty.kind()
-                && let Some(sig) = self.checker.aggregates.structure(&owner.declaration)
+                && let Some(sig) = self.checker.queries().struct_signature(&owner.declaration)
             {
                 sig.fields
                     .iter()
@@ -362,7 +417,7 @@ impl Coverage<'_, '_> {
     fn constructors(&self, ty: &Ty, heads: &[(Cell, ArmRow)]) -> Vec<(Constructor, Vec<Ty>)> {
         match ty.kind() {
             TyKind::Enum(owner) => {
-                if let Some(sig) = self.checker.aggregates.enumeration(&owner.declaration) {
+                if let Some(sig) = self.checker.queries().enum_signature(&owner.declaration) {
                     let subst = substitution(owner, &sig.generic_params);
                     return sig
                         .variants
@@ -377,7 +432,7 @@ impl Coverage<'_, '_> {
                 }
             }
             TyKind::Struct(owner) => {
-                if let Some(sig) = self.checker.aggregates.structure(&owner.declaration) {
+                if let Some(sig) = self.checker.queries().struct_signature(&owner.declaration) {
                     let subst = substitution(owner, &sig.generic_params);
                     return vec![(
                         Constructor::Product,
@@ -462,7 +517,7 @@ impl Coverage<'_, '_> {
                     .iter()
                     .zip(self.checker.type_table.pattern_fields(id)?)
                 {
-                    row[self.checker.aggregates.field(id)?.slot] = Some(field.pattern);
+                    row[self.checker.queries().field(id)?.slot] = Some(field.pattern);
                 }
                 Some(row)
             }
@@ -534,8 +589,8 @@ impl Coverage<'_, '_> {
                 // Inhabitation depends on whether each parameter has values, not
                 // the size of its instantiated type tree. Do not materialize a
                 // chain of increasingly large generic payload types here.
-                let enumeration = self.checker.aggregates.enumeration(&owner.declaration);
-                let structure = self.checker.aggregates.structure(&owner.declaration);
+                let enumeration = self.checker.queries().enum_signature(&owner.declaration);
+                let structure = self.checker.queries().struct_signature(&owner.declaration);
                 let parameters = enumeration
                     .map(|e| &e.generic_params)
                     .or_else(|| structure.map(|s| &s.generic_params));

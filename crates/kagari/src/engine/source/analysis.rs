@@ -4,23 +4,16 @@ use crate::{
     CompileResult,
     engine::{
         packages::PackageBuildInput,
-        source::{CheckedModule, analysis_error, inputs::CheckedInputs},
+        source::{CheckedModule, analysis_error, inputs::CheckedInputs, units::LibraryContext},
         source_providers::ProviderSelection,
     },
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_hir::imports::ModuleOrderError;
-use kagari_sema::{
-    db::{ModuleView, ProjectView},
-    program::ProgramCheckError,
-};
-use kagari_source::{diagnostic::Diagnostic, identity::FileId, presentation::DiagnosticRecord};
-use std::sync::Arc;
-
-fn diagnostic_record(diagnostic: Diagnostic, file: ModuleView<'_>) -> DiagnosticRecord {
-    DiagnosticRecord::from_diagnostic(diagnostic, file.source())
-}
+use kagari_sema::{db::ProjectView, program::ProgramCheckError};
+use kagari_source::{identity::FileId, presentation::DiagnosticReport};
+use std::{num::NonZeroUsize, sync::Arc};
 
 /// A recoverable root analysis under the engine's sealed native declarations.
 /// Retains the same facts for optional tools and strict checking; changing tool
@@ -38,8 +31,10 @@ impl SourceAnalysis {
         root: FileId,
         provenance: Option<PackageBuildInput>,
         source_providers: ProviderSelection,
+        libraries: Option<LibraryContext>,
     ) -> CompileResult<Self> {
-        let inputs = CheckedInputs::capture(&snapshot, root, provenance, source_providers)?;
+        let inputs =
+            CheckedInputs::capture(&snapshot, root, provenance, source_providers, libraries)?;
         Ok(Self {
             snapshot,
             root,
@@ -62,6 +57,14 @@ impl SourceAnalysis {
     /// Requires an error-free closure using the existing HIR checked-program gate.
     /// Uses the project's exact lowering and lazily checks the reachable source bodies.
     pub fn check(&self, cancel: &CancellationToken) -> CompileResult<CheckedModule> {
+        self.check_with_jobs(NonZeroUsize::MIN, cancel)
+    }
+
+    pub(super) fn check_with_jobs(
+        &self,
+        jobs: NonZeroUsize,
+        cancel: &CancellationToken,
+    ) -> CompileResult<CheckedModule> {
         let analysis = self
             .snapshot
             .module(self.root)
@@ -72,7 +75,7 @@ impl SourceAnalysis {
 
         let snapshot = &self.snapshot;
         let program = snapshot
-            .check_program(self.root, cancel)
+            .check_program_with_jobs(self.root, jobs, cancel)
             .map_err(|error| match error {
                 ProgramCheckError::Cancelled => EmbeddingError::Cancelled,
                 ProgramCheckError::Preparation(error) => analysis_error(error),
@@ -87,43 +90,46 @@ impl SourceAnalysis {
                 ProgramCheckError::UnresolvedTypes(file) => EmbeddingError::Source {
                     message: format!("unresolved signature types for file {file:?}"),
                 },
-                ProgramCheckError::Diagnostics(records) => EmbeddingError::Diagnostics {
-                    diagnostics: records
+                ProgramCheckError::Diagnostics(records) => {
+                    let records = records
                         .into_iter()
                         .map(|record| {
-                            diagnostic_record(
-                                record.diagnostic,
-                                snapshot.module(record.file).expect("checked module"),
-                            )
+                            snapshot.diagnostic_record(record.file, &record.diagnostic, |source| {
+                                self.inputs.diagnostic_source(source)
+                            })
                         })
-                        .collect(),
-                },
+                        .collect();
+                    EmbeddingError::Diagnostics {
+                        report: DiagnosticReport::capture(records, |id| snapshot.source(id)),
+                    }
+                }
                 ProgramCheckError::Graph(error) => {
-                    let failed = match error {
+                    let module = match error {
                         ModuleOrderError::Cancelled => return EmbeddingError::Cancelled,
-                        ModuleOrderError::InvalidImports(module) => vec![module],
+                        ModuleOrderError::InvalidImports(module) => module,
                         ModuleOrderError::Missing(module) => {
                             return EmbeddingError::Source {
                                 message: format!("missing source module {module}"),
                             };
                         }
                     };
-                    let mut diagnostics = Vec::new();
-                    for module in failed {
-                        let node = snapshot
-                            .module_graph()
-                            .node(&module)
-                            .expect("failed graph node");
-                        let file = snapshot.module(node.file).expect("graph source");
-                        diagnostics.extend(
-                            node.imports
-                                .diagnostics
-                                .iter()
-                                .cloned()
-                                .map(|diagnostic| diagnostic_record(diagnostic, file)),
-                        );
+                    let node = snapshot
+                        .module_graph()
+                        .node(&module)
+                        .expect("failed graph node");
+                    let diagnostics = node
+                        .imports
+                        .diagnostics
+                        .iter()
+                        .map(|diagnostic| {
+                            snapshot.diagnostic_record(node.file, diagnostic, |source| {
+                                self.inputs.diagnostic_source(source)
+                            })
+                        })
+                        .collect();
+                    EmbeddingError::Diagnostics {
+                        report: DiagnosticReport::capture(diagnostics, |id| snapshot.source(id)),
                     }
-                    EmbeddingError::Diagnostics { diagnostics }
                 }
             })?;
         Ok(CheckedModule {

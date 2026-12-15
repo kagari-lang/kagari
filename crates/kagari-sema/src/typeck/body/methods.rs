@@ -6,7 +6,7 @@ use crate::{
     aggregates::implementations::ImplementationSearchError,
     typeck::{
         BodyTypeEnv, applications, associated_consts,
-        body::BodyChecker,
+        body::{BodyChecker, calls::SelectedParameter},
         completion, generic_match, members,
         queries::SemaQueries,
         table::{
@@ -100,7 +100,7 @@ impl<'a> BodyChecker<'a> {
                 Ok(available) => {
                     for mut bound in available {
                         let declared = bound.clone();
-                        if let Some(contract) = self.aggregates.trait_(&bound.declaration) {
+                        if let Some(contract) = self.queries().trait_signature(&bound.declaration) {
                             for member in contract.associated_types.keys() {
                                 if !contract.associated_type_parameters.contains_key(member) {
                                     bound.associated_types.entry(member.clone()).or_insert_with(
@@ -341,8 +341,14 @@ impl<'a> BodyChecker<'a> {
         let mut all_args = Vec::with_capacity(arg_tys.len() + 1);
         all_args.push((receiver, receiver_ty));
         all_args.extend(arg_tys);
-        let signature =
-            self.check_function_arguments(&function, &substitution, callee, &all_args, 1);
+        let signature = self.check_function_arguments(
+            &function,
+            &substitution,
+            call_expr,
+            callee,
+            &all_args,
+            1,
+        );
         Some(self.record_applied_signature(call_expr, signature))
     }
 
@@ -425,7 +431,7 @@ impl<'a> BodyChecker<'a> {
                     let span = self.lowered.module.expr_span(expr);
                     if !item.source.unit.matches(self.lowered, &self.names.catalog) {
                         let Some(constant) = self.queries().const_value(&id) else {
-                            let reason = if self.const_values.is_none() {
+                            let reason = if self.queries.inputs.const_values.is_none() {
                                 "cross-module references in constant initializers are not supported"
                             } else {
                                 "the declaring module has no valid checked initializer"
@@ -619,7 +625,7 @@ impl<'a> BodyChecker<'a> {
         }
         let mut candidates = Vec::new();
         for interface in trait_types {
-            if let Some(contract) = self.aggregates.trait_(&interface.declaration) {
+            if let Some(contract) = self.queries().trait_signature(&interface.declaration) {
                 for method in &contract.methods {
                     if method.name == *name
                         && method
@@ -671,7 +677,7 @@ impl<'a> BodyChecker<'a> {
             return Some(Ty::error());
         }
         let method = self
-            .aggregates
+            .queries()
             .trait_method(&candidates[0].0)
             .expect("catalog method")
             .clone();
@@ -691,8 +697,8 @@ impl<'a> BodyChecker<'a> {
         };
         let interface = &interface;
         let trait_contract = self
-            .aggregates
-            .trait_(&interface.declaration)
+            .queries()
+            .trait_signature(&interface.declaration)
             .expect("catalog trait");
         let mut substitution: TypeSubstitution = trait_contract
             .generic_params
@@ -744,11 +750,11 @@ impl<'a> BodyChecker<'a> {
         let params = method
             .params
             .iter()
-            .filter(|param| param.name != "self")
-            .collect::<Vec<_>>();
+            .enumerate()
+            .filter(|(_, param)| param.name != "self");
         let param_types = params
-            .iter()
-            .map(|param| {
+            .clone()
+            .map(|(_, param)| {
                 self.normalize_header(
                     &param
                         .ty
@@ -831,26 +837,30 @@ impl<'a> BodyChecker<'a> {
             })
             .collect();
         self.check_generic_call_bounds(method_generics, &method_bounds, &substitution, env, callee);
-        if params.len() != arg_tys.len() {
+        if param_types.len() != arg_tys.len() {
             self.diagnostics.push(
                 Diagnostic::error(DiagnosticKind::CallArityMismatch {
                     function_name: name.clone(),
-                    expected: params.len(),
+                    expected: param_types.len(),
                     found: arg_tys.len(),
                 })
                 .with_span(self.lowered.module.expr_span(callee)),
             );
         }
-        for (index, param) in params.iter().enumerate() {
+        for (index, (ordinal, param)) in params.enumerate() {
             if self.interrupted() {
                 return Some(Ty::unknown());
             }
             self.check_arg_type(
                 name,
                 &param.name,
-                self.normalize_header(&param_types[index].substitute(&substitution)),
-                index,
-                &arg_tys,
+                &self.normalize_header(&param_types[index].substitute(&substitution)),
+                arg_tys.get(index),
+                proven.then_some(SelectedParameter {
+                    call: call_expr,
+                    ordinal,
+                    receiver: receiver.map(|_| &self_ty),
+                }),
             );
         }
 

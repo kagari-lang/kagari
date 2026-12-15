@@ -59,7 +59,7 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                 .signature_diagnostics(&Default::default())
                 .unwrap()
                 .iter()
-                .filter(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_DECLARATION")
+                .filter(|d| d.kind.code() == "E0108")
                 .collect::<Vec<_>>();
             assert_eq!(duplicates.len(), 1, "{text}");
             assert_eq!(duplicates[0].span.unwrap().start, first.len() + 1);
@@ -152,15 +152,11 @@ fn duplicate_declarations_have_no_winner_in_any_semantic_consumer() {
                 );
             }
             assert!(
-                diagnostics
-                    .iter()
-                    .any(|d| d.kind.code() == "KG_TYPE_INVALID_STRUCT_INITIALIZER"),
+                diagnostics.iter().any(|d| d.kind.code() == "E0222"),
                 "{diagnostics:?}"
             );
             assert!(
-                diagnostics
-                    .iter()
-                    .any(|d| d.kind.code() == "KG_TYPE_UNKNOWN_TRAIT"),
+                diagnostics.iter().any(|d| d.kind.code() == "E0114"),
                 "{diagnostics:?}"
             );
             let good_use = text.rfind(" x }").unwrap() + 1;
@@ -252,7 +248,7 @@ fn introducing_and_removing_a_type_collision_updates_selected_body_types() {
             .signature_diagnostics(&Default::default())
             .unwrap()
             .iter()
-            .any(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_DECLARATION")
+            .any(|d| d.kind.code() == "E0108")
     );
     sources
         .set("edit.kgr", text.into(), SourceLayer::Overlay)

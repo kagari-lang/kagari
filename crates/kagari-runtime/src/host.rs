@@ -50,6 +50,16 @@ type DerivedFieldBinder =
 /// script declaration and checks the adapters against its authorized fields.
 /// This trait does not declare a script type or grant access to a live payload.
 ///
+/// The SDK registers the Rust name by default. A short name override must
+/// agree with the last segment of an explicit canonical path.
+///
+/// ```compile_fail
+/// use kagari_derive::HostType;
+/// #[derive(HostType)]
+/// #[kagari(name = "Player", path = "game::combat::Enemy")]
+/// struct GamePlayer { hp: i32 }
+/// ```
+///
 /// Unsupported field types must be skipped or bound with a manual adapter:
 ///
 /// ```compile_fail,E0277
@@ -72,6 +82,11 @@ type DerivedFieldBinder =
 /// }
 /// ```
 pub trait HostType: Sized + Send + 'static {
+    /// Script name relative to the registering module.
+    const NAME: &'static str;
+    /// Optional canonical declaration path required by this adapter.
+    const PATH: Option<&'static str> = None;
+
     #[doc(hidden)]
     fn host_fields() -> Vec<HostField<Self>>;
 }
@@ -204,7 +219,7 @@ pub(super) enum HostBorrow {
     Unique,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum HostFault {
     #[error("invalid external Host schema")]
     InvalidSchema,

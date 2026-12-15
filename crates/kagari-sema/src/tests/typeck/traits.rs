@@ -232,7 +232,7 @@ fn main() { Factory::make(false, unknown); }
                     (DiagnosticKind::CannotInferGenericArgument { parameter, .. }, "Self") =>
                         parameter == "Self",
                     (DiagnosticKind::CallArityMismatch { .. }, "arity") => true,
-                    (DiagnosticKind::ArgumentTypeMismatch { .. }, "argument") => true,
+                    (DiagnosticKind::ArgumentTypeMismatch { origin: None, .. }, "argument") => true,
                     (DiagnosticKind::UnknownName { .. }, "name") => true,
                     _ => false,
                 }),

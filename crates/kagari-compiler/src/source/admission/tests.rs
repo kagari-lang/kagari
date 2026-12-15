@@ -776,4 +776,49 @@ fn imported_native_interface_fields_without_executable_adapters_are_rejected() {
             "Native interface fields have no executable adapters",
         )),
     );
+
+    // The owner has real opaque storage, but the public method with the
+    // expected name and signature is script code with no Native binding.
+    sources
+        .set(
+            "api.kgr",
+            include_str!("../../../tests/fixtures/admission/native-field-script.kgr").into(),
+            SourceLayer::Base,
+        )
+        .unwrap();
+    let source = with_dependency(sources.snapshot(), &importer, "api", &provider);
+    let snapshot = SemanticDb::default().snapshot(source, &cancel).unwrap();
+    let checked = snapshot.check_program(root, &cancel).unwrap();
+    let counter = DefinitionId::root(provider.clone())
+        .unwrap()
+        .child(DefinitionKind::NativeType, "Counter", 0)
+        .unwrap();
+    let evidence = ExecutableModule {
+        identity: provider.clone(),
+        native_declarations: vec![],
+        native_storage: vec![TypeDeclaration {
+            declaration: counter,
+            definition: TypeDef {
+                name: "Counter".into(),
+                kind: TypeDefKind::NativeStorage(NativeStorageLayout::Opaque),
+                generic_params: vec![],
+                bounds: vec![],
+                fields: vec![],
+                variants: vec![],
+            },
+        }],
+        host_schemas: vec![],
+        host_fields: vec![],
+    };
+    assert_eq!(
+        CheckedCompilation::from_program_with_provider_evidence(
+            &checked,
+            &[(&provider, &evidence)],
+            &cancel,
+        )
+        .err(),
+        Some(AdmissionError::InvalidModule(
+            "invalid Native snapshot field adapter",
+        )),
+    );
 }

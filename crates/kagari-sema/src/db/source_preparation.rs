@@ -123,14 +123,15 @@ fn prepare_active_sources(
 ) -> Result<BTreeMap<FileId, PreparedSource>, AnalysisError> {
     let mut files = BTreeMap::new();
     for source in sources.files() {
-        let document = cache.document(source, preparer.limits, cancel)?;
+        let (document, stats) = cache.document(source, preparer.limits, cancel)?;
         // Discovery and diagnostic assignment belong to the active request, including
         // its choice to reject or report over-limit inline identities.
         for logical in discover_modules(source, &document.physical.parse, &mut preparer, cancel)? {
             cancel.check()?;
             let file = logical.source.id();
             let location = logical.syntax.location();
-            let lowering = document.lower(logical.source, &logical.syntax, &location, cancel)?;
+            let lowering =
+                document.lower(logical.source, &logical.syntax, &location, stats, cancel)?;
             let parsed = ParsedModule {
                 physical: document.physical.clone(),
                 location,

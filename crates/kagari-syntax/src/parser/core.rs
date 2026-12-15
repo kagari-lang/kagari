@@ -312,11 +312,16 @@ impl<'a> Parser<'a> {
     }
 
     fn limit(&mut self, resource: &'static str, limit: usize, suffix: usize) {
+        self.stop_with(
+            Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit }),
+            suffix,
+        );
+    }
+
+    fn stop_with(&mut self, diagnostic: Diagnostic, suffix: usize) {
         if self.stopped.is_none() {
-            self.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::CompileLimitExceeded { resource, limit })
-                    .with_span(self.lexical.span(self.cursor)),
-            );
+            self.diagnostics
+                .push(diagnostic.with_span(self.lexical.span(self.cursor)));
             self.stopped = Some(suffix);
         }
     }
@@ -348,9 +353,8 @@ impl<'a> Parser<'a> {
             self.diagnostics
                 .push(Diagnostic::error(kind).with_span(span));
         } else {
-            self.limit(
-                "parser diagnostics",
-                self.limits.max_diagnostics,
+            self.stop_with(
+                Diagnostic::truncation("parser diagnostics", self.limits.max_diagnostics),
                 self.cursor,
             );
         }

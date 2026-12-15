@@ -3,7 +3,7 @@
 use crate::resolver::resolved::{
     Binding, QualifiedMember, ResolvedName, ResolvedNames, project_name,
 };
-use crate::semantic::selection::BodySelection;
+use crate::{semantic::selection::BodySelection, spelling::Search};
 use kagari_hir::{
     collections::{HashMap, HashSet},
     hir::{
@@ -307,6 +307,10 @@ impl<'a> BodyResolver<'a> {
                             name: member.to_owned(),
                         },
                     );
+                } else if let Some(name) = path.single_name()
+                    && let Some(replacement) = self.value_spelling(name)
+                {
+                    self.resolved.spellings.insert(expr_id, replacement);
                 }
             }
             ExprKind::Literal(_) => {}
@@ -542,6 +546,33 @@ impl<'a> BodyResolver<'a> {
                 captures.push(resolved.clone());
             }
         }
+    }
+
+    // Only this walk knows which local bindings are visible at an unresolved use.
+    fn value_spelling(&self, name: &str) -> Option<String> {
+        let mut search = Search::new(name, &self.cancel)?;
+        for scope in &self.scopes {
+            self.cancel.check().ok()?;
+            for candidate in scope.latest.keys() {
+                search.consider(candidate, || {
+                    self.binding(candidate, NameNamespace::Value)
+                        .flatten()
+                        .is_some()
+                })?;
+            }
+        }
+        for candidate in self.names.spellings() {
+            search.consider(candidate, || {
+                matches!(
+                    self.names.candidates(candidate, NameNamespace::Value),
+                    Some(([_], _))
+                ) && self
+                    .binding(candidate, NameNamespace::Value)
+                    .flatten()
+                    .is_some()
+            })?;
+        }
+        search.finish()
     }
 
     fn binding(&self, name: &str, namespace: NameNamespace) -> Option<Option<ResolvedName>> {

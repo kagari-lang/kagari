@@ -2,7 +2,7 @@
 use crate::{Options, benchmark_sdk, compile_artifact, verify_artifact};
 use kagari_base::cancellation::CancellationToken;
 use kagari_runtime::{
-    compact::{AsyncFunc, DriveStatus, FutureRoot, Runtime, ScalarCompletion, SharedProgram, Task},
+    compact::{AsyncFunc, Completion, DriveStatus, FutureRoot, Runtime, SharedProgram, Task},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -21,7 +21,7 @@ struct Fixture {
 
 struct Parked {
     task: Task<i32>,
-    input: ScalarCompletion<i32>,
+    input: Completion<i32>,
 }
 
 impl Fixture {
@@ -36,7 +36,7 @@ impl Fixture {
         assert!(roots.is_empty());
         let cancel = CancellationToken::default();
         for _ in 0..population {
-            let (pending, input) = self.runtime.pending_scalar().unwrap();
+            let (pending, input) = self.runtime.pending().unwrap();
             let task = self
                 .runtime
                 .submit_with_cancel(self.hold, (&pending,), &cancel)

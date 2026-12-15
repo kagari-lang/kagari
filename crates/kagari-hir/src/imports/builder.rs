@@ -198,12 +198,11 @@ fn finish_graph(
         facts.dependencies.dedup();
         let units = &catalog.modules[identity];
         if units.len() > 1 {
-            facts.diagnostics.push(
-                Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
+            facts
+                .diagnostics
+                .push(Diagnostic::error(DiagnosticKind::DuplicateDeclaration {
                     name: identity.to_string(),
-                })
-                .with_span(Span::default()),
-            );
+                }));
         }
         let facts = Arc::new(facts);
         if unit == units[0] {

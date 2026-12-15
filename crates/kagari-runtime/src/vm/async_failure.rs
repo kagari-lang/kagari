@@ -31,7 +31,7 @@ pub enum TaskCancellation {
     RuntimeShutdown,
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Clone, Error)]
 #[error("{}", .original.fault)]
 pub(crate) struct TaskFailure {
     #[source]

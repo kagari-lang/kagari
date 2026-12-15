@@ -282,11 +282,9 @@ fn independent_body_queries_rebase_constructor_targets_and_invalidate_payload_ch
         .body(owner, &Default::default())
         .unwrap()
         .unwrap();
-    assert!(
-        invalidated
-            .diagnostics()
-            .iter()
-            .any(|d| matches!(d.kind, DiagnosticKind::ArgumentTypeMismatch { .. }))
-    );
+    assert!(invalidated.diagnostics().iter().any(|d| matches!(
+        d.kind,
+        DiagnosticKind::ArgumentTypeMismatch { origin: None, .. }
+    )));
     assert!(body.diagnostics().is_empty());
 }

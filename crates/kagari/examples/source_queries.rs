@@ -356,7 +356,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .unwrap()
             .diagnostics()
             .iter()
-            .any(|d| d.kind.code() == "KG_RESOLVE_DUPLICATE_DECLARATION")
+            .any(|d| d.kind.code() == "E0108")
     );
     assert!(ambiguous_queries.definition_at(annotation).is_none());
     assert!(ambiguous_queries.definition_at(offset).is_some());

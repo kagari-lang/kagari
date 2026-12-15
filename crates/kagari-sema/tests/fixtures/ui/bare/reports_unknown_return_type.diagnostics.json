@@ -1,9 +1,10 @@
 [
   {
-    "code": "KG_TYPE_UNKNOWN_TYPE",
+    "code": "E0113",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 18,
           "path": "test.kg",
@@ -13,6 +14,8 @@
     ],
     "message": "unknown return type `number` in function `foo`",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 18,
       "path": "test.kg",

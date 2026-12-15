@@ -461,6 +461,51 @@ Cancellation, exhaustion and non-convergence are distinct failures. The
 [HIR guide](architecture/hir.md#an-alias-through-a-public-glob) explains the proof
 and publication boundaries. No universal resolution speedup is claimed.
 
+## Local compiler sessions
+
+[Incremental project builds](spec/toolchain-tools.md#exact-build-reuse)
+consult compiler records only after discovery and an exact delivery miss.
+The [driver](../crates/kagari/src/engine/source/driver/incremental.rs)
+binds the selected root, toolchain, settings and provider environment.
+[Session storage](../crates/kagari-sema/src/db/persistence.rs) admits
+two previous local generations. Each generation seals two separately
+bounded maps. Each map retains at most 4,096 entries of at most 256 KiB
+within 16 MiB. A prefix in stable digest order makes capacity decisions
+independent of worker completion. Successful rebindings are candidates
+for the next generation. The target directory requires trusted writers.
+
+The approach follows the selective persistence of
+[Rust compiler queries](https://github.com/rust-lang/rust/blob/5f4effd5795/compiler/rustc_middle/src/queries.rs#L733-L735)
+and [ordered validation](https://rustc-dev-guide.rust-lang.org/queries/incremental-compilation-in-detail.html).
+Kagari uses a conservative capture key alongside the recorded reads. The
+compiler has no complete dependency graph for individual trait goals.
+
+The [body memo](../crates/kagari-sema/src/typeck/check/body_memo.rs)
+prefers resident facts. For disk reuse, Sema matches the definition, body
+structure, declarations, participation, imports and constant prerequisites.
+It validates [query answers](../crates/kagari-sema/src/typeck/queries.rs)
+in first-read order, including absence and complete candidate buckets.
+A mismatch stops validation and checks the body again. Trait solving uses
+conservative invalidation. Changing one declaration may invalidate unrelated
+bodies. Fresh resolution and current source maps rebind expression positions
+and call targets. Only diagnostic-free, fully representable tables that
+round-trip against a cold check enter the store. Other bodies and lint
+requests keep their normal analysis paths.
+
+[Lowering](../crates/kagari-compiler/src/source/lower/function/reuse.rs)
+can save one unoptimized scalar instruction followed by a return. It keys
+each ordinary function by stable declaration, concrete type arguments,
+parameters, result and the checked operand. An unused type argument still
+distinguishes two specializations. A hit validates the current literal,
+parameter position or direct script target. It rebuilds the frame, temporaries,
+callee demand and source anchors and charges the current instruction budget.
+For example, changing a literal in `base()` replaces its record. A previously
+checked `bonus<i32>` returning `base()` can retain its call instruction and
+request the current callee. A new `bonus<f64>` requires separate lowering.
+Generated adapters retain their entire parent identity through normal
+lowering. No Compact fragment is cached. Program scheduling, optimization,
+verification, linking and live update admission retain their usual owners.
+
 ## Compilation Pipeline
 
 ```text
@@ -2193,9 +2238,11 @@ Completion publication follows cleanup. `Task::outcome()` and
 `EntryTask::outcome()` inspect results without driving script; `Task::cancel`
 requests retirement, while `scope.close(&mut runtime)` retires that scope's work
 on its owning actor. `set_task_waker` arms a one-shot host notification and
-rechecks queued readiness. There is no borrowed driving Call or result-ticket
-poll API. The scheduler retires admission records and buffers bounded failure
-events automatically. J07 enables existing synchronous JIT entries during an
+rechecks queued readiness. The [Rust Future adapter](../crates/kagari-runtime/src/api/runtime/driving.rs)
+borrows the actor exclusively. It reuses the scheduler's queue and cancellation
+subscription. A call waits for its own task while a full drive waits for idle.
+The scheduler retires admission records and buffers bounded failure events
+automatically. J07 enables existing synchronous JIT entries during an
 unobserved drive of a JIT installation; async resumes remain interpreted. Observed
 drives withhold native capability from all tasks, branches and synchronous reentry.
 AOT scheduling remains interpreted. Neither IP14 nor J07 adds `yield_now` or

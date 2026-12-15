@@ -1,18 +1,30 @@
 [
   {
-    "code": "KG_TYPE_MATCH_ARM_TYPE_MISMATCH",
+    "code": "E0310",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "expected `i32`, found `bool`",
         "span": {
           "end": 46,
           "path": "test.kg",
           "start": 41
         }
+      },
+      {
+        "style": "secondary",
+        "message": "this branch has type `i32`",
+        "span": {
+          "end": 34,
+          "path": "test.kg",
+          "start": 33
+        }
       }
     ],
-    "message": "match arm type mismatch: expected `i32`, found `bool`; supply a result type for interface conversion",
+    "message": "match arm type mismatch",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 46,
       "path": "test.kg",

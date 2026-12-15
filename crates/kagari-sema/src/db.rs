@@ -2,9 +2,11 @@
 
 mod body;
 pub(crate) mod declarations;
+mod diagnostics;
 mod error_boundaries;
 mod full;
 mod input_fingerprint;
+pub mod persistence;
 mod recency;
 pub(crate) mod recovery;
 pub(crate) mod semantic_cache;
@@ -31,9 +33,13 @@ use kagari_source::{
     source_database::{SourceDatabase, SourceDatabaseError, SourceSnapshot},
 };
 use kagari_syntax::parser::ParseLimits;
+use persistence::BodySession;
 use semantic_cache::SemanticCache;
 use source_cache::SourceCache;
-use std::sync::{Arc, OnceLock};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 const DEFAULT_MAX_SEMANTIC_DIAGNOSTICS: usize = 1_000;
 
@@ -43,6 +49,8 @@ pub struct SourceCacheStats {
     pub hits: usize,
     pub misses: usize,
     pub evictions: usize,
+    /// Logical modules actually lowered, including uncached inline views.
+    pub lowerings: usize,
 }
 
 /// Pure signature products successfully rebound to one project's current source.
@@ -68,6 +76,20 @@ impl Default for SemanticCacheLimits {
             constant_owners: 512,
             bodies: 4096,
         }
+    }
+}
+
+/// A shared, bounded pool of detached signature, constant and body results.
+/// Clones share eviction and publication. No source view or lowering is retained.
+#[derive(Clone)]
+pub struct SemanticReuse(SemanticCache);
+
+impl fmt::Debug for SemanticReuse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The pool can contain facts from other candidates.
+        f.debug_struct("SemanticReuse")
+            .field("limits", &self.0.limits())
+            .finish_non_exhaustive()
     }
 }
 
@@ -148,12 +170,30 @@ impl SemanticDb {
         }
     }
 
+    /// Use the supplied pool and its budgets for future snapshots. The current
+    /// inputs still determine reuse and each hit binds to its new lowering.
+    /// Existing snapshots keep their own pool.
+    pub fn set_semantic_reuse(&mut self, reuse: &SemanticReuse) {
+        self.semantic_cache = reuse.0.clone();
+    }
+
     /// Prepares parsing, lowering, imports and declaration sites only.
     /// Signature, constant and body checking run only for queries that need them.
     /// Preparation failures, including cancellation, return no project view.
     pub fn snapshot(
         &mut self,
         sources: SourceSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<ProjectView, AnalysisError> {
+        self.snapshot_with_session(sources, None, cancel)
+    }
+
+    /// As [Self::snapshot], with a caller-owned generation of checked body
+    /// candidates for this view only. The session never becomes replay state.
+    pub fn snapshot_with_session(
+        &mut self,
+        sources: SourceSnapshot,
+        session: Option<&BodySession>,
         cancel: &CancellationToken,
     ) -> Result<ProjectView, AnalysisError> {
         let (graph, modules) = self.prepare_declarations(&sources, None, cancel)?;
@@ -166,6 +206,7 @@ impl SemanticDb {
             graph,
             modules,
             self.semantic_cache.clone(),
+            session.cloned(),
         ))
     }
 }

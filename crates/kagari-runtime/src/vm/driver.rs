@@ -597,6 +597,12 @@ impl Vm {
         }
     }
 
+    pub(crate) fn clear_task_waker(&mut self) {
+        if let Some(tasks) = &self.tasks {
+            tasks.ready.clear_waker();
+        }
+    }
+
     pub(crate) fn drive_watched(&mut self, watch: Option<&Watch>) -> Result<DriveStatus, Fault> {
         self.drive(None, watch)
     }
@@ -707,7 +713,9 @@ impl Task {
         let phase = self.phase.take().expect("task dispatched once per turn");
         let cancel = ExecutionCancel::new(self.cancel_token(), watch);
         let phase = match phase {
-            Phase::Endpoint(endpoint) => return endpoint.drive(vm, cancel.token(), &self.ticket),
+            Phase::Endpoint(endpoint) => {
+                return endpoint.drive(vm, cancel.token(), &self.ticket, allow_jit);
+            }
             Phase::Pair(pair) => return pair.drive(vm, &cancel, &self.ticket, self.pair_depth()),
             phase => phase,
         };

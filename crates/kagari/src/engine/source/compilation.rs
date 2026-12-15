@@ -1,13 +1,16 @@
 //! Lower checked source with optional retained publication demands.
 use crate::{
     CompileResult,
-    engine::source::CheckedModule,
+    engine::source::{
+        CheckedModule,
+        observer::{CompileObserver, CompileStage},
+    },
     error::{CompilationPhase, EmbeddingError},
 };
 use kagari_compiler::source::{
     admission::CheckedCompilation,
     lower::instances::MirLoweringOptions,
-    program::{SourceProgramError, lower_program_with_demands},
+    program::{SourceProgramError, lower_program_observed},
 };
 use kagari_exec::{
     exec_types::named::NamedDeclaration,
@@ -20,17 +23,21 @@ pub(super) fn lower_mir(
     compilation: &CheckedCompilation<'_>,
     options: &MirLoweringOptions,
     retained: Option<(&DemandEnvelope, &[NamedDeclaration])>,
+    observer: Option<&dyn CompileObserver>,
 ) -> CompileResult<VerifiedMirProgram> {
-    lower_program_with_demands(compilation, options, retained).map_err(|error| match error {
+    if let Some(libraries) = &checked.inputs().libraries {
+        libraries.check_policy(options.overflow)?;
+    }
+    let notify = observer.map(|sink| move || sink.observe(CompileStage::MirOptimization));
+    let hook = notify.as_ref().map(|f| f as &dyn Fn());
+    lower_program_observed(compilation, options, retained, hook).map_err(|error| match error {
         SourceProgramError::Lowering { module, error } => {
-            let source = &checked
+            let source = checked
                 .program()
                 .modules()
                 .iter()
                 .find(|item| item.lowered.source.module_identity() == module.as_ref())
-                .expect("lowered program source")
-                .lowered
-                .source;
+                .map(|item| item.lowered.source.as_ref());
             EmbeddingError::ir_lowering(error, source)
         }
         SourceProgramError::Update { stage, error } => match error {

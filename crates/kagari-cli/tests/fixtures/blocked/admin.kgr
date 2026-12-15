@@ -1,0 +1,7 @@
+pub fn value() -> i32 {
+    rules::base()
+}
+
+fn broken() -> i32 {
+    true
+}

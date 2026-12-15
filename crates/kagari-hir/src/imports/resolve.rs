@@ -9,6 +9,7 @@ use crate::{
         bindings::{LookupOutcome, PerNamespace},
         builder::{candidate, source_location},
         catalog::{LookupContext, LookupHit, LookupResult, NamespaceCatalog, NamespaceResult},
+        collect::binding_conflict,
         solver::{ImportSolveError, Observation, PendingGlobs},
     },
     lower::LoweredModule,
@@ -252,7 +253,7 @@ pub(super) fn resolve_imports(
         dependencies.extend(directive.direct_dependencies.iter().cloned());
         result.directives.push(directive);
     }
-    diagnose_bindings(catalog, &mut names, &mut result, &mut dependencies);
+    diagnose_bindings(module, &context, &mut names, &mut result, &mut dependencies)?;
     if let Some(prelude) = prelude {
         add_prelude(
             &context,
@@ -357,12 +358,15 @@ fn import_error(kind: DiagnosticKind, site: Option<FileSpan>) -> Diagnostic {
 }
 
 fn diagnose_bindings(
-    catalog: &NamespaceCatalog,
+    module: &LoweredModule,
+    context: &ImportContext<'_>,
     names: &mut NameTable,
     result: &mut ModuleImportFacts,
     dependencies: &mut BTreeSet<ModuleIdentity>,
-) {
+) -> Result<(), Cancelled> {
+    let catalog = context.catalog;
     for (name, slots) in &mut names.entries {
+        context.cancel.check()?;
         for namespace in NameNamespace::ALL {
             let entry = &mut slots[namespace];
             let strong_conflict = entry.strong.len() > 1
@@ -385,17 +389,15 @@ fn diagnose_bindings(
                     .any(|c| matches!(c.origin, BindingOrigin::NamedImport(_)))
             };
             if conflict && imported {
-                let site = entry
-                    .strong
-                    .last()
-                    .or(entry.globs.last())
-                    .and_then(|c| c.location);
-                result.diagnostics.push(import_error(
+                result.diagnostics.push(binding_conflict(
+                    module,
+                    catalog,
+                    entry,
                     DiagnosticKind::DuplicateImport {
                         name: name.as_str().into(),
                     },
-                    site,
-                ));
+                    context.cancel,
+                )?);
             }
             for candidate in &mut entry.strong {
                 if strong_conflict
@@ -423,6 +425,7 @@ fn diagnose_bindings(
             }
         }
     }
+    Ok(())
 }
 
 fn add_prelude(

@@ -27,9 +27,9 @@ fn script_join_is_cold_and_checks_both_operands_before_claiming_either() {
         .bind_async::<(FutureRoot<i32>,), i32>("take")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
-    let (right, right_done) = actor.pending_scalar::<i32>().unwrap();
-    let (trigger, release) = actor.pending_scalar::<bool>().unwrap();
+    let (left, left_done) = actor.pending::<i32>().unwrap();
+    let (right, right_done) = actor.pending::<i32>().unwrap();
+    let (trigger, release) = actor.pending::<bool>().unwrap();
     let pair = actor
         .submit_with_cancel(deferred, (&left, &right, &trigger), &cancel)
         .unwrap();
@@ -72,8 +72,8 @@ fn script_pair_uses_input_order_and_scope_close_drains_nested_groups() {
         ), i32>("scoped")
         .unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
-    let (left, left_done) = actor.pending_scalar::<i32>().unwrap();
-    let (right, right_done) = actor.pending_scalar::<bool>().unwrap();
+    let (left, left_done) = actor.pending::<i32>().unwrap();
+    let (right, right_done) = actor.pending::<bool>().unwrap();
     let pair = actor
         .submit_with_cancel(ordered, (&left, &right), &cancel)
         .unwrap();
@@ -89,7 +89,7 @@ fn script_pair_uses_input_order_and_scope_close_drains_nested_groups() {
         let scope = actor.task_scope();
         let handle = scope.handle(&mut actor).unwrap();
         let [(a, a_done), (b, b_done), (c, c_done)] =
-            [(); 3].map(|()| actor.pending_scalar::<i32>().unwrap());
+            [(); 3].map(|()| actor.pending::<i32>().unwrap());
         let outer = actor
             .submit_with_cancel(scoped, (&handle, &a, &b, &c), &cancel)
             .unwrap();
@@ -130,7 +130,7 @@ fn pair_admission_claims_before_scope_spawn_returns_and_rejects_task_wait_cycles
     let mut actor = program.runtime(RuntimeLimits::default());
     let scope = actor.task_scope();
     let handle = scope.handle(&mut actor).unwrap();
-    let [(a, a_done), (b, b_done)] = [(); 2].map(|()| actor.pending_scalar::<i32>().unwrap());
+    let [(a, a_done), (b, b_done)] = [(); 2].map(|()| actor.pending::<i32>().unwrap());
     assert!(
         matches!(actor.call_with_cancel(transfer, (&handle, &a, &b), &cancel),
         Err(error) if matches!(error.fault, Fault::FutureClaimed))

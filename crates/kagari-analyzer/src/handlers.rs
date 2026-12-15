@@ -283,7 +283,7 @@ impl DocumentRequest {
         )
     }
 
-    pub(crate) fn is_cross_file(&self) -> bool {
+    pub(crate) fn needs_all_contexts(&self) -> bool {
         matches!(
             self,
             Self::Semantic(
@@ -300,14 +300,16 @@ impl DocumentRequest {
         )
     }
 
+    /// Code actions need physical edit targets, but only the input's owners vote on them.
+    pub(crate) fn needs_workspace_inputs(&self) -> bool {
+        self.needs_all_contexts() || matches!(self, Self::CodeActions(..) | Self::ResolveAction(..))
+    }
+
     pub(crate) fn uses_lexical_index(&self) -> bool {
-        self.is_cross_file()
+        self.needs_workspace_inputs()
             || matches!(
                 self,
-                Self::Resolve(..)
-                    | Self::CodeActions(..)
-                    | Self::ResolveAction(..)
-                    | Self::Semantic(SemanticRequest::Completion, _)
+                Self::Resolve(..) | Self::Semantic(SemanticRequest::Completion, _)
             )
     }
 

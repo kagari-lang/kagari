@@ -1,0 +1,9 @@
+use config::Entry;
+
+pub fn change(entry: Entry) {
+    entry.skill.damage = 0;
+}
+
+pub fn missing(entry: Entry) -> i32 {
+    entry.hidden
+}

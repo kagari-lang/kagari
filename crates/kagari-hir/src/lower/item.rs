@@ -887,17 +887,23 @@ impl Lowerer {
                             variant.name().as_ref().map(token_span),
                         );
                         let (shape, payload) = if let Some(named) = variant.named_payload() {
+                            let mut sites = Vec::new();
                             let (labels, types) = named
                                 .fields()
                                 .map(|field| {
+                                    let name = field.name();
+                                    sites.push(name.as_ref().map(token_span));
                                     (
-                                        field.name().and_then(|n| n.text()).unwrap_or_default(),
+                                        name.and_then(|n| n.text()).unwrap_or_default(),
                                         field.ty().map(|ty| self.lower_type(&ty)).unwrap_or_else(
                                             || self.synthetic_named_type("<missing>"),
                                         ),
                                     )
                                 })
                                 .unzip();
+                            self.module
+                                .item_sources
+                                .record_variant_labels(variant_id, sites);
                             (VariantShape::Named(labels), types)
                         } else {
                             (

@@ -4,6 +4,7 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 mod hash_interface;
+mod limits;
 mod proof_visibility;
 mod static_lowering;
 mod type_exports;
@@ -728,31 +729,6 @@ fn missing_dependencies_and_mismatched_link_signatures_are_rejected() {
         verify_program(raw, &cancel).unwrap_err().kind,
         ProgramErrorKind::Cancelled
     ));
-}
-
-#[test]
-fn program_limits_are_shared_across_modules() {
-    let checked = fixture();
-    let ir = lower_program_with_demands(&compilation(&checked), &Default::default(), None).unwrap();
-    let count = ir
-        .modules()
-        .iter()
-        .flat_map(|m| &m.functions)
-        .flat_map(|f| &f.blocks)
-        .map(|b| b.instructions.len() + usize::from(b.terminator.is_some()))
-        .sum::<usize>();
-    let error = lower_program_with_demands(
-        &compilation(&checked),
-        &MirLoweringOptions {
-            max_instructions: count - 1,
-            ..Default::default()
-        },
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(error, SourceProgramError::Lowering { error: MirLoweringError::Diagnostic(d), .. } if matches!(d.kind, DiagnosticKind::CompileLimitExceeded {resource: "generated instructions", ..}))
-    );
 }
 
 #[test]

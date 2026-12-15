@@ -16,8 +16,9 @@ use kagari_hir::{
     },
     lower::LoweredModule,
 };
-use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, Severity};
+use kagari_source::diagnostic::{Diagnostic, DiagnosticKind, Evidence, Severity};
 use smallvec::SmallVec;
+use std::iter;
 
 /// A diagnostic retains exact offsets relative to its anchor, including a missing span.
 /// Offsets preserve token precision when the node's range is wider than the diagnostic.
@@ -27,6 +28,7 @@ pub struct AnchoredDiagnostic<A> {
     pub severity: Severity,
     pub kind: DiagnosticKind,
     range: DiagnosticRange,
+    evidence: Option<Box<Evidence<(A, DiagnosticRange)>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,38 +38,58 @@ enum DiagnosticRange {
     Within { start: usize, end: usize },
 }
 
-impl<A> AnchoredDiagnostic<A> {
-    fn new(anchor: A, site: Span, diagnostic: &Diagnostic) -> Self {
-        let range = match diagnostic.span {
-            None => DiagnosticRange::Missing,
-            Some(span) if span == site => DiagnosticRange::Whole,
+impl DiagnosticRange {
+    fn relative(site: Span, range: Option<Span>) -> Self {
+        match range {
+            None => Self::Missing,
+            Some(span) if span == site => Self::Whole,
             Some(span) => {
                 debug_assert!(contains(site, span));
-                DiagnosticRange::Within {
+                Self::Within {
                     start: span.start - site.start,
                     end: span.end - site.start,
                 }
             }
-        };
+        }
+    }
+
+    fn at(self, site: Span) -> Option<Span> {
+        match self {
+            Self::Missing => None,
+            Self::Whole => Some(site),
+            Self::Within { start, end } => (end <= site.end - site.start)
+                .then(|| Span::new(site.start + start, site.start + end)),
+        }
+    }
+}
+
+impl<A: Copy> AnchoredDiagnostic<A> {
+    fn new(anchor: A, site: Span, diagnostic: &Diagnostic, secondary: Option<(A, Span)>) -> Self {
+        let evidence = diagnostic.evidence.as_deref().and_then(|evidence| {
+            evidence.map_site(|range| {
+                let (anchor, site) = secondary?;
+                Some((anchor, DiagnosticRange::relative(site, Some(range))))
+            })
+        });
         Self {
             anchor,
             severity: diagnostic.severity,
             kind: diagnostic.kind.clone(),
-            range,
+            range: DiagnosticRange::relative(site, diagnostic.span),
+            evidence: evidence.map(Box::new),
         }
     }
 
-    fn at(&self, site: Option<Span>) -> Diagnostic {
-        let span = site.and_then(|site| match self.range {
-            DiagnosticRange::Missing => None,
-            DiagnosticRange::Whole => Some(site),
-            DiagnosticRange::Within { start, end } => (end <= site.end - site.start)
-                .then(|| Span::new(site.start + start, site.start + end)),
-        });
+    fn at(&self, site: impl Fn(A) -> Option<Span>) -> Diagnostic {
         Diagnostic {
             severity: self.severity,
             kind: self.kind.clone(),
-            span,
+            span: site(self.anchor).and_then(|site| self.range.at(site)),
+            evidence: self
+                .evidence
+                .as_deref()
+                .and_then(|evidence| evidence.map_site(|(anchor, range)| range.at(site(anchor)?)))
+                .map(Box::new),
         }
     }
 }
@@ -106,7 +128,7 @@ impl ItemAnchor {
 impl AnchoredDiagnostic<ItemAnchor> {
     /// Projects a signature diagnostic using the result's matching lowering.
     pub fn project(&self, lowered: &LoweredModule) -> Diagnostic {
-        self.at(self.anchor.span(lowered))
+        self.at(|anchor| anchor.span(lowered))
     }
 }
 
@@ -121,11 +143,18 @@ pub enum BodyAnchor {
 impl AnchoredDiagnostic<BodyAnchor> {
     /// Projects against an active body with the same checked source structure.
     pub fn project(&self, module: &Module, owner: BodyOwner) -> Diagnostic {
-        self.at(self.body_site(module, owner))
+        self.at(|anchor| anchor.site(module, owner))
     }
 
-    pub(super) fn body_site(&self, module: &Module, owner: BodyOwner) -> Option<Span> {
-        match self.anchor {
+    pub(super) fn body_sites(&self) -> impl Iterator<Item = BodyAnchor> {
+        let related = self.evidence.as_deref().and_then(Evidence::local_site);
+        iter::once(self.anchor).chain(related.map(|(anchor, _)| anchor))
+    }
+}
+
+impl BodyAnchor {
+    pub(super) fn site(self, module: &Module, owner: BodyOwner) -> Option<Span> {
+        match self {
             BodyAnchor::Node { kind, slot } => {
                 module.nodes.body_source_span(owner, kind, slot as usize)
             }
@@ -237,7 +266,12 @@ pub(crate) fn anchor_items(
         .iter_mut()
         .map(|diagnostic| {
             let (anchor, site) = closest(&sites, diagnostic.span, cancel)?.unwrap_or(fallback);
-            let anchored = AnchoredDiagnostic::new(anchor, site, diagnostic);
+            let target = diagnostic
+                .evidence
+                .as_deref()
+                .and_then(Evidence::local_site);
+            let secondary = closest(&sites, target, cancel)?.or(Some(fallback));
+            let anchored = AnchoredDiagnostic::new(anchor, site, diagnostic, secondary);
             *diagnostic = anchored.project(lowered);
             Ok(anchored)
         })
@@ -300,7 +334,20 @@ pub(super) fn anchor_body(
         });
         // Diagnostics outside the body owner's source extent stay at module level.
         if let Some((anchor, site)) = location {
-            let diagnostic_anchor = AnchoredDiagnostic::new(anchor, site, diagnostic);
+            let target = diagnostic
+                .evidence
+                .as_deref()
+                .and_then(Evidence::local_site);
+            let secondary = closest(&sites, target, cancel)?.or_else(|| {
+                target
+                    .filter(|span| contains(header, *span))
+                    .map(|_| (BodyAnchor::OwnerHeader, header))
+            });
+            if target.is_some() && secondary.is_none() {
+                // Keep the original module-local diagnostic and preclude a cache hit.
+                continue;
+            }
+            let diagnostic_anchor = AnchoredDiagnostic::new(anchor, site, diagnostic, secondary);
             *diagnostic = diagnostic_anchor.project(module, owner);
             anchored.push(diagnostic_anchor);
         }

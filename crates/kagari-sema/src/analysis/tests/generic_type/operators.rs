@@ -271,8 +271,9 @@ fn declared_math_and_equality_check_each_known_operand_after_recovery() {
         if body.starts_with("ordered_three") {
             let diagnostic = analysis.diagnostics().iter().find(|diagnostic| matches!(
                 &diagnostic.kind,
-                DiagnosticKind::ArgumentTypeMismatch { function_name, parameter_name, expected, found }
+                DiagnosticKind::ArgumentTypeMismatch { function_name, parameter_name, expected, found, origin: Some(origin), .. }
                     if function_name == "ordered_three" && parameter_name == "max" && expected == "i32" && found == "bool"
+                        && origin.definition.name() == Some("ordered_three") && origin.ordinal == 2
             )).expect("the remaining known operand must be checked after recovery");
             let span = diagnostic.span.unwrap();
             assert_eq!(

@@ -1,6 +1,10 @@
 //! A staged directory supplies new bytes for the same logical manifest tree.
 use super::{Candidate, Origin, SourceSession};
-use crate::{Error, Result, error::EmbeddingError};
+use crate::{
+    Error, Result,
+    engine::source::discovery::{self, Sources, display_name},
+    error::EmbeddingError,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_package::{
     error::PackageError,
@@ -9,27 +13,18 @@ use kagari_package::{
     input::InputTree,
     manifest::MANIFEST_NAME,
     modules::{SourceInput, SourceText},
-    project::ProjectInputs,
+    project::ProjectDiscovery,
+    snapshot::{ProgramCapture, ProgramInputs},
 };
-use std::path::{self, Path, PathBuf};
-use std::result::Result as RustResult;
+use std::{
+    path::{self, Path, PathBuf},
+    result::Result as RustResult,
+};
 
 pub(super) fn utf8(path: &Path) -> Result<&str> {
     path.to_str()
         .map(display_name)
         .ok_or_else(|| Error::Configuration("non-UTF-8 source path".into()))
-}
-
-// Keep canonical keys for identity. The source database accepts ordinary
-// drive paths, while Windows canonicalization returns verbatim paths.
-fn display_name(path: &str) -> &str {
-    #[cfg(windows)]
-    if let Some(drive) = path.strip_prefix(r"\\?\")
-        && drive.as_bytes().get(1) == Some(&b':')
-    {
-        return drive;
-    }
-    path
 }
 
 #[derive(Clone)]
@@ -67,15 +62,28 @@ impl Location {
             files: FilesystemSources::new(&self.directory).map_err(EmbeddingError::from)?,
             original: &self.original,
         };
-        let project = ProjectInputs::load(&tree, "", &Default::default(), cancel)
+        let project = ProjectDiscovery::load(&tree, "", &Default::default(), cancel)
             .map_err(EmbeddingError::from)?;
-        let mut roots = project.programs().values();
-        let root=roots.next().filter(|_|roots.next().is_none()).ok_or_else(||Error::Configuration("expected one package root, select workspace members explicitly with ProjectInputs".into()))?;
+        let mut roots = project.roots.into_values();
+        let (Some(root), None) = (roots.next(), roots.next()) else {
+            return Err(Error::Configuration(
+                "expected one package root, select workspace members explicitly with ProjectInputs"
+                    .into(),
+            ));
+        };
+        let inputs = complete(root, cancel)?;
         Ok(Candidate(
-            session.compile_package(root, cancel)?,
+            session.compile_package(&inputs, cancel)?,
             Origin::Package(self),
         ))
     }
+}
+
+fn complete(capture: ProgramCapture, cancel: &CancellationToken) -> Result<ProgramInputs> {
+    if capture.program.is_none() && capture.errors.is_empty() {
+        discovery::validate(capture.discoveries.values(), cancel)?;
+    }
+    Ok(capture.into_complete().map_err(EmbeddingError::from)?)
 }
 
 struct Tree<'a> {
@@ -90,11 +98,7 @@ impl SourceInput for Tree<'_> {
         max_bytes: usize,
         cancel: &CancellationToken,
     ) -> RustResult<Option<SourceText>, PackageError> {
-        let mut file = self.files.read(path, max_bytes, cancel)?;
-        if let Some(file) = &mut file {
-            file.origin = display_name(&file.origin).to_owned();
-        }
-        Ok(file)
+        Sources(&self.files).read(path, max_bytes, cancel)
     }
 }
 

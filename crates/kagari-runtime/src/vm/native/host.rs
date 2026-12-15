@@ -5,7 +5,10 @@ use kagari_base::cancellation::CancellationToken;
 use crate::{
     code::NamedEntry,
     heap::roots::Root,
-    host::{HostAccess, HostFault, HostHandle, store::loans::HostLoans},
+    host::{
+        HostAccess, HostFault, HostHandle,
+        store::{MethodReceiver, loans::HostLoans},
+    },
     native::binding::{
         NativeFault, NativeOutput, NativeRef, NativeValue,
         host::{
@@ -15,7 +18,7 @@ use crate::{
     vm::{Argument, Execution, Fault, Value, check_execution_cancel},
 };
 
-use super::NativeCtx;
+use super::{NativeCtx, StringInputs};
 
 /// Host Native call window. References are lent for one accessor closure;
 /// the logical reservations remain active for the entire callback.
@@ -37,7 +40,7 @@ impl<'call> HostCtx<'_, 'call, '_> {
         run: impl for<'payload> FnOnce(&'payload P) -> R,
     ) -> Result<R, NativeFault> {
         self.native.execution.check_reentry_failure()?;
-        let handle = self.handle_at(value.index())?;
+        let handle = self.native.host_handle_at(value.index())?;
         Ok(self
             .loans
             .read(self.access(), handle, run)
@@ -52,7 +55,7 @@ impl<'call> HostCtx<'_, 'call, '_> {
         run: impl for<'payload> FnOnce(&'payload mut P) -> R,
     ) -> Result<R, NativeFault> {
         self.native.execution.check_reentry_failure()?;
-        let handle = self.handle_at(value.index())?;
+        let handle = self.native.host_handle_at(value.index())?;
         let access = self
             .native
             .execution
@@ -69,7 +72,7 @@ impl<'call> HostCtx<'_, 'call, '_> {
         value: &NativeRef<'call, Host<T>>,
     ) -> Result<HostOutput<T>, NativeFault> {
         self.native.execution.check_reentry_failure()?;
-        let handle = self.handle_at(value.index())?;
+        let handle = self.native.host_handle_at(value.index())?;
         self.access().check_retention(handle).map_err(Fault::from)?;
         Ok(HostOutput::from_handle(handle))
     }
@@ -85,13 +88,6 @@ impl<'call> HostCtx<'_, 'call, '_> {
             ));
         }
         self.native.execution.reenter_export(entry, inputs)
-    }
-
-    fn handle_at(&self, index: usize) -> Result<HostHandle, Fault> {
-        let execution = &self.native.execution;
-        let slot = execution.scratch.refs[index];
-        // SAFETY: the coordinate is within the checked rooted outgoing window.
-        unsafe { execution.heap.host_handle(slot) }.ok_or_else(|| HostFault::StaleHandle.into())
     }
 
     fn access(&self) -> &HostAccess<'_> {
@@ -116,6 +112,41 @@ impl Drop for HostCtx<'_, '_, '_> {
 }
 
 impl<'call, 'vm> NativeCtx<'call, 'vm> {
+    fn host_handle_at(&self, index: usize) -> Result<HostHandle, Fault> {
+        let slot = self.execution.scratch.refs[index];
+        // SAFETY: the coordinate is within the checked rooted outgoing window.
+        unsafe { self.execution.heap.host_handle(slot) }
+            .ok_or_else(|| HostFault::StaleHandle.into())
+    }
+
+    /// Resolve the receiver after all potentially reentrant conversions.
+    /// Only the receiver and immutable string views enter the invocation.
+    pub(crate) fn host_receiver(
+        &mut self,
+        base: usize,
+    ) -> Result<(MethodReceiver<'_, 'vm>, StringInputs<'_>), NativeFault> {
+        self.check_cancel()?;
+        let handle = self.host_handle_at(base)?;
+        let expected = self
+            .linked
+            .signature
+            .params
+            .first()
+            .ok_or(Fault::InvalidEntry)?;
+        let receiver = self
+            .execution
+            .host
+            .as_mut()
+            .ok_or(Fault::from(HostFault::MissingSchema))?
+            .method_receiver(handle, expected)
+            .map_err(Fault::from)?;
+        let strings = StringInputs {
+            heap: self.execution.heap,
+            refs: &self.execution.scratch.refs,
+        };
+        Ok((receiver, strings))
+    }
+
     pub(crate) fn with_host_call(
         mut self,
         base: usize,
@@ -131,7 +162,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
             reentrant: plan.reentrant,
         };
         for (index, (expected, kind)) in plan.refs.iter().enumerate() {
-            let handle = context.handle_at(base + index)?;
+            let handle = context.native.host_handle_at(base + index)?;
             let access = context
                 .native
                 .execution

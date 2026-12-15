@@ -27,6 +27,7 @@ pub(crate) enum Lifecycle {
 pub(crate) struct ClientFeatures {
     pub(crate) completion_additional_edits: bool,
     pub(crate) code_action_edit: bool,
+    pub(crate) document_changes: bool,
     pub(crate) refresh_inlay_hints: bool,
     pub(crate) refresh_code_lenses: bool,
 }
@@ -48,8 +49,12 @@ impl ClientFeatures {
                 }),
             code_action_edit: text
                 .and_then(|text| text.code_action.as_ref())
+                .filter(|cap| cap.data_support == Some(true))
                 .and_then(|cap| cap.resolve_support.as_ref())
                 .is_some_and(|resolve| resolve.properties.iter().any(|p| p == "edit")),
+            document_changes: workspace
+                .and_then(|workspace| workspace.workspace_edit.as_ref())
+                .is_some_and(|edit| edit.document_changes == Some(true)),
             refresh_inlay_hints: workspace
                 .and_then(|workspace| workspace.inlay_hint.as_ref())
                 .is_some_and(|cap| cap.refresh_support == Some(true)),

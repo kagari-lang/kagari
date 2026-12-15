@@ -1,2 +1,2 @@
-error[KG_PARSE_UNEXPECTED_TOKEN]: unexpected token (app)
+error[E0001]: unexpected token (app)
   = source location unavailable: retained source identity, revision or range does not match

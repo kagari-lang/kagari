@@ -2,6 +2,7 @@
 mod host;
 mod native;
 mod schema;
+mod shared;
 mod support;
 mod value;
 use proc_macro::TokenStream;
@@ -24,6 +25,29 @@ pub fn host_type(input: TokenStream) -> TokenStream {
 pub fn native_data(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
     native::expand_data(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Register a fixed-size, edge-free payload under the enclosing module.
+/// The Rust name is the default. Use `#[kagari(name = "Counter")]` to rename it,
+/// or bind an exact declaration with `path` or a Native `target` descriptor.
+#[proc_macro_derive(NativeType, attributes(kagari))]
+pub fn native_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    native::expand_native(&input)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Prove that every field of a named, nongeneric struct is safe to share in
+/// a snapshot. The struct cannot have its own destructor. Each field gets a
+/// `shared_<field>()` selector with the same visibility. `#[kagari(skip)]`
+/// omits the selector while retaining the field's snapshot check.
+#[proc_macro_derive(SharedType, attributes(kagari))]
+pub fn shared_type(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    shared::expand(&input)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }

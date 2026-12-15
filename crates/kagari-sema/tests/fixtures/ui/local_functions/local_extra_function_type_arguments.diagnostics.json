@@ -1,9 +1,10 @@
 [
   {
-    "code": "KG_TYPE_INVALID_CALL_TARGET",
+    "code": "E0203",
     "labels": [
       {
-        "message": "primary",
+        "style": "primary",
+        "message": "",
         "span": {
           "end": 62,
           "path": "locals.kgr",
@@ -13,6 +14,8 @@
     ],
     "message": "value of type `expected 1 type arguments, found 2` cannot be called",
     "notes": [],
+    "helps": [],
+    "suggestions": [],
     "primary": {
       "end": 62,
       "path": "locals.kgr",

@@ -8,8 +8,8 @@ use crate::{Result, Runtime, RuntimeLimits};
 use kagari_exec::exports::path::PublicPathError;
 use kagari_runtime::compact::{
     self, AsyncFunc, CallParameters, CallResult, ConversionLimits, Func, FunctionMetadata,
-    Parameters, ScopedFunc, StructField, StructFieldBindError, StructMethod, TypeMetadata,
-    TypeMetadataError, TypedFunc, ValueType,
+    ScopedFunc, StructField, StructFieldBindError, StructMethod, TypeMetadata, TypeMetadataError,
+    TypedFunc, ValueType,
 };
 use kagari_types::ty::Ty;
 use std::{
@@ -66,8 +66,9 @@ pub trait Executable: sealed::Sealed {
     /// Bind a synchronous function to its exact script signature.
     fn bind<A: CallParameters, R: CallResult>(&self, path: &str) -> Result<TypedFunc<A, R>>;
 
-    /// Bind a Future factory for submission to an actor.
-    fn bind_async<A: Parameters, R: ValueType>(&self, path: &str) -> Result<AsyncFunc<A, R>>;
+    /// Bind a Future factory for submission to an actor. Borrowed inputs live only
+    /// through the factory call. The actor converts the completed result to `R`.
+    fn bind_async<A: CallParameters, R: CallResult>(&self, path: &str) -> Result<AsyncFunc<A, R>>;
 
     /// Bind a Host receiver followed by the arguments in `A`.
     fn bind_scoped<T: Any + Send, A: CallParameters, R: CallResult>(
@@ -161,7 +162,7 @@ macro_rules! executable {
                 Ok(self.inner.bind(path)?)
             }
 
-            fn bind_async<A: Parameters, R: ValueType>(
+            fn bind_async<A: CallParameters, R: CallResult>(
                 &self,
                 path: &str,
             ) -> Result<AsyncFunc<A, R>> {

@@ -1,6 +1,8 @@
-error[KG_TYPE_RETURN_TYPE_MISMATCH]: return type mismatch in function `broken`: expected `i32`, found `bool` (script.kgr)
-  --> $FIXTURE/script.kgr:1:1
-   | fn broken()->i32{true} fn good(){val unused=1;}
-   | ^ primary
+error[E0229]: return type mismatch in function `broken` (script.kgr)
+  --> $FIXTURE/script.kgr:1:18
+ 1 | fn broken()->i32{true} fn good(){val unused=1;}
+   |                  ^^^^ expected `i32`, found `bool`
+   |              --- return type `i32` established here
+1 error, 0 warnings
 lint: 0 succeeded, 1 failed, 0 incomplete
-diagnostics emitted: return type mismatch in function `broken`: expected `i32`, found `bool`
+For more information, try `kg explain E0229`.

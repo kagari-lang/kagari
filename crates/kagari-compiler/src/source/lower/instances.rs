@@ -3,6 +3,7 @@ use crate::source::{
     lower::{
         BoxingProofs, MirLoweringError, ModuleLoweringInputs, ScopedCatalog,
         instances::{lexical_sites::LexicalSites, state::InstanceState},
+        layouts::LayoutRoot,
         scope_module_catalog,
     },
 };
@@ -33,6 +34,7 @@ use kagari_mir::{
 };
 use kagari_sema::{
     aggregates::{CatalogView, implementations::ImplementationSearchLimits, traits::MethodDefault},
+    db::persistence::DerivedQueries,
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
@@ -106,7 +108,8 @@ impl Default for MirLoweringOptions {
 pub(super) struct Instance {
     pub classification: InstanceClassification,
     pub callable: Option<CallableInstance>,
-    pub origin: ModuleIdentity,
+    /// Authored body or call site. A retained protocol request has no source site.
+    pub origin: Option<ModuleIdentity>,
     pub id: InstanceId,
     pub body: InstanceBody,
     pub key: InstanceKey,
@@ -187,7 +190,7 @@ pub(super) struct CallableInstance {
 
 #[derive(Clone)]
 pub(super) struct InterfaceBridgeRequest {
-    pub origin: ModuleIdentity,
+    pub origin: Option<ModuleIdentity>,
     pub key: InterfaceTableKey,
     pub receiver: Ty,
     pub interface: NominalTy,
@@ -196,8 +199,9 @@ pub(super) struct InterfaceBridgeRequest {
 
 pub(super) struct InstancePlanner<'a> {
     module: &'a CheckedModule<'a>,
-    // A default body's spans belong to its trait, not its impl-owned placement.
-    pub span_origin: ModuleIdentity,
+    // A default body's spans belong to its trait. Synthetic requests have no
+    // authored location even when their placement has a source document.
+    pub span_origin: Option<ModuleIdentity>,
     pub catalog: &'a CatalogView<'a>,
     pub module_catalog: &'a CatalogView<'a>,
     compilation: &'a CheckedCompilation<'a>,
@@ -205,7 +209,7 @@ pub(super) struct InstancePlanner<'a> {
     pub options: &'a MirLoweringOptions,
     pub instances: Vec<Instance>,
     pub static_slots: Vec<StaticDescriptor<InstanceId>>,
-    pub layout_roots: Vec<(Ty, Span)>,
+    pub layout_roots: Vec<LayoutRoot>,
     pub host_types: BTreeSet<DefinitionId>,
     pub interface_bridges: Vec<InterfaceBridgeRequest>,
     pub native_targets: Vec<NativeImport>,
@@ -222,6 +226,10 @@ pub(super) struct InstancePlanner<'a> {
 }
 
 impl<'a> InstancePlanner<'a> {
+    pub(super) fn mir_session(&self) -> Option<&'a DerivedQueries> {
+        self.compilation.mir_session
+    }
+
     /// Encode value types after source substitution and implementation selection.
     pub fn encode_type(&self, ty: &Ty) -> Ty {
         self.catalog.canonical_value_type(ty)
@@ -291,7 +299,7 @@ impl<'a> InstancePlanner<'a> {
             catalog: inputs.catalog(),
             module_catalog,
             compilation: inputs.compilation,
-            span_origin: module.source().module_identity().clone(),
+            span_origin: Some(module.source().module_identity().clone()),
             native_declarations: &inputs.native_declarations,
             module,
             options,
@@ -345,7 +353,10 @@ impl<'a> InstancePlanner<'a> {
     }
 
     pub fn origin(&self, instance: &Instance) -> Result<&'a CheckedModule<'a>, MirLoweringError> {
-        self.source_module(&instance.origin)
+        match &instance.origin {
+            Some(origin) => self.source_module(origin),
+            None => Ok(self.module),
+        }
     }
 
     pub fn source_catalog(
@@ -396,7 +407,7 @@ impl<'a> InstancePlanner<'a> {
 
     fn enqueue_protocol_body(
         &mut self,
-        origin: ModuleIdentity,
+        origin: Option<ModuleIdentity>,
         protocol: Protocol,
         ty: &Ty,
         span: Span,
@@ -555,7 +566,7 @@ impl<'a> InstancePlanner<'a> {
                 "default body source function",
             ));
         };
-        let origin = origin.source().module_identity().clone();
+        let origin = Some(origin.source().module_identity().clone());
         if !key.arguments.is_empty() {
             self.charge_layout_instance(span)?;
         }
@@ -786,7 +797,10 @@ impl<'a> InstancePlanner<'a> {
         let concrete = self
             .arguments(slice::from_ref(ty), substitution, span)?
             .remove(0);
-        self.layout_roots.push((concrete, span));
+        self.layout_roots.push((
+            concrete,
+            self.span_origin.clone().map(|origin| (origin, span)),
+        ));
         Ok(())
     }
 
@@ -883,7 +897,7 @@ impl<'a> InstancePlanner<'a> {
         self.instances.push(Instance {
             classification: InstanceClassification::Named(declaration.clone()),
             callable: None,
-            origin: module.source().module_identity().clone(),
+            origin: Some(module.source().module_identity().clone()),
             id,
             body: InstanceBody::Function(function),
             key,

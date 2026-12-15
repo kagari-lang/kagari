@@ -1,6 +1,8 @@
+pub(crate) mod completion;
 pub(crate) mod conversion;
 mod debug;
 pub(crate) mod diagnostics;
+mod driving;
 pub(crate) mod dynamic;
 pub(crate) mod entry;
 mod host;
@@ -11,13 +13,10 @@ use std::{any::Any, marker::PhantomData, sync::Arc, task::Waker};
 
 use kagari_base::cancellation::CancellationToken;
 
-use crate::host::HostError;
 use crate::{
     code::ProgramImage,
     compact::jit::BackendCounts,
     heap::{page::PagePool, storage::StringBuilder},
-    scalar::Scalar,
-    task::Completion,
     vm::{
         ExecutionError, Fault, Location, RuntimeLimits, TypedRoot, Value, Vm,
         check_execution_cancel,
@@ -32,7 +31,7 @@ use crate::{
 use self::conversion::{CallParameters, CallResult};
 use super::{
     program::{AsyncFunc, ScopedFunc, TypedFunc},
-    value::{DtoRoot, FutureRoot, Parameter, Parameters, StringRoot, TaskScopeRoot, ValueType},
+    value::{DtoRoot, FutureRoot, Parameter, StringRoot, TaskScopeRoot, ValueType},
 };
 
 const STRING_COPY_BYTES: usize = 4096;
@@ -194,20 +193,20 @@ impl Runtime {
 
     /// Select and run the factory now, then reserve its cold Future for the
     /// scheduler. A later publication cannot replace the selected resume body.
-    pub fn submit<A: Parameters, R: ValueType>(
+    pub fn submit<A: CallParameters, R: CallResult>(
         &mut self,
         function: AsyncFunc<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
     ) -> Result<Task<R>, ExecutionError> {
         self.submit_with_cancel(function, inputs, &CancellationToken::default())
     }
 
     /// Cancel factory evaluation and admission with `cancel`. After admission
     /// use `Task::cancel` to stop the task.
-    pub fn submit_with_cancel<A: Parameters, R: ValueType>(
+    pub fn submit_with_cancel<A: CallParameters, R: CallResult>(
         &mut self,
         function: AsyncFunc<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<Task<R>, ExecutionError> {
         let future = self.create_future(function, inputs, cancel)?;
@@ -217,13 +216,40 @@ impl Runtime {
 
     /// Evaluate the factory once in the current image, without claiming or
     /// queueing its result. Scopes admit this value, not a deferred factory.
-    pub fn create_future<A: Parameters, R: ValueType>(
+    pub fn create_future<A: CallParameters, R: CallResult>(
         &mut self,
         function: AsyncFunc<A, R>,
-        inputs: A::Inputs<'_>,
+        inputs: A::Arguments<'_>,
         cancel: &CancellationToken,
     ) -> Result<FutureRoot<R>, ExecutionError> {
         self.call_with_cancel(function.0, inputs, cancel)
+    }
+
+    /// Decode a task outcome on this actor. The cached result stays rooted
+    /// for other observers. Each read of an owned value makes a fresh copy.
+    pub fn read_outcome<R: CallResult>(
+        &mut self,
+        outcome: &Outcome<R>,
+    ) -> Result<R, ExecutionError> {
+        self.read_outcome_with_cancel(outcome, &CancellationToken::default())
+    }
+
+    /// Check cancellation before decoding an outcome. A cached execution
+    /// failure keeps its original cause and location even if this read is
+    /// cancelled. Only the owning actor can decode reference results.
+    pub fn read_outcome_with_cancel<R: CallResult>(
+        &mut self,
+        outcome: &Outcome<R>,
+        cancel: &CancellationToken,
+    ) -> Result<R, ExecutionError> {
+        let value = outcome.outcome.as_ref().clone()?;
+        self.with_execution_cancel(cancel, |vm, cancel| {
+            vm.admit(cancel)?;
+            if let Value::Ref(root) = &value {
+                vm.heap.root_slot(root.root()).map_err(Fault::from)?;
+            }
+            Ok(R::finish(value, vm, cancel)?)
+        })
     }
 
     /// Open a task scope owned by this actor. Dropping it requests cancellation.
@@ -250,36 +276,6 @@ impl Runtime {
     /// queued readiness is rechecked; waking only requests another drive.
     pub fn set_task_waker(&mut self, waker: Waker) {
         self.vm.set_task_waker(waker);
-    }
-
-    /// Create a same-actor pending input and a detached Rust completion endpoint.
-    pub fn pending_scalar<T: Scalar>(
-        &mut self,
-    ) -> Result<(FutureRoot<T>, ScalarCompletion<T>), ExecutionError> {
-        let (root, endpoint) = self.vm.pending_future(T::ty())?;
-        Ok((FutureRoot::new(root), ScalarCompletion::new(endpoint)))
-    }
-
-    /// Create an actor-local, one-shot `Future<String>` and its detached producer.
-    /// Pass the input to a typed script entry; the actor materializes the
-    /// managed string when it drives the wait.
-    pub fn pending_string(
-        &mut self,
-    ) -> Result<(FutureRoot<StringRoot>, StringCompletion), ExecutionError> {
-        let (root, endpoint) = self.vm.pending_future(StringRoot::ty())?;
-        Ok((FutureRoot::new(root), StringCompletion::new(endpoint)))
-    }
-
-    /// Create a separate one-shot input in this actor for an existing producer.
-    /// Cancelling a wait does not cancel the producer or its other inputs.
-    /// An input created after completion observes the original Rust string.
-    pub fn pending_string_waiter(
-        &mut self,
-        producer: &StringCompletion,
-    ) -> Result<FutureRoot<StringRoot>, ExecutionError> {
-        Ok(FutureRoot::new(
-            self.vm.pending_string_waiter(&producer.endpoint)?,
-        ))
     }
 
     /// Convert a Rust structural value into an independently rooted script value.
@@ -363,7 +359,7 @@ impl TaskScope {
 
     /// Claim an already evaluated Future without executing its body. A failed
     /// admission leaves the Future available to any legitimate alias.
-    pub fn spawn<R: ValueType>(
+    pub fn spawn<R: CallResult>(
         &self,
         actor: &mut Runtime,
         future: &FutureRoot<R>,
@@ -377,63 +373,6 @@ impl TaskScope {
     }
 }
 
-/// A producer that can complete from another thread without touching the actor.
-/// Dropping an unfinished endpoint cancels the pending value.
-pub struct ScalarCompletion<T> {
-    endpoint: Completion,
-    output: PhantomData<fn(T)>,
-}
-
-impl<T: Scalar> ScalarCompletion<T> {
-    pub(crate) fn new(endpoint: Completion) -> Self {
-        Self {
-            endpoint,
-            output: PhantomData,
-        }
-    }
-
-    /// Returns false when completion or retirement already won.
-    pub fn complete(&self, value: T) -> Result<bool, ExecutionError> {
-        let value = if T::TYPE == <() as Scalar>::TYPE {
-            Value::Unit
-        } else {
-            Value::Scalar(value.encode())
-        };
-        self.endpoint.complete(value).map_err(Into::into)
-    }
-
-    /// Publish a host failure. Returns false after completion or retirement.
-    pub fn fail(&self, error: HostError) -> bool {
-        self.endpoint.fail(error)
-    }
-}
-
-/// A detached producer for `Future<String>` inputs. It holds only Rust
-/// completion state, never an actor or managed root. Dropping it unfinished
-/// cancels outstanding inputs; dropping it after completion changes nothing.
-pub struct StringCompletion {
-    endpoint: Completion,
-}
-
-impl StringCompletion {
-    pub(crate) fn new(endpoint: Completion) -> Self {
-        Self { endpoint }
-    }
-
-    /// Publish an owned Rust string from any thread without driving an actor.
-    /// `Ok(true)` means the Rust value was accepted, not that any actor is
-    /// still waiting or has materialized it. A second call returns `Ok(false)`
-    /// without replacing the first value.
-    pub fn complete(&self, value: String) -> Result<bool, ExecutionError> {
-        self.endpoint.complete_string(value).map_err(Into::into)
-    }
-
-    /// Publish a host failure to every outstanding input for this producer.
-    pub fn fail(&self, error: HostError) -> bool {
-        self.endpoint.fail(error)
-    }
-}
-
 /// The driver owns the queued/parked state. This typed handle can only request
 /// cancellation and read the detached terminal result.
 pub struct Task<R> {
@@ -441,7 +380,7 @@ pub struct Task<R> {
     result: PhantomData<fn() -> R>,
 }
 
-impl<R: ValueType> Task<R> {
+impl<R> Task<R> {
     fn new(handle: TaskHandle) -> Self {
         Self {
             handle,

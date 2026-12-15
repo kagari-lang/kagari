@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{iter, ops::Range};
 
 use kagari_exec::exec_types::ConcreteFunctionIdentity;
 
@@ -14,17 +14,20 @@ use crate::{
     },
 };
 
-/// Direction of a failed owned conversion relative to script execution.
+/// Direction of a failed owned conversion relative to the requested call.
+/// Collection adapters can execute script in either stage. Completed effects
+/// of those calls survive a later conversion failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConversionStage {
-    /// Zero-based index of the argument that failed before script entry.
+    /// Zero-based index of the argument that failed before the requested call.
     Input { index: usize },
-    /// Decoding failed after the script returned. Its effects are committed.
+    /// Conversion of a returned value or a completed producer reply failed.
+    /// Earlier effects remain committed.
     Output,
 }
 
 impl ConversionStage {
-    pub(in crate::api) fn failure(self, cause: Fault) -> Fault {
+    pub(crate) fn failure(self, cause: Fault) -> Fault {
         Fault::Conversion {
             stage: self,
             cause: Box::new(cause),
@@ -33,12 +36,12 @@ impl ConversionStage {
 }
 
 impl ExecutionError {
-    /// Whether an owned value failed conversion before or after script execution.
+    /// Whether an owned value failed conversion before or after the requested call.
     pub fn conversion_stage(&self) -> Option<ConversionStage> {
-        match &self.fault {
+        fault_chain(&self.fault).find_map(|fault| match fault {
             Fault::Conversion { stage, .. } => Some(*stage),
             _ => None,
-        }
+        })
     }
 
     /// Classify a failure independently of its diagnostic text or source data.
@@ -83,29 +86,25 @@ impl ExecutionError {
     }
 
     fn task_failure(&self) -> Option<&TaskFailure> {
-        let mut fault = &self.fault;
-        loop {
-            fault = match fault {
-                Fault::TaskDependency(failure) => return Some(failure),
-                Fault::NativeCallback(error) => &error.fault,
-                Fault::PairBranch(error) => &error.fault,
-                Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
-                _ => return None,
-            };
-        }
+        fault_chain(&self.fault).find_map(|fault| match fault {
+            Fault::TaskDependency(failure) => Some(failure.as_ref()),
+            _ => None,
+        })
     }
 }
 
-fn fault_kind(mut fault: &Fault) -> RuntimeErrorKind {
-    loop {
-        fault = match fault {
-            Fault::NativeCallback(error) => &error.fault,
-            Fault::TaskDependency(error) => &error.original.fault,
-            Fault::PairBranch(error) => &error.fault,
-            Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => cause,
-            _ => break,
-        };
-    }
+fn fault_chain(fault: &Fault) -> impl Iterator<Item = &Fault> {
+    iter::successors(Some(fault), |fault| match fault {
+        Fault::NativeCallback(error) => Some(&error.fault),
+        Fault::TaskDependency(error) => Some(&error.original.fault),
+        Fault::PairBranch(error) => Some(&error.fault),
+        Fault::DtoMember { cause, .. } | Fault::Conversion { cause, .. } => Some(cause),
+        _ => None,
+    })
+}
+
+fn fault_kind(fault: &Fault) -> RuntimeErrorKind {
+    let fault = fault_chain(fault).last().expect("the original fault");
     match fault {
         Fault::ArgumentCountMismatch { expected, actual } => {
             RuntimeErrorKind::ArgumentCountMismatch {
@@ -140,9 +139,12 @@ fn fault_kind(mut fault: &Fault) -> RuntimeErrorKind {
         | Fault::DtoStringLimit
         | Fault::Heap(GcError::LimitExceeded) => RuntimeErrorKind::ResourceLimitExceeded,
         Fault::Heap(GcError::InvalidSlot) | Fault::StaleImage => RuntimeErrorKind::StaleHandle,
-        Fault::DtoCycle | Fault::DtoDuplicateMember | Fault::DtoMissingMember => {
-            RuntimeErrorKind::ModuleValidation
-        }
+        Fault::InvalidCompletion
+        | Fault::DtoCycle
+        | Fault::DtoDuplicateMember
+        | Fault::DtoDuplicateKey
+        | Fault::DtoDuplicateElement
+        | Fault::DtoMissingMember => RuntimeErrorKind::ModuleValidation,
         #[cfg(feature = "serde")]
         Fault::DtoConversion(_) => RuntimeErrorKind::ModuleValidation,
         Fault::RequiredAotSchedulerEntry | Fault::SuspensionUnavailable => {

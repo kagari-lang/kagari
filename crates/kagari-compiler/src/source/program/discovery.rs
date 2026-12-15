@@ -1,7 +1,7 @@
 //! Delta use extraction and contract-owned construction closure over retained summaries.
 
 use crate::source::{
-    admission::CheckedModule,
+    admission::{CheckedCompilation, CheckedModule},
     lower::{MirLoweringError, ModuleLoweringProducts, instances::MirLoweringOptions},
     program::{
         SourceProgramError, boxing_evidence,
@@ -20,6 +20,7 @@ use kagari_exec::{
         ConstructionBody, ConstructionMethod, closed_constructions,
         evidence::ConstructionSelection, native_construction,
     },
+    declarations::collection::CollectionDemand,
     exec_types::{ConcreteFunctionIdentity, InterfaceTableApplication},
     native_import::NativeImport,
     updates::limits::Budget,
@@ -119,12 +120,13 @@ impl Discovery {
     pub fn scan(
         &mut self,
         states: &[ScheduledModule<'_>],
-        sources: &[CheckedModule<'_>],
+        compilation: &CheckedCompilation<'_>,
         requests: &mut RequestQueue,
         required: &mut Requirements,
         root: &ModuleIdentity,
         options: &MirLoweringOptions,
     ) -> Result<(), SourceProgramError> {
+        let sources = compilation.modules();
         self.cursors
             .resize_with(states.len(), ProductCursor::default);
         let error = |error| lowering_error(root, error, options);
@@ -197,6 +199,15 @@ impl Discovery {
             let products = retained.state.products();
             let cursor = self.cursors[index];
             let caller = source.source().module_identity();
+            if !cursor.activated {
+                for demand in compilation.collection_demands(index) {
+                    let provider = compilation
+                        .module_index(demand.provider())
+                        .and_then(|i| states.get(i));
+                    self.request_collection(demand, provider, requests, required, &options.cancel)
+                        .map_err(|cause| lowering_error(caller, cause, options))?;
+                }
+            }
             for (bridge, function_index, function) in products.functions[cursor.functions..]
                 .iter()
                 .enumerate()
@@ -316,6 +327,37 @@ impl Discovery {
         Ok(())
     }
 
+    // An installed DTO can be the only use of these operations. Resolve against
+    // the provider's checked declarations even before its first executable use.
+    fn request_collection(
+        &self,
+        demand: &CollectionDemand,
+        provider: Option<&ScheduledModule<'_>>,
+        requests: &mut RequestQueue,
+        required: &mut Requirements,
+        cancel: &CancellationToken,
+    ) -> Result<(), MirLoweringError> {
+        cancel.check()?;
+        let missing = |method| MirLoweringError::MissingCollectionOperation {
+            demand: Box::new(demand.clone()),
+            method,
+        };
+        let provider = provider.ok_or_else(|| missing(CollectionDemand::CONSTRUCTOR))?;
+        let items = &provider.state.products().abi.public_items;
+        let operations = demand.resolve(items, cancel);
+        cancel.check()?;
+        let operations = operations.map_err(missing)?;
+        let owner = demand.owner.module();
+        required.evidence(owner, &demand.collection, cancel)?;
+        required.evidence(owner, &demand.entries, cancel)?;
+        for operation in operations {
+            if !self.materialized.contains(&operation) {
+                requests.function(operation)?;
+            }
+        }
+        Ok(())
+    }
+
     fn record_native(&mut self, import: &NativeImport, origin: SummaryOrigin) {
         self.native_results += usize::from(import.result_adapter.is_some());
         if let Some(body) = native_construction(import) {
@@ -398,13 +440,12 @@ impl Discovery {
 fn construction_error(error: TypeTransformError, options: &MirLoweringOptions) -> MirLoweringError {
     match error {
         TypeTransformError::Cancelled => MirLoweringError::Cancelled,
-        TypeTransformError::LimitExceeded => MirLoweringError::diagnostic(
-            Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
+        TypeTransformError::LimitExceeded => {
+            MirLoweringError::diagnostic(Diagnostic::error(DiagnosticKind::CompileLimitExceeded {
                 resource: "generic instances",
                 limit: options.max_generic_instances,
-            })
-            .with_span(Default::default()),
-        ),
+            }))
+        }
         TypeTransformError::InvalidContract => {
             MirLoweringError::MissingBinding("concrete construction contract")
         }

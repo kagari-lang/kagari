@@ -6,28 +6,31 @@ mod tests;
 
 use self::input::Artifacts;
 use crate::{
-    CliError, args::ScriptBuild, output_bindings, print_embedding_error, print_source_error,
-    read_source, write_source_artifact,
+    CliError,
+    args::ScriptBuild,
+    embedding_error, output_bindings,
+    progress::{Request, write_error},
+    report::Report,
 };
 #[cfg(feature = "jit")]
 use kagari::engine::with_jit;
 use kagari::{
-    engine::source::{self, ArtifactOptions, CheckedModule, SourceSession},
+    engine::source::{
+        CheckedModule, SourceSession, driver::Driver, observer::CompileStage,
+        standalone::SourceMode,
+    },
     error::EmbeddingError,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::{
-    artifact::{ArtifactKind, CompactArtifact},
-    verify::VerifiedCompactProgram,
-};
-use kagari_runtime::compact::{Engine, Program};
+use kagari_bytecode::{artifact::CompactArtifact, verify::VerifiedCompactProgram};
+use kagari_runtime::compact::{Engine, LinkError, Program};
 use kagari_stdlib::portable;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod entry;
 
 pub(crate) fn source_session(cancel: &CancellationToken) -> Result<SourceSession, CliError> {
-    SourceSession::standard(None, cancel).map_err(print_embedding_error)
+    SourceSession::standard(None, cancel).map_err(embedding_error)
 }
 
 pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliError> {
@@ -39,81 +42,83 @@ pub(crate) fn runtime_engine(cancel: &CancellationToken) -> Result<Engine, CliEr
         cancel,
     )
     .map(|providers| providers.into_engine())
-    .map_err(|error| print_embedding_error(EmbeddingError::Registration { error }))
+    .map_err(|error| embedding_error(EmbeddingError::Registration { error }))
 }
 
-pub(crate) fn build_source(
+pub(crate) fn run_source(
     path: &Path,
-    output: &Path,
-    kind: ArtifactKind,
     script: ScriptBuild,
+    jit: bool,
+    request: &Request,
 ) -> Result<(), CliError> {
-    let cancel = CancellationToken::default();
-    let source = source_session(&cancel)?;
-    let checked = check_file(&source, path, &cancel)?;
-    let artifact = export_artifact(&source, &checked, script, &cancel)?;
-    let bytes = match kind {
-        ArtifactKind::Package => artifact.to_bytes(&cancel),
-        ArtifactKind::Application => artifact.to_application_bytes(&cancel),
-    }
-    .map_err(|error| CliError::message(1, error.to_string()))?;
-    write_source_artifact(output, &bytes)
+    require_jit_feature(jit)?;
+    let cancel = &request.cancel;
+    request.plan(1);
+    let unit = request.unit(0, &path.display().to_string());
+    let driver = unit.driver();
+    let program = source_session(cancel)
+        .and_then(|source| check_file(driver, &source, path, cancel))
+        .and_then(|checked| prepare_run(driver, &checked, script, jit, cancel));
+    unit.finish(program.is_ok());
+    run_prepared(program, request, "")
 }
 
-pub(crate) fn run_source(path: &Path, script: ScriptBuild, jit: bool) -> Result<(), CliError> {
-    require_jit_feature(jit)?;
-    let cancel = CancellationToken::default();
-    let source = source_session(&cancel)?;
-    let checked = check_file(&source, path, &cancel)?;
-    run_checked(&source, &checked, script, jit, &cancel)
+pub(crate) fn run_prepared(
+    program: Result<Program, CliError>,
+    request: &Request,
+    context: &str,
+) -> Result<(), CliError> {
+    request.finish()?;
+    match program {
+        Ok(program) => entry::run(&program, false, &request.cancel),
+        Err(CliError::Source(diagnostics)) => {
+            Report::write_source_failure(context, &diagnostics, request).map_err(write_error)?;
+            Err(CliError::Reported(1))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) fn check_file(
+    driver: Driver<'_>,
     engine: &SourceSession,
     path: &Path,
     cancel: &CancellationToken,
 ) -> Result<CheckedModule, CliError> {
-    engine
-        .analyze_source(read_source(path)?, cancel)
-        .and_then(|analysis| analysis.check(cancel))
-        .map_err(|error| print_source_error(engine, error))
+    driver
+        .compile_standalone(engine, path, SourceMode::SingleFile, None, cancel)
+        .map(|capture| capture.checked)
+        .map_err(embedding_error)
 }
 
-fn export_options(script: ScriptBuild, cancel: &CancellationToken) -> ArtifactOptions {
-    let mut options = if script.release {
-        ArtifactOptions::release()
-    } else {
-        ArtifactOptions::default()
-    };
-    if let Some(enabled) = script.overflow_checks {
-        options = options.with_overflow_checks(enabled);
-    }
-    options.lowering.cancel = cancel.clone();
-    options
-}
-
+#[cfg(any(test, feature = "aot"))]
 pub(crate) fn export_artifact(
-    engine: &SourceSession,
+    driver: Driver<'_>,
     checked: &CheckedModule,
     script: ScriptBuild,
     cancel: &CancellationToken,
 ) -> Result<CompactArtifact, CliError> {
-    source::export(checked, export_options(script, cancel))
-        .map_err(|error| print_source_error(engine, error))
+    driver
+        .export(checked, script.options(cancel))
+        .map_err(embedding_error)
 }
 
-pub(crate) fn run_checked(
-    source: &SourceSession,
+pub(crate) fn prepare_run(
+    driver: Driver<'_>,
     checked: &CheckedModule,
     script: ScriptBuild,
     jit: bool,
     cancel: &CancellationToken,
-) -> Result<(), CliError> {
+) -> Result<Program, CliError> {
     require_jit_feature(jit)?;
-    let program = source::prepare(checked, &export_options(script, cancel).lowering)
-        .map_err(|error| print_source_error(source, error))?;
+    let program = driver
+        .prepare(checked, &script.options(cancel).lowering)
+        .map_err(embedding_error)?;
     let engine = runtime_engine(cancel)?;
-    entry::run(&link(engine, program, jit, cancel)?, false, cancel)
+    driver
+        .stage(CompileStage::Linking, cancel)
+        .map_err(embedding_error)?;
+    link(engine, program, jit, cancel)
 }
 
 pub(crate) fn run_artifact(
@@ -158,14 +163,28 @@ fn link(
             return engine
                 .require_jit_entry()
                 .link(program, cancel)
-                .map_err(|error| {
-                    CliError::message(1, format!("native preparation failed: {error}"))
-                });
+                .map_err(|error| link_error("native preparation failed", error));
         }
         #[cfg(not(feature = "jit"))]
         require_jit_feature(jit)?;
     }
     engine
         .link(program, cancel)
-        .map_err(|error| CliError::message(1, format!("Compact link failed: {error}")))
+        .map_err(|error| link_error("Compact link failed", error))
+}
+
+fn link_error(context: &str, error: LinkError) -> CliError {
+    let mut message = format!("{context}: {error}");
+    if matches!(
+        error,
+        LinkError::HostSchema { .. }
+            | LinkError::HostField { .. }
+            | LinkError::NativeImport { .. }
+            | LinkError::NativeStorage(_)
+            | LinkError::DtoSchema(_)
+    ) {
+        message
+            .push_str("\nLoad this package in a configured embedding host with matching bindings.");
+    }
+    CliError::message(1, message)
 }
