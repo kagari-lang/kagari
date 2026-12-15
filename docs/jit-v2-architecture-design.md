@@ -4731,3 +4731,82 @@ reuse and protected strings. Skipping the rollback handoff failed
 the added same-class peer case with either a fresh page or a switch
 to another one. Restored and reran. Local gates passed. Other
 platforms and the broader semantic regression set remain with CI.
+
+### JV97 Line up forward continuations inside loops
+
+In the JV95 [List](../benchmarks/suites/awfy/micro/list.kgr) sample,
+3641 of 3693 execution-thread samples landed in the recursive method.
+1789 landed on the two tag branches. Both encounters usually find
+another node. The first branch jumped past one exit, the second to
+the far end of the function for two loads and a jump back. These
+samples locate work. They cannot identify a misprediction or a stall.
+
+Cranelift 0.137.1 [orders the DFS](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/dominator_tree.rs#L64-L72)
+with the first successor visited first. [Machine lowering](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/blockorder.rs#L197-L211)
+walks reverse postorder, often placing the second arm next. Use its
+[natural loops](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/loop_analysis.rs#L119-L153)
+to prefer a forward continuation to an ordinary exit. Leave cold
+targets and edges to a dominator alone. In the existing selective
+graph pipeline, [order](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+before [e-graph optimization](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/context.rs#L361-L395).
+Complement an integer comparison at the branch and exchange both
+complete calls to the successor blocks. Keep the original SSA value
+for other consumers. Rebuild control flow on change. Cranelift
+retains control over scheduling, edge copies and actual fallthrough.
+
+A later guard can still test the same tag for field access. The
+e-graph can express one predicate as the word itself and the other
+as equality to zero. Remember both by the word, exchanging a local
+copy of the outcomes for equality. A single-entry arm must dominate
+the repeated use, as before. A join, including one reached again on
+a later iteration, acquires no new fact. Neither change lifts the
+node read, poll or failure path above its guard.
+
+Three rejected placements on the JV08 machine. Changing the order
+only after simplification helped List by 31.6% but regressed NBody
+4.95% across four pairs. The latter gained stack traffic in the
+outer loop. Removing unused comparisons at that point still cost
+4.6% in three pairs. Ordering before simplification alone recovered
+NBody, but emitted four tag branches per List iteration and cost
+11.6% relative to late ordering. Keeping the word fact reduces that
+loop to two tag branches, two loads and the back edge on M1 Max.
+
+JV96 to this change. Rust 1.100, default Cargo release parallelism,
+source, stdlib, JIT, serial, cached checked KBC. Four alternated
+pairs of full AWFY with one warmup and four samples in each process.
+All eight full native. No change in the 8511002 observed List entries
+or the KBC. The recursive method shrank from 2096 to 2024 B.
+
+| Work | Before ms | After ms | Median paired ratio |
+|---|---:|---:|---:|
+| List | 46.263 | 31.523 | 0.680 |
+| NBody | 27.480 | 27.093 | 0.986 |
+| Richards | 91.399 | 90.717 | 0.993 |
+| Sieve | 33.896 | 33.806 | 0.996 |
+| CD | 89.340 | 89.253 | 1.000 |
+| Havlak | 158.672 | 158.331 | 0.999 |
+| DeltaBlue | 36.795 | 37.161 | 1.010 |
+| Bounce | 32.353 | 33.640 | 1.040 |
+
+List ratios 0.671–0.682. Bounce had identical final output bytes
+for all 20 functions and identical CLIF. In a second six-pair run
+with binary roles reversed, two warmups and five samples, Bounce
+was within 0.1% and DeltaBlue within 0.4%. No consistent regression
+for those two. Four pairs on both array reads and writes, paired
+and indexed updates, rotating interface, switch call and two
+iterator forms. Checked paired medians 0.980–1.006, total of
+median image preparations 97.90 → 98.54 ms and 158468 → 158444
+machine bytes. Wrapping indexed update 83.21 → 67.77 µs, while
+checked was unchanged. Keep primary comparisons checked.
+The wrapping switch call rose 1.7% on that screen. With roles
+reversed over six pairs the direct and extracted switch medians
+were both within 0.3%, with the indexed improvement reproduced.
+
+Ten backend, eight SDK and four cancellation cases passed. These
+cover changing branch arguments, typed and source-free switches,
+integer policies, fault order, root restoration and checked effects.
+Omitting the polarity swap in a temporary negative control sent the
+nonzero path to the exit instead of the join and failed the strengthened
+test. Restored and reran. Local checks passed. No new imports, public
+API, artifact format or interpreter change. Broader platform and
+integration tests remain with CI.

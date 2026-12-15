@@ -768,6 +768,47 @@ fn simplify_overflow(
     fits
 }
 
+/// Order forward loop continuations before ordinary exits. E-graph
+/// simplification can discard unused comparisons before lowering.
+pub(super) fn order_exits(context: &mut Context) {
+    context.compute_loop_analysis();
+    let loops = &context.loop_analysis;
+    let func = &mut context.func;
+    let mut changed = false;
+    for &block in context.domtree.cfg_rpo() {
+        let Some(inst) = func.layout.last_inst(block) else {
+            continue;
+        };
+        let InstructionData::Brif { blocks, .. } = func.dfg.insts[inst] else {
+            continue;
+        };
+        let targets = blocks.map(|edge| edge.block(&func.dfg.value_lists));
+        // Reverse postorder favors the second arm. Leave back edges
+        // and cold blocks to Cranelift's existing layout rules.
+        if let Some(lp) = loops.innermost_loop(block)
+            && loops.is_in_loop(targets[0], lp)
+            && !loops.is_in_loop(targets[1], lp)
+            && !context.domtree.block_dominates(targets[0], block)
+            && !targets.iter().any(|&b| func.layout.is_cold(b))
+            && let Some((cc, [lhs, rhs])) = comparison(&func.dfg, func.dfg.insts[inst])
+        {
+            // The original comparison may still feed another branch.
+            let mut cursor = FuncCursor::new(func);
+            cursor.goto_inst(inst);
+            let inverted = cursor.ins().icmp(cc.complement(), lhs, rhs);
+            func.dfg.insts[inst] = InstructionData::Brif {
+                opcode: Opcode::Brif,
+                arg: inverted,
+                blocks: [blocks[1], blocks[0]],
+            };
+            changed = true;
+        }
+    }
+    if changed {
+        context.flowgraph();
+    }
+}
+
 /// Remember the last single-entry successor on each arm of a condition.
 /// RPO visits dominators first. An unrelated test can replace a useful
 /// fact, but cannot authorize a fold without dominance at the new use.
@@ -779,9 +820,30 @@ pub(super) fn fold_proven_edges(context: &mut Context) {
         let Some(inst) = func.layout.last_inst(block) else {
             continue;
         };
-        let InstructionData::Brif { arg, blocks, .. } = func.dfg.insts[inst] else {
+        let InstructionData::Brif {
+            mut arg,
+            mut blocks,
+            ..
+        } = func.dfg.insts[inst]
+        else {
             continue;
         };
+        // A word and a comparison against zero test the same fact.
+        // Normalize a local copy of both outcomes, including arguments.
+        if let Some((cc @ (IntCC::Equal | IntCC::NotEqual), [x, y])) =
+            comparison(&func.dfg, func.dfg.insts[inst])
+            && let ValueDef::Result(zero, 0) = func.dfg.value_def(y)
+            && let InstructionData::UnaryImm {
+                opcode: Opcode::Iconst,
+                imm,
+            } = func.dfg.insts[zero]
+            && imm.bits() == 0
+        {
+            arg = x;
+            if cc == IntCC::Equal {
+                blocks.swap(0, 1);
+            }
+        }
         let arms = &mut known[arg];
         if let Some(index) = arms.iter().position(|edge| {
             edge.is_some_and(|target| context.domtree.block_dominates(target, block))

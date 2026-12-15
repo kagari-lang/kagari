@@ -433,33 +433,56 @@ fn a_changing_loop_condition_reaches_the_join_through_both_arms() {
     let mut context = Context::new();
     let f = &mut context.func;
     f.signature.params.push(AbiParam::new(I32));
-    let [entry, head, via, join, exit] = std::array::from_fn(|_| f.dfg.make_block());
+    let [entry, head, via, join, latch, exit] = std::array::from_fn(|_| f.dfg.make_block());
     let input = f.dfg.append_block_param(entry, I32);
-    let flag = f.dfg.append_block_param(head, I32);
+    let n = f.dfg.append_block_param(head, I32);
+    let next = f.dfg.append_block_param(latch, I32);
+    let done = f.dfg.append_block_param(exit, I32);
+    f.signature.returns.push(AbiParam::new(I32));
     let mut c = FuncCursor::new(f);
     c.insert_block(entry);
     let zero = c.ins().iconst(I32, 0);
     c.ins().jump(head, &[input.into()]);
     c.insert_block(head);
+    let flag = c.ins().icmp(IntCC::NotEqual, n, zero);
     let first = c.ins().brif(flag, via, &[], join, &[]);
     c.insert_block(via);
-    let repeated = c.ins().brif(flag, join, &[], exit, &[]);
+    let empty = c.ins().icmp(IntCC::Equal, n, zero);
+    let repeated = c.ins().brif(empty, exit, &[input.into()], join, &[]);
     c.insert_block(join);
     // Head dominates this block. Neither of its outgoing edges does.
     // A nonzero input reaches this test first with true, then false.
-    let again = c.ins().brif(flag, head, &[zero.into()], exit, &[]);
+    let again = c.ins().brif(flag, latch, &[zero.into()], exit, &[n.into()]);
+    c.insert_block(latch);
+    c.ins().jump(head, &[next.into()]);
     c.insert_block(exit);
-    c.ins().return_(&[]);
+    c.ins().return_(&[done]);
 
     context.flowgraph();
+    order_exits(&mut context);
     fold_proven_edges(&mut context);
     context
         .verify(&settings::Flags::new(settings::builder()))
         .unwrap();
     let insts = &context.func.dfg.insts;
-    assert_eq!(insts[first].opcode(), Opcode::Brif);
-    assert_eq!(insts[repeated].opcode(), Opcode::Jump);
-    assert_eq!(insts[again].opcode(), Opcode::Brif);
+    let dfg = &context.func.dfg;
+    for (inst, cc) in [(first, IntCC::NotEqual), (again, IntCC::Equal)] {
+        assert_eq!(comparison(dfg, insts[inst]), Some((cc, [n, zero])));
+    }
+    let InstructionData::Jump { destination, .. } = insts[repeated] else {
+        panic!("the opposite comparison is known on the nonzero arm");
+    };
+    assert_eq!(destination.block(&dfg.value_lists), join);
+    let InstructionData::Brif { blocks, .. } = insts[again] else {
+        unreachable!();
+    };
+    for (edge, (target, value)) in blocks.into_iter().zip([(exit, n), (latch, zero)]) {
+        assert_eq!(edge.block(&dfg.value_lists), target);
+        assert_eq!(
+            edge.args(&dfg.value_lists).next().unwrap().as_value(),
+            Some(value)
+        );
+    }
 }
 
 // The counted path has three body visits and two successful back edges.

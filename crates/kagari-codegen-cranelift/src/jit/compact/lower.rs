@@ -214,6 +214,7 @@ fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<(
     context.eliminate_unreachable_code(isa)?;
     context.remove_constant_phis(isa)?;
     context.func.dfg.resolve_all_aliases();
+    ranges::order_exits(context);
     context.egraph_pass(isa, &mut ControlPlane::default())?;
     ranges::fold_proven_edges(context);
     Ok(())
