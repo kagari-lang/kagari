@@ -12,7 +12,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::artifact::CompactArtifact;
 use kagari_compiler::source::COMPILER_FINGERPRINT;
 use kagari_package::snapshot::ProgramInputs;
-use kagari_sema::db::persistence::{BodySession, BodyStats};
+use kagari_sema::db::persistence::{BodySession, BodyStats, DerivedStats};
 
 /// Managed local inputs from a trusted store. Never supply downloaded records,
 /// caller-supplied library units or files from an untrusted target directory.
@@ -27,6 +27,8 @@ pub struct QueryInputs<'a> {
 pub struct Generation {
     pub bytes: Vec<u8>,
     pub bodies: BodyStats,
+    /// Bound and retained unoptimized concrete MIR instances.
+    pub mir: DerivedStats,
 }
 
 /// The artifact, exact checked package fingerprint and optional reusable facts.
@@ -103,6 +105,7 @@ impl Driver<'_> {
                     .encode(cancel)
                     .map_err(|_| EmbeddingError::Cancelled)?,
                 bodies: bodies.stats(),
+                mir: bodies.derived().stats(),
             })
         } else {
             None

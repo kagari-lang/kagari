@@ -462,9 +462,11 @@ with the compiler build, target and effective codegen settings hashed
 into `toolchain` and up to two prior generations for this root, newest
 first. Use only records from a trusted local compiler store. The returned
 generation belongs to this successful product. Publish it alongside the
-delivery and retain its bytes for the next request. The counts cover
-actual checks and rebound records for acquired packages. They exclude
-installed providers and in-memory memo hits. The SDK also binds the
+delivery and retain its bytes for the next request. `Generation::bodies` counts
+actual checks, rebindings and retained tables for acquired packages.
+It excludes installed providers and in-memory memo hits. `Generation::mir`
+counts successfully rebound and retained unoptimized instances. A generic
+function can yield several concrete records. The SDK also binds the
 provider environment and limits, and rechecks recorded query dependencies.
 A rejected record falls back to ordinary compilation. These records are
 unsuitable for importing libraries or updating a live installation.

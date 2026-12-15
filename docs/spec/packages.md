@@ -455,6 +455,12 @@ names or family IDs alone do not authorize substitution. Supply the dependency
 files reported for the selected root when loading its package. A packed application
 already includes its script dependencies.
 
+On an exact miss, [local compiler records](../architecture.md#local-compiler-sessions)
+may avoid selected body checks and concrete lowering work. Changes to
+callee implementations still require a new delivery for the current root.
+Rebuild source locations from the new capture. Compiled libraries, Host
+contracts and live source replay each keep their own admission checks.
+
 `PackageBuildSet::capture` snapshots selected roots with their complete input keys.
 `changes_since` reports newly selected/changed families in `rebuild` and deselected
 families in `removed`. Comparing complete closures propagates dependency changes

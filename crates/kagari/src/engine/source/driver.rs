@@ -229,6 +229,10 @@ impl<'a> Lowered<'a> {
             .check()
             .map_err(|_| EmbeddingError::Cancelled)?;
         let compilation = checked.compilation_input(&options.cancel)?;
+        let compilation = match driver.bodies {
+            Some(session) => compilation.with_mir_session(session.derived()),
+            None => compilation,
+        };
         let mir = lower_mir(checked, &compilation, options, retained, driver.observer)?;
         Ok(Self {
             compilation,

@@ -34,6 +34,7 @@ use kagari_mir::{
 };
 use kagari_sema::{
     aggregates::{CatalogView, implementations::ImplementationSearchLimits, traits::MethodDefault},
+    db::persistence::DerivedQueries,
     declarations::DeclarationId,
     resolver::resolved::ResolvedName,
     semantic::signatures::{FunctionImplementation, TypedFunction},
@@ -225,6 +226,10 @@ pub(super) struct InstancePlanner<'a> {
 }
 
 impl<'a> InstancePlanner<'a> {
+    pub(super) fn mir_session(&self) -> Option<&'a DerivedQueries> {
+        self.compilation.mir_session
+    }
+
     /// Encode value types after source substitution and implementation selection.
     pub fn encode_type(&self, ty: &Ty) -> Ty {
         self.catalog.canonical_value_type(ty)

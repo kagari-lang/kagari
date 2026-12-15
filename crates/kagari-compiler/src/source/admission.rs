@@ -27,6 +27,7 @@ use kagari_sema::{
         body::BodyKey,
         program::{CheckedSourceModule, SourceInputError},
     },
+    db::persistence::DerivedQueries,
     program::{CheckedProgram, exports::ProgramExports},
 };
 use std::{collections::BTreeSet, ops::Deref};
@@ -181,6 +182,7 @@ pub struct CheckedCompilation<'a> {
     program: &'a CheckedProgram,
     modules: Vec<CheckedModule<'a>>,
     pub(in crate::source) platform: Platform,
+    pub(in crate::source) mir_session: Option<&'a DerivedQueries>,
     by_identity: HashMap<&'a ModuleIdentity, usize>,
     collection_demands: HashMap<usize, Vec<&'a CollectionDemand>>,
 }
@@ -310,7 +312,15 @@ impl<'a> CheckedCompilation<'a> {
             platform: Platform::Available(BTreeSet::new()),
             by_identity,
             collection_demands: HashMap::default(),
+            mir_session: None,
         })
+    }
+
+    /// Bind local lowering records after successful source admission.
+    /// Candidates carry no provider evidence or retained runtime demands.
+    pub fn with_mir_session(mut self, session: &'a DerivedQueries) -> Self {
+        self.mir_session = Some(session);
+        self
     }
 
     /// Identify bundled packages supplied for source resolution. Their checked

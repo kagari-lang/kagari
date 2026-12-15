@@ -187,6 +187,11 @@ impl Benchmark {
             );
             let generation = product.generation.unwrap();
             let bodies = generation.bodies;
+            let mir = generation.mir;
+            counts.push_str(&format!(
+                ",{lane}_mir_reused={},{lane}_mir_retained={}",
+                mir.reused, mir.retained
+            ));
             counts.push_str(&format!(
                 ",{lane}_checked={},{lane}_reused={},{lane}_retained={},{lane}_bytes={}",
                 bodies.checked,

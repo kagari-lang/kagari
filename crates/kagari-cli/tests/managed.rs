@@ -388,6 +388,55 @@ fn build_app(project: &Project, target: &Project, options: &[&str]) -> String {
 }
 
 #[test]
+fn shifted_body_rebinds_traps_and_lint_warnings_across_processes() {
+    let original = include_str!("fixtures/managed-trap.kgr");
+    let project = app(original);
+    let sample = |script: &str, mode: &str| {
+        let built = project.run(&["build", mode, "--message-format", "json"]);
+        let report = wire::report(&built, "build", [1, 0, 0]);
+        let [root] = report.artifacts.as_slice() else {
+            panic!("{report:?}")
+        };
+        let bytes = immutable(&project.0.join("target/kagari/dev"), &root.path, "kbc");
+        let trap = project.run(&["run", &root.path]);
+        assert_eq!(trap.status.code(), Some(1), "{trap:?}");
+        let message = String::from_utf8(trap.stderr).unwrap();
+        let expression = "n + 1";
+        let start = script.find(expression).unwrap();
+        let end = start + expression.len();
+        assert!(
+            message.starts_with("KG_RUNTIME_SCRIPT_TRAP: integer overflow\n"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("lib.kgr at bytes {start}..{end})")),
+            "{message}"
+        );
+
+        let lint = project.run(&["lint", "--message-format", "json"]);
+        let warnings = wire::report(&lint, "lint", [1, 0, 0]);
+        let [warning] = warnings.diagnostics.as_slice() else {
+            panic!("{warnings:?}")
+        };
+        assert_eq!(warning.code, "unused_binding");
+        assert_eq!(warning.severity, "warning");
+        let span = warning.location.as_ref().unwrap();
+        assert!(span.path.ends_with("/src/lib.kgr"));
+        assert_eq!(&script[span.byte_start..span.byte_end], "unused");
+        (bytes, message, warnings)
+    };
+    let initial = sample(original, "--incremental");
+    // Shift the operator inside the otherwise unchanged body by a non-ASCII line.
+    let moved = original.replace("    n + 1", "    // π\n    n + 1");
+    project.write("src/lib.kgr", &moved);
+    let warm = sample(&moved, "--incremental");
+    assert_ne!(initial.0, warm.0);
+    // Isolate both the compiler store and immutable outputs for the cold oracle.
+    fs::rename(project.0.join("target"), project.0.join("previous")).unwrap();
+    assert_eq!(warm, sample(&moved, "--no-incremental"));
+}
+
+#[test]
 fn project_build_freezes_the_script_overflow_policy() {
     let project = app(include_str!("fixtures/tail-trap.kgr"));
     let target = Project::new();

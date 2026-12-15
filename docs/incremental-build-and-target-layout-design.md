@@ -797,6 +797,26 @@ a diamond edit, blocked dependents and Host replacement. The
 [benchmark](../benchmarks/examples/incremental/main.rs) compares empty
 and prepopulated queries against independent fresh compilations.
 
+**MIR checkpoint.** The [session boundary](architecture.md#local-compiler-sessions)
+adds a second bounded layer under the same domain and integrity seal.
+Like the selective persistence mechanism above, only queries whose
+outputs can be rebound are eligible. For a one-value scalar return, all
+admitted inputs fit in a concrete signature and a checked operand. Compare
+the recorded instruction with those facts, then reissue current planner
+effects. This allows a call to survive a callee body change. Reject all
+generated adapters, nested captures, control flow and unfamiliar shapes.
+They keep the full current lowering path.
+
+**Local acceptance.** The diamond preserved three MIR instances through
+the body edit and added a fourth for a second concrete argument. Equal
+parameter types with different ordinals, a zero instruction budget and
+distinct generic adapter parents were checked separately. The
+[process test](../crates/kagari-cli/tests/managed.rs) compares incremental
+and forced builds after a Unicode comment shifts a trap and lint warning.
+Cold and reused bytes and reports agree. Structure, formatting, workspace
+Clippy and diff checks passed. Full workspace and platform matrices stay
+with CI.
+
 ## 8. Measurement and scope
 
 Measure fresh CLI processes separately from long-lived editor, UI and
@@ -813,3 +833,9 @@ measurements. A particular number of recompiled functions is meaningful only
 when the example fixes their dependencies. Remote caches, distributed builds,
 build scripts, procedural macros and a general per-expression disk cache
 remain outside IB01–IB06.
+
+[Measured setup, distributions and targets](../benchmarks/README.md#incremental-builds-and-source-reload)
+separate exact hits from edits and candidate preparation from publication.
+Partial reuse reduced work counts but did not establish an edit-time win
+on the small graph. Compact emission and verification took about 0.4 ms
+on the resident body edit. Keep fragment caching outside this implementation.
