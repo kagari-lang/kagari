@@ -37,7 +37,10 @@ original word PCs. The same definition graph resolves the
 [arguments](../../crates/kagari-bytecode/src/native/ssa/arguments.rs)
 of surviving snapshots in declaration order. The projection supplies
 the typed values and transfers for actual predecessor edges after
-branch folding. These records belong to their body until compilation
+branch folding. A move names its value directly. A scalar snapshot's
+first operand is independent of its outgoing base for physical replay.
+Neither lookup depends on a PC. Expansion and private calls share one
+check for complete adjacent copies in any order. These records belong to their body until compilation
 or disposal of a queued input. The tiered worker counts scalar
 definitions, arguments and transfers against its existing work budget.
 Custom implementations of

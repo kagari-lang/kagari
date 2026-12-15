@@ -29,7 +29,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, JitInstruction, JitSlot, ScalarCondition, ScalarOperand,
-        ScalarTerminator,
+        ScalarSnapshot, ScalarTerminator,
     },
     numeric_exec::{
         NumericConversion,
@@ -232,7 +232,7 @@ fn jit_projection_retains_verified_bank_order_bits_and_word_pcs() {
             pc: 0,
             target: CallTarget::Current(2),
             args: CallArgs::Snapshot {
-                base: 0,
+                inputs: ScalarSnapshot { base: 0, first: 0 },
                 count: 0,
                 self_tail: false
             },
@@ -390,7 +390,7 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
                 pc: 0,
                 target: CallTarget::Current(1),
                 args: CallArgs::Snapshot {
-                    base: 0,
+                    inputs: ScalarSnapshot { base: 0, first: 0 },
                     count: 0,
                     self_tail: false
                 },
@@ -398,14 +398,14 @@ fn jit_projection_preserves_scalar_calls_and_stages_managed_helper_calls() {
             }),
             JitInstruction::Stage {
                 pc: 2,
-                outgoing: 1,
+                value: 0,
                 src: 0
             },
             JitInstruction::Call(CallSite {
                 pc: 4,
                 target: CallTarget::Helper(2),
                 args: CallArgs::Snapshot {
-                    base: 1,
+                    inputs: ScalarSnapshot { base: 1, first: 0 },
                     count: 1,
                     self_tail: false
                 },
@@ -531,19 +531,19 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         [
             JitInstruction::Stage {
                 pc: 1,
-                outgoing: 0,
+                value: 0,
                 src: 0
             },
             JitInstruction::Stage {
                 pc: 2,
-                outgoing: 1,
+                value: 1,
                 src: 1
             },
             JitInstruction::Call(CallSite {
                 pc: 3,
                 target: CallTarget::Current(0),
                 args: CallArgs::Snapshot {
-                    base: 0,
+                    inputs: ScalarSnapshot { base: 0, first: 0 },
                     count: 2,
                     self_tail: true
                 },
@@ -1007,7 +1007,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
             pc: 6,
             target: CallTarget::Current(1),
             args: CallArgs::Snapshot {
-                base: 0,
+                inputs: ScalarSnapshot { base: 0, first: 0 },
                 count: 0,
                 self_tail: false
             },

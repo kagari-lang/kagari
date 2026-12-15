@@ -109,7 +109,7 @@ impl Inputs {
             return None;
         }
         let mut slots = [0; Allocation::MAX_INPUTS];
-        let sources = JitInstruction::copied_inputs(before, bases, counts, None, &mut slots)?;
+        let sources = JitInstruction::copied_inputs(before, bases, counts, &mut slots)?;
         if sources[..counts[0]]
             .iter()
             .any(|&src| src as usize >= locals)

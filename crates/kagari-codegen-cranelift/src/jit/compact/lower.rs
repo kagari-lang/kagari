@@ -454,19 +454,19 @@ impl<'a> BodyLowering<'a> {
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::StageBank { dst, src } => self.stage_bank(dst, src)?,
-            JitInstruction::Stage { pc, src, .. } => self.capture_argument(pc, src)?,
+            JitInstruction::Stage { value, src, .. } => self.capture_argument(value, src)?,
             JitInstruction::Call(site) => {
                 self.prepare_outgoing()?;
                 match site.args {
                     CallArgs::Snapshot {
-                        base,
+                        inputs,
                         count,
                         self_tail,
                     } => {
-                        self.spill_arguments(site.pc, base as usize, count as usize, cancel)?;
+                        self.spill_arguments(inputs, count.into(), cancel)?;
                         self.call(
                             site.pc,
-                            base,
+                            inputs.base,
                             count as usize,
                             site.scalar_result(),
                             self_tail,

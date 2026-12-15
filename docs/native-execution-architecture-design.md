@@ -1691,6 +1691,46 @@ budgets, publication, fault sites, reload, private calls, restart and
 switch exits. Structure, format, workspace Clippy and diff checks
 passed. The Windows object test and full matrices remain in CI.
 
+### NA01 direct operand IDs
+
+In the [staged call](#na01-scalar-argument-definitions), move 0 and
+move 2 define different values of the same local. The caller previously
+retained separate tables from PC to value and from PC to operand range.
+Both private admission and recovery searched by origin to find already
+known inputs. During [projection](../crates/kagari-bytecode/src/native/ssa/arguments.rs)
+number surviving definitions densely and attach the first operand
+directly to each [scalar snapshot](../crates/kagari-exec/src/jit.rs).
+The same ordered range supplies register arguments and the contiguous
+spill when required. Keep the original PC for diagnostics and the
+physical base for recovery. A U16 count is exact by the verified
+bank bound. The verifier also bounds the sum of input counts.
+
+[Expansion and direct calls](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+now share the same complete-copy decision. Writing position 1 before
+position 0 does not change declaration order. Overwrites, intervening
+instructions and partial groups still require the evaluated values.
+The existing budget test now follows reversed moves through both
+plans and an ordinary call. This changes Rust projection fields, with
+no change to product or Runtime ABI identifiers.
+
+**From scratch.** Keep direct IDs and separate recovery placement.
+A second source of truth for adjacent arguments remains unnecessary.
+Retire the source lists when expansion consumes the same local
+definitions. Do not renumber original fault origins as value IDs.
+
+Against b2fe20f31 repeat the [previous comparison](#na01-scalar-inputs-on-the-verified-graph).
+All 56 call records matched after reconstructing typed origins from IDs.
+Both staging pairs and four jump controls passed VM and JIT checks.
+All 14 diagnostic code bodies matched byte for byte. Wide96 retained
+projection dropped from 25,787 to 22,075 bytes, unrolled staging from
+5,334 to 4,958, AWFY unchanged. Median Inline projection for wide96
+rose from 26.85 to 27.93 µs. Dense numbering scans the projected
+instructions when surviving moves exist. The looped control was 3.47
+versus 3.44 µs. No timing win claimed. Sixteen projection and three
+backend tests passed with and without cancellation, plus six SDK and
+one tier budget test. Structure, fmt, workspace Clippy and diff checks
+passed. Windows object generation and full matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

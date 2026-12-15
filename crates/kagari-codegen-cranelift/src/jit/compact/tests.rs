@@ -24,6 +24,7 @@ use kagari_exec::{
         JitSlot, JitVmCtx, PollSite, ScalarArguments,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
+        ScalarSnapshot,
         ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
         ScalarTrap,
     },
