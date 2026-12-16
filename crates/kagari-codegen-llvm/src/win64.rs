@@ -5,7 +5,7 @@ mod text;
 pub mod tools;
 mod unwind;
 
-use crate::invalid;
+use crate::{core_symbol, invalid};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::native_bundle::symbol;
@@ -75,13 +75,16 @@ impl MachineOutput<'_> {
                 return Err("duplicate DLL export".into());
             }
         }
-        let mut sizes = stack_sizes(self.stack_sizes, cancel)?;
-        let mut frames = unwind::frames(&image, cancel)?;
-        let helper = self
-            .probe_object
-            .map(|data| text::probe(data, cancel))
-            .transpose()?;
-        let mut functions = text::functions(self.object, cancel)?;
+        let mut machine = Machine {
+            sizes: stack_sizes(self.stack_sizes, cancel)?,
+            frames: unwind::frames(&image, cancel)?,
+            helper: self
+                .probe_object
+                .map(|data| text::probe(data, cancel))
+                .transpose()?,
+            functions: text::functions(self.object, cancel)?,
+            private: BTreeMap::new(),
+        };
         let mut results = Vec::with_capacity(selected.len());
         for (index, &emit) in selected.iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;
@@ -90,36 +93,127 @@ impl MachineOutput<'_> {
                 continue;
             }
             let name = symbol(index.try_into()?);
-            let missing = || format!("incomplete machine evidence for {name}");
-            let start = exports.remove(name.as_str()).ok_or_else(missing)?;
-            let size = sizes.remove(name.as_str()).ok_or_else(missing)?;
-            let function = functions.remove(name.as_str()).ok_or_else(missing)?;
-            let code_bytes = function.size()?;
-            let end = start.checked_add(code_bytes).ok_or("invalid DLL extent")?;
-            function.check(&image, start, helper, cancel)?;
-            match frames.remove(&start) {
-                Some(frame) if frame.end == end && frame.size == size => {}
-                None if size == 0 => {}
-                _ => {
-                    return Err(
-                        format!("LLVM frame or extent disagrees with DLL for {name}").into(),
-                    );
-                }
-            }
-            // The fixed frame already contains saves, spills and outgoing
-            // home space. Include the entry and one call return address.
-            // A probe returns before allocation. Runtime reserves its own
-            // helper margin independently at the checked entry.
-            let stack_bytes = size.checked_add(16).ok_or("stack bound overflow")?;
-            results.push(Some(ObjectBody {
-                code_bytes,
-                stack_bytes,
-            }));
+            let (name, start) = exports
+                .remove_entry(name.as_str())
+                .ok_or_else(|| format!("missing DLL export {name}"))?;
+            results.push(Some(machine.entry(&image, name, start, cancel)?));
         }
-        if !functions.is_empty() || !exports.is_empty() || !frames.is_empty() || !sizes.is_empty() {
+        // Each surviving private core belongs to its own exported body,
+        // even if the public adapter inlined it and only another caller
+        // kept the out-of-line copy alive.
+        for (index, body) in results.iter_mut().enumerate() {
+            cancel.check().map_err(|_| "cancelled")?;
+            if let Some(body) = body
+                && let Some((_, core)) = machine.private.remove(core_symbol(index).as_str())
+            {
+                body.code_bytes = body
+                    .code_bytes
+                    .checked_add(core.code_bytes)
+                    .ok_or("text size overflow")?;
+            }
+        }
+        if !machine.functions.is_empty()
+            || !exports.is_empty()
+            || !machine.frames.is_empty()
+            || !machine.sizes.is_empty()
+            || !machine.private.is_empty()
+        {
             return Err("machine output outside selected functions".into());
         }
         Ok(results)
+    }
+}
+
+struct Machine<'a> {
+    sizes: BTreeMap<&'a str, u32>,
+    frames: BTreeMap<u32, unwind::Frame>,
+    helper: Option<&'a [u8]>,
+    functions: BTreeMap<&'a str, text::Function<'a>>,
+    private: BTreeMap<&'a str, (u32, ObjectBody)>,
+}
+
+struct Frame<'a> {
+    name: &'a str,
+    start: u32,
+    code_bytes: u32,
+    size: u32,
+    children: Vec<(&'a str, u32)>,
+    nested: u32,
+}
+
+impl<'a> Machine<'a> {
+    /// Consume each COFF definition on first entry. A back edge cannot
+    /// find either that definition or a completed bound and fails closed.
+    fn frame(
+        &mut self,
+        image: &PeFile64<'_>,
+        name: &'a str,
+        start: u32,
+        cancel: &CancellationToken,
+    ) -> Inspection<Frame<'a>> {
+        let missing = || format!("incomplete machine evidence for {name}");
+        let function = self.functions.remove(name).ok_or_else(missing)?;
+        let size = self.sizes.remove(name).ok_or_else(missing)?;
+        let code_bytes = function.size()?;
+        let end = start.checked_add(code_bytes).ok_or("invalid DLL extent")?;
+        let children = function.check(image, start, self.helper, cancel)?;
+        match self.frames.remove(&start) {
+            Some(frame) if frame.end == end && frame.size == size => {}
+            None if size == 0 => {}
+            _ => return Err(format!("LLVM frame or extent disagrees with DLL for {name}").into()),
+        }
+        Ok(Frame {
+            name,
+            start,
+            code_bytes,
+            size,
+            children,
+            nested: 8,
+        })
+    }
+
+    /// Account for actual linked calls after inlining. Walk on the heap
+    /// so the offline compiler's stack is independent of script depth.
+    fn entry(
+        &mut self,
+        image: &PeFile64<'_>,
+        name: &'a str,
+        start: u32,
+        cancel: &CancellationToken,
+    ) -> Inspection<ObjectBody> {
+        let mut path = vec![self.frame(image, name, start, cancel)?];
+        loop {
+            cancel.check().map_err(|_| "cancelled")?;
+            let parent = path.last_mut().expect("pending public entry");
+            if let Some((name, start)) = parent.children.pop() {
+                if let Some(&(address, child)) = self.private.get(name) {
+                    if address != start {
+                        return Err("inconsistent linked call target".into());
+                    }
+                    parent.nested = parent.nested.max(child.stack_bytes);
+                } else {
+                    path.push(self.frame(image, name, start, cancel)?);
+                }
+                continue;
+            }
+            // The fixed frame includes outgoing home space. Count one
+            // return address per frame, then the largest child or one
+            // callback linkage. Runtime reserves its own helper margin.
+            let frame = path.pop().expect("complete frame");
+            let body = ObjectBody {
+                stack_bytes: frame
+                    .size
+                    .checked_add(8)
+                    .and_then(|s| s.checked_add(frame.nested))
+                    .ok_or("stack bound overflow")?,
+                code_bytes: frame.code_bytes,
+            };
+            let Some(parent) = path.last_mut() else {
+                return Ok(body);
+            };
+            parent.nested = parent.nested.max(body.stack_bytes);
+            self.private.insert(frame.name, (frame.start, body));
+        }
     }
 }
 

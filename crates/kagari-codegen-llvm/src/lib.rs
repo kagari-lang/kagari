@@ -72,6 +72,10 @@ target triple = "{TARGET}"
     Ok(Module { ir, selected })
 }
 
+fn core_symbol(index: usize) -> String {
+    format!("kagari_core_{index}")
+}
+
 fn invalid(message: &str) -> BackendCompileError {
     BackendCompileError {
         diagnostics: vec![BackendDiagnostic {

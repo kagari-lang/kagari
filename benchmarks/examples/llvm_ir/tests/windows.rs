@@ -123,6 +123,10 @@ fn relocated_large_frame() {
     let ir = r#"target triple = "x86_64-pc-windows-msvc"
 @_fltused = constant i32 0
 define i32 @kagari_compact_1(ptr %callback, ptr %in, ptr %out) nounwind uwtable {
+  %sum = notail call fastcc i32 @kagari_core_1(ptr %callback)
+  ret i32 %sum
+}
+define internal fastcc i32 @kagari_core_1(ptr %callback) nounwind noinline uwtable {
   %a = alloca [8192 x i8], align 16
   %val = call double %callback(ptr %a)
   %scaled = fmul double %val, 3.25
@@ -145,7 +149,9 @@ define i32 @kagari_compact_1(ptr %callback, ptr %in, ptr %out) nounwind uwtable 
     };
     let evidence = output.reconcile(&selected, &cancel).unwrap();
     assert!(evidence[0].is_none() && evidence[2].is_none());
-    assert!(evidence[1].unwrap().stack_bytes >= 8192 + 32 + 16);
+    // Wrapper: 40 bytes including home space. Core: 8192 + 40.
+    // Two saved return addresses and one more for the callback.
+    assert_eq!(evidence[1].unwrap().stack_bytes, 40 + 8192 + 40 + 24);
     let missing = "Function,NumStackBytes".to_owned();
     let wrong = "Function,NumStackBytes\nkagari_compact_1,0".to_owned();
     for (report, expected) in [

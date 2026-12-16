@@ -3,7 +3,7 @@ use super::Inspection;
 use kagari_base::cancellation::CancellationToken;
 use object::{
     Architecture, LittleEndian as LE, Object, ObjectSection, ObjectSymbol, RelocationKind,
-    RelocationTarget, SectionKind, pe,
+    RelocationTarget, SectionKind, SymbolKind, pe,
     read::{coff::CoffFile, pe::PeFile64},
 };
 use std::collections::BTreeMap;
@@ -21,6 +21,7 @@ struct Reference<'a> {
 
 enum Target<'a> {
     Probe,
+    Private(&'a str),
     Constant(&'a [u8]),
 }
 
@@ -42,7 +43,10 @@ pub(super) fn functions<'a>(
         return Err("expected AMD64 COFF".into());
     }
     let mut entries = BTreeMap::new();
-    for symbol in file.symbols().filter(|s| s.is_global()) {
+    for symbol in file
+        .symbols()
+        .filter(|s| s.is_global() || s.kind() == SymbolKind::Text)
+    {
         cancel.check().map_err(|_| "cancelled")?;
         let name = symbol.name()?;
         if symbol.is_undefined() && name == "__chkstk" {
@@ -75,7 +79,10 @@ pub(super) fn functions<'a>(
                 return Err("expected AMD64 REL32 with no inline offset".into());
             }
             let target = file.symbol_by_index(index)?;
-            let target = if let Some(section) = target.section_index() {
+            let call = addend == -4 && offset != 0 && code[offset - 1] == 0xe8;
+            let target = if call && target.kind() == SymbolKind::Text && target.is_local() {
+                Target::Private(target.name()?)
+            } else if let Some(section) = target.section_index() {
                 let data = file.section_by_index(section)?;
                 if data.kind() != SectionKind::ReadOnlyData
                     || !data.coff_relocations()?.is_empty()
@@ -85,11 +92,7 @@ pub(super) fn functions<'a>(
                     return Err("expected a complete read-only constant".into());
                 }
                 Target::Constant(data.data()?)
-            } else if target.name()? == "__chkstk"
-                && addend == -4
-                && offset != 0
-                && code[offset - 1] == 0xe8
-            {
+            } else if call && target.name()? == "__chkstk" {
                 Target::Probe
             } else {
                 return Err("unknown scalar code dependency".into());
@@ -133,7 +136,7 @@ fn bytes_at<'a>(
         .ok_or_else(|| "truncated DLL section".into())
 }
 
-impl Function<'_> {
+impl<'a> Function<'a> {
     pub(super) fn size(&self) -> Inspection<u32> {
         Ok(self.code.len().try_into()?)
     }
@@ -144,7 +147,8 @@ impl Function<'_> {
         start: u32,
         helper: Option<&[u8]>,
         cancel: &CancellationToken,
-    ) -> Inspection<()> {
+    ) -> Inspection<Vec<(&'a str, u32)>> {
+        let mut calls = Vec::new();
         let linked = bytes_at(image, start, self.code.len(), true)?;
         let mut cursor = 0;
         for reference in &self.references {
@@ -162,6 +166,10 @@ impl Function<'_> {
                     - reference.addend,
             )?;
             let (expected, execute) = match reference.target {
+                Target::Private(name) => {
+                    calls.push((name, target));
+                    continue;
+                }
                 Target::Probe => (helper.ok_or("missing stack probe object")?, true),
                 Target::Constant(bytes) => (bytes, false),
             };
@@ -172,6 +180,6 @@ impl Function<'_> {
         if self.code[cursor..] != linked[cursor..] {
             return Err("linked text differs from COFF".into());
         }
-        Ok(())
+        Ok(calls)
     }
 }
