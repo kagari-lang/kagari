@@ -142,6 +142,15 @@ fn compiled_aggregates_preserve_member_order_and_gc_roots_through_calls() {
     assert_idle(scratch);
     assert!(collected_with_staging);
     assert!(checked_empty);
+    // Data and Spare allocate. Empty is immediate only on a wide root.
+    assert_eq!(
+        scratch.general_enum_effects,
+        if cfg!(target_pointer_width = "64") {
+            2
+        } else {
+            3
+        }
+    );
     assert!(consumed.is_none());
 }
 
@@ -508,6 +517,12 @@ fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
         panic!()
     };
     assert_eq!(vm.heap.live_bytes(), cap);
+    // The child still allocates, but its enclosing variant needs no
+    // general effect when the root itself carries the reference.
+    assert_eq!(
+        vm.dedicated.as_ref().unwrap().general_enum_effects,
+        usize::from(cfg!(target_pointer_width = "32"))
+    );
     // SAFETY: only the registered result keeps the child reachable.
     unsafe { vm.heap.collect(&[]) }.unwrap();
     assert!(matches!(

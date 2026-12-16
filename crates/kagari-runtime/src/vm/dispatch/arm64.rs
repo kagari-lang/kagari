@@ -67,7 +67,7 @@ pub(super) unsafe fn advance<'a>(
     unsafe { slice::from_raw_parts(stopped, end.offset_from_unsigned(stopped)) }
 }
 
-// Derive each actual key, including the four register operations. No wire
+// Derive each actual key, including the linked specializations. No wire
 // discriminant or compiler-specific niche value is hardcoded in assembly.
 const fn key(action: Dispatch) -> u8 {
     // SAFETY: Dispatch occupies one byte, fully used to distinguish its
@@ -79,11 +79,11 @@ const fn key(action: Dispatch) -> u8 {
 // A spelling change or reassignment of a Rust opcode cannot silently
 // select a different operation by its old numerical value.
 macro_rules! segment {
-    ($($word:ident => $handler:ident,)+ ; $($float:ident => $math:ident,)+) => {
+    ($($word:ident => $handler:ident,)+ ; $($key:ident => $special:ident,)+) => {
         naked_asm!(
             include_str!("arm64/segment.s"),
             $(concat!("kg_entry {", stringify!($word), "}, Lkg_", stringify!($handler)),)+
-            $(concat!("kg_entry {", stringify!($float), "}, Lkg_", stringify!($math)),)+
+            $(concat!("kg_entry {", stringify!($key), "}, Lkg_", stringify!($special)),)+
             "kg_entry 255, Lkg_stop",
             ".purgem kg_entry",
             add_u64 = const keys::ADD_U64,
@@ -102,12 +102,15 @@ macro_rules! segment {
             structure = const heap::STRUCT,
             readonly = const layout::READONLY,
             tag_shift = const layout::TAG_SHIFT,
+            inline_tag = const heap::INLINE,
+            inline_payload = const (heap::INLINE | heap::HAS_PAYLOAD),
+            payload_shift = const heap::PAYLOAD_SHIFT,
             ref_kind = const ArrayKind::Ref as u16,
             bool_kind = const ArrayKind::Bool as u16,
             i32_kind = const ArrayKind::I32 as u16,
             cancellation = const EXECUTION_CANCELLATION as u8,
             $($word = const key(Dispatch::Word(Opcode::$word)),)+
-            $($float = const key(Dispatch::$float),)+
+            $($key = const key(Dispatch::$key),)+
         )
     };
 }
@@ -172,5 +175,8 @@ unsafe extern "C" fn run(
         MulF64 => fmul,
         SubF64 => fsub,
         DivF64 => fdiv,
+        EnumTagOnly => make_tag,
+        EnumScalar => make_scalar,
+        EnumRef => make_ref,
     }
 }

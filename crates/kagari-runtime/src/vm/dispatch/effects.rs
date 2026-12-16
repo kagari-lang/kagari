@@ -32,6 +32,10 @@ impl Execution<'_> {
     ) -> Result<FrameEffect, Fault> {
         let op = instruction.opcode();
         let ext = instruction.extension();
+        #[cfg(test)]
+        if op == Opcode::MakeEnum {
+            self.scratch.general_enum_effects += 1;
+        }
         let s = |slot: u32| frame.scalar_base as usize + slot as usize;
         let r = |slot: u32| frame.ref_base as usize + slot as usize;
         match op {

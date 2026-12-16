@@ -120,7 +120,6 @@ impl Execution<'_> {
             let eligible = eligible && self.before_instruction.is_none();
             eligible
         };
-        #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
         let needs_host_checks = !self.no_host_handles();
         let substitute = batch && !observing && self.scratch.reentry_failure.is_none();
         'frame: loop {
@@ -597,7 +596,16 @@ impl Execution<'_> {
                     }
                     Word(Opcode::EnumTag | Opcode::TestEnumVariant)
                         if registers.try_enum_tag(instruction, self.heap) => {}
-                    Word(_) => {
+                    Dispatch::EnumPortable
+                    | Dispatch::EnumTagOnly
+                    | Dispatch::EnumScalar
+                    | Dispatch::EnumRef
+                        if registers.try_make_enum(body, instruction, needs_host_checks) => {}
+                    Word(_)
+                    | Dispatch::EnumPortable
+                    | Dispatch::EnumTagOnly
+                    | Dispatch::EnumScalar
+                    | Dispatch::EnumRef => {
                         let current = self.publish_site(pc, effect);
                         match self.execute_effect(current, body, instruction)? {
                             FrameEffect::Continue => {

@@ -12,8 +12,8 @@ use kagari_bytecode::{
 use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
 use super::{
-    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc, inline::InlineAction,
-    interfaces::InterfaceTables, numeric, poll,
+    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
+    aggregate::AggregateSite, inline::InlineAction, interfaces::InterfaceTables, numeric, poll,
 };
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
@@ -174,6 +174,7 @@ impl Projection {
     pub(super) fn link(
         body: &CompactFunction,
         facts: BodyFacts<'_>,
+        aggregate_sites: &[AggregateSite],
         numeric_sites: &mut Vec<ScalarOperation>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
@@ -185,7 +186,24 @@ impl Projection {
             let view = InstructionWords::at(&body.words, op.start_pc)
                 .expect("verified compact instruction framing");
             let mut record = view.resolve();
-            if op.opcode == Opcode::Switch {
+            if op.opcode == Opcode::MakeEnum {
+                // Only these shapes can retire every staged root without
+                // consulting the frame bounds inside a register segment.
+                match aggregate_sites[record.extension().bits() as usize] {
+                    AggregateSite::InlineEnum { tag, payload } if body.max_out_refs == 0 => {
+                        record.specialize_inline_enum(tag, payload);
+                    }
+                    AggregateSite::DirectRef
+                        if body.max_out_refs == 1 && record.a() as usize == body.refs.len() =>
+                    {
+                        record.dispatch = Dispatch::EnumRef;
+                    }
+                    AggregateSite::DirectRef | AggregateSite::InlineEnum { .. } => {
+                        record.dispatch = Dispatch::EnumPortable;
+                    }
+                    _ => {}
+                }
+            } else if op.opcode == Opcode::Switch {
                 let table = &body.switches[view.index() as usize];
                 record.relocate_switch(switches.len() as u32);
                 switches.push(PreparedSwitch::link(op.start_pc, table, &starts, cancel)?);

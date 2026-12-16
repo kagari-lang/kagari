@@ -1,0 +1,21 @@
+enum Sample<T> {
+    Missing,
+    Value(T),
+    Expired
+}
+
+fn empty() -> Sample<i32> {
+    Sample::Expired
+}
+
+fn signed(value: i32) -> Sample<i32> {
+    Sample::Value(value)
+}
+
+fn unsigned(value: u32) -> Sample<u32> {
+    Sample::Value(value)
+}
+
+fn direct(value: [i32]) -> Sample<[i32]> {
+    Sample::Value(value)
+}

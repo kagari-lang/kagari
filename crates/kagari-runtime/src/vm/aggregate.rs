@@ -11,6 +11,7 @@ use thiserror::Error;
 
 use crate::{
     code::{
+        PreparedFunc,
         aggregate::{AggregateSite, FieldTag, field_operand},
         reflection::{FieldSelection, ReflectedStruct},
     },
@@ -288,13 +289,14 @@ impl Execution<'_> {
     }
 
     pub(super) fn publish_tail(&mut self, frame: CallFrame, dst: u32, object: GcSlot) {
-        // Publish the result before retiring the entire outgoing root window,
-        // including any extra staged refs a zero-input constructor ignored.
-        // Verification requires fresh writes before reuse of either bank.
-        // Only refs are scanned by GC, so initialized scalar words can stay.
-        self.scratch.refs[frame.ref_base as usize + dst as usize] = object;
-        let ref_out = frame.ref_base as usize + self.body(frame).local_refs;
-        self.scratch.refs[ref_out..].fill(GcSlot::NULL);
+        let base = frame.ref_base as usize;
+        let outgoing = base + self.body(frame).local_refs;
+        publish_tail(
+            &mut self.scratch.refs,
+            outgoing,
+            base + dst as usize,
+            object,
+        );
     }
 
     pub(super) fn read_aggregate(
@@ -534,7 +536,38 @@ pub(super) unsafe fn check_field_tag(
         .ok_or(Fault::InvalidAggregateLayout)
 }
 
+// Publish before retiring the entire outgoing root window, including extra
+// references a zero-input constructor ignored. Only roots are scanned.
+#[inline]
+fn publish_tail(refs: &mut [GcSlot], outgoing: usize, dst: usize, object: GcSlot) {
+    refs[dst] = object;
+    refs[outgoing..].fill(GcSlot::NULL);
+}
+
 impl Registers<'_> {
+    /// A miss leaves the registers intact for the original effect and PC.
+    #[inline]
+    pub(super) fn try_make_enum(
+        &mut self,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+        needs_host_checks: bool,
+    ) -> bool {
+        let value = match body.aggregate_site(instruction.extension().bits()) {
+            AggregateSite::DirectRef if !needs_host_checks => self.refs[instruction.a() as usize],
+            AggregateSite::InlineEnum { tag, payload } => {
+                let bits = payload.then(|| self.scalars[instruction.b() as usize]);
+                let Some(value) = GcSlot::inline_enum(tag, bits) else {
+                    return false;
+                };
+                value
+            }
+            _ => return false,
+        };
+        publish_tail(self.refs, body.local_refs, instruction.c() as usize, value);
+        true
+    }
+
     /// Non-allocating field transfers only. A failed tag or bounds check
     /// leaves both banks untouched for precise faults in effect dispatch.
     /// Inline so each dispatch arm can specialize the transfer by opcode.

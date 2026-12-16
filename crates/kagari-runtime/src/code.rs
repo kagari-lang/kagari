@@ -1183,7 +1183,8 @@ impl PreparedFunc {
                 }
             }
         }
-        let projection = Projection::link(&body, facts, &mut numeric_sites, cancel)?;
+        let projection =
+            Projection::link(&body, facts, &aggregate_sites, &mut numeric_sites, cancel)?;
         let (ref_param_count, scalar_param_count) = body.param_counts();
         let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
         for local in &body.debug.locals {

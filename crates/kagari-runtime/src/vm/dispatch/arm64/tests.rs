@@ -251,3 +251,64 @@ fn host_checks_stop_at_each_reference_store_after_the_scalar_prefix() {
         }
     }
 }
+
+#[test]
+fn enum_immediates_preserve_signedness_and_direct_publication_retires_the_root() {
+    let cancel = CancellationToken::default();
+    let product = verify(authored(
+        "compact-kernel-enum-segment.kgr",
+        include_str!("../../../../tests/fixtures/compact-kernel-enum-segment.kgr"),
+        &cancel,
+    ));
+    let [empty, signed, unsigned, direct] =
+        ["empty", "signed", "unsigned", "direct"].map(|name| function(&product, name).0);
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut heap = GcHeap::new();
+
+    for (entry, tag, payload) in [
+        (empty, 2, None),
+        (signed, 1, Some(i32::MIN as u64)),
+        (unsigned, 1, Some(u64::from(u32::MAX))),
+    ] {
+        let body = image.image.function(entry).unwrap();
+        let [refs, scalars] = body.bank_extents;
+        let mut registers = Registers {
+            refs: &mut vec![GcSlot::NULL; refs],
+            scalars: &mut vec![0; scalars],
+        };
+        if let Some(bits) = payload {
+            registers.scalars[0] = bits;
+        }
+        let start = body.suffix(body.entry_pc);
+        // SAFETY: complete verified banks, canonical inputs, no observers.
+        // Even with Host checks enabled these variants have no edges.
+        let rest = unsafe { advance(body, start, &mut registers, &mut heap, true) };
+        assert_eq!(rest[0].opcode(), Opcode::ReturnRef);
+        assert_eq!(
+            registers.refs[rest[0].a() as usize],
+            GcSlot::inline_enum(tag, payload).unwrap()
+        );
+    }
+
+    let body = image.image.function(direct).unwrap();
+    let [refs, scalars] = body.bank_extents;
+    let mut registers = Registers {
+        refs: &mut vec![GcSlot::NULL; refs],
+        scalars: &mut vec![0; scalars],
+    };
+    let edge = heap
+        .alloc_array(ArrayKind::I32, 0, |_, _| Ok::<_, GcError>(()))
+        .unwrap();
+    registers.refs[0] = edge;
+    let start = body.suffix(body.entry_pc);
+    // SAFETY: the verified input is live throughout both noncollecting
+    // calls. Force a Host exit first, with no actual proxies or observers.
+    let stopped = unsafe { advance(body, start, &mut registers, &mut heap, true) };
+    assert_eq!(stopped[0].opcode(), Opcode::MakeEnum);
+    assert_eq!(&registers.refs[body.local_refs..], &[edge]);
+    // SAFETY: resume the same uncommitted operation with the original banks.
+    let rest = unsafe { advance(body, stopped, &mut registers, &mut heap, false) };
+    assert_eq!(rest[0].opcode(), Opcode::ReturnRef);
+    assert_eq!(registers.refs[rest[0].a() as usize], edge);
+    assert_eq!(&registers.refs[body.local_refs..], &[GcSlot::NULL]);
+}

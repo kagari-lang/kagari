@@ -24,6 +24,9 @@ pub(super) struct Scratch {
     pub(super) reentry_failure: Option<Arc<ExecutionError>>,
     #[cfg(test)]
     pub(super) fail_frame_growth: bool,
+    /// Count fallback work without stepping or changing dispatch eligibility.
+    #[cfg(test)]
+    pub(super) general_enum_effects: usize,
 }
 
 /// Initialized scalar storage and the current frame's visible end.

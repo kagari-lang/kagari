@@ -322,6 +322,14 @@ pub enum Dispatch {
     InlineCall,
     /// On a successful current scalar substitution, copy the next read.
     InlineCallAndCopy,
+    /// Immediate variant with its tag in the unused reference lane.
+    EnumTagOnly,
+    /// Immediate variant with one scalar and its tag in the unused reference lane.
+    EnumScalar,
+    /// The payload is the complete outgoing reference window.
+    EnumRef,
+    /// Unboxed construction requiring the full outgoing root window.
+    EnumPortable,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -363,8 +371,26 @@ impl PreparedInstruction {
         match self.dispatch {
             Dispatch::Word(op) => op,
             Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
-            _ => Opcode::NumericBinary,
+            Dispatch::EnumTagOnly
+            | Dispatch::EnumScalar
+            | Dispatch::EnumRef
+            | Dispatch::EnumPortable => Opcode::MakeEnum,
+            Dispatch::AddF64 | Dispatch::MulF64 | Dispatch::SubF64 | Dispatch::DivF64 => {
+                Opcode::NumericBinary
+            }
         }
+    }
+
+    /// A reference-free variant consumes no reference operands. Keep the
+    /// original site key for effect dispatch and precise observation.
+    pub fn specialize_inline_enum(&mut self, tag: u16, payload: bool) {
+        assert_eq!(self.opcode(), Opcode::MakeEnum);
+        self.a = tag;
+        self.dispatch = if payload {
+            Dispatch::EnumScalar
+        } else {
+            Dispatch::EnumTagOnly
+        };
     }
 
     /// Replace the numeric extension with a body-local operation key.

@@ -6333,7 +6333,8 @@ change is [tiered JIT publication](#na05-p0-tiered-jit-publication).
 The other P0 items are [MIR reachability](#na05-b-mir-value-and-loop-simplification)
 and [forwarded closures](#na05-c-shared-call-effects-and-binding). Close all
 three before accepting NA05. Run E for each change. Independent work on
-existing Host checks and NA06 can continue. All three fixes remain open.
+existing Host checks and NA06 can continue. The three primary controls now pass. Resource pressure and dynamic
+closure dispatch still require the measurements below.
 
 | Step | Status and next decision |
 | --- | --- |
@@ -6853,6 +6854,36 @@ Verify destination aliasing, surplus staged roots, forced GC after publication,
 Host rejection, nested `Some(None)` and boxed payloads. Check portable and
 segment execution separately. A lower Compact instruction count is unnecessary
 when only the execution handler changes.
+
+**Implemented 2026-12-16.** The linker selects from the actual site
+layout. The Rust loop handles surplus staged roots. On Apple ARM64 the
+segment also handles tag-only and scalar variants with no outgoing roots
+and a single reference occupying the whole outgoing window. A Host check
+or unsupported scalar stops before the store. The original site key
+remains available for observation and fallback. Boxed sites take the
+ordinary route directly. No KBC or opcode change.
+
+Count general `MakeEnum` effects on the four aggregate, propagation and
+native option controls, including a direct reference and surplus roots.
+On 64-bit the original 2 direct, 9 immediate and 2 boxed effects fell to
+0/0/2 with the portable loop alone. Regression assertions cover the root
+width and the [segment](../crates/kagari-runtime/tests/fixtures/compact-kernel-enum-segment.kgr)
+checks signed and unsigned extremes, Host refusal and root cleanup.
+Twenty runtime cases passed, including forced GC, allocation failure,
+propagation and nested options. Fixture formatting, structure, formatting,
+workspace Clippy and diff checks passed. Other targets remain with CI.
+
+Use the Host checkpoint Release setup, stripped checked
+[data kernels](../benchmarks/suites/matched/micro_ops/data.kgr) with
+50,003 iterations, VM only, no added Host type. Alternate forward/reverse
+order, six processes per variant, one warm batch and median of five
+batches of six per process. A first run overlapping other work varied
+from 3.3 to 7.0 ms on the boxed case. Repeating after the build gave
+median times of 4.78 → 4.35 ms for `option_chain`, 5.01 → 4.41 ms for
+`result_chain` and 3.38 → 3.47 ms for `enum_construct_match`. The mixed
+scalar/reference enum still allocates on both arms. Earlier probing on
+every construction cost about 9% there. Carry the remaining boxed delta
+to E. Towers samples varied too widely for a timing conclusion.
 
 #### NA05-B MIR value and loop simplification
 

@@ -450,6 +450,39 @@ Lkg_set_ref:
     str x13, [x12, x17, lsl #3]
     kg_next
 
+// The linker puts the tag in A only when there are no outgoing roots.
+Lkg_make_tag:
+    ldrh w9, [x1, #4]
+    ldrh w11, [x1, #8]
+    lsl x9, x9, #{tag_shift}
+    orr x9, x9, #{inline_tag}
+    str x9, [x3, x11, lsl #3]
+    kg_next
+
+Lkg_make_scalar:
+    kg_abc
+    ldr x12, [x2, x10, lsl #3]
+    // Match GcSlot::inline_enum: either zero-extended u32 or signed i32.
+    cmp x12, w12, uxtw
+    b.eq 1f
+    cmp x12, w12, sxtw
+    b.ne Lkg_stop
+1:  lsl x9, x9, #{tag_shift}
+    orr x9, x9, #{inline_payload}
+    orr x9, x9, x12, lsl #{payload_shift}
+    str x9, [x3, x11, lsl #3]
+    kg_next
+
+// A is the sole outgoing root and C is a local. Publish before clearing.
+Lkg_make_ref:
+    cbnz w5, Lkg_stop
+    ldrh w9, [x1, #4]
+    ldrh w11, [x1, #8]
+    ldr x12, [x3, x9, lsl #3]
+    str x12, [x3, x11, lsl #3]
+    str xzr, [x3, x9, lsl #3]
+    kg_next
+
 Lkg_test:
     kg_ab
     ldr x12, [x3, x9, lsl #3]
