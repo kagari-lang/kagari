@@ -4,18 +4,13 @@ pub mod effects;
 pub mod guards;
 pub mod objects;
 
-use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
+use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitBody, JitImage};
 
 /// Abort the whole native compilation on cancellation, including offline emission.
 pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileError> {
-    cancel.check().map_err(|_| BackendCompileError {
-        diagnostics: vec![BackendDiagnostic {
-            kind: BackendDiagnosticKind::InternalError,
-            message: "Compact native compilation cancelled".into(),
-        }],
-    })
+    cancel.check().map_err(Into::into)
 }
 
 /// Compiles an image of verified Compact bodies for in-process execution.

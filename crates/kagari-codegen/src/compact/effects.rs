@@ -113,6 +113,14 @@ impl Closures {
     }
 }
 
+/// Transfer requirements and the direct edges used to prove them.
+pub struct Image {
+    pub bodies: Vec<Summary>,
+    /// Incoming edges per target, one per site. Complete for callers
+    /// proven Local. A Runtime barrier can stop further propagation.
+    pub callers: Vec<Vec<usize>>,
+}
+
 /// Summarize every body under its exact current bindings and direct
 /// heap layout. Recompute on rebinding. Missing bodies, indirect calls
 /// and unresolved guards conservatively require Runtime. A surviving
@@ -120,7 +128,7 @@ impl Closures {
 pub fn summarize(
     bodies: &[Option<JitBody>],
     cancel: &CancellationToken,
-) -> Result<Vec<Summary>, Cancelled> {
+) -> Result<Image, Cancelled> {
     let mut summaries = Vec::with_capacity(bodies.len());
     let mut callers = vec![Vec::new(); bodies.len()];
     let mut work = Vec::new();
@@ -154,7 +162,10 @@ pub fn summarize(
             }
         }
     }
-    Ok(summaries)
+    Ok(Image {
+        bodies: summaries,
+        callers,
+    })
 }
 
 fn local(

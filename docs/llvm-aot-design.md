@@ -785,6 +785,42 @@ graphs and local gates passed. Disassembly for both scalar policies,
 floating and table controls matched the pre-experiment output. Actual
 Kagari private lowering, Windows execution and CI are still open.
 
+### LA03 direct scalar calls in a Static image
+
+**Decision.** From scratch, retain one call relation from the shared
+[effect analysis](../crates/kagari-codegen/src/compact/effects.rs).
+For a fixed image, [schedule](../crates/kagari-codegen-llvm/src/plan.rs)
+local, root-free callers only after all their callees have emitted. Leave
+cycles and unresolved callers out of this convention. A target with
+incoming local edges gets an internal fastcc body and a public adapter.
+Standalone entries keep their direct exits. A potential caller that
+itself fails selection can still leave an adapter for O2 to fold.
+
+In [thrice](../crates/kagari/tests/fixtures/embedding/jit/mixed-calls.kgr),
+the first multiply in checked can fail before the remainder. Pass typed
+SSA operands directly. The private result carries scalar bits and a
+nonnegative Return PC on success. A negative trap status carries the
+leaf fault PC, with the payload reserved for the origin. Each caller
+retains the innermost body and substitutes its own call PC. Only the
+physical entry publishes the result or failure. No intermediate scalar
+bank, runtime call or second expansion pass is needed.
+
+**Evidence.** With the pinned tools, run the llvm_ir example tests with
+`-- --include-ignored`. The stripped mixed fixture compares against the
+VM under O2 and again with noinline on private definitions. Both return
+4 for (5, 11), preserve overflow before remainder by zero, report the
+correct leaf, fault PC and outer call PC, and leave result and return PC
+untouched on failure. With inlining disabled the two public paths each
+require 128 bytes on x64 (56 + 40 + 0 fixed, three return addresses and
+one callback allowance). The test checks each against the actual frame
+reports. The four standalone disassembly controls above still match.
+The scalar dispatch and private call tests also passed with cancellation,
+where poll-bearing calls stay out of the private graph. Focused SDK
+publication, Cranelift checked uses and variant effects, scoped dependency
+checks and local gates passed. The mixed SDK fixture now uses a managed
+caller to retain the interpreted-to-native boundary. Windows execution,
+CI, admitted recursive and runtime edges, and timing are open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

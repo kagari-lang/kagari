@@ -1,0 +1,239 @@
+//! Keep the pointer-based Compact ABI at the exported boundary. The
+//! internal pair carries scalar bits and the return PC, or a trap origin
+//! and a negative native trap status. Only local calls use it.
+use super::{Function, width};
+use crate::{core_symbol, invalid, plan::Convention};
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
+use kagari_exec::{
+    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
+    jit::{DirectCall, JitSlot, JitTrapOrigin, JitVmCtx},
+    native_bundle::symbol,
+};
+use std::{fmt::Write, mem::offset_of};
+
+impl Function<'_> {
+    pub(super) fn begin_core(
+        &mut self,
+        index: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        write!(
+            self.ir,
+            "\ndefine internal fastcc {{i64, i32}} @{}(ptr %ctx",
+            core_symbol(index as usize)
+        )
+        .unwrap();
+        self.parameters(cancel)?;
+        self.ir.push_str(") nounwind uwtable {\nentry:\n");
+        Ok(())
+    }
+
+    fn parameters(&mut self, cancel: &CancellationToken) -> Result<(), BackendCompileError> {
+        for id in 0..self.body.param_count {
+            check_cancel(cancel)?;
+            let bits = width(self.carrier(id as u32)?)?;
+            write!(self.ir, ", i{bits} %v{id}").unwrap();
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_entry(
+        &mut self,
+        index: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        writeln!(
+            self.ir,
+            "\ndefine i32 @{}(ptr %ctx, ptr %args, ptr %out) nounwind uwtable {{\nentry:",
+            symbol(index)
+        )
+        .unwrap();
+        for id in 0..self.body.param_count {
+            check_cancel(cancel)?;
+            let bits = width(self.carrier(id as u32)?)?;
+            let name = if bits == 64 { "v" } else { "bits" };
+            writeln!(
+                self.ir,
+                "  %arg{id} = getelementptr i64, ptr %args, i64 {id}
+  %{name}{id} = load i64, ptr %arg{id}"
+            )
+            .unwrap();
+            if bits != 64 {
+                writeln!(self.ir, "  %v{id} = trunc i64 %bits{id} to i{bits}").unwrap();
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn adapter(
+        &mut self,
+        index: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        self.begin_entry(index, cancel)?;
+        write!(
+            self.ir,
+            "  %pair = notail call fastcc {{i64, i32}} @{}(ptr %ctx",
+            core_symbol(index as usize)
+        )
+        .unwrap();
+        self.parameters(cancel)?;
+        let origin = offset_of!(JitVmCtx, trap_origin);
+        let pc = offset_of!(JitVmCtx, return_pc);
+        writeln!(
+            self.ir,
+            ")\n  %value = extractvalue {{i64, i32}} %pair, 0
+  %status = extractvalue {{i64, i32}} %pair, 1
+  %ok = icmp sge i32 %status, 0
+  br i1 %ok, label %success, label %failure
+failure:
+  %origin = getelementptr i8, ptr %ctx, i64 {origin}
+  store i64 %value, ptr %origin
+  ret i32 %status
+success:
+  %control = zext i32 %status to i64
+  %pc = getelementptr i8, ptr %ctx, i64 {pc}
+  store i64 %control, ptr %pc"
+        )
+        .unwrap();
+        if self.scalar_result {
+            self.ir.push_str("  store i64 %value, ptr %out\n");
+        }
+        writeln!(self.ir, "  ret i32 {JIT_STATUS_OK}\n}}").unwrap();
+        Ok(())
+    }
+
+    pub(super) fn return_value(
+        &mut self,
+        n: usize,
+        pc: usize,
+        value: JitSlot,
+    ) -> Result<(), BackendCompileError> {
+        let value = match value {
+            JitSlot::Empty => "0".to_owned(),
+            JitSlot::Root(_) => return Err(BackendCompileError::unsupported("LLVM root result")),
+            JitSlot::Scalar(id) => {
+                self.scalar_result = true;
+                let ty = self.carrier(id)?;
+                let bits = width(ty)?;
+                if bits == 64 {
+                    format!("%v{id}")
+                } else {
+                    let extend = if ty == ValueType::I32 { "sext" } else { "zext" };
+                    writeln!(self.ir, "  %result{n} = {extend} i{bits} %v{id} to i64").unwrap();
+                    format!("%result{n}")
+                }
+            }
+        };
+        if self.convention == Convention::Core {
+            writeln!(
+                self.ir,
+                "  %return{n} = insertvalue {{i64, i32}} {{i64 0, i32 {pc}}}, i64 {value}, 0
+  ret {{i64, i32}} %return{n}"
+            )
+            .unwrap();
+        } else {
+            if self.scalar_result {
+                writeln!(self.ir, "  store i64 {value}, ptr %out").unwrap();
+            }
+            let offset = offset_of!(JitVmCtx, return_pc);
+            writeln!(
+                self.ir,
+                "  %pc{n} = getelementptr i8, ptr %ctx, i64 {offset}
+  store i64 {pc}, ptr %pc{n}
+  ret i32 {JIT_STATUS_OK}"
+            )
+            .unwrap();
+        }
+        Ok(())
+    }
+
+    pub(super) fn direct(
+        &mut self,
+        site: &DirectCall,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let pc = site.pc;
+        let target = core_symbol(site.target);
+        let args = site.args.scalars;
+        let first = args.first as usize;
+        let operands = self
+            .body
+            .ssa
+            .operands
+            .get(first..first + usize::from(args.count))
+            .ok_or_else(|| invalid("missing scalar call operands"))?;
+        write!(
+            self.ir,
+            "  %call{pc} = notail call fastcc {{i64, i32}} @{target}(ptr %ctx"
+        )
+        .unwrap();
+        for &id in operands {
+            check_cancel(cancel)?;
+            let bits = width(self.carrier(id)?)?;
+            write!(self.ir, ", i{bits} %v{id}").unwrap();
+        }
+        writeln!(
+            self.ir,
+            ")
+  %payload{pc} = extractvalue {{i64, i32}} %call{pc}, 0
+  %control{pc} = extractvalue {{i64, i32}} %call{pc}, 1
+  %failed{pc} = icmp slt i32 %control{pc}, 0
+  br i1 %failed{pc}, label %error{pc}, label %continue{pc}
+error{pc}:"
+        )
+        .unwrap();
+        self.relay(site)?;
+        writeln!(self.ir, "continue{pc}:").unwrap();
+        match site.result {
+            JitSlot::Empty => {}
+            JitSlot::Root(_) => return Err(invalid("root result on scalar call")),
+            JitSlot::Scalar(id) => {
+                let bits = width(self.carrier(id)?)?;
+                if bits == 64 {
+                    writeln!(self.ir, "  %v{id} = add i64 %payload{pc}, 0").unwrap();
+                } else {
+                    writeln!(self.ir, "  %v{id} = trunc i64 %payload{pc} to i{bits}").unwrap();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Keep the innermost body and rebase its call word to the nearest
+    // physical ancestor. No state is published on a successful edge.
+    fn relay(&mut self, site: &DirectCall) -> Result<(), BackendCompileError> {
+        let pc = site.pc;
+        let origin =
+            JitTrapOrigin::encode(site.target, pc).ok_or_else(|| invalid("invalid call origin"))?;
+        let high = !JitTrapOrigin::CALLER_MASK;
+        let low = origin & JitTrapOrigin::CALLER_MASK;
+        writeln!(
+            self.ir,
+            "  %local{pc} = icmp eq i64 %payload{pc}, 0
+  %body{pc} = and i64 %payload{pc}, {high}
+  %nested{pc} = or i64 %body{pc}, {low}
+  %origin{pc} = select i1 %local{pc}, i64 {origin}, i64 %nested{pc}"
+        )
+        .unwrap();
+        if self.convention == Convention::Core {
+            writeln!(
+                self.ir,
+                "  %relayed{pc} = insertvalue {{i64, i32}} %call{pc}, i64 %origin{pc}, 0
+  ret {{i64, i32}} %relayed{pc}"
+            )
+            .unwrap();
+        } else {
+            let offset = offset_of!(JitVmCtx, trap_origin);
+            writeln!(
+                self.ir,
+                "  %trap{pc} = getelementptr i8, ptr %ctx, i64 {offset}
+  store i64 %origin{pc}, ptr %trap{pc}
+  ret i32 %control{pc}"
+            )
+            .unwrap();
+        }
+        Ok(())
+    }
+}

@@ -1,6 +1,7 @@
 //! Offline LLVM lowering of independently verified Compact SSA.
 mod function;
 mod numeric;
+mod plan;
 pub mod win64;
 
 use function::Function;
@@ -10,6 +11,7 @@ use kagari_codegen::{
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
 use kagari_exec::{jit::JitBody, native_bundle::TARGET};
+use plan::Plan;
 
 /// Coverage policy for projected operations outside LLVM lowering.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -46,15 +48,17 @@ target triple = "{TARGET}"
     );
     let mut selected = vec![false; bodies.len()];
     let mut floats = false;
-    for (index, body) in bodies.iter().enumerate() {
+    let mut plan = Plan::new(bodies, cancel)?;
+    while let Some((index, convention)) = plan.next() {
         check_cancel(cancel)?;
-        if let Some(body) = body {
+        if let Some(body) = &bodies[index] {
             let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             let start = ir.len();
-            match Function::emit(&mut ir, wire, body, cancel) {
+            match Function::emit(&mut ir, wire, body, convention, cancel) {
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;
+                    plan.emitted(index, cancel)?;
                 }
                 Err(error) if unsupported == Unsupported::Interpret && error.is_unsupported() => {
                     ir.truncate(start);
@@ -62,6 +66,11 @@ target triple = "{TARGET}"
                 Err(error) => return Err(error),
             }
         }
+    }
+    if unsupported == Unsupported::Reject && plan.unresolved() {
+        return Err(BackendCompileError::unsupported(
+            "unresolved scalar call graph",
+        ));
     }
     // MSVC's CRT marker requests x87 setup and formatted I/O support.
     // The standalone x64 SSE2 image has neither dependency.

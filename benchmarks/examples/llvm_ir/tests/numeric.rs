@@ -1,5 +1,5 @@
 //! Use the same scalar projection as the source-free JIT numeric tests.
-use super::{Probe, UNTOUCHED, assert_fault, invoke, windows};
+use super::{Probe, UNTOUCHED, Unsupported, assert_fault, emit_ir, invoke, windows};
 use kagari::engine::{
     core_engine,
     source::{self, ArtifactOptions, SourceSession},
@@ -51,7 +51,8 @@ impl Pair {
             }
         }
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
-        let (library, bounds) = windows::compile(dir.path(), &selected, cancel);
+        let module = emit_ir(&selected, Unsupported::Interpret, cancel).unwrap();
+        let (library, bounds, _) = windows::compile(dir.path(), &module, cancel);
         for (i, function) in verified.program().functions.iter().enumerate() {
             let name = function.identity.declaration.name().unwrap();
             assert_eq!(bounds[i].is_some(), !omit.contains(&name), "{name}");
@@ -182,8 +183,15 @@ fn scalar_dispatch() {
         .find(|op| op.opcode == Opcode::JumpBack)
         .unwrap()
         .start_pc;
-    // The final inter-body call belongs to LA03.
-    let mut pair = Pair::load(artifact, &["selected_count"], &cancel);
+    let omit: &[&str] = if EXECUTION_CANCELLATION {
+        &["selected_count"]
+    } else {
+        &[]
+    };
+    let mut pair = Pair::load(artifact, omit, &cancel);
+    if !EXECUTION_CANCELLATION {
+        compare!(pair, "selected_count", (i32 = 7, i32 = 2) -> i32);
+    }
     for key in [-1, 1, 4, 5, i32::MAX] {
         compare!(pair, "dense_dispatch", (i32 = key, bool = true) -> i32);
     }

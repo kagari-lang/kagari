@@ -1,3 +1,5 @@
+use kagari_base::cancellation::Cancelled;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendDiagnosticKind {
     UnsupportedFunction,
@@ -38,5 +40,16 @@ impl BackendCompileError {
                 .diagnostics
                 .iter()
                 .all(|diagnostic| diagnostic.kind == BackendDiagnosticKind::UnsupportedFunction)
+    }
+}
+
+impl From<Cancelled> for BackendCompileError {
+    fn from(_: Cancelled) -> Self {
+        Self {
+            diagnostics: vec![BackendDiagnostic {
+                kind: BackendDiagnosticKind::InternalError,
+                message: "Compact native compilation cancelled".into(),
+            }],
+        }
     }
 }

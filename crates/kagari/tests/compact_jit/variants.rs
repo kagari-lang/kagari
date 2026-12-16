@@ -109,7 +109,7 @@ fn returned_variants_keep_checked_effects_before_selecting_the_caller_edge() {
     let divide = opcode_pc(&product, "picked", Opcode::NumericBinary);
     for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
         let image = jit::project_image(&product, policy, &cancel).unwrap();
-        let summaries = effects::summarize(&image, &cancel).unwrap();
+        let summaries = effects::summarize(&image, &cancel).unwrap().bodies;
         let facts = |name| &summaries[function_ref(&product, name).index()];
         assert_eq!(
             facts("choose_number")

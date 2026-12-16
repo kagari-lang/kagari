@@ -838,7 +838,7 @@ fn checked_uses_survive_the_call_expansion_budget() {
             CallPolicy::Canonical => assert_eq!(expanded, 0),
             CallPolicy::Inline => assert!((1..129).contains(&expanded)),
         }
-        let summaries = effects::summarize(&image, &cancel).unwrap();
+        let summaries = effects::summarize(&image, &cancel).unwrap().bodies;
         let guards = &summaries[id.index()].guards;
         assert!(guards.in_range(guarded));
         assert!(!guards.in_range(unguarded));

@@ -12,7 +12,7 @@ use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_exec::{
     abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_CANCELLED, JIT_STATUS_OK},
     ids::FunctionRef,
-    jit::{JitBody, JitEntryFn, JitTrap, JitVmCtx, PollSite},
+    jit::{JitBody, JitEntryFn, JitTrap, JitTrapOrigin, JitVmCtx, PollSite},
     native_bundle::symbol,
 };
 use kagari_runtime::{compact::ExecutionError, error::RuntimeErrorKind};
@@ -25,6 +25,7 @@ use std::{ffi::c_void, ptr};
 struct Probe {
     site: Option<usize>,
     count: usize,
+    origin: u64,
     cancel: bool,
 }
 
@@ -82,6 +83,7 @@ fn invoke(library: &Library, wire: usize, words: &[u64], probe: &mut Probe) -> (
             .unwrap();
         entry(&mut ctx, words.as_ptr(), &mut output)
     };
+    probe.origin = ctx.trap_origin;
     (status, output, ctx.return_pc)
 }
 
@@ -136,7 +138,8 @@ fn stripped_scalar_execution() {
         let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
         let selected = project_image(artifact.program(), CallPolicy::Canonical, &cancel).unwrap();
-        let (library, bounds) = windows::compile(dir.path(), &selected, &cancel);
+        let module = emit_ir(&selected, Unsupported::Reject, &cancel).unwrap();
+        let (library, bounds, _) = windows::compile(dir.path(), &module, &cancel);
         assert_eq!(bounds[0].unwrap() > 16, EXECUTION_CANCELLATION);
         assert_eq!(&bounds[1..], &[Some(16), Some(16)]);
         let (verified, text) = artifact.into_parts();
@@ -215,5 +218,125 @@ fn stripped_scalar_execution() {
             }
         }
         assert_eq!(actor.jit_entries(), 0);
+    }
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn private_scalar_calls() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///calls.kgr",
+            include_str!("../../../crates/kagari/tests/fixtures/embedding/jit/mixed-calls.kgr"),
+        ))
+        .unwrap();
+    let bytes = source::export(
+        &checked,
+        ArtifactOptions::default().with_overflow_checks(true),
+    )
+    .unwrap()
+    .to_bytes(&cancel)
+    .unwrap();
+    let (verified, text) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(text.is_none());
+    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let mut module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
+    let wire = |name| {
+        verified
+            .program()
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(name))
+            .unwrap()
+    };
+    for name in ["non_tail", "amplify", "middle", "caller"] {
+        assert!(!module.selected[wire(name)], "{name}");
+    }
+    let [leaf, middle, outer] = ["checked", "twice", "thrice"].map(wire);
+    assert!(module.selected[leaf]);
+    for id in [middle, outer] {
+        assert_eq!(module.selected[id], !EXECUTION_CANCELLATION);
+    }
+    if EXECUTION_CANCELLATION {
+        return;
+    }
+    let ops = verified.instructions(FunctionRef::new(outer)).unwrap();
+    let caller_pc = ops
+        .iter()
+        .find(|op| op.opcode == Opcode::CallDirect)
+        .unwrap()
+        .start_pc;
+    let return_pc = ops
+        .iter()
+        .find(|op| op.opcode == Opcode::ReturnScalar)
+        .unwrap()
+        .start_pc;
+    let identity = verified.program().functions[leaf].identity.clone();
+    let program = core_engine(&cancel)
+        .unwrap()
+        .link(verified, &cancel)
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let handle = program.bind::<(i32, i32), i32>("thrice").unwrap();
+    for preserve in [false, true] {
+        if preserve {
+            // Force the same DAG to retain real machine calls regardless of O2's budget.
+            module.ir = module
+                .ir
+                .lines()
+                .map(|line| {
+                    if line.starts_with("define internal fastcc") {
+                        line.replace(") nounwind", ") noinline nounwind")
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+        let (library, bounds, sizes) = windows::compile(dir.path(), &module, &cancel);
+        if preserve {
+            let frame = |name: &str| {
+                sizes
+                    .lines()
+                    .find_map(|row| {
+                        let (key, value) = row.split_once(',')?;
+                        (key == name).then(|| value.parse::<u32>().unwrap())
+                    })
+                    .unwrap()
+            };
+            // Both physical entries reach twice -> checked. The shorter
+            // direct path to checked must not mask that longer path.
+            let nested =
+                frame(&format!("kagari_core_{middle}")) + frame(&format!("kagari_core_{leaf}"));
+            for id in [outer, middle] {
+                assert_eq!(bounds[id], Some(frame(&symbol(id as u32)) + nested + 4 * 8));
+            }
+        }
+        let mut probe = Probe::default();
+        for (x, y) in [(i32::MAX, 0), (1, 0)] {
+            let error = actor.call(handle, (x, y)).unwrap_err();
+            assert_eq!(error.location().unwrap().function(), &identity);
+            let (status, out, pc) = invoke(&library, outer, &[x as u64, y as u64], &mut probe);
+            assert_fault(error, status, out, pc);
+            assert_eq!(
+                JitTrapOrigin::decode(probe.origin),
+                Some(JitTrapOrigin {
+                    body: leaf as u32,
+                    caller_pc: caller_pc as u32
+                })
+            );
+        }
+        assert_eq!(actor.call(handle, (5, 11)).unwrap(), 4);
+        assert_eq!(
+            invoke(&library, outer, &[5, 11], &mut probe),
+            (JIT_STATUS_OK, 4, return_pc)
+        );
+        assert_eq!((probe.origin, probe.count), (0, 0));
     }
 }
