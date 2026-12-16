@@ -976,8 +976,8 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
         if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
 
-    // The caller's increment precedes both misses. Only the logical bounds
-    // failure also runs the mutation in the block ending in a trap.
+    // The caller's increment precedes both failures. Only the logical
+    // bounds failure also runs the mutation in the terminal block.
     for (index, kind, expression, committed) in [
         (
             0,
@@ -996,6 +996,12 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
             .call_with_cancel(select, (&items, index), &cancel)
             .unwrap_err();
         assert_eq!(error.kind(), kind);
+        if kind == RuntimeErrorKind::HostCallFailure {
+            assert_eq!(
+                error.to_string(),
+                "native call failed: collection index out of bounds"
+            );
+        }
         assert_eq!(
             mixed_expression(error.location().unwrap().source().unwrap()),
             expression

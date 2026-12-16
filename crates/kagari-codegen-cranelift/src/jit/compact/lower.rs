@@ -43,7 +43,7 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
+        CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
         ScalarCondition, ScalarOperand, ScalarTerminator,
         origins::{Part, Position, Transition},
     },
@@ -606,6 +606,21 @@ impl<'a> BodyLowering<'a> {
                 }
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
+            ScalarTerminator::NativeFailure { pc, .. }
+                if self.plan.expansion != Expansion::None =>
+            {
+                self.fault_label(JitTrap::NativeFailure, pc);
+                self.trap(JitTrap::NativeFailure, pc)?;
+            }
+            ScalarTerminator::NativeFailure {
+                pc: call,
+                trap_pc: pc,
+            } => {
+                self.prepare_outgoing()?;
+                self.replay(call, CallArgs::default(), None, false, cancel)?;
+                self.fault_label(JitTrap::Trap, pc);
+                self.trap(JitTrap::Trap, pc)?;
+            }
             ScalarTerminator::Trap { pc } => {
                 self.fault_label(JitTrap::Trap, pc);
                 self.trap(JitTrap::Trap, pc)?;

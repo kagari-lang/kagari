@@ -4870,6 +4870,62 @@ and cancellation build passed, covering error kinds and locations,
 publication, staged commits, Guard cleanup, aliases and reload.
 Implementation gates passed. Full suites and platforms remain in CI.
 
+### NA05 installed failures
+
+[VecIter.next](../library/std/std/collections/sequence/vec.kgr)
+checks the owning Guard and revision before reading the index. In
+`43854c178` either failure could replay next with the original cursor.
+Both terminal providers had been erased to a generic Rust callback.
+This still required recovery after the element proof above.
+
+**From scratch** keep a sealed zero-input failure as data. The
+[bundled operations](../crates/kagari-runtime/src/native/bundled/core/arrays.rs)
+supply the message once. The interpreter uses it directly. In
+[linked code](../crates/kagari-runtime/src/code/compiled.rs) only a
+matching adapter with Never result and trailing trap can supply the
+terminal projection. General execution keeps the call and original
+trap. A current expansion preserves preceding effects and reports
+the Native word. [Runtime](../crates/kagari-runtime/src/vm/jit.rs)
+resolves the admitted instruction and reads its provider's message on
+failure. The physical caller can have a different lease. An arbitrary
+Never callback, even one with no arguments, has no such guarantee.
+Keep cancellation at the original call. Rebuild in-process JIT
+consumers for the added terminator and trap. No persisted change.
+
+**Measured.** Same M1 Max, toolchain, seven checked Release micro
+images and four alternating pairs as [installed element failures](#na05-installed-element-failures).
+The active vec_iter body shrank from 1,252 to 1,192 bytes. At 0x18c
+and 0x198 the separate Guard and revision exits now have distinct
+faults without a call to next. Full native entry checks. Summed
+native preparation 392.12 / 383.59 ms, 682,068 / 666,444 bytes.
+Counted routes, heap work and collections matched on all six access
+and iterator controls. Warm medians in µs.
+
+| Case | Before / after | Paired ratio and range |
+| --- | ---: | ---: |
+| vec_iter | 153.44 / 152.71 | 0.994 (0.985–1.014) |
+| vec_each | 184.87 / 182.10 | 0.984 (0.978–0.992) |
+| vec_index | 50.08 / 48.17 | 0.962 (0.953–0.968) |
+| vec_std reserved | 5.54 / 5.35 | 0.959 (0.948–1.008) |
+| map_std full | 229.44 / 229.54 | 0.999 (0.987–1.019) |
+| map_std reuse | 208.83 / 213.25 | 1.018 (1.006–1.055) |
+
+The collection image dropped from 141,252 to 138,664 bytes. Keep
+the reuse and clustered hit (+0.8%) regressions open with probe
+analysis. The reserved timing overlaps. Cursor construction still
+allocates at every outer iteration. Before scalar replacement, prove
+that the checked payload at word 16 can only see the variant tested
+at 13. The emitted code already folds the repeated test, too late
+for the optimizer to reason about remaining recovery paths.
+
+**Local checks.** Added the exact Native message to the existing
+ordered bounds failure. Fifteen SDK cases per ordinary, counted and
+cancellation build passed. Six Runtime cases covered private origin
+renumbering, overlapping arguments, return and loop PCs. Three library
+cases covered invalidation and exclusive aliases. Backend calls,
+substitution, origins and loop tests and implementation gates passed.
+CI pending.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

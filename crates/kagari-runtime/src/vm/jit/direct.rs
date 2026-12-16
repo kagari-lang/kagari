@@ -1,18 +1,17 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. Roots stay in place. Only the innermost scalar stage is live.
-use super::{Invocation, clear_dead, local_roots, native_trap};
+use super::{Invocation, clear_dead, local_roots};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use crate::{
-    code::BodyIndex,
     heap::GcSlot,
-    vm::{CallFrame, Execution, Fault, FaultOrigin, call::CallHandoff},
+    vm::{CallFrame, Execution, Fault, call::CallHandoff},
 };
 use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{JitImage, JitTrap, JitTrapOrigin, ScalarWindow, roots::Point},
+    jit::{JitImage, JitTrap, ScalarWindow, roots::Point},
 };
 use std::{ffi::c_void, mem::MaybeUninit, slice};
 
@@ -190,12 +189,7 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
     state.helper(|e, origin| {
         let status = (control >> 32) as i32;
         if let Some((trap, word)) = JitTrap::from_status(status) {
-            if let Some(site) = JitTrapOrigin::decode(result) {
-                *origin = private_trap(e, site, word)?;
-            } else {
-                e.advance(word);
-            }
-            return Err(native_trap(trap));
+            return Err(e.native_trap(trap, word, result, origin));
         }
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
@@ -212,47 +206,15 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
     })
 }
 
-/// The physical caller owns the call PC, even in a retained body.
-/// An unframed child always executes in the adopted image.
-pub(super) fn private_trap(
-    e: &mut Execution<'_>,
-    site: JitTrapOrigin,
-    word: usize,
-) -> Result<FaultOrigin, Fault> {
-    let caller = *e.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
-    let body = BodyIndex::new(site.body);
-    let (pc, call) = e
-        .frame_lease(caller)
-        .body(caller.body)
-        .and_then(|from| from.checked_instruction(site.caller_pc as usize))
-        .ok_or(Fault::InvalidEntry)?;
-    let valid_call = matches!(call.opcode(), Opcode::CallDirect | Opcode::CallInterface)
-        || (caller.image == 0 && call.opcode() == Opcode::CallClosure);
-    if !valid_call
-        || e.image
-            .code
-            .body(body)
-            .and_then(|f| f.checked_instruction(word))
-            .is_none()
-    {
-        return Err(Fault::InvalidEntry);
-    }
-    e.scratch.frames.last_mut().expect("published caller").pc = pc;
-    Ok(FaultOrigin::PrivateScalar {
-        body,
-        word: word as u32,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::ptr;
 
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::word::{Opcode, Operands, encode};
-    use kagari_exec::abi::native_call::JIT_STATUS_ENGINE_FAULT;
+    use kagari_exec::{abi::native_call::JIT_STATUS_ENGINE_FAULT, jit::JitTrapOrigin};
 
-    use super::{JitTrap, JitTrapOrigin, ScalarWindow, finish, publish_scalars};
+    use super::{JitTrap, ScalarWindow, finish, publish_scalars};
     use crate::{
         code::{
             StagedProgram,

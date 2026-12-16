@@ -21,7 +21,10 @@ use crate::{
     heap::{GcHeap, storage::NativeTail},
     native::{
         array::PreparedBuffer,
-        binding::{NativeInvoker, PreparedNativeResult, PreparedRefResult, ScalarPrimitive},
+        binding::{
+            NativeInvoker, PreparedNativeCall, PreparedNativeResult, PreparedRefResult,
+            ScalarPrimitive,
+        },
     },
     vm::native::guard::GuardOperation,
 };
@@ -220,7 +223,7 @@ impl CodePreparation<'_> {
                     ScalarTerminator::Return { .. } => true,
                     ScalarTerminator::Jump { target, .. } if target != 0 => false,
                     ScalarTerminator::Branch { yes, no, .. } if yes != 0 && no != 0 => false,
-                    ScalarTerminator::Trap { .. } => false,
+                    ScalarTerminator::Trap { .. } | ScalarTerminator::NativeFailure { .. } => false,
                     _ => {
                         guaranteed = Some(0);
                         false
@@ -231,7 +234,8 @@ impl CodePreparation<'_> {
                 } else {
                     0
                 };
-                for op in block.instructions.iter_mut().rev() {
+                let mut failure = None;
+                for (offset, op) in block.instructions.iter_mut().rev().enumerate() {
                     poll(cancel)?;
                     match *op {
                         JitInstruction::StaticRoot {
@@ -268,12 +272,23 @@ impl CodePreparation<'_> {
                             // Linking remaps the module import to its installed slot.
                             let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
-                            if let Some(kind) = natives.primitive(slot, result, &mut leaves) {
+                            let linked = natives.get(slot);
+                            if offset == 0
+                                && let ScalarTerminator::Trap { pc: trap_pc } = block.terminator
+                                && matches!(linked.invoker, NativeInvoker::Failure(_))
+                                && matches!(linked.result, PreparedNativeResult::Never)
+                            {
+                                failure = Some(ScalarTerminator::NativeFailure { pc, trap_pc });
+                            } else if let Some(kind) = linked.primitive(slot, result, &mut leaves) {
                                 *op = JitInstruction::Primitive { pc, kind, args };
                             }
                         }
                         _ => {}
                     }
+                }
+                if let Some(end) = failure {
+                    block.instructions.pop();
+                    block.terminator = end;
                 }
                 if returns {
                     guaranteed = Some(guaranteed.unwrap_or(leaves).min(leaves));
@@ -284,10 +299,9 @@ impl CodePreparation<'_> {
     }
 }
 
-impl NativeDispatch {
+impl PreparedNativeCall {
     fn primitive(&self, slot: u32, result: JitSlot, leaves: &mut usize) -> Option<InstalledOp> {
-        let linked = self.get(slot);
-        Some(match (&linked.invoker, result) {
+        Some(match (&self.invoker, result) {
             (
                 NativeInvoker::StringSlice(_)
                 | NativeInvoker::Buffer(PreparedBuffer {
@@ -296,7 +310,7 @@ impl NativeDispatch {
                 }),
                 JitSlot::Root(dst),
             ) if matches!(
-                linked.result,
+                self.result,
                 PreparedNativeResult::Ref {
                     encoding: PreparedRefResult::Direct(_),
                     vtable: None
@@ -309,7 +323,7 @@ impl NativeDispatch {
                 }
             }
             (NativeInvoker::StringCompare, JitSlot::Root(dst))
-                if linked.result.ordering_leaf().is_some() =>
+                if self.result.ordering_leaf().is_some() =>
             {
                 InstalledOp::NativeLeaf {
                     slot,
@@ -326,7 +340,7 @@ impl NativeDispatch {
                 ScalarPrimitive::Read(element) => InstalledOp::ReadScalar(*element, dst),
             },
             (NativeInvoker::Guard(operation), JitSlot::Empty)
-                if matches!(linked.result, PreparedNativeResult::Unit) =>
+                if matches!(self.result, PreparedNativeResult::Unit) =>
             {
                 match operation {
                     GuardOperation::Leave => *leaves += 1,
@@ -345,7 +359,7 @@ impl NativeDispatch {
                         | BufferMethod::ShiftLeft,
                         _,
                         JitSlot::Empty,
-                    ) if matches!(linked.result, PreparedNativeResult::Unit) => {
+                    ) if matches!(self.result, PreparedNativeResult::Unit) => {
                         InstalledOp::NativeLeaf { slot, dst: None }
                     }
                     (BufferMethod::Capacity, _, JitSlot::Scalar(dst)) => {

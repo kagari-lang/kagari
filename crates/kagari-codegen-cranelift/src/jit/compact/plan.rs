@@ -108,8 +108,12 @@ impl Plan {
         }
         for block in &body.blocks {
             check_cancel(cancel)?;
-            if let ScalarTerminator::Select(select) = &block.terminator {
-                tables.define(module, select, cancel)?;
+            match &block.terminator {
+                ScalarTerminator::Select(select) => tables.define(module, select, cancel)?,
+                ScalarTerminator::NativeFailure { .. } if self.direct_heap => {
+                    self.expansion = Expansion::Acyclic;
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -578,7 +582,7 @@ impl Path {
                         // complete path with the same budget and alias proof.
                         let mut priority = |id: usize| {
                             let block = blocks.get(id)?;
-                            if matches!(block.terminator, ScalarTerminator::Trap { .. }) {
+                            if block.terminator.traps() {
                                 return Some(0);
                             }
                             if block.instructions.len() > budget {
@@ -715,8 +719,12 @@ fn qualify(
             }
             // A complete terminal expansion must preserve an earlier
             // numeric failure even in a block ending with an explicit trap.
-            ScalarTerminator::Trap { .. } if commit == Commit::InOrder => false,
-            ScalarTerminator::Trap { .. } => continue,
+            ref end if end.traps() => {
+                if commit != Commit::InOrder {
+                    continue;
+                }
+                false
+            }
             _ => return None,
         };
         *budget = budget.checked_sub(block.instructions.len())?;
