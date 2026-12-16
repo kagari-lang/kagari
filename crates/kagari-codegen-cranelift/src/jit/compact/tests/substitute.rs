@@ -296,10 +296,34 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
-            &[Some(leaf), Some(parent(false)), Some(parent(true))],
+            &[
+                Some(leaf),
+                Some(parent(false)),
+                None,
+                Some(parent(true)),
+                None,
+            ],
             &CancellationToken::default(),
         )
         .unwrap();
+    // A sparse publication must still identify the banked caller by body 3.
+    let banked = image
+        .functions()
+        .iter()
+        .find(|f| f.body == 3)
+        .unwrap()
+        .start;
+    let (text, stack, tables) = (
+        image.code_bytes(),
+        image.largest_frame(),
+        image.table_bytes(),
+    );
+    let image = image.into_sparse();
+    assert_eq!((image.body_count(), image.entry_count()), (5, 3));
+    assert!(image.entry(2).is_none() && image.entry(4).is_none() && image.entry(5).is_none());
+    assert!(image.table_bytes() < tables);
+    assert_eq!((image.code_bytes(), image.largest_frame()), (text, stack));
+    assert_eq!(image.instruction_owner(banked).unwrap().body, 3);
     assert!(image.largest_frame() >= image.entry(0).unwrap().select(true).stack_bytes());
     let mut roots = [ptr::null_mut(); 3];
     let mut scalars = [0u64; 3];
@@ -346,7 +370,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         (1, 42, [1, 1, 1, 0], 0, JIT_STATUS_ENGINE_FAULT),
         (1, 41, [1; 4], 0, JIT_STATUS_ENGINE_FAULT),
         (1, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
-        (2, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
+        (3, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
     ] {
         let entry = image.entry(caller).unwrap();
         roots = [held, ptr::null_mut(), ptr::null_mut()];
@@ -371,7 +395,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         assert_eq!(out, UNWRITTEN);
         assert_eq!(ctx.direct_entries, counted_private(count));
         assert_eq!(banks.pending, 0);
-        if caller == 2 {
+        if caller == 3 {
             assert_eq!(roots[..2], [held, held]);
         }
         assert_eq!(sites[0], if count == 0 { u32::MAX } else { 3 });

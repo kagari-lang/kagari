@@ -432,12 +432,12 @@ interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
 landed independently. [NA05 is active](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance).
-Start NA05-E with [automated stability checks](native-execution-architecture-design.md#na05-optimization-stability).
+NA05-E started with [automated stability checks](native-execution-architecture-design.md#na05-optimization-stability).
 Pair behavior and work assertions in CI with opt-in optimization diagnostics
 and periodic timing on dedicated hardware. Reproduce each P0 miss before
 fixing it, beginning with [tiered JIT publication](native-execution-architecture-design.md#na05-p0-tiered-jit-publication).
-Share unchanged entry and binding pages across publications, preserve
-activation snapshots and admit later hot roots under real memory budgets.
+Incremental publication and the 17-root order control are in place.
+Evaluate queue pressure and memory overhead before closing tiered P0.
 The other P0 items are MIR reachability before promotion (B) and forwarded
 closure identity independent of dispatch budgets (C). The
 [fast path review](native-execution-architecture-design.md#na05-fast-path-review)

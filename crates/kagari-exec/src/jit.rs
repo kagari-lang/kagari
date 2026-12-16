@@ -1,4 +1,5 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
+mod image;
 pub mod origins;
 
 use kagari_types::arithmetic::OverflowPolicy;
@@ -1253,9 +1254,11 @@ pub struct JitVmCtx {
     /// Only on a native trap escaping the public entry. Zero names the
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
     pub trap_origin: u64,
-    /// Immutable adopted bindings indexed by stable slot, or null
-    /// when cross-image and cross-batch transfers are disabled.
-    pub bindings: *const JitLeafBinding,
+    /// Immutable adopted directory, or null to disable private transfers.
+    /// Stable slot `s` uses page `s / JIT_LEAF_PAGE_SIZE` and offset
+    /// `s % JIT_LEAF_PAGE_SIZE`. Every page pointer must be non-null.
+    /// Unpublished slots and the non-script sentinel have no function.
+    pub bindings: *const *const JitLeafBinding,
     /// Admitted with bindings. Index by box application to get a row
     /// base in this array. Subtract a nonzero ancestor position from
     /// that base to load its row base. Adding the method ordinal to
@@ -1346,6 +1349,10 @@ pub struct JitCode {
 /// for a reference (zero otherwise). Protect a returned reference
 /// before any stateful transfer.
 pub type JitLeafFn = unsafe extern "C" fn();
+
+/// Bindings per page in the [JitVmCtx::bindings] directory.
+pub const JIT_LEAF_PAGE_SIZE: usize = 64;
+const _: () = assert!(JIT_LEAF_PAGE_SIZE.is_power_of_two());
 
 /// One selected ordinary target. A missing entry preserves the original
 /// call. The dense body index names the adopted image for trap reporting.
@@ -1509,53 +1516,7 @@ impl JitCode {
 #[derive(Debug)]
 pub struct JitImage {
     largest_frame: usize,
-    entries: Box<[Option<JitEntry>]>,
+    entries: image::Entries,
     functions: Box<[origins::Function]>,
     _owner: Arc<dyn NativeCodeOwner>,
-}
-
-impl JitImage {
-    /// # Safety
-    /// The owner must retain the immutable machine code and dependencies of
-    /// every entry; the table must correspond to the exact projected body order.
-    pub unsafe fn new(entries: Vec<Option<JitEntry>>, owner: Arc<dyn NativeCodeOwner>) -> Self {
-        Self {
-            largest_frame: entries
-                .iter()
-                .flatten()
-                .map(|entry| entry.current.stack_bytes)
-                .max()
-                .unwrap_or_default(),
-            entries: entries.into_boxed_slice(),
-            functions: Box::default(),
-            _owner: owner,
-        }
-    }
-
-    /// Worst machine bound among entries eligible for private dispatch.
-    pub fn largest_frame(&self) -> usize {
-        self.largest_frame
-    }
-
-    pub fn body_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Number of function indices backed by machine code.
-    pub fn entry_count(&self) -> usize {
-        self.entries.iter().flatten().count()
-    }
-
-    /// Total emitted machine text, including prologues (not allocation size).
-    pub fn code_bytes(&self) -> usize {
-        self.entries
-            .iter()
-            .flatten()
-            .map(|entry| entry.code_bytes)
-            .sum()
-    }
-
-    pub fn entry(&self, index: usize) -> Option<&JitEntry> {
-        self.entries.get(index)?.as_ref()
-    }
 }

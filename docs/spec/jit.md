@@ -58,8 +58,11 @@ enter script or publish into another generation. A missing, failed,
 over-budget or cancelled optional job leaves interpretation available.
 `Program::tiered_stats` describes its exact image and
 `SharedProgram::tiered_stats` describes the current publication. Each
-reports completed batches, entries, text bytes and the first bounded
-diagnostic. Eager and interpreter configurations return no tiered stats.
+reports completed batches, published entries, text bytes, installed table
+bytes and the first bounded diagnostic. Tables cover the wire index,
+sparse units, machine origins and current leaf directory. They exclude
+allocator overhead, shared roots and superseded pages held by active readers.
+Batch count does not limit publication. Eager and interpreter configurations return no tiered stats.
 `require_jit_entry` forces eager preparation regardless of builder order.
 Offline AOT loading never starts a JIT worker.
 

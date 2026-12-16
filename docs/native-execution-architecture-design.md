@@ -6496,13 +6496,15 @@ handle workload, LLVM execution or other platform was measured here.
 
 #### NA05 optimization stability
 
-**Planned under [NA05-E](#na05-e-workload-and-regression-acceptance).**
-First automate the 17-root publication order control. Add the dead branch
-and forwarded closure pairs with their respective P0 repairs. Use the
-existing owner tests, [SDK budget test](../crates/kagari/tests/compact_jit/fields.rs)
-and [tiered tests](../crates/kagari/tests/compact_jit/tiered.rs). Demonstrate
-that the new assertion detects the original miss on `777a453cf`, then
-land it with the fix. Keep extending the same checks as A–D progress.
+**Active under [NA05-E](#na05-e-workload-and-regression-acceptance).**
+The [tiered test](../crates/kagari/tests/compact_jit/tiered.rs) first failed
+at `tick16` with the original code on `e804b5469` (docs only since
+`777a453cf`). It now checks all 17 results and actual native routes in
+both orders using one product, with distinct per-body addends. Existing
+Compact JIT CI runs it. Add the dead branch and forwarded closure pairs
+with their respective P0 repairs. Keep extending the same owner checks
+and [SDK budget test](../crates/kagari/tests/compact_jit/fields.rs) as
+A–D progress.
 
 **Design rules.** Resolve semantics and safety before choosing expansion
 or spending dispatch budget. Derive facts from typed operations and reaching
@@ -6588,9 +6590,10 @@ costs and unresolved cases under the owning step before closing E.
 
 #### NA05 P0 Tiered JIT publication
 
-**Open, 2026-12-16.** Repair [optional background compilation](spec/jit.md#optional-background-compilation)
+**Incremental publication implemented, pressure evaluation open, 2026-12-16.**
+[Optional background compilation](spec/jit.md#optional-background-compilation)
 and the [retained specialization](../crates/kagari-runtime/src/code/retained.rs)
-that uses the same worker machinery. Eager preparation, including required
+use the same worker machinery. Eager preparation, including required
 entry, must still complete without waiting on the background queue.
 Interpreter-only and offline AOT configurations start no JIT worker.
 
@@ -6607,13 +6610,54 @@ executable page rounding and compiler memory.
 This limit counts successful publications. One publication can include
 many callees. See [measurement conditions](#na05-e-workload-and-regression-acceptance).
 
-[JV06's worker](../crates/kagari-runtime/src/compact/jit/tier.rs) retains
+Before cutover, [JV06's worker](../crates/kagari-runtime/src/compact/jit/tier.rs) retained
 one dense [entry table](../crates/kagari-exec/src/jit.rs) per batch and
-[clones prior leaf bindings](../crates/kagari-runtime/src/compact/jit.rs)
+[cloned prior leaf bindings](../crates/kagari-runtime/src/compact/jit.rs)
 when present. At 16 batches, 8 MiB of text or the estimated 8 MiB table
-limit, it retires all remaining candidates. Small independent roots can
+limit, it retired all remaining candidates. Small independent roots can
 exhaust the first limit while most storage is unused. A larger cap keeps
 the repeated tables. Combining queued jobs alone cannot fix serial arrivals.
+
+**First checkpoint.** [Runtime ownership](architecture/runtime.md#background-compilation-and-activation-snapshots)
+covers the cutover. A generation-filtered, write-once index avoids even
+copying the entry directory. A short lock pairs the cutoff with the
+adopted leaf directory. Stack bounds and machine offsets remain trusted
+compiler responsibilities. Link checks entry, origin and export associations
+before publication. No changes to Compact, eager admission or AOT loading.
+
+Repeating the serial reproduction with the same KBC, waiting for every
+publication by yielding with a two-second bound, gave 17/17 native in
+both orders, 3060 text bytes and 8316 installed table bytes. There is
+never a second queued job to coalesce in this control. Across four fresh
+processes (early, late, late, early), median `tick16` times were 31.81
+and 31.64 µs respectively (five groups of 20 per process after 100
+warmups, counters off). Verification through actor creation took
+0.80–1.06 ms, 204 foreground warmup calls took 60–102 µs total, and
+all entries were visible after 3.30–4.33 ms from verification. Peak
+process RSS was 40.5–41.2 MiB. Cranelift 0.137.1's system provider
+rounds executable allocations to pages. Seventeen separate modules
+need at least 272 KiB of executable mappings here (16 KiB pages).
+Process RSS does not isolate compiler memory.
+
+For the interface control, use the same source changes as
+`an_interface_caller_uses_a_method_published_in_a_later_batch`.
+Warm `selected(false)` 5000 times. Check 19 and one public JIT entry
+per call across five groups of 20,000 calls per process. Median end-to-end
+cost was 123.22 ns eager and 135.43 ns with two tiered publications
+(eager, tiered, tiered, eager). This includes snapshot acquisition.
+It does not isolate page lookup. Both probes used M1 Max arm64, macOS
+26.6.2, rustc 1.100.0, default parallelism, warm Release build of
+`kagari-bench` with source, stdlib and JIT, one foreground actor and
+one worker for tiered execution. Local diagnostics only.
+
+Local checks passed for the six SDK tiered cases (including publication
+between two synchronous callbacks), seven Runtime publication and JIT
+call cases, and three Cranelift cases for sparse origins and paged calls.
+The manual worker installed 257 units before exact text exhaustion.
+When a new page exceeded the table limit, a smaller later unit still fit.
+Structure, formatting, workspace Clippy and diff checks passed. CI owns
+the broader platform, feature and workspace matrices. Pending work covers
+queue pressure, live page costs and separate mixed execution below.
 
 **Target architecture.** Keep one logical entry index per exact code lease.
 Separate publication from code ownership and keep each compiled unit immutable.

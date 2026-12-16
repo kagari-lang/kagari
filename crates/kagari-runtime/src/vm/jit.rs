@@ -51,7 +51,7 @@ use crate::{
         BodyIndex, CodeLease, PreparedFunc, ProgramImage,
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
-    compact::jit::BackendCounts,
+    compact::jit::{BackendCounts, Exports},
     heap::GcSlot,
     native::binding::{NativeFault, NativeInvoker},
 };
@@ -66,26 +66,33 @@ const POLL_STACK_MARGIN: usize = 128 * 1024;
 
 #[derive(Default)]
 pub(super) struct ActorNative {
-    publication: u64,
-    retained_epoch: u64,
-    batch: usize,
     jit_entries: u64,
     aot_entries: u64,
     // Sorted exact addresses, with no ownership of executable images.
     exclusions: Vec<(u64, u32)>,
 }
 
+pub(super) struct NativeActivation<'a> {
+    actor: &'a mut ActorNative,
+    publication: u64,
+    retained_epoch: u64,
+    exports: Option<Arc<Exports>>,
+}
+
 impl ActorNative {
     /// Freeze visibility across all stack checks and entries in this
     /// activation. Retained leases use the same worker clock.
-    pub(super) fn begin(&mut self, image: &ProgramImage) -> &mut Self {
-        self.retained_epoch = image.retained.epoch();
-        let code = &image.code.compiled;
-        (self.publication, self.batch) = match code {
+    pub(super) fn begin(&mut self, image: &ProgramImage) -> NativeActivation<'_> {
+        let (publication, exports) = match &image.code.compiled {
             CompiledCode::Tiered(tiered) => tiered.snapshot(),
-            _ => (u64::MAX, 0),
+            _ => (u64::MAX, None),
         };
-        self
+        NativeActivation {
+            actor: self,
+            publication,
+            retained_epoch: image.retained.epoch(),
+            exports,
+        }
     }
 }
 
@@ -125,12 +132,12 @@ impl Vm {
 
 impl Execution<'_> {
     #[inline]
-    fn native_state(&self) -> Option<&ActorNative> {
+    fn native_state(&self) -> Option<&NativeActivation<'_>> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
             return None;
         }
-        self.native.as_deref()
+        self.native.as_ref()
     }
 
     pub(super) fn native_enabled(&self, fresh: bool) -> bool {
@@ -141,7 +148,7 @@ impl Execution<'_> {
         if let CompiledCode::Tiered(tiered) = code
             && fresh
             && self.observation.is_none()
-            && state.exclusions.is_empty()
+            && state.actor.exclusions.is_empty()
             && let Some(frame) = self.scratch.frames.last()
             && frame.image == 0
         {
@@ -162,8 +169,9 @@ impl Execution<'_> {
         }
         let entry = lease.compiled.entry(index, state.publication)?;
         if entry.tier == NativeTier::Jit
-            && !state.exclusions.is_empty()
+            && !state.actor.exclusions.is_empty()
             && state
+                .actor
                 .exclusions
                 .binary_search(&(lease.image_id(), index.index()))
                 .is_ok()
@@ -173,7 +181,7 @@ impl Execution<'_> {
         // The adopted image cannot change during synchronous execution.
         // The same binding is eligible at reservation and actual entry.
         let private = entry.tier == NativeTier::Jit
-            && state.exclusions.is_empty()
+            && state.actor.exclusions.is_empty()
             && self.scratch.reentry_failure.is_none()
             && self.observation.is_none();
         Some((entry, private))
@@ -239,11 +247,8 @@ impl Execution<'_> {
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();
         let constant_owner = body.constant_owner();
-        let state = self
-            .native
-            .as_deref_mut()
-            .expect("synchronous native activation");
-        let batch = state.batch;
+        let state = self.native.as_mut().expect("synchronous native activation");
+        let state = &mut *state.actor;
         let total = match tier {
             NativeTier::Jit => &mut state.jit_entries,
             NativeTier::Aot => &mut state.aot_entries,
@@ -288,13 +293,16 @@ impl Execution<'_> {
             effect::native_effect,
         );
         let bindings = if private && !EXECUTION_CANCELLATION {
-            state
-                .execution
-                .image
-                .code
-                .compiled
-                .publication(batch)
-                .filter(|code| !code.leaves.is_empty() && headroom >= code.peak)
+            match &state.execution.image.code.compiled {
+                CompiledCode::Jit(code) => Some(&code.exports),
+                CompiledCode::Tiered(_) => state
+                    .execution
+                    .native
+                    .as_ref()
+                    .and_then(|activation| activation.exports.as_deref()),
+                _ => None,
+            }
+            .filter(|code| !code.leaves.is_empty() && headroom >= code.peak)
         } else {
             None
         };
@@ -376,8 +384,9 @@ impl Execution<'_> {
         if COUNT_PRIVATE_ENTRIES && context.direct_entries != 0 {
             let total = &mut self
                 .native
-                .as_deref_mut()
+                .as_mut()
                 .expect("native caller")
+                .actor
                 .jit_entries;
             *total = total.saturating_add(context.direct_entries);
         }

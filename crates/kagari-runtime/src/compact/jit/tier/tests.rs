@@ -111,9 +111,9 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     assert!(tier.image(2, epoch).is_none());
     let (now, last) = tier.snapshot();
     assert!(tier.image(2, now).is_some());
-    assert!(tier.publication(first).image.entry(1).is_some());
-    assert!(tier.publication(first).image.entry(2).is_none());
-    assert!(tier.publication(last).image.entry(2).is_some());
+    assert!(tier.image(1, now).unwrap().entry(2).is_none());
+    assert_eq!(Arc::strong_count(&first.unwrap()), 1);
+    assert!(last.is_some());
     assert_eq!(tier.stats().entries, 2);
     assert_eq!(backend.0.load(Ordering::Relaxed), 3);
     let owners = backend.1.lock().unwrap();
@@ -209,7 +209,8 @@ fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
 }
 
 #[test]
-fn last_batch_retires_waiting_inputs_and_preserves_published_entries() {
+fn text_exhaustion_retires_waiting_inputs_and_preserves_published_entries() {
+    const BATCHES: usize = 257;
     let (sender, receiver) = mpsc::sync_channel(2);
     let published = Arc::new(AtomicU64::new(0));
     let queue = Queue {
@@ -217,7 +218,8 @@ fn last_batch_retires_waiting_inputs_and_preserves_published_entries() {
         published: published.clone(),
     };
     let bodies = (0..BATCHES + 2).map(|_| Some(empty())).collect();
-    let tier = Tiered::new(queue, bodies);
+    let mut tier = Tiered::new(queue, bodies);
+    Arc::get_mut(&mut tier.state).unwrap().text_limit = 4 * BATCHES;
     let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     let request = |index| {
         for _ in 0..COLD {
@@ -238,8 +240,46 @@ fn last_batch_retires_waiting_inputs_and_preserves_published_entries() {
     let stats = tier.stats();
     assert_eq!((stats.batches, stats.entries), (BATCHES, BATCHES));
     assert_eq!(stats.code_bytes, 4 * BATCHES);
+    // One entry per publication, not a full wire table per publication.
+    assert!(stats.table_bytes < BATCHES * BATCHES * size_of::<Option<JitEntry>>());
     assert!(stats.first_error.unwrap().contains("budget"));
     assert!(tier.image(0, tier.snapshot().0).is_some());
     assert!(tier.image(BATCHES - 1, tier.snapshot().0).is_some());
     assert!(tier.image(BATCHES, tier.snapshot().0).is_none());
+}
+
+#[test]
+fn missing_page_can_exceed_the_budget_without_disqualifying_a_smaller_job() {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let queue = Queue {
+        sender,
+        published: Arc::default(),
+    };
+    let mut tier = Tiered::new(queue, (0..129).map(|_| Some(empty())).collect());
+    let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    let run = |tier: &Tiered, index| {
+        for _ in 0..COLD {
+            tier.sample(index);
+        }
+        receiver
+            .try_recv()
+            .unwrap()
+            .run(&backend, &tier.queue.published);
+        tier.stats()
+    };
+    let first = run(&tier, 0);
+    let second = run(&tier, 1);
+    // Room for one more identical unit in the first page only.
+    let limit = second.table_bytes + (second.table_bytes - first.table_bytes);
+    Arc::get_mut(&mut tier.state).unwrap().table_limit = limit;
+    let failed = run(&tier, 128);
+    assert!(failed.first_error.unwrap().contains("table budget"));
+    assert_eq!(failed.table_bytes, second.table_bytes);
+    assert_eq!(tier.epoch(), 2);
+    assert!(tier.image(128, tier.epoch()).is_none());
+    assert!(backend.1.lock().unwrap()[2].upgrade().is_none());
+    let last = run(&tier, 2);
+    assert_eq!(last.table_bytes, limit);
+    assert_eq!(last.entries, 3);
+    assert!(tier.image(2, tier.epoch()).is_some());
 }

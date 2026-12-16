@@ -51,7 +51,7 @@ use self::{
     async_failure::TaskFailure,
     dto::types::ConversionLimits,
     futures::PendingAwait,
-    jit::ActorNative,
+    jit::{ActorNative, NativeActivation},
     publication::{SharedProgram, Subscription},
     roots::RootSite,
     scratch::{Loan, Scratch},
@@ -702,7 +702,7 @@ struct Execution<'a> {
     tasks: Option<&'a mut driver::TaskRuntime>,
     // Synchronous entries and unobserved JIT scheduler drives carry this
     // capability through reentry. Only fresh synchronous frames may use it.
-    native: Option<&'a mut ActorNative>,
+    native: Option<NativeActivation<'a>>,
     observation: Option<&'a mut BackendCounts>,
     #[cfg(test)]
     before_instruction: Option<&'a mut InstructionObserver<'a>>,

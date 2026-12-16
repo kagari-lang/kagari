@@ -102,14 +102,6 @@ impl CompiledCode {
         }
     }
 
-    pub(crate) fn publication(&self, batch: usize) -> Option<&PublishedJit> {
-        match self {
-            Self::Jit(code) => Some(code),
-            Self::Tiered(tiered) => Some(tiered.publication(batch)),
-            _ => None,
-        }
-    }
-
     fn image(&self, index: BodyIndex, epoch: u64) -> Option<&JitImage> {
         match self {
             Self::Bytecode => None,

@@ -9,7 +9,7 @@ use kagari_exec::{
     abi::representation::ValueType::Unit,
     ids::FunctionRef,
     jit::{
-        CallSite, Constructor, ConstructorKind, DirectCall,
+        CallSite, Constructor, ConstructorKind, DirectCall, JIT_LEAF_PAGE_SIZE,
         JitInstruction::{Call, Construct, Direct, Equal},
         JitLeafBinding,
         ScalarTerminator::Select,
@@ -77,7 +77,8 @@ fn terminal_calls_share_the_largest_private_stack_reservation() {
 
 #[test]
 fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_staging() {
-    const SLOT: usize = 42;
+    // Both the page and the in-page displacement must be nonzero.
+    const SLOT: usize = JIT_LEAF_PAGE_SIZE + 1;
     // More than 4 KiB on the stack even with eight integer argument registers.
     // The final float follows sub-word arguments and exceeds the FP registers.
     const FIRST_FLOAT: usize = 528;
@@ -261,13 +262,15 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         // the same mixed register and stack boundary through a stable slot.
         if index == 1 && !EXECUTION_CANCELLATION {
             let (function, _) = image.entry(0).unwrap().leaf().unwrap();
-            let mut bindings = [JitLeafBinding::default(); SLOT + 1];
-            bindings[SLOT] = JitLeafBinding {
+            let empty = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
+            let mut bindings = empty;
+            bindings[1] = JitLeafBinding {
                 function: Some(function),
                 body: 0,
             };
+            let mut pages = [empty.as_ptr(), bindings.as_ptr()];
             ctx.capacity = JitCapacity::RETAINED;
-            ctx.bindings = bindings.as_ptr();
+            ctx.bindings = pages.as_ptr();
             ctx.method_rows = [].as_ptr();
             ctx.direct_entries = 0;
             ctx.return_pc = 0;
@@ -289,12 +292,13 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             // Exhausted machine credit and a missing slot must each replay
             // the original staged arguments, without entering the leaf.
             for (capacity, binding) in [
-                (JitCapacity::available(1, 0, [1, 1]), bindings[SLOT]),
+                (JitCapacity::available(1, 0, [1, 1]), bindings[1]),
                 (JitCapacity::RETAINED, JitLeafBinding::default()),
             ] {
-                bindings[SLOT] = binding;
+                bindings[1] = binding;
+                pages[1] = bindings.as_ptr();
                 ctx.capacity = capacity;
-                ctx.bindings = bindings.as_ptr();
+                ctx.bindings = pages.as_ptr();
                 ctx.direct_entries = 0;
                 roots[0] = first;
                 roots[2..].fill(ptr::null_mut());

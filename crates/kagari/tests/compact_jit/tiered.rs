@@ -1,9 +1,13 @@
 //! Keep real Cranelift output suspended across publication. The channels
 //! control ordering independently of compiler speed and machine load.
+#[cfg(feature = "stdlib")]
+use super::release_lowering;
 use super::{AFTER, BEFORE, URI, compile, counted_entries, opcode_pc, scratch_for};
+#[cfg(feature = "stdlib")]
+use kagari::engine::source::{prepare, standard};
 use kagari::engine::{core_engine, with_tiered_jit};
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
 use kagari_exec::{
@@ -14,6 +18,10 @@ use kagari_runtime::{
     compact::jit::{JitPreparation, JitPreparationError},
     error::RuntimeErrorKind,
 };
+#[cfg(feature = "stdlib")]
+use kagari_source::source::SourceFile;
+#[cfg(feature = "stdlib")]
+use kagari_stdlib::io;
 use std::{
     sync::{
         Arc, Mutex,
@@ -160,6 +168,127 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     release.send(true).unwrap();
     until(|| owner.upgrade().is_none());
     assert!(receive.try_recv().is_err());
+}
+
+#[test]
+fn independent_loop_coverage_survives_reversed_arrival() {
+    // The same exports become hot in opposite orders. A different addend per
+    // root also catches using a batch-local index as the wire body index.
+    const ROOTS: usize = 17;
+    let functions: String = (0..ROOTS)
+        .map(|id| {
+            format!(
+                "pub fn tick{id}(n: i32) -> i32 {{
+                    var i = 0;
+                    var sum = {id};
+                    while i < n {{ sum += i % 97; i += 1; }}
+                    sum
+                }}\n"
+            )
+        })
+        .collect();
+    let cancel = CancellationToken::default();
+    let source = format!("use core::cmp::PartialOrd;\n{functions}");
+    let product = compile("memory:///tier-order.kgr", &source, &cancel);
+    let mut order: Vec<_> = (0..ROOTS).collect();
+    for _ in 0..2 {
+        let engine = with_tiered_jit(core_engine(&cancel).unwrap()).unwrap();
+        let input = VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap();
+        let program = engine.link(input, &cancel).unwrap();
+        let mut actor = program.runtime(Default::default());
+        let roots: Vec<_> = (0..ROOTS)
+            .map(|id| program.bind::<(i32,), i32>(&format!("tick{id}")).unwrap())
+            .collect();
+        for (position, &id) in order.iter().enumerate() {
+            for _ in 0..12 {
+                assert_eq!(actor.call(roots[id], (10,)).unwrap(), 45 + id as i32);
+            }
+            // Wait for each independent job. Coalescing queued jobs must
+            // not be necessary to keep a later entry eligible.
+            until(|| {
+                let stats = program.tiered_stats().unwrap();
+                assert!(
+                    stats.first_error.is_none(),
+                    "tick{id} at {position}: {stats:?}"
+                );
+                stats.entries > position
+            });
+        }
+        actor.start_backend_observation();
+        for (id, &root) in roots.iter().enumerate() {
+            assert_eq!(actor.call(root, (50003,)).unwrap(), 2_398_968 + id as i32);
+        }
+        let seen = actor.take_backend_observation().unwrap();
+        assert_eq!((seen.jit, seen.interpreted), (ROOTS as u64, 0));
+        order.reverse();
+    }
+}
+
+#[cfg(feature = "stdlib")]
+#[test]
+fn synchronous_reentry_keeps_the_outer_snapshot_across_publication() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/tier-reentry.kgr");
+    let cancel = CancellationToken::default();
+    let (arrived, paused) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    let first = Mutex::new(Some(wait));
+    let output = io::bindings(move |text, _| {
+        assert_eq!(text, "publish");
+        if let Some(wait) = first.lock().unwrap().take() {
+            arrived.send(()).unwrap();
+            wait.recv_timeout(WAIT).unwrap();
+        }
+        Ok(())
+    });
+    let (session, engine) = standard(output, None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new("memory:///tier-reentry.kgr", SOURCE))
+        .unwrap();
+    let product = prepare(&checked, &release_lowering(&cancel)).unwrap();
+    let (backend, receive, release) = gated_backend();
+    let program = engine
+        .with_tiered_jit(backend)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let pair = program.bind::<(bool, bool), i32>("pair").unwrap();
+    let mut warm = program.runtime(Default::default());
+
+    // Compile the outer function without ever running its callback.
+    for _ in 0..128 {
+        assert_eq!(warm.call(pair, (false, false)).unwrap(), 0);
+    }
+    receive.recv_timeout(WAIT).unwrap();
+    release.send(true).unwrap();
+    until(|| program.tiered_stats().unwrap().entries == 1);
+
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut actor = program.runtime(Default::default());
+            let mut run = || {
+                actor.start_backend_observation();
+                assert_eq!(actor.call(pair, (true, true)).unwrap(), 42);
+                let seen = actor.take_backend_observation().unwrap();
+                (seen.jit, seen.interpreted)
+            };
+            // Both from_fn callbacks share the drive's cutoff, including
+            // the second reentry after another actor uses the new entry.
+            assert_eq!(run(), (1, 2));
+            assert_eq!(run(), (3, 0));
+        });
+        paused.recv_timeout(WAIT).unwrap();
+        for _ in 0..128 {
+            assert_eq!(warm.call(pair, (true, false)).unwrap(), 42);
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        release.send(true).unwrap();
+        until(|| program.tiered_stats().unwrap().entries == 2);
+        let before = warm.jit_entries();
+        assert_eq!(warm.call(pair, (true, false)).unwrap(), 42);
+        assert_eq!(warm.jit_entries(), before + 3);
+        resume.send(()).unwrap();
+    });
 }
 
 #[test]

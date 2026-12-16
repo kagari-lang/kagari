@@ -682,15 +682,26 @@ reentry/loan witnesses. Full feature, backend and platform matrices belong to CI
 The [tiered policy](../spec/jit.md#optional-background-compilation)
 shares one [worker](../../crates/kagari-runtime/src/compact/jit/tier.rs)
 across an engine's publications. The exact lease owns the projected
-bodies it has yet to compile, a one-byte countdown or installed batch
-index per body, and immutable native images. Jobs hold weak destinations.
-One consumer removes selected bodies before compiling. Once complete,
-publish the entire batch including stack bounds and its owner, then
-release the worker generation. Synchronous calls, scoped Host calls
-and scheduled drives acquire this generation at ingress. Every admission
-and entry in that activation uses the same cutoff, including calls into
-retained code. A generation authorizes visibility only. The exact
-lease still selects the implementation and owns the machine code.
-Each immutable batch stores its text and entry counts. At permanent
+bodies it has yet to compile, a one-byte sampling state per body and a
+[paged wire index](../../crates/kagari-runtime/src/compact/jit/tier/index.rs).
+Weak jobs cannot keep a destination alive. The sole worker consumes the
+selected projections, checks the compiler output and compacts each
+[JIT image](../../crates/kagari-exec/src/jit/image.rs) to occupied wire
+indices. Each installed index pins the immutable unit and its code owner.
+Retained specializations index only their private callers.
+
+Each slot is filled once, tagged with its first visible worker generation.
+The worker stages the group and its stack bounds, then commits the current
+[leaf directory](../../crates/kagari-runtime/src/compact/jit/bindings.rs)
+and generation under one short lock. It copies only changed leaf pages and
+the directory when needed. A missing binding takes the ordinary call.
+Synchronous calls, scoped Host calls and scheduled drives acquire the
+cutoff and directory together at ingress. Every admission and entry,
+including synchronous reentry, uses this snapshot. Older leases filter
+their own slots by the same cutoff. Old directories expire after their last
+reader. The defining lease still owns code and selects retained bodies.
+
+The worker charges emitted text and installed tables separately. A job
+that does not fit leaves smaller independent jobs eligible. At permanent
 budget exhaustion the worker drops unclaimed projections and disables
 their countdowns. Earlier batches and their owners remain usable.

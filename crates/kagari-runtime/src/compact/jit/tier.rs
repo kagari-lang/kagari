@@ -13,29 +13,28 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{
-    JitBody, JitEntry, JitImage, JitInstruction, JitLeafBinding, ScalarTerminator,
-};
+use kagari_exec::jit::{JitBody, JitImage, JitInstruction, ScalarTerminator};
 
-use super::{JitPreparation, JitPreparationError, PublishedJit, TieredStats};
+use self::index::Entries;
+use super::{Exports, JitPreparation, JitPreparationError, PublishedJit, TieredStats};
+
+mod index;
 
 #[cfg(test)]
 mod tests;
 
 const QUEUE: usize = 8;
-const BATCHES: usize = 16;
 const BODY_LIMIT: usize = 128;
 const WORK_LIMIT: usize = 8192;
 const TEXT_LIMIT: usize = 8 << 20;
 const TABLE_LIMIT: usize = 8 << 20;
 
 // One byte per wire body. A positive countdown transitions once to a
-// request, then a stable batch index. Only the worker consumes projections.
+// request. Entry visibility is independent of this sampling state.
 const REQUESTED: u8 = 0;
 const COLD: u8 = 64;
 const LOOP: u8 = 8;
 const SKIP: u8 = COLD + 1;
-const READY: u8 = SKIP + 1;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Queue {
@@ -80,7 +79,10 @@ struct State {
     shared: usize,
     inputs: Mutex<Inputs>,
     slots: Box<[AtomicU8]>,
-    images: [OnceLock<Installed>; BATCHES],
+    index: Entries,
+    latest: Mutex<Snapshot>,
+    text_limit: usize,
+    table_limit: usize,
     error: OnceLock<String>,
 }
 
@@ -125,11 +127,20 @@ struct Inputs {
     active: Option<CancellationToken>,
 }
 
-struct Installed {
-    generation: u64,
-    text: usize,
+#[derive(Clone, Default)]
+struct Snapshot {
+    exports: Option<Arc<Exports>>,
+    batches: usize,
     entries: usize,
-    code: PublishedJit,
+    text: usize,
+    indexed_bytes: usize,
+}
+
+impl Snapshot {
+    fn table_bytes(&self) -> usize {
+        self.indexed_bytes
+            .saturating_add(self.exports.as_ref().map_or(0, |e| e.leaves.table_bytes()))
+    }
 }
 
 impl fmt::Debug for Tiered {
@@ -180,12 +191,15 @@ impl Tiered {
             state: Arc::new(State {
                 shared,
                 slots,
+                index: Entries::new(bodies.len() + roots.len()),
                 inputs: Mutex::new(Inputs {
                     remaining: bodies,
                     retained: roots.into_iter().map(Some).collect(),
                     active: None,
                 }),
-                images: Default::default(),
+                latest: Mutex::default(),
+                text_limit: TEXT_LIMIT,
+                table_limit: TABLE_LIMIT,
                 error: OnceLock::new(),
             }),
         }
@@ -235,61 +249,31 @@ impl Tiered {
 
     /// Publication order is shared by all products using this worker.
     /// Use zero for a cold image to keep its interpreter fast paths.
-    pub(crate) fn snapshot(&self) -> (u64, usize) {
-        let epoch = self.epoch();
-        let mut snapshot = (0, 0);
-        for (index, slot) in self.state.images.iter().enumerate() {
-            let Some(batch) = slot.get() else { break };
-            if batch.generation > epoch {
-                break;
-            }
-            snapshot = (epoch, index);
+    pub(crate) fn snapshot(&self) -> (u64, Option<Arc<Exports>>) {
+        let latest = self.state.latest.lock().expect("tiered publication");
+        match &latest.exports {
+            None => (0, None),
+            Some(exports) => (self.epoch(), Some(exports.clone())),
         }
-        snapshot
-    }
-
-    pub(crate) fn publication(&self, batch: usize) -> &PublishedJit {
-        &self.state.images[batch]
-            .get()
-            .expect("published batch")
-            .code
     }
 
     pub(crate) fn image(&self, index: usize, epoch: u64) -> Option<&JitImage> {
-        let batch = self
-            .state
-            .slots
-            .get(index)?
-            .load(Ordering::Acquire)
-            .checked_sub(READY)?;
-        let installed = self.state.images[usize::from(batch)].get()?;
-        (installed.generation <= epoch).then_some(&installed.code.image)
-    }
-
-    fn published(&self) -> impl Iterator<Item = &Installed> {
-        let epoch = self.epoch();
-        self.state
-            .images
-            .iter()
-            .filter_map(OnceLock::get)
-            .filter(move |batch| batch.generation <= epoch)
+        self.state.index.get(index, epoch)
     }
 
     pub(crate) fn code_bytes(&self) -> usize {
-        self.published().map(|batch| batch.text).sum()
+        self.state.latest.lock().expect("tiered publication").text
     }
 
     pub(crate) fn stats(&self) -> TieredStats {
-        let mut stats = TieredStats {
+        let latest = self.state.latest.lock().expect("tiered publication");
+        TieredStats {
             first_error: self.state.error.get().cloned(),
-            ..TieredStats::default()
-        };
-        for batch in self.published() {
-            stats.batches += 1;
-            stats.entries += batch.entries;
-            stats.code_bytes += batch.text;
+            batches: latest.batches,
+            entries: latest.entries,
+            code_bytes: latest.text,
+            table_bytes: latest.table_bytes(),
         }
-        stats
     }
 }
 
@@ -328,28 +312,8 @@ impl State {
         }
     }
 
-    fn exhausted(&self, count: usize, text_left: usize) -> bool {
-        let table = self
-            .slots
-            .len()
-            .saturating_mul(size_of::<Option<JitEntry>>() + size_of::<JitLeafBinding>())
-            .saturating_add(size_of::<JitLeafBinding>());
-        count >= BATCHES || text_left == 0 || table.saturating_mul(count + 1) > TABLE_LIMIT
-    }
-
     fn select(&self, root: usize) -> Option<Batch> {
         let mut inputs = self.inputs.lock().expect("private compilation inputs");
-
-        let mut text_left = TEXT_LIMIT;
-        let mut index = 0;
-        for batch in self.images.iter().filter_map(OnceLock::get) {
-            text_left -= batch.text;
-            index += 1;
-        }
-        if self.exhausted(index, text_left) {
-            self.retire(&mut inputs);
-            return None;
-        }
         // Preserve the wire indices used by direct imports. Missing edges
         // already have a complete, verified Runtime fallback.
         let mut bodies: Vec<_> = (0..self.slots.len()).map(|_| None).collect();
@@ -416,8 +380,6 @@ impl State {
         Some(Batch {
             bodies,
             selected,
-            index,
-            text_left,
             cancel,
         })
     }
@@ -454,8 +416,6 @@ fn charge(body: &JitBody, budget: usize) -> Option<usize> {
 struct Batch {
     bodies: Vec<Option<JitBody>>,
     selected: Vec<usize>,
-    index: usize,
-    text_left: usize,
     cancel: CancellationToken,
 }
 
@@ -482,55 +442,89 @@ impl Job {
             .expect("private compilation inputs")
             .active
             .take();
-        let generation = clock.load(Ordering::Relaxed).checked_add(1);
-        let previous = batch
-            .index
-            .checked_sub(1)
-            .map(|index| &state.images[index].get().expect("preceding batch").code);
+        let previous = state.latest.lock().expect("tiered publication").clone();
         let result = result.map(|outcome| {
-            outcome
-                .and_then(|image| PublishedJit::link(image, &batch.bodies, previous, &batch.cancel))
+            outcome.and_then(|image| {
+                PublishedJit::link(
+                    image,
+                    &batch.bodies,
+                    previous.exports.as_deref(),
+                    &batch.cancel,
+                )
+            })
         });
         let failure = match result {
             _ if batch.cancel.check().is_err() => "tiered compilation cancelled".to_owned(),
-            _ if generation.is_none() => "tiered publication counter exhausted".to_owned(),
             Ok(Ok(code)) if code.image.entry(self.root).is_none() => {
                 "no native entry for selected body".to_owned()
             }
-            Ok(Ok(code)) => {
-                let text = code.image.code_bytes();
-                if let Some(left) = batch.text_left.checked_sub(text) {
-                    let generation = generation.expect("checked publication counter");
-                    let installed = state.images[batch.index].get_or_init(|| Installed {
-                        generation,
-                        text,
-                        entries: code.image.entry_count(),
-                        code,
-                    });
-                    for i in batch.selected {
-                        let value = if installed.code.image.entry(i).is_some() {
-                            READY + batch.index as u8
-                        } else {
-                            SKIP
-                        };
-                        state.slots[i].store(value, Ordering::Release);
-                    }
-                    // Commit all choices before a new activation sees this batch.
-                    clock.store(generation, Ordering::Release);
-                    if state.exhausted(batch.index + 1, left) {
-                        state.retire(&mut state.inputs.lock().expect("private compilation inputs"));
-                    }
-                    return;
-                }
-                // A smaller batch may still fit.
-                "tiered text budget reached".to_owned()
-            }
+            Ok(Ok(code)) => match state.publish(previous, code, &batch.selected, clock) {
+                Ok(()) => return,
+                Err(reason) => reason.to_owned(),
+            },
             Ok(Err(error)) => error.to_string(),
             Err(_) => "tiered compiler panicked".to_owned(),
         };
         state.fail(&failure);
         for i in batch.selected {
-            state.slots[i].store(SKIP, Ordering::Release);
+            state.slots[i].store(SKIP, Ordering::Relaxed);
         }
+    }
+}
+
+impl State {
+    // This worker is the only writer to the clock and to each destination.
+    // Stage all fallible work before filling any single-assignment slot.
+    fn publish(
+        &self,
+        previous: Snapshot,
+        code: PublishedJit,
+        selected: &[usize],
+        clock: &AtomicU64,
+    ) -> Result<(), &'static str> {
+        let generation = clock
+            .load(Ordering::Relaxed)
+            .checked_add(1)
+            .ok_or("tiered publication counter exhausted")?;
+        let image = code.image.into_sparse();
+        let text = previous.text.saturating_add(image.code_bytes());
+        if text > self.text_limit {
+            return Err("tiered text budget reached");
+        }
+        let mut wires = Vec::new();
+        for &wire in selected {
+            if image.entry(wire).is_some() {
+                wires.push(wire);
+            } else {
+                self.slots[wire].store(SKIP, Ordering::Relaxed);
+            }
+        }
+        wires.sort_unstable();
+        let next = Snapshot {
+            batches: previous.batches + 1,
+            entries: previous.entries + wires.len(),
+            text,
+            indexed_bytes: previous
+                .indexed_bytes
+                .saturating_add(
+                    self.index
+                        .additional_bytes(&wires, &image, previous.batches == 0),
+                ),
+            exports: Some(Arc::new(code.exports)),
+        };
+        let tables = next.table_bytes();
+        if tables > self.table_limit {
+            return Err("tiered table budget reached");
+        }
+        self.index.install(&wires, generation, image);
+        {
+            let mut latest = self.latest.lock().expect("tiered publication");
+            *latest = next;
+            clock.store(generation, Ordering::Release);
+        }
+        if text == self.text_limit || tables == self.table_limit {
+            self.retire(&mut self.inputs.lock().expect("private compilation inputs"));
+        }
+        Ok(())
     }
 }

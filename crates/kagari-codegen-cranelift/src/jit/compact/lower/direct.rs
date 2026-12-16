@@ -17,8 +17,9 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{
-        COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, DirectCall, JitBanks, JitCapacity,
-        JitLeafBinding, JitSlot, JitTrapOrigin, JitVmCtx, origins::Transition,
+        COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, DirectCall, JIT_LEAF_PAGE_SIZE,
+        JitBanks, JitCapacity, JitLeafBinding, JitSlot, JitTrapOrigin, JitVmCtx,
+        origins::Transition,
     },
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -81,8 +82,12 @@ impl BodyLowering<'_> {
         // when this compilation does not contain the selected body.
         let miss = self.miss_block();
         let table = self.binding_table(miss)?;
-        let offset = (slot.index() * size_of::<JitLeafBinding>()) as i64;
-        let binding = self.builder.ins().iadd_imm_u(table, offset);
+        // Fold both offsets here, including when CLIF optimization is off.
+        let page_offset = (slot.index() / JIT_LEAF_PAGE_SIZE) * size_of::<usize>();
+        let address = self.builder.ins().iadd_imm_u(table, page_offset as i64);
+        let page = self.binding_page(address);
+        let offset = (slot.index() % JIT_LEAF_PAGE_SIZE) * size_of::<JitLeafBinding>();
+        let binding = self.builder.ins().iadd_imm_u(page, offset as i64);
         let mut args = site.args;
         let receiver = if site.scalar_receiver {
             let operand = self
@@ -166,6 +171,17 @@ impl BodyLowering<'_> {
         Ok(table)
     }
 
+    // The pinned directory maps even a completely missing page to
+    // initialized slots. bound_leaf checks the selected function.
+    fn binding_page(&mut self, address: ir::Value) -> ir::Value {
+        self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted().with_readonly(),
+            address,
+            0,
+        )
+    }
+
     // A box names a lineage-stable application. The adopted table covers
     // all applications and the verifier proved the exact view and ordinal.
     fn method_binding(
@@ -202,11 +218,25 @@ impl BodyLowering<'_> {
             base = word(base, -i64::from(ancestor));
         }
         let slot = word(base, i64::from(ordinal));
+        let index = self
+            .builder
+            .ins()
+            .ushr_imm_u(slot, i64::from(JIT_LEAF_PAGE_SIZE.trailing_zeros()));
+        let page_offset = self
+            .builder
+            .ins()
+            .imul_imm_u(index, size_of::<usize>() as i64);
+        let address = self.builder.ins().iadd(table, page_offset);
+        let page = self.binding_page(address);
+        let within = self
+            .builder
+            .ins()
+            .band_imm_u(slot, (JIT_LEAF_PAGE_SIZE - 1) as i64);
         let offset = self
             .builder
             .ins()
-            .imul_imm_u(slot, size_of::<JitLeafBinding>() as i64);
-        Ok(self.builder.ins().iadd(table, offset))
+            .imul_imm_u(within, size_of::<JitLeafBinding>() as i64);
+        Ok(self.builder.ins().iadd(page, offset))
     }
 
     fn bound_leaf(

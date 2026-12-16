@@ -3,7 +3,7 @@ use crate::jit::compact::plan::REGION_BUDGET;
 use kagari_exec::{
     ids::FunctionRef,
     jit::{
-        DirectCall,
+        DirectCall, JIT_LEAF_PAGE_SIZE,
         JitInstruction::{Direct, Equal},
         JitLeafBinding, JitTrapOrigin,
         origins::Part,
@@ -242,7 +242,8 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         );
         let admitted = !matches!(route, Route::Miss);
         let current = EXECUTION_CANCELLATION || matches!(route, Route::Current);
-        let binding;
+        let mut page = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
+        let directory;
         ctx.capacity = if EXECUTION_CANCELLATION {
             JitCapacity::available(1, 1 + u32::from(admitted), [0, 2])
         } else if current {
@@ -251,11 +252,12 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             // The deepest failure crosses a stable slot into a core
             // whose own machine call is included in its exported bound.
             let (function, _) = image.entry(1).unwrap().leaf().unwrap();
-            binding = JitLeafBinding {
+            page[0] = JitLeafBinding {
                 function: Some(function),
                 body: 1,
             };
-            ctx.bindings = ptr::from_ref(&binding);
+            directory = [page.as_ptr()];
+            ctx.bindings = directory.as_ptr();
             ctx.method_rows = [].as_ptr();
             JitCapacity::RETAINED
         } else {

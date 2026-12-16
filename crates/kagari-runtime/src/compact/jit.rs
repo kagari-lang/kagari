@@ -1,4 +1,5 @@
 //! Source-free preparation boundary for an opt-in trusted JIT backend.
+mod bindings;
 pub(crate) mod tier;
 
 use std::{fmt, sync::Arc};
@@ -98,7 +99,12 @@ impl JitPreparationConfig {
 #[derive(Debug)]
 pub(crate) struct PublishedJit {
     pub(crate) image: JitImage,
-    pub(crate) leaves: Box<[JitLeafBinding]>,
+    pub(crate) exports: Exports,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Exports {
+    pub(crate) leaves: bindings::Bindings,
     pub(crate) peak: usize,
 }
 
@@ -106,38 +112,51 @@ impl PublishedJit {
     fn link(
         image: JitImage,
         bodies: &[Option<JitBody>],
-        previous: Option<&Self>,
+        previous: Option<&Exports>,
         cancel: &CancellationToken,
     ) -> Result<Self, JitPreparationError> {
         let invalid = || JitPreparationError::Compile("invalid native body table".into());
         if image.body_count() != bodies.len() {
             return Err(invalid());
         }
-        let mut leaves = previous.map(|p| p.leaves.clone()).unwrap_or_default();
-        let mut peak = previous.map_or(0, |p| p.peak);
+        // The trusted compiler owns machine offsets and stack accounting.
+        // Check their association with this exact projection before linking.
+        for function in image.functions() {
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+            if image.entry(function.body as usize).is_none()
+                || function.positions.iter().any(|position| {
+                    bodies
+                        .get(position.body as usize)
+                        .is_none_or(Option::is_none)
+                })
+            {
+                return Err(invalid());
+            }
+        }
+        let mut exports = previous.cloned().unwrap_or_default();
         for (wire, body) in bodies.iter().enumerate() {
             cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
             let Some(entry) = image.entry(wire) else {
                 continue;
             };
             let body = body.as_ref().ok_or_else(invalid)?;
-            if let (Some(slot), Some((function, stack))) = (body.export_leaf, entry.leaf()) {
-                if leaves.is_empty() {
-                    // Stable slots, generated methods and a final null binding.
-                    leaves = vec![JitLeafBinding::default(); bodies.len() + 1].into_boxed_slice();
+            if let Some((function, stack)) = entry.leaf() {
+                let slot = body.export_leaf.ok_or_else(invalid)?;
+                if slot as usize >= bodies.len() {
+                    return Err(invalid());
                 }
-                leaves[slot as usize] = JitLeafBinding {
-                    function: Some(function),
-                    body: wire as u32,
-                };
-                peak = peak.max(stack);
+                exports.leaves.set(
+                    slot as usize,
+                    bodies.len() + 1,
+                    JitLeafBinding {
+                        function: Some(function),
+                        body: wire as u32,
+                    },
+                );
+                exports.peak = exports.peak.max(stack);
             }
         }
-        Ok(Self {
-            image,
-            leaves,
-            peak,
-        })
+        Ok(Self { image, exports })
     }
 }
 
@@ -147,10 +166,12 @@ impl PublishedJit {
 pub struct TieredStats {
     /// Immutable machine-code batches published for this generation.
     pub batches: usize,
-    /// Number of bodies with a native entry in those batches.
+    /// Distinct published body indices, excluding private copies of adopted helpers.
     pub entries: usize,
     /// Machine text, excluding page rounding and compiler bookkeeping.
     pub code_bytes: usize,
+    /// Installed entry, origin and current binding tables, excluding allocator overhead.
+    pub table_bytes: usize,
     /// First optional compilation failure, truncated to 256 characters.
     pub first_error: Option<String>,
 }

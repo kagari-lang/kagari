@@ -1,0 +1,19 @@
+use core::array;
+
+use std::io::print;
+
+pub fn pair(enabled: bool, pause: bool) -> i32 {
+    if !enabled {
+        return 0;
+    }
+    val values = array::from_fn(
+        2u64,
+        |index| {
+            if pause && index == 0u64 {
+                print("publish");
+            }
+            20 + 2 * (index as i32)
+        }
+    );
+    values[0] + values[1]
+}
