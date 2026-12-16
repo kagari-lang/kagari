@@ -11,6 +11,7 @@
 //! on the resulting artifact for physical instructions and slot counts.
 #[cfg(debug_assertions)]
 use self::diagnostics::Trace;
+use self::memory::Layouts;
 use kagari_base::cancellation::CancellationToken;
 use kagari_types::arithmetic::OverflowPolicy;
 #[cfg(debug_assertions)]
@@ -141,10 +142,16 @@ pub(crate) fn optimize_with_budget(
     }
     pass!(copies::simplify(&mut raw, &mut statistics, &mut work));
     if options.level == OptLevel::Release {
-        pass!(memory::apply(&mut raw, &mut statistics, &mut work));
-        pass!(cfg::apply(&mut raw, &mut work));
-        pass!(cse::apply(&mut raw, &mut work));
-        pass!(licm::apply(&mut raw, &mut work));
+        let layouts = Layouts::new(&raw.structures, &raw.enumerations, &mut work)?;
+        pass!(memory::apply(
+            &mut raw.functions,
+            &layouts,
+            &mut statistics,
+            &mut work
+        ));
+        pass!(cfg::apply(&mut raw.functions, &mut work));
+        pass!(cse::apply(&mut raw.functions, &mut work));
+        pass!(licm::apply(&mut raw.functions, &layouts, &mut work));
     }
     // The final mark already sees live copies and all join inputs after forwarding,
     // CSE and LICM. Plan their cleanup there rather than replaying the pipeline.
@@ -152,7 +159,7 @@ pub(crate) fn optimize_with_budget(
     statistics.copies_removed += removals.forwarded_moves;
     statistics.dead_operations_removed += removals.len() - removals.forwarded_moves;
     if !removals.is_empty() {
-        pass!(compaction::apply(&mut raw, &removals, &mut work));
+        pass!(compaction::apply(&mut raw.functions, &removals, &mut work));
     }
     #[cfg(debug_assertions)]
     let timer = trace.map(|trace| (trace, Instant::now()));

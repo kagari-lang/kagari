@@ -152,7 +152,7 @@ fn eliminate(module: MirModule) -> (VerifiedMirModule, usize) {
     let removals = find(&checked, &mut work).unwrap();
     assert!(!removals.is_empty());
     let mut raw = checked.into_unverified();
-    compaction::apply(&mut raw, &removals, &mut work).unwrap();
+    compaction::apply(&mut raw.functions, &removals, &mut work).unwrap();
     (verify_mir(raw, &cancel).unwrap(), removals.len())
 }
 

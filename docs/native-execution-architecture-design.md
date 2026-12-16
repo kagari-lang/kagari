@@ -5256,6 +5256,65 @@ cases and 26 SDK cases per ordinary, counted and cancellation build
 passed. Fixture format and local implementation gates passed. Full
 suites and platform coverage remain with CI.
 
+### NA05 guarded stable loop reads
+
+**Decision.** From scratch, place stable reads before Compact emission.
+The verifier guarantees a dominating input or a header parameter at
+header entry. Exclude those parameters and frame homes written anywhere
+in the natural loop. Share exact declaration and application layouts
+with memory optimization. Move only the guaranteed prefix through the
+last admitted immutable field, on the taken edge of the rotated loop,
+retaining the original incoming tuple, spans and scopes. Reverify before
+deriving liveness. This follows LLVM 21.1's distinction between
+[speculation](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Transforms/Scalar/LICM.cpp#L1582-L1596)
+and [guaranteed execution](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Analysis/MustExecute.cpp#L243-L286).
+Kagari uses D03 stability and stops at other operations, including
+potential implicit exits. A stable array field proves neither stable
+elements nor bounds. Preserve mutable reads, original faults and polls.
+
+**Evidence.** Compare `9b4e5a6b2` with this change. Use the
+[loop fixture](../crates/kagari-compiler/tests/fixtures/compact-loop-reads.kgr)
+shape without progress writes for timing. A synchronous wrapper builds
+a Player with damage 7 and hp 1 and passes it, `[2; 64]` and a separate
+u64 count to the kernel. An async wrapper drives observation. MIR gains
+a block only on entry. Both Compact bodies have 14 operations in 19
+words, six scalar and three root slots. JumpBack at word 17 now targets
+9 instead of 5. Observed JIT-off kernel instructions for 0/1/64 trips
+go from 5/13/580 to 5/13/454. At 64, field reads fall from 128 to 2
+with 64 array reads, 63 backedges and result 896. The standalone JIT
+body grows from 180 to 184 bytes. Its AArch64 backedge now skips both
+fields and length. Bounds and checked arithmetic remain.
+
+M1 Max, ten cores, 32 GiB, macOS 26.6.2, Rust 1.100.0, default build
+parallelism, warm files, eight alternating pairs of fresh processes,
+one driver, cancellation off. Test profile CLI and VM dependencies,
+optimized driver, stripped checked Release KBC. Median CLI build
+including startup and write 497.26 → 497.85 ms, peak RSS 72.72 → 72.48
+MB, 1912 bytes both, decode and verify 717 → 712 µs, VM link 98 → 101 µs,
+driver peak RSS 13.78 → 13.75 MB. Unobserved JIT-off SDK calls including
+allocation, three warmups then eleven batches of 2048, took 298 → 298.5,
+309.5 → 311 and 1156 → 953.5 ns. Paired ratios span 0.987–1.017,
+0.984–1.026 and 0.805–0.839. Separate Release JIT link including
+compilation 1.483 → 1.491 ms, calls 163 → 165, 166 → 164 and 237.5 →
+237 ns. No short-loop or JIT speedup claimed.
+
+**Open regression.** Under the [four-pair collection protocol](#na05-enum-carriers-and-cursor-control),
+full map_chain JIT 9.44 → 11.50 µs (paired 1.149–1.316), VM 1.028.
+Full map_std JIT/VM ratios 1.016/1.016, reserved vec_std 1.068/1.001.
+Eight micro inputs including vec_iter and vec_each kept identical KBC
+and 422036 native bytes. Matching by wire identity, only Chain.insert,
+Chain.get and map_chain changed optimized IR. The update at word 48
+now calls insert. Investigate projected fallthrough cost before changing
+expansion policy.
+
+**Checks.** Focused MIR and compiler branch tests cover zero entry,
+changing receiver, alias mutation, first failing word and prior writes
+for bounds, multiply and add. The CFG permutation test also failed on
+the parent. Check all arguments after threading and the remaining
+permutation after dead join elimination. Affected rerun, cancellation,
+counted SDK managed cases, fixture formatting and local gates passed.
+Full suites and other platforms stay with CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

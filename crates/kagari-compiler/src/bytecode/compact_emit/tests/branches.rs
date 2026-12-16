@@ -28,7 +28,10 @@ use kagari_mir::{
     program::VerifiedMirProgram,
     verify::verify_mir,
 };
-use kagari_runtime::compact::CompactProviders;
+use kagari_runtime::{
+    compact::{ArrayRoot, CompactProviders, DebugPoint, DriveStatus},
+    error::RuntimeErrorKind,
+};
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -53,7 +56,7 @@ fn lower_branches(text: &str, level: OptLevel, cancel: &CancellationToken) -> Ve
                     || module.package().as_str() == "kagari-core"
                         && matches!(
                             module.segment(0),
-                            Some("cmp" | "option" | "default" | "ops" | "iter")
+                            Some("cmp" | "option" | "default" | "ops" | "iter" | "future")
                         ))
                 .then(|| module.clone())
             },
@@ -344,6 +347,81 @@ fn compare_branch_rejects_backwards_bypass_of_poll() {
     assert_eq!(
         VerifiedCompactProgram::new(product, &cancel).unwrap_err(),
         VerifyError::InvalidProduct("backward transfer requires JumpBack")
+    );
+}
+
+#[test]
+fn guarded_field_chain_runs_once_and_keeps_each_checked_iteration() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../../../../tests/fixtures/compact-loop-reads.kgr");
+    let mir = lower_branches(source, OptLevel::Release, &cancel);
+    let product = emit_with_level(&mir, OptLevel::Release, &cancel).unwrap();
+    let id = function(&product, "accumulate");
+    let bytes = wire::encode(&product, &cancel).unwrap();
+    let verified =
+        VerifiedCompactProgram::new(wire::decode(&bytes, &cancel).unwrap(), &cancel).unwrap();
+    let code = verified.instructions(id).unwrap();
+    for (opcode, expression) in [
+        (Opcode::GetStructFieldRef, "player.cfg"),
+        (Opcode::GetStructFieldScalar, "player.cfg.damage"),
+    ] {
+        let pc = instruction(code, opcode).start_pc;
+        let Origin::Source { span, .. } = origin(&verified, id, pc) else {
+            panic!("moved read lost its source")
+        };
+        assert_eq!(&source[span.start as usize..span.end as usize], expression);
+    }
+    let [index, multiply, add] = [Opcode::ArrayGetScalar, Opcode::MulI32, Opcode::AddI32]
+        .map(|op| instruction(code, op).start_pc);
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(verified, &cancel)
+        .unwrap();
+    let mut actor = program.runtime(Default::default());
+    let observe = program.bind_async::<(u64,), i32>("observe").unwrap();
+    for (n, answer, fields) in [(0, 0, 0), (1, 7, 2), (2, 21, 2)] {
+        let task = actor.submit_with_cancel(observe, (n,), &cancel).unwrap();
+        let mut seen = (0, 0, 0);
+        let status = actor
+            .drive_observed(&mut |point: &mut DebugPoint<'_, '_>| {
+                if point.site(0).unwrap().function.declaration.name() == Some("accumulate") {
+                    match point.opcode() {
+                        Opcode::GetStructFieldRef | Opcode::GetStructFieldScalar => seen.0 += 1,
+                        Opcode::ArrayGetScalar => seen.1 += 1,
+                        Opcode::JumpBack | Opcode::JumpBackLong => seen.2 += 1,
+                        _ => {}
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(status, DriveStatus::Idle);
+        assert_eq!(task.outcome().unwrap().result().unwrap(), answer);
+        assert_eq!(seen, (fields, n, n.saturating_sub(1)));
+    }
+
+    let record = program.bind::<(), ArrayRoot<i32>>("record").unwrap();
+    let checked = program
+        .bind::<(ArrayRoot<i32>, i32, u64), i32>("checked")
+        .unwrap();
+    let saved = program.bind::<(ArrayRoot<i32>,), i32>("saved").unwrap();
+    for (second, n, kind, pc, committed) in [
+        (2, 3, RuntimeErrorKind::IndexOutOfBounds, index, 21),
+        (i32::MAX, 2, RuntimeErrorKind::ScriptTrap, multiply, 7),
+        (i32::MAX / 7, 2, RuntimeErrorKind::ScriptTrap, add, 7),
+    ] {
+        let progress = actor.call(record, ()).unwrap();
+        let error = actor.call(checked, (&progress, second, n)).unwrap_err();
+        assert_eq!(error.kind(), kind);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("accumulate"));
+        assert_eq!(at.word_pc(), pc);
+        assert_eq!(actor.call(saved, (&progress,)).unwrap(), committed);
+    }
+    let replace = program.bind::<(), i32>("replace").unwrap();
+    assert_eq!(
+        actor.call(replace, ()).unwrap(),
+        (7 + 1) + (11 + 2) + (11 + 3)
     );
 }
 

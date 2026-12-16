@@ -1,0 +1,55 @@
+struct Config {
+    val damage: i32
+}
+
+struct Player {
+    val cfg: Config,
+    var hp: i32
+}
+
+fn accumulate(player: Player, levels: [i32], n: u64, progress: [i32]) -> i32 {
+    var total = 0;
+    var i = 0u64;
+    while i < n {
+        total += player.cfg.damage * levels[i];
+        progress[0] = total;
+        i += 1;
+    }
+    total
+}
+
+pub fn record() -> [i32] {
+    [-1]
+}
+
+pub fn saved(progress: [i32]) -> i32 {
+    progress[0]
+}
+
+pub fn checked(progress: [i32], second: i32, n: u64) -> i32 {
+    val player = Player { cfg: Config { damage: 7 }, hp: 1 };
+    accumulate(player, [1, second], n, progress)
+}
+
+pub async fn observe(n: u64) -> i32 {
+    checked(record(), 2, n)
+}
+
+fn changing(first: Player, next: Player, alias: Player) -> i32 {
+    var current = first;
+    var total = 0;
+    var i = 0;
+    while i < 3 {
+        total += current.cfg.damage + first.hp;
+        alias.hp += 1;
+        current = next;
+        i += 1;
+    }
+    total
+}
+
+pub fn replace() -> i32 {
+    val first = Player { cfg: Config { damage: 7 }, hp: 1 };
+    val next = Player { cfg: Config { damage: 11 }, hp: 5 };
+    changing(first, next, first)
+}

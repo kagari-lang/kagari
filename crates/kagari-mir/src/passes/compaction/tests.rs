@@ -114,7 +114,7 @@ fn grouped_compaction_preserves_shapes_and_exact_provenance() {
         .collect();
     let cancel = CancellationToken::default();
     let mut work = Work::checked(&cancel, false, 1000);
-    compaction::apply_instructions(&mut module, &removals, &mut work).unwrap();
+    compaction::apply_instructions(&mut module.functions, &removals, &mut work).unwrap();
     for (function, original) in module.functions.iter().zip(&original.functions) {
         for (index, (block, before)) in function.blocks.iter().zip(&original.blocks).enumerate() {
             let expected: Vec<_> = origins(before)
@@ -141,7 +141,7 @@ fn no_removals_do_not_visit_blocks_or_allocate_scratch() {
     let mut module = module();
     let cancel = CancellationToken::default();
     let mut work = Work::checked(&cancel, false, 0);
-    compaction::apply_instructions(&mut module, &[], &mut work).unwrap();
+    compaction::apply_instructions(&mut module.functions, &[], &mut work).unwrap();
     assert_eq!(work.used, 0);
     assert!(module.functions.iter().all(|function| {
         function
@@ -157,7 +157,7 @@ fn exhaustion_charges_preparation_retained_visits_moves_and_tail_cleanup() {
     let mut module = module();
     let mut work = Work::checked(&cancel, false, 1);
     assert!(matches!(
-        compaction::apply_instructions(&mut module, &[(0, 0, 1), (0, 0, 0)], &mut work)
+        compaction::apply_instructions(&mut module.functions, &[(0, 0, 1), (0, 0, 0)], &mut work)
             .unwrap_err()
             .kind,
         MirVerificationErrorKind::Limit { limit: 1, .. }

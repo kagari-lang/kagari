@@ -2,7 +2,7 @@
 
 use super::Work;
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule, dominance::BlockDominance},
+    function::{BasicBlock, MirFunction, dominance::BlockDominance},
     ids::{BlockId, TempId},
     instruction::{Constant, Instruction, MirValue, Reuse, Terminator},
     verify::MirVerificationError,
@@ -25,11 +25,11 @@ mod tests;
 /// Edit previously verified SSA. DCE removes bypassed moves after rewriting
 /// uses. Discard the raw module on failure and reverify before deriving facts.
 pub(super) fn apply(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.charge(0)?;
-    for function in &mut module.functions {
+    for function in functions {
         eliminate(function, work)?;
     }
     Ok(())

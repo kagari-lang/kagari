@@ -110,14 +110,14 @@ fn run(module: MirModule, sweep: bool) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work::checked(&cancel, true, 1_000);
-    apply(&mut raw, &mut work).unwrap();
+    apply(&mut raw.functions, &mut work).unwrap();
     let verified = verify_mir(raw, &cancel).unwrap();
     if !sweep {
         return verified;
     }
     let removals = dead::find(&verified, &mut work).unwrap();
     let mut raw = verified.into_unverified();
-    compaction::apply(&mut raw, &removals, &mut work).unwrap();
+    compaction::apply(&mut raw.functions, &removals, &mut work).unwrap();
     verify_mir(raw, &cancel).unwrap()
 }
 
@@ -323,7 +323,7 @@ fn reports_budget_exhaustion_and_cancellation() {
     let cancel = CancellationToken::default();
     let mut work = Work::checked(&cancel, true, 1);
     assert_eq!(
-        apply(&mut raw, &mut work).unwrap_err().kind,
+        apply(&mut raw.functions, &mut work).unwrap_err().kind,
         Error::Limit {
             resource: "MIR optimization work",
             limit: 1
@@ -331,7 +331,7 @@ fn reports_budget_exhaustion_and_cancellation() {
     );
     cancel.cancel();
     assert_eq!(
-        apply(&mut raw, &mut work).unwrap_err().kind,
+        apply(&mut raw.functions, &mut work).unwrap_err().kind,
         Error::Cancelled
     );
 }

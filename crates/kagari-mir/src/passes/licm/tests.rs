@@ -134,7 +134,7 @@ fn run(module: MirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut work = Work::checked(&cancel, true, 1_000);
-    apply(&mut module, &mut work).unwrap();
+    apply(&mut module.functions, &Default::default(), &mut work).unwrap();
     verify_mir(module, &cancel).unwrap()
 }
 
@@ -380,7 +380,9 @@ fn charges_search_work_and_checks_cancellation() {
     let mut raw = module(vec![block(vec![], T::Return(None))], &[]);
     let mut work = Work::checked(&cancel, true, 1);
     assert!(matches!(
-        apply(&mut raw, &mut work).unwrap_err().kind,
+        apply(&mut raw.functions, &Default::default(), &mut work)
+            .unwrap_err()
+            .kind,
         MirVerificationErrorKind::Limit {
             resource: "MIR optimization work",
             limit: 1
@@ -388,7 +390,9 @@ fn charges_search_work_and_checks_cancellation() {
     ));
     cancel.cancel();
     assert!(matches!(
-        apply(&mut raw, &mut work).unwrap_err().kind,
+        apply(&mut raw.functions, &Default::default(), &mut work)
+            .unwrap_err()
+            .kind,
         MirVerificationErrorKind::Cancelled
     ));
 }
