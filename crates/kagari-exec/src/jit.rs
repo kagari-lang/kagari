@@ -352,6 +352,12 @@ impl JitInstruction {
                 kind: InstalledOp::Intrinsic(..),
                 ..
             }
+            // Boxed construction has a separate allocation operation.
+            // Only payload extraction can miss on the actual variant.
+            | Self::Enum {
+                operation: EnumOp::Construct { .. } | EnumOp::Tag { .. },
+                ..
+            }
             | Self::CopyRoot { .. }
             | Self::Equal { text: false, .. }
             | Self::Constant { .. }
@@ -371,7 +377,10 @@ impl JitInstruction {
                 Transfer::ReadRoot(_) | Transfer::ReadScalar(_) => NativeEffect::Local,
                 Transfer::WriteRoot(_) | Transfer::WriteScalar(_) => NativeEffect::Store,
             },
-            Self::Enum { .. }
+            Self::Enum {
+                operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. },
+                ..
+            }
             | Self::Equal { .. }
             | Self::Literal { .. }
             | Self::StaticRoot { .. }
