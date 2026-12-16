@@ -25,11 +25,14 @@ const MAX_DEPTH: u32 = 4;
 const MAX_OPS: usize = 16;
 const LANES: usize = 16;
 
-/// Nesting bounds compilation work and identifies hidden cancellation polls.
+/// A complete product-local body. Only the scalar form excludes writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InlineTarget {
-    pub value: ScalarExpr,
-    pub depth: u32,
+pub enum InlineTarget {
+    /// Nesting bounds compilation work and identifies hidden cancellation polls.
+    Scalar { value: ScalarExpr, depth: u32 },
+    /// One checked scalar field store at entry followed by a unit return.
+    /// Select the current target and admit the call before committing it.
+    Store,
 }
 
 /// The next operation can reuse this scalar after successful execution
@@ -74,7 +77,7 @@ pub(super) fn field_reuses(
                         result: ResultSlot::Scalar(dst),
                         ..
                     } = op.operands
-                    && targets[target as usize].is_some()
+                    && matches!(targets[target as usize], Some(InlineTarget::Scalar { .. }))
                     && source != dst
                     && scalar_field(pair[1]).is_some_and(|(_, next)| next == field)
                 {
@@ -106,16 +109,8 @@ fn scalar_field(op: DecodedInstruction) -> Option<(u32, (u32, u32, AggregateMemb
     }
 }
 
-/// Exactly one checked scalar store followed by an unconditional unit
-/// return. Definite initialization forces both inputs to be parameters.
-/// Consumers must select the current target before committing the write.
-pub fn terminal_store(code: &[DecodedInstruction]) -> bool {
-    matches!(code, [store, ret] if store.opcode == Opcode::SetStructFieldScalar
-        && ret.opcode == Opcode::ReturnUnit)
-}
-
 impl VerifiedCompactProgram {
-    /// Return the product-local expression proved for this wire function.
+    /// Return the product-local body proved for this wire function.
     pub fn inline_target(&self, function: FunctionRef) -> Option<&InlineTarget> {
         self.inline_targets.get(function.index())?.as_ref()
     }
@@ -133,7 +128,7 @@ pub(super) fn derive(
     let functions = &program.functions;
     let mut known = vec![None; functions.len()];
     for depth in 1..=MAX_DEPTH {
-        let mut changed = false;
+        let mut new_scalar = false;
         for (id, f) in functions.iter().enumerate() {
             cancel.check().map_err(|_| VerifyError::Cancelled)?;
             if known[id].is_some()
@@ -151,11 +146,12 @@ pub(super) fn derive(
                 depth,
                 &program.modules[owners[id].index()].constants,
             ) {
+                // Only scalar expressions can seed another reduction.
+                new_scalar |= matches!(summary, InlineTarget::Scalar { .. });
                 known[id] = Some(summary);
-                changed = true;
             }
         }
-        if !changed {
+        if !new_scalar {
             break;
         }
     }
@@ -170,6 +166,15 @@ fn summarize(
     limit: u32,
     constants: &[TypedConstant],
 ) -> Option<InlineTarget> {
+    // Definite initialization makes both store operands parameters.
+    // Unit substitution has no capture prefix or nested calls.
+    if closure.is_none()
+        && let [store, ret] = code
+        && store.opcode == Opcode::SetStructFieldScalar
+        && ret.opcode == Opcode::ReturnUnit
+    {
+        return Some(InlineTarget::Store);
+    }
     // Capture declarations are a parameter prefix, never operations.
     let entry = closure.map_or(0, ClosureEntry::entry_pc);
     let start = code.partition_point(|op| op.start_pc < entry);
@@ -223,15 +228,21 @@ fn summarize(
                     ..
                 },
             ) => {
-                let child = known[target as usize].as_ref()?;
-                if child.depth >= limit {
+                let InlineTarget::Scalar {
+                    value,
+                    depth: nested,
+                } = known[target as usize].as_ref()?
+                else {
+                    return None;
+                };
+                if *nested >= limit {
                     return None;
                 }
-                depth = depth.max(child.depth + 1);
+                depth = depth.max(*nested + 1);
                 // Empty windows use zero on the wire and start after locals at entry.
                 let base = scalar_base.max(locals as u32);
                 let args = slots.get(base as usize..)?;
-                let value = substitute(&mut sequence, &child.value, args)?;
+                let value = substitute(&mut sequence, value, args)?;
                 slots[locals..].fill(None);
                 (dst, value)
             }
@@ -264,7 +275,7 @@ fn summarize(
         },
         _ => return None,
     };
-    Some(InlineTarget { value, depth })
+    Some(InlineTarget::Scalar { value, depth })
 }
 
 #[derive(Clone, Copy)]

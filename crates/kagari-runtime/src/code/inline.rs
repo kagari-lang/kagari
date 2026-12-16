@@ -49,8 +49,12 @@ pub(crate) enum Operand {
 }
 
 impl InlineAction {
-    pub(super) fn scalar(target: InlineTarget) -> Option<Self> {
-        let value = match target.value {
+    pub(super) fn prepare(target: InlineTarget) -> Option<Self> {
+        let (value, depth) = match target {
+            InlineTarget::Store => return Some(Self::Store),
+            InlineTarget::Scalar { value, depth } => (value, depth),
+        };
+        let value = match value {
             ScalarExpr::Field { ordinal } => Value::Field(ordinal),
             ScalarExpr::Param(i) => Value::Param(i),
             ScalarExpr::Single(Step::Constant { bits, .. }) => Value::Constant(bits),
@@ -74,9 +78,6 @@ impl InlineAction {
             ScalarExpr::Compute { steps, result } => Value::Sequence { steps, result },
             _ => return None,
         };
-        Some(Self::Scalar {
-            value,
-            depth: target.depth,
-        })
+        Some(Self::Scalar { value, depth })
     }
 }

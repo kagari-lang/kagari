@@ -5610,6 +5610,28 @@ Windows emission or LLVM execution is claimed. Full matrices remain CI.
 This isolates call policy. It does not settle collection timings or remove
 the repeated terminal store classification at VM link and projection.
 
+### NA05 shared terminal store classification
+
+**Decision.** From scratch classify a complete setter once at verification.
+For `store(c, n)` the VM used to inspect the instruction pair at link and
+the native projector inspected it again at each eligible call. Both now
+consume [the same body summary](../crates/kagari-bytecode/src/verify/inline.rs).
+A store cannot seed a nested scalar expression, another analysis sweep or
+a field reuse proof. The caller still selects the current body and admits
+the call before writing. Native projection still binds field layout and
+requires an ordinary entry without a prefix. The VM's partial conditional
+exit uses relocated branches and makes no whole-body effect claim.
+It remains local to VM preparation. There is no new wire data.
+
+**Checks.** Compiler wire round trip with private getter, VM storage
+denial, observed execution, conditional exit, committed mutation and fault
+origin passed. Six SDK cases each with entry counts and cancellation
+covered nested arithmetic, admission, aliasing, partial expansion misses,
+rereads and the budget boundary. Structure, format, workspace Clippy and
+diff checks passed. Full suites remain CI. This removes duplicate analysis
+without predicting a runtime speedup. The packed return in vec_iter and
+the collection regressions remain open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
