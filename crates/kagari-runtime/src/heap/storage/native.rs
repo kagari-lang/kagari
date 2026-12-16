@@ -767,11 +767,12 @@ mod tests {
         let survivor = heap.alloc_native(0, CountDrop(drops.clone())).unwrap();
         // SAFETY: the survivor is freshly allocated in this heap.
         let root = unsafe { heap.root(survivor) }.unwrap();
+        let leaf = heap.alloc_leaf(0, &[]).unwrap();
         RETIRING.set(Some(dead));
-        // SAFETY: the root is registered; weak observations use both dead
-        // slots only before sweep, while still readable.
+        // SAFETY: the root is registered and the leaf is fresh. Weak
+        // observations use both dead slots only before sweep.
         let result = unsafe {
-            heap.collect_with_weak(&[], |marked| {
+            heap.collect_with_weak(&[leaf], |marked| {
                 assert!(marked.is_marked(survivor));
                 for ptr in dead {
                     assert!(!marked.is_marked(GcSlot::from_ptr(ptr)));
@@ -784,6 +785,8 @@ mod tests {
         assert_eq!(observations.load(Ordering::Relaxed), 2);
         assert_eq!(drops.load(Ordering::Relaxed), 0);
         assert_eq!(heap.root_slot(&root), Err(GcError::NativeFinalizerPanicked));
+        // The leaf's page still has free slots below the GC threshold.
+        assert!(heap.reserve_existing(0).is_none());
         assert_eq!(
             heap.alloc_leaf(0, &[]),
             Err(GcError::NativeFinalizerPanicked)

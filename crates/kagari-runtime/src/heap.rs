@@ -369,14 +369,16 @@ impl GcHeap {
     // The caller owns the same initialization obligation as for new storage.
     fn reserve_existing(&mut self, class: usize) -> Option<GcPtr> {
         let bytes = *SLOT_SIZES.get(class)?;
-        if self.collection_due_for(bytes) {
+        // A miss leaves collection and failure selection to the ordinary
+        // allocator. Check pressure against the charge we would commit.
+        let live = self.admit_bytes(bytes).ok()?;
+        if self.quarantined || live >= self.next_threshold {
             return None;
         }
         #[cfg(test)]
         if self.fail_object_allocation {
             return None;
         }
-        let live = self.admit_bytes(bytes).ok()?;
         let ptr = self.classes.existing(class)?;
         self.live_bytes = live;
         #[cfg(feature = "jit-dump")]
@@ -799,6 +801,12 @@ impl GcHeap {
         });
         self.live_bytes = small_bytes + individual_bytes;
         self.update_threshold();
+        #[cfg(feature = "jit-dump")]
+        jit_metrics::retained(
+            self.live_bytes,
+            reserved_bytes,
+            self.classes.attached_bytes() + individual_bytes,
+        );
     }
 
     fn update_threshold(&mut self) {

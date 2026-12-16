@@ -324,6 +324,11 @@ impl Class {
 pub(super) struct Classes([Class; SLOT_SIZES.len()]);
 
 impl Classes {
+    #[cfg(feature = "jit-dump")]
+    pub(super) fn attached_bytes(&self) -> usize {
+        self.0.iter().map(|class| class.pages.len()).sum::<usize>() * PAGE_BYTES
+    }
+
     pub(super) fn class_for(layout: Layout) -> Option<usize> {
         if layout.align() > ALIGN {
             return None;

@@ -220,12 +220,19 @@ fn native_reservation_preserves_the_canonical_failure_and_collection_point() {
     heap.fail_object_allocation = true;
     assert!(heap.reserve_existing(0).is_none());
     assert_eq!(heap.alloc_leaf(0, &[7]), Err(GcError::AllocationFailure));
-    heap.collect_after_next_allocation();
+    // The next charge equals both limits. Pressure must win here.
+    heap.set_min_gc_threshold(32);
     assert!(heap.reserve_existing(0).is_none());
     assert_eq!(heap.live_bytes, 16);
     // SAFETY: the rooted leaf has survived every collection.
     unsafe { heap.collect(&[first]).unwrap() };
-    let second = heap.alloc_leaf(0, &[7]).unwrap();
+    // The same charge at the hard limit alone must succeed.
+    heap.set_min_gc_threshold(64);
+    let layout = ObjectLayout::new(0, 1).unwrap();
+    let ptr = heap.reserve_existing(0).unwrap();
+    // SAFETY: this exclusive 16-byte slot fits the one-word leaf.
+    unsafe { ptr.initialize(layout, 0, &[], &[7], false) };
+    let second = GcSlot::from_ptr(ptr);
     assert_eq!(address(second), address(first) + 16);
     assert!(heap.reserve_existing(0).is_none());
     assert_eq!(heap.alloc_leaf(0, &[9]), Err(GcError::LimitExceeded));

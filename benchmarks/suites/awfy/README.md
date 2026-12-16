@@ -206,6 +206,13 @@ timing columns from this worker.
   includes root release and page preparation. Sweep time excludes the
   intervening weak pass. Total and maximum pause include all three.
   Counting affects durations, especially on small collections.
+* `JIT_SPACE` samples each collecting heap after sweep, in bytes.
+  The last sample reports charged live storage, unpublished string
+  reservations and retained backing (attached pages plus individual
+  blocks). Slack is retained minus live and reserved, including page
+  headers, free slots and page tails. Slot rounding is charged to live
+  objects. Peaks are independent maxima over these samples, excluding
+  the shared pool and side tables. No collection means no sample.
 
 The [window diagnostic](../../tools/storage_windows.py) runs a checked
 `run(200)` perturbation separately. By default it changes the size of
