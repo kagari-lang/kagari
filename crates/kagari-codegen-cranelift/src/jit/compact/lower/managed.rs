@@ -18,7 +18,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Exit, Expansion, Guard, Root, abi, invariants::Load};
+use super::{BodyLowering, Captures, Exit, Expansion, Guard, Root, abi, invariants::Load};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -433,19 +433,22 @@ impl BodyLowering<'_> {
     /// on every backedge, even when the target remains the same.
     pub(super) fn captures(
         &mut self,
-        inputs: ClosureInputs,
-    ) -> Result<(Vec<ir::Value>, Vec<ir::Value>), BackendCompileError> {
+        inputs: Option<ClosureInputs>,
+    ) -> Result<Captures, BackendCompileError> {
+        let Some(inputs) = inputs else {
+            return Ok(Captures::default());
+        };
         let refs = u16::from(inputs.refs);
         let scalars = u16::from(inputs.scalars);
         if refs + scalars == 0 {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Captures::default());
         }
         let ptr = self.load_root(inputs.receiver)?;
         let mut load = |i| self.prefix_word(ptr, i);
-        Ok((
-            (0..refs).map(&mut load).collect(),
-            (refs..refs + scalars).map(load).collect(),
-        ))
+        Ok(Captures {
+            refs: (0..refs).map(&mut load).collect(),
+            scalars: (refs..refs + scalars).map(load).collect(),
+        })
     }
 
     fn variant_guard(&mut self, ptr: ir::Value, layout: FieldLayout) -> Option<ir::Block> {

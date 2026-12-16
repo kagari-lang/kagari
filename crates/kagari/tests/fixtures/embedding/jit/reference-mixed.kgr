@@ -428,3 +428,18 @@ pub fn update_ratio(items: [i32], step: i32, divisor: i32) -> i32 {
         step
     )
 }
+
+pub fn captured_steps(seed: i32) -> i32 {
+    var state = seed;
+    var i = 0;
+    while i < 2 {
+        val bias = state;
+        val step = |n: i32| {
+            state += bias + n;
+            state
+        };
+        compose(step, step, i);
+        i += 1;
+    }
+    state
+}

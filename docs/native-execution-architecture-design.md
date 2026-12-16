@@ -5703,6 +5703,63 @@ builds passed. Split the oversized reference tests by contract and reran
 the moved cases in all three configurations. Fixture formatting and local
 gates passed. Full backend and platform matrices remain CI.
 
+### NA05 environment binding in complete expansions
+
+**Diagnosis.** In vec_each an exact generated add closure is passed to
+for_each. Selection kept its target but lost the outer receiver. After
+[threading next](#na05-expanded-variant-returns), every callback still
+loaded the cell address from the closure, then the current sum from the
+cell, before writing the checked result back.
+
+**Control.** Repeat the [hand closure protocol](#na05-closure-arguments-in-complete-expansions)
+with scalar cursor and direct exits. Cross loading the cell address once
+or on every callback with reloading the sum or carrying it on the backedge.
+Keep the store after each successful checked add in all four cases.
+Verify 225,000, an untouched cursor arena, empty input, Guard and capacity
+failure, and the last committed i32::MAX on overflow. M1 Max, Rust 1.100.0,
+Cranelift 0.137.1 SpeedAndSize. Single thread, prebuilt code, two warmups
+then eight alternating batches of 128. The control excludes managed
+allocation, publication and full diagnostics.
+
+| Cell address / sum | Median µs (range) | Bytes |
+| --- | ---: | ---: |
+| Reload / reload | 117.32 (117.03–117.82) | 208 |
+| Bound / reload | 60.28 (60.21–60.50) | 204 |
+| Reload / carried | 60.22 (60.05–60.44) | 204 |
+| Bound / carried | 58.42 (58.19–58.48) | 200 |
+
+**Decision.** From scratch pass immutable closure inputs as arguments.
+[Go 1.25](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/walk/closure.go#L14-L72)
+passes a captured mutable variable by address on direct literal calls.
+Here an installed closure has its own identity and retained environment.
+Keep allocation and Host checks. Carry the outer SSA receiver through
+[argument binding](../crates/kagari-codegen/src/compact/effects.rs).
+Read the selected prefixes once on entry to the complete expansion.
+It cannot collect or reenter. This can read a prefix on an empty
+iteration, but never advances a cell read or a write. No heap address
+lives in the plan. Reevaluate each receiver on every outer invocation.
+In vec_each the address load is now at 0x16c before the 0x174 loop.
+Leave the mutable sum shared through its cell.
+
+**Evidence.** Same [Release paired protocol](#na05-expanded-variant-returns)
+against `c12bbf6a5`, identical eight inputs. vec_each 117.08 / 60.17 µs,
+ratio 0.513 (0.495–0.538), still 1072 bytes. vec_iter 51.54 / 51.42 µs,
+0.998 (0.939–1.011). Stateless, read and mutable closures, multi-reference
+call, vec_index and vec_get ratios 0.985–1.000. Preparation 225.17 /
+224.41 ms, both images summed to 393608 bytes. All collection projections
+and optimized IR matched. map_chain replace, full and clustered JIT ratios
+1.000, 0.998 and 1.024 (clustered range 0.997–1.076), VM 1.004, 1.004
+and 1.000. Reserved vec_std and full map_std JIT ratios 1.000 and 1.006.
+Keep the longer-term VM and placement regressions open.
+
+**Checks.** [Two forwarding layers](../crates/kagari/tests/compact_jit/reference_calls.rs)
+now exercise one freshly captured snapshot per trip and two invocations
+sharing the same mutable cell. Observed execution entered eleven bodies,
+ordinary expansion one, polling eleven. The retained and collecting
+cases, alternate layouts, failures and alias writes passed in ordinary,
+counted and cancellation JIT. Focused backend tests, fixture formatting
+and local gates passed. Broader platform coverage remains CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

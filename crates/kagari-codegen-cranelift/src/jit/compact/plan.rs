@@ -21,8 +21,9 @@ use kagari_codegen::{
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator, Transfer,
+        ClosureInputs, DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp,
+        JitBody, JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator,
+        Transfer,
     },
 };
 use std::{
@@ -683,13 +684,14 @@ enum Commit {
 pub(super) struct Selection {
     pub(super) site: Site,
     pub(super) arm: usize,
+    pub(super) inputs: ClosureInputs,
 }
 
 struct Visit<'a> {
     site: &'a DirectCall,
     commit: Commit,
     bindings: Closures,
-    arm: Option<usize>,
+    arm: Option<(usize, ClosureInputs)>,
 }
 
 #[derive(Default)]
@@ -733,9 +735,10 @@ fn qualify(
     };
     let mut effects = work.visit(root, true)?;
     while let Some(visit) = work.pending.pop() {
-        if let Some(arm) = visit.arm {
+        if let Some((arm, inputs)) = visit.arm {
             effects.selections.push(Selection {
                 site: (visit.site.pc, visit.site.target),
+                inputs,
                 arm,
             });
         }
@@ -864,8 +867,8 @@ impl Qualification<'_, '_> {
                     let (child, arm) = match op {
                         JitInstruction::Direct(child) => (child.as_ref(), None),
                         JitInstruction::Dispatch(group) => {
-                            let arm = bindings.select(group)?;
-                            (&group[arm], Some(arm))
+                            let (arm, inputs) = bindings.select(group)?;
+                            (&group[arm], Some((arm, inputs)))
                         }
                         _ => continue,
                     };

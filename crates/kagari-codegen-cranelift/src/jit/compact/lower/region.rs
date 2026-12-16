@@ -2,7 +2,7 @@
 //! Speculative misses rejoin the uncommitted call. Complete regions
 //! commit in order and retain the exact source of a terminal failure.
 use super::{
-    BodyLowering, Root,
+    BodyLowering, Captures, Root,
     flow::{Edge, Flow},
 };
 use crate::{
@@ -20,7 +20,7 @@ use kagari_exec::{
     abi::representation::ValueType,
     jit::{DirectCall, JitInstruction, JitSlot, ScalarTerminator},
 };
-use std::{collections::BTreeMap, mem, ops::Range};
+use std::{collections::BTreeMap, mem, ops::Range, vec};
 
 // Successful exits define the caller's typed variable directly. A root
 // stays private until the caller's root window has been restored.
@@ -190,11 +190,20 @@ impl<'a> BodyLowering<'a> {
         failure: Failure,
         path: Option<&'a Path>,
         defer_entry: bool,
-        mut selections: &[Selection],
+        selections: &[Selection],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        // A complete expansion cannot collect or reenter. Bind each
+        // selected environment while its original receiver is live.
+        // Cell contents remain mutable through every alias.
+        let mut bound = Vec::with_capacity(selections.len());
+        for selected in selections {
+            bound.push((selected, self.captures(Some(selected.inputs))?));
+        }
+        let mut selections = bound.into_iter();
         let mut parents = Vec::new();
-        let mut current = self.enter_region(site, failure, path, defer_entry, cancel)?;
+        let inputs = self.captures(site.captures)?;
+        let mut current = self.enter_region((site, inputs), failure, path, defer_entry, cancel)?;
         loop {
             if let Some(child) = self.region_body(&mut current, failure, &mut selections, cancel)? {
                 parents.push(current);
@@ -202,7 +211,7 @@ impl<'a> BodyLowering<'a> {
             } else {
                 self.leave_region(current)?;
                 let Some(parent) = parents.pop() else {
-                    debug_assert!(selections.is_empty());
+                    debug_assert_eq!(selections.len(), 0);
                     return Ok(());
                 };
                 current = parent;
@@ -212,7 +221,7 @@ impl<'a> BodyLowering<'a> {
 
     fn enter_region(
         &mut self,
-        site: &DirectCall,
+        (site, captures): (&DirectCall, Captures),
         failure: Failure,
         path: Option<&'a Path>,
         defer_entry: bool,
@@ -233,16 +242,12 @@ impl<'a> BodyLowering<'a> {
                 Failure::Replay(_) => None,
             },
         };
-        let (ref_prefix, scalar_prefix) = match site.captures {
-            Some(inputs) => self.captures(inputs)?,
-            None => (Vec::new(), Vec::new()),
-        };
         let mut flow = Flow::new(&mut self.builder, body, cancel)?;
         let sources = site.args.deferred_roots(&self.flow.body.ssa.operands);
         for index in 0..refs {
-            let input = if let Some(&word) = ref_prefix.get(index) {
+            let input = if let Some(&word) = captures.refs.get(index) {
                 Some(word)
-            } else if let Some(&src) = sources.get(index - ref_prefix.len()) {
+            } else if let Some(&src) = sources.get(index - captures.refs.len()) {
                 // Expansion preserves an earlier proof for the exact input.
                 // Captures and guarded projections still start at this call.
                 if let Some(at) = self.flow.admission(src) {
@@ -267,7 +272,7 @@ impl<'a> BodyLowering<'a> {
             };
             root_bindings.push(self.private_root(body, index, input));
         }
-        self.bind_scalars(site, body, &scalar_prefix, |builder, index, value| {
+        self.bind_scalars(site, body, &captures.scalars, |builder, index, value| {
             let (_, var) = flow.value(index)?;
             builder.def_var(var, value);
             Ok(())
@@ -370,9 +375,9 @@ impl<'a> BodyLowering<'a> {
         &mut self,
         scope: &mut Expansion<'a>,
         failure: Failure,
-        selections: &mut &[Selection],
+        selections: &mut vec::IntoIter<(&Selection, Captures)>,
         cancel: &CancellationToken,
-    ) -> Result<Option<&'a DirectCall>, BackendCompileError> {
+    ) -> Result<Option<(&'a DirectCall, Captures)>, BackendCompileError> {
         let body = self.flow.body;
         for (index, successor) in block_order(body, scope.order).skip(scope.block) {
             let block = &body.blocks[index];
@@ -394,12 +399,14 @@ impl<'a> BodyLowering<'a> {
                 .skip(scope.instruction)
             {
                 let child = match op {
-                    JitInstruction::Direct(child) => child.as_ref(),
+                    JitInstruction::Direct(child) => {
+                        (child.as_ref(), self.captures(child.captures)?)
+                    }
                     JitInstruction::Dispatch(group) => {
-                        let selected = selections.split_off_first().expect("qualified dispatch");
+                        let (selected, inputs) = selections.next().expect("qualified dispatch");
                         let site = &group[selected.arm];
                         debug_assert_eq!(selected.site, (site.pc, site.target));
-                        site
+                        (site, inputs)
                     }
                     _ => {
                         self.instruction(op, block.instructions[..position].last(), cancel)?;
