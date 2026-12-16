@@ -210,7 +210,7 @@ pub(super) fn publish(b: &mut FunctionBuilder, ctx: ir::Value, pc: ir::Value) {
     b.ins().return_(&[ok]);
 }
 
-/// An unframed core can fail only with a negative scalar trap status.
+/// An unframed core can fail only with a negative native trap status.
 /// Success carries the verified PC below and the u16 source home of
 /// a returned reference above. A framed child can also fail with a
 /// positive Runtime status and never encodes a home.

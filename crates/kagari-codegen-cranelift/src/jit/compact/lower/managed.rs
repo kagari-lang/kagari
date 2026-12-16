@@ -12,12 +12,13 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     jit::{
         ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, Intrinsic,
-        JitBanks, JitSlot, JitVmCtx, ScalarOperand, ScalarSnapshot, Transfer, origins::Transition,
+        JitBanks, JitSlot, JitTrap, JitVmCtx, ScalarOperand, ScalarSnapshot, Transfer,
+        origins::Transition,
     },
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Expansion, Root, abi};
+use super::{BodyLowering, Exit, Expansion, Guard, Root, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -474,9 +475,7 @@ impl BodyLowering<'_> {
         let receiver = self.flow.root(receiver)?;
         let ptr = self.load_root_at(receiver)?;
         let mut miss = None;
-        let base = if bounds == ArrayBounds::InRange {
-            self.element_address(ptr, position, kind)
-        } else {
+        if bounds != ArrayBounds::InRange {
             let length = if let ArrayBounds::Exact(n) = bounds {
                 self.builder.ins().iconst(types::I64, i64::from(n))
             } else if let Some(&count) = self.array_lengths.get(&receiver) {
@@ -484,10 +483,11 @@ impl BodyLowering<'_> {
             } else {
                 self.physical_length(ptr)
             };
-            let failure = self.miss_block();
-            miss = Some(failure);
-            self.element(ptr, position, length, kind, failure)
-        };
+            // Projected reference writes exclude Host and tuple carriers.
+            // The original effect retains their storage check and fault order.
+            self.check_index(position, length, self.guard_exit(pc))?;
+        }
+        let base = self.element_address(ptr, position, kind);
         match transfer {
             Transfer::WriteRoot(src) => {
                 let failure = *miss.get_or_insert_with(|| self.miss_block());
@@ -524,23 +524,19 @@ impl BodyLowering<'_> {
         self.builder.ins().uextend(types::I64, length)
     }
 
-    // Verification or an installed primitive fixes the exact array storage.
-    // Check even zero-width Unit before addressing any element.
-    fn element(
+    // Compare the entire carrier before any narrowing, scaling or
+    // zero-width Unit access. Installed Buffer operations own their miss.
+    fn check_index(
         &mut self,
-        ptr: ir::Value,
         position: ir::Value,
         length: ir::Value,
-        kind: ArrayKind,
-        miss: ir::Block,
-    ) -> ir::Value {
-        // Negative and high-bit indices fail before any narrowing or scaling.
-        let in_range = self
+        exit: Exit,
+    ) -> Result<(), BackendCompileError> {
+        let valid = self
             .builder
             .ins()
             .icmp(IntCC::UnsignedLessThan, position, length);
-        self.require(in_range, miss);
-        self.element_address(ptr, position, kind)
+        self.guard(JitTrap::ArrayIndexOutOfBounds, exit, Guard::Require(valid))
     }
 
     fn element_address(
@@ -674,6 +670,7 @@ impl BodyLowering<'_> {
                 let ptr = self.root_input(args, 0)?;
                 let length = self.physical_length(ptr);
                 let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
+                self.check_index(position, length, Exit::Miss(miss))?;
                 match kind {
                     InstalledOp::ReadScalar(element, dst)
                         if !matches!(
@@ -681,12 +678,12 @@ impl BodyLowering<'_> {
                             ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never
                         ) =>
                     {
-                        let base = self.element(ptr, position, length, element, miss);
+                        let base = self.element_address(ptr, position, element);
                         self.load_element(base, element, dst)?;
                         Some(dst)
                     }
                     InstalledOp::ReadRoot(dst) => {
-                        let base = self.element(ptr, position, length, ArrayKind::Ref, miss);
+                        let base = self.element_address(ptr, position, ArrayKind::Ref);
                         let edge = self.payload_load(self.pointer, base, 0);
                         // A vacant Buffer slot is a canonical provider error.
                         let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
@@ -695,7 +692,7 @@ impl BodyLowering<'_> {
                         None
                     }
                     InstalledOp::Write(element) => {
-                        let base = self.element(ptr, position, length, element, miss);
+                        let base = self.element_address(ptr, position, element);
                         if element == ArrayKind::Ref {
                             // This one operation imports a new edge into a
                             // Buffer. Preserve both storage and parking checks.

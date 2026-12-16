@@ -33,8 +33,8 @@ use kagari_exec::{
     },
     ids::FunctionRef,
     jit::{
-        Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitVmCtx,
-        NativeSsa, PollSite, ScalarTerminator, ScalarTrap,
+        Home::Scalar, JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap,
+        JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
     },
     native_import::{NativeImport, binding_id},
     updates::{BodyClassification, SourceRecord},
@@ -699,7 +699,7 @@ unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *
 
     // The first accumulation (0 + index) cannot overflow. The step can.
     let Some(next) = (index as i32).checked_add(1) else {
-        return ScalarTrap::Overflow
+        return JitTrap::Overflow
             .status(pc)
             .unwrap_or(JIT_STATUS_INVALID_RUNTIME);
     };

@@ -1,6 +1,6 @@
 //! Sparse final machine ranges owned by one JIT image. Addresses identify
 //! locations only while the caller holds the corresponding code lease.
-use super::{JitImage, ScalarTrap};
+use super::{JitImage, JitTrap};
 use std::iter;
 
 /// Physical code emitted for a single verified body. A worker implements
@@ -48,7 +48,7 @@ pub struct Position {
 pub struct FaultRange {
     pub start: u32,
     pub end: u32,
-    pub trap: ScalarTrap,
+    pub trap: JitTrap,
     pub position: u32,
 }
 
@@ -94,7 +94,7 @@ impl JitImage {
 
     /// Resolve a fault guard or status instruction, innermost word first.
     /// Only attributed bytes have a path. No registers or stack are read.
-    pub fn fault_path(&self, pc: usize) -> Option<(ScalarTrap, impl Iterator<Item = &Position>)> {
+    pub fn fault_path(&self, pc: usize) -> Option<(JitTrap, impl Iterator<Item = &Position>)> {
         let owner = self.instruction_owner(pc)?;
         let offset = (pc - owner.start) as u32;
         let end = owner.faults.partition_point(|range| range.start <= offset);

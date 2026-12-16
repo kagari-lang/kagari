@@ -664,7 +664,7 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
 }
 
 #[test]
-fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
+fn array_fault_preserves_the_prior_write_and_exact_call_across_both_routes() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     let pc = opcode_pc(&product, "attempt", Opcode::CallDirect);
@@ -678,8 +678,8 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
     let attempt = program
         .bind::<(ArrayRoot<i32>, u64, i32, bool), i32>("attempt")
         .unwrap();
-    // The invalid index forces a real call. Each smaller budget stops
-    // recovery at the exact caller whose child cannot be materialized.
+    // Force physical calls. Each smaller budget stops admission at
+    // the exact caller whose child cannot be materialized.
     for (limits, caller, call_pc) in [(outer, "attempt", pc), (wrapper, "select_wrapper", nested)] {
         let mut actor = program.runtime(limits);
         let items = actor.call_with_cancel(make, (9,), &cancel).unwrap();
@@ -689,9 +689,12 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
                 .unwrap(),
             10
         );
+        actor.start_backend_observation();
         let denied = actor
             .call_with_cancel(attempt, (&items, 1, 1, true), &cancel)
             .unwrap_err();
+        let observed = actor.take_backend_observation().unwrap();
+        assert_eq!(observed.jit, if caller == "attempt" { 1 } else { 2 });
         assert_eq!(denied.kind(), RuntimeErrorKind::StackOverflow);
         let at = denied.location().unwrap();
         assert_eq!(at.function().declaration.name(), Some(caller));
@@ -725,9 +728,14 @@ fn guarded_branch_restores_the_exact_call_without_repeating_a_prior_write() {
         actor.jit_entries() - before,
         if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
+    let before = actor.jit_entries();
     let bounds = actor
         .call_with_cancel(attempt, (&items, 1 << 32, -3, true), &cancel)
         .unwrap_err();
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     let at = bounds.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("select_value"));

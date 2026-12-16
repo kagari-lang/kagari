@@ -1,9 +1,6 @@
 //! Compact call ABI for native scalar staging, rooted banks, and self-tail restart.
 
-use super::{
-    BodyLowering, abi,
-    numeric::{Exit, Operand},
-};
+use super::{BodyLowering, Exit, abi, numeric::Operand};
 use crate::{
     internal_error,
     jit::compact::{check_cancel, plan::InlineLoop},

@@ -34,8 +34,8 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitImage, JitTrapOrigin,
-        JitVmCtx, PollSite, ScalarTrap,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitImage, JitTrap,
+        JitTrapOrigin, JitVmCtx, PollSite,
         roots::{LocalRoots, Point},
     },
 };
@@ -368,13 +368,13 @@ impl Execution<'_> {
                 Stopped::Panic(payload) => resume_unwind(payload),
             };
         }
-        if let Some((trap, pc)) = ScalarTrap::from_status(status) {
+        if let Some((trap, pc)) = JitTrap::from_status(status) {
             if let Some(site) = JitTrapOrigin::decode(context.trap_origin) {
                 *fault_origin = direct::private_trap(self, site, pc)?;
             } else {
                 self.advance(pc);
             }
-            return Err(scalar_trap(trap));
+            return Err(native_trap(trap));
         }
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
@@ -431,17 +431,18 @@ impl Execution<'_> {
     }
 }
 
-fn scalar_trap(trap: ScalarTrap) -> Fault {
+fn native_trap(trap: JitTrap) -> Fault {
     match trap {
-        ScalarTrap::Overflow => Fault::Overflow,
-        ScalarTrap::DivideByZero => {
+        JitTrap::Overflow => Fault::Overflow,
+        JitTrap::DivideByZero => {
             Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
         }
-        ScalarTrap::RemainderByZero => {
+        JitTrap::RemainderByZero => {
             Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::RemainderByZero))
         }
-        ScalarTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
-        ScalarTrap::Trap => Fault::Trap,
+        JitTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
+        JitTrap::Trap => Fault::Trap,
+        JitTrap::ArrayIndexOutOfBounds => Fault::ArrayIndexOutOfBounds,
     }
 }
 

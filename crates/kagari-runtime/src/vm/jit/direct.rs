@@ -1,6 +1,6 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. Roots stay in place. Only the innermost scalar stage is live.
-use super::{Invocation, clear_dead, local_roots, scalar_trap};
+use super::{Invocation, clear_dead, local_roots, native_trap};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use crate::{
@@ -12,7 +12,7 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{JitImage, JitTrapOrigin, ScalarTrap, ScalarWindow, roots::Point},
+    jit::{JitImage, JitTrap, JitTrapOrigin, ScalarWindow, roots::Point},
 };
 use std::{ffi::c_void, mem::MaybeUninit, slice};
 
@@ -189,13 +189,13 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
     jit_metrics::record(|c| c.finishes += 1);
     state.helper(|e, origin| {
         let status = (control >> 32) as i32;
-        if let Some((trap, word)) = ScalarTrap::from_status(status) {
+        if let Some((trap, word)) = JitTrap::from_status(status) {
             if let Some(site) = JitTrapOrigin::decode(result) {
                 *origin = private_trap(e, site, word)?;
             } else {
                 e.advance(word);
             }
-            return Err(scalar_trap(trap));
+            return Err(native_trap(trap));
         }
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
@@ -252,7 +252,7 @@ mod tests {
     use kagari_bytecode::word::{Opcode, Operands, encode};
     use kagari_exec::abi::native_call::JIT_STATUS_ENGINE_FAULT;
 
-    use super::{JitTrapOrigin, ScalarTrap, ScalarWindow, finish, publish_scalars};
+    use super::{JitTrap, JitTrapOrigin, ScalarWindow, finish, publish_scalars};
     use crate::{
         code::{
             StagedProgram,
@@ -289,7 +289,7 @@ mod tests {
                 execution,
                 stopped: None,
             };
-            let control = (ScalarTrap::Trap.status(4).unwrap() as u64) << 32;
+            let control = (JitTrap::Trap.status(4).unwrap() as u64) << 32;
             let site = JitTrapOrigin::encode(0, 0).unwrap();
             // SAFETY: the exact active caller is published and the helper
             // traps at its verified word without borrowing any storage.

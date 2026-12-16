@@ -3898,6 +3898,47 @@ ranges, calls, origins and substitution. Sampled counted and cancellation
 routes, checked fixture formatting and ran the local implementation gates.
 Full suites and cross-platform coverage remain with CI.
 
+### NA04 terminal fixed-array faults
+
+A full-width failed comparison used to reenter the original array
+operation. The generated continuation reloaded roots and could loop
+back even though [Runtime](../crates/kagari-runtime/src/vm/arrays.rs)
+must report an invalid index. This also turned a read-only expansion
+into a speculative one. With room only for the outer frame,
+`items[0] += 1` followed by two calls ending at `items[index]` could
+report Scratch exhaustion while reconstructing the inner call.
+
+From scratch represent this as a terminal edge. Go 1.27.3's
+[boundsCheck](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssagen/ssa.go#L5473-L5553)
+separates the comparison and panic exit from the successor using the
+element. Kagari reports the selected body's word through the same
+negative status as arithmetic. Retain the unsigned in-range predicate
+through SSA range folding. In a speculative region still replay the
+untouched call. Only [opaque carriers](../crates/kagari-exec/src/abi/representation.rs)
+can reach direct reference stores. Other stores preserve the Host
+check between conversion and length validation. Installed Buffer
+operations keep provider recovery. Rebuild in-process native code
+and consumers of the renamed `JitTrap`.
+
+Same [field protocol](#na04-stable-fields-and-private-inputs) against
+the preceding implementation. Array alias median 6.852 to 5.373 us
+(5.348–5.461), pure 2.572 to 2.578 and mixed 4.312 to 4.339.
+Total text 3,244 to 3,028 bytes. Both indirect callbacks disappeared
+from the array core. One private edge and no warm publications.
+Hand CLIF still took 4.662 us. Kagari repeats the write length
+check and three stable reads after that branch. NA04 owns the
+remaining proof and placement work.
+
+A separate stripped SDK trace started a one-element array at nine.
+Read ten after increment, then fail at indices 1, 2^32 and u64::MAX,
+each at word zero of the inner selector, one entry and no helper.
+The next increment read fourteen. Force physical calls separately
+to preserve both shallow Scratch failures at their original caller PCs.
+Local tests cover both routes, cancellation and counted entries,
+late faults and ordered commits, packed and Unit access, Buffer
+vacancy, aliases, pending roots, calls, origins and substitution.
+Local implementation gates passed. Platform matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
