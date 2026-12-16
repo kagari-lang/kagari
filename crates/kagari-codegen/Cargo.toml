@@ -11,3 +11,4 @@ cancellation = ["kagari-exec/cancellation"]
 [dependencies]
 kagari-exec.workspace = true
 kagari-base.workspace = true
+kagari-types.workspace = true

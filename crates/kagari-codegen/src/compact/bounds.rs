@@ -1,4 +1,4 @@
-//! Relate an installed length to its exact receiver at guarded uses.
+//! Transfer strict unsigned bounds to array accesses and arithmetic.
 //! A positive unsigned comparison already checks the full index, even
 //! when the loop has a non-unit step or the preceding addition wrapped.
 use kagari_base::cancellation::{CancellationToken, Cancelled};
@@ -12,16 +12,26 @@ use kagari_exec::{
         operation::ScalarOperation,
     },
 };
+use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Array operation PCs proven safe for this body in its current image.
-/// The general entry cannot assume which length adapter is installed.
+/// Proven operations in a single checked graph. A length supplied by
+/// an installed intrinsic is valid only for the current image.
 #[derive(Default)]
-pub struct Bounds(BTreeSet<usize>);
+pub struct Bounds {
+    indexed: BTreeSet<usize>,
+    arithmetic: BTreeSet<usize>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Limit {
+    Constant(u64),
+    Length(u32),
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 struct Guard {
-    receiver: u32,
+    limit: Limit,
     index: u32,
 }
 
@@ -33,14 +43,19 @@ struct Incoming {
 
 impl Bounds {
     /// Whether the original array access at this word needs no bounds branch.
-    pub fn contains(&self, pc: usize) -> bool {
-        self.0.contains(&pc)
+    pub fn in_range(&self, pc: usize) -> bool {
+        self.indexed.contains(&pc)
     }
 
-    /// Join positive length comparisons after simultaneous edge renaming.
+    /// The exact arithmetic at this word fits its declared domain.
+    pub fn fits(&self, pc: usize) -> bool {
+        self.arithmetic.contains(&pc)
+    }
+
+    /// Join strict unsigned comparisons after simultaneous edge renaming.
     /// A missing predecessor proof leaves the original checked access.
     pub fn derive(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
-        let mut lengths = BTreeMap::new();
+        let mut limits = BTreeMap::new();
         let mut comparisons = BTreeMap::new();
         let mut incoming = vec![Incoming::default(); body.blocks.len()];
         for block in &body.blocks {
@@ -52,13 +67,16 @@ impl Bounds {
             for op in &block.instructions {
                 cancel.check()?;
                 match *op {
+                    JitInstruction::Constant { dst, bits } => {
+                        limits.insert(dst, Limit::Constant(bits));
+                    }
                     JitInstruction::Primitive {
                         kind: InstalledOp::Intrinsic(Intrinsic::Length, dst),
                         args,
                         ..
                     } => {
                         if let &[receiver] = args.deferred_roots(&body.ssa.operands) {
-                            lengths.insert(dst, receiver);
+                            limits.insert(dst, Limit::Length(receiver));
                         }
                     }
                     JitInstruction::Numeric {
@@ -69,7 +87,7 @@ impl Bounds {
                             },
                         dst,
                         lhs: ScalarOperand::Slot(index),
-                        rhs: Some(ScalarOperand::Slot(limit)),
+                        rhs: Some(limit),
                         ..
                     } => {
                         comparisons.insert(dst, (index, limit));
@@ -88,16 +106,16 @@ impl Bounds {
                 ..
             } = block.terminator
                 && let Some(&(index, limit)) = comparisons.get(&id)
-                && let Some(&receiver) = lengths.get(&limit)
+                && let Some(limit) = resolve(limit, &limits)
             {
-                edges.push((from, yes, Guard { receiver, index }));
+                edges.push((from, yes, Guard { limit, index }));
             }
         }
 
         // Count each incoming edge once. Both arms of a branch to the
         // same destination count, but only one can carry a proof. Entry
         // has an implicit ABI edge. A cycle cannot prove itself.
-        let mut proven = BTreeSet::new();
+        let mut proven = Self::default();
         while let Some((from, to, guard)) = edges.pop() {
             cancel.check()?;
             if to == 0 {
@@ -117,24 +135,72 @@ impl Bounds {
             }
             for op in &block.instructions {
                 cancel.check()?;
-                if let JitInstruction::Array {
-                    pc,
-                    receiver,
-                    index,
-                    bounds,
-                    ..
-                } = *op
-                    && bounds != ArrayBounds::InRange
-                    && guard == (Guard { receiver, index })
-                {
-                    proven.insert(pc);
-                }
+                proven.record(guard, op, &limits);
             }
             if let ScalarTerminator::Jump { target, .. } = block.terminator {
                 edges.push((to, target, guard));
             }
         }
-        Ok(Self(proven))
+        Ok(proven)
+    }
+
+    fn record(&mut self, guard: Guard, op: &JitInstruction, limits: &BTreeMap<u32, Limit>) {
+        match *op {
+            JitInstruction::Array {
+                pc,
+                receiver,
+                index,
+                bounds,
+                ..
+            } if guard.index == index && guard.limit.covers(receiver, bounds) => {
+                self.indexed.insert(pc);
+            }
+            JitInstruction::Numeric {
+                pc,
+                op:
+                    ScalarOperation::Integer {
+                        domain: IntegerType::U64,
+                        op: IntegerBinaryOp::Add,
+                    },
+                lhs: ScalarOperand::Slot(lhs),
+                rhs: Some(rhs),
+                ..
+            } if lhs == guard.index
+                && let Some(Limit::Constant(step)) = resolve(rhs, limits)
+                && guard.limit.permits_add(step) =>
+            {
+                self.arithmetic.insert(pc);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn resolve(value: ScalarOperand, limits: &BTreeMap<u32, Limit>) -> Option<Limit> {
+    match value {
+        ScalarOperand::Immediate(n) => Some(Limit::Constant(u64::try_from(n).ok()?)),
+        ScalarOperand::Slot(id) => limits.get(&id).copied(),
+    }
+}
+
+impl Limit {
+    fn covers(self, receiver: u32, bounds: ArrayBounds) -> bool {
+        match (self, bounds) {
+            (_, ArrayBounds::InRange) => false,
+            (Self::Length(id), _) => receiver == id,
+            (Self::Constant(n), ArrayBounds::Exact(count)) => n <= u64::from(count),
+            (Self::Constant(_), ArrayBounds::Dynamic) => false,
+        }
+    }
+
+    // Only the successful comparison refines this particular index.
+    // No recurrence, progress or non-wrapping backedge is assumed.
+    fn permits_add(self, step: u64) -> bool {
+        let exclusive = match self {
+            Self::Constant(n) => n,
+            Self::Length(_) => u64::from(u32::MAX),
+        };
+        exclusive.saturating_sub(1).checked_add(step).is_some()
     }
 }
 
@@ -157,11 +223,11 @@ impl Guard {
             cancel.check()?;
             // A loop can overwrite the very parameter tested last time.
             // Compare against both original IDs, never a partially renamed pair.
-            if value == self.receiver {
-                next.receiver = param;
+            if self.limit == Limit::Length(value) {
+                next.limit = Limit::Length(param);
             } else if value == self.index {
                 next.index = param;
-            } else if param == self.receiver || param == self.index {
+            } else if self.limit == Limit::Length(param) || param == self.index {
                 return Ok(None);
             }
         }
@@ -177,8 +243,7 @@ mod tests {
         jit::{BlockParams, CallArgs, JitBlock, JitSlot, NativeSsa, Transfer},
     };
 
-    #[test]
-    fn every_input_must_check_the_selected_pair() {
+    fn guarded_loop() -> JitBody {
         // SSA fragment. On the first edge i0 < a.len(), on the back
         // edge i1 < b.len(). The header selects both array and index.
         let mut params = BlockParams::default();
@@ -234,7 +299,7 @@ mod tests {
         let mut header = check(1, 3, 6, 2);
         header.parameters = params;
         header.instructions.insert(0, access);
-        let mut body = JitBody {
+        JitBody {
             overflow: Default::default(),
             export_leaf: None,
             scalar_receiver: false,
@@ -267,9 +332,14 @@ mod tests {
                     },
                 ),
             ],
-        };
+        }
+    }
+
+    #[test]
+    fn every_input_must_check_the_selected_pair() {
+        let mut body = guarded_loop();
         let cancel = CancellationToken::default();
-        let proven = |body: &JitBody| Bounds::derive(body, &cancel).unwrap().contains(10);
+        let proven = |body: &JitBody| Bounds::derive(body, &cancel).unwrap().in_range(10);
         assert!(proven(&body));
 
         // Testing the old array on the last edge gives no bound on b.
@@ -282,5 +352,51 @@ mod tests {
         };
         *no = 2;
         assert!(!proven(&body));
+    }
+
+    #[test]
+    fn a_literal_limit_bounds_the_access_and_the_step_independently() {
+        let mut body = guarded_loop();
+        let cancel = CancellationToken::default();
+        // Both incoming comparisons use four. Even a very large step
+        // can fit, but the array must still contain index three.
+        body.blocks[0].instructions[0] = JitInstruction::Constant { dst: 4, bits: 4 };
+        let header = &mut body.blocks[1].instructions;
+        header[1] = JitInstruction::Constant { dst: 6, bits: 4 };
+        let set_extent = |body: &mut JitBody, count| {
+            let JitInstruction::Array { bounds, .. } = &mut body.blocks[1].instructions[0] else {
+                unreachable!()
+            };
+            *bounds = ArrayBounds::Exact(count);
+        };
+        header.extend([
+            JitInstruction::Constant {
+                dst: 11,
+                bits: u64::MAX - 3,
+            },
+            JitInstruction::Numeric {
+                pc: 13,
+                op: ScalarOperation::Integer {
+                    domain: IntegerType::U64,
+                    op: IntegerBinaryOp::Add,
+                },
+                dst: 12,
+                lhs: ScalarOperand::Slot(9),
+                rhs: Some(ScalarOperand::Slot(11)),
+            },
+        ]);
+        set_extent(&mut body, 3);
+        let narrow = Bounds::derive(&body, &cancel).unwrap();
+        assert!(!narrow.in_range(10));
+        assert!(narrow.fits(13));
+
+        set_extent(&mut body, 4);
+        body.blocks[1].instructions[3] = JitInstruction::Constant {
+            dst: 11,
+            bits: u64::MAX - 2,
+        };
+        let wide = Bounds::derive(&body, &cancel).unwrap();
+        assert!(wide.in_range(10));
+        assert!(!wide.fits(13));
     }
 }

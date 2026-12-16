@@ -242,6 +242,11 @@ impl BodyLowering<'_> {
         lhs: ir::Value,
         rhs: ir::Value,
     ) -> Result<ir::Value, BackendCompileError> {
+        if let Exit::Trap(pc) = exit
+            && self.operation_plan().bounds.fits(pc)
+        {
+            return Ok(plain(&mut self.builder, op, lhs, rhs));
+        }
         let (value, overflow) = match (op, self.overflow, signed) {
             (_, Wrapping, _) => return Ok(plain(&mut self.builder, op, lhs, rhs)),
             (Add, Checked, true) => self.builder.ins().sadd_overflow(lhs, rhs),
