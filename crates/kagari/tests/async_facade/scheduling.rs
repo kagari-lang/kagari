@@ -423,6 +423,7 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
     let lowering = options.lowering.clone();
     let shared = link(&first, options, &cancel).into_shared();
     let run = shared.bind::<(bool, i32), i32>("run").unwrap();
+    let indirect = shared.bind::<(i32,), i32>("indirect").unwrap();
     let saved = shared.bind::<(), i32>("saved").unwrap();
     let parked = shared
         .bind_async::<(FutureRoot<i32>,), i32>("parked")
@@ -441,6 +442,19 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
     assert_eq!(at.function().declaration.name(), Some("calculate"));
     assert_eq!(at.word_pc(), 0);
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 17);
+    assert_eq!(actor.call(indirect, (2,)).unwrap(), 7 + 7 + 7);
+    if HELPER_ENTRIES == 0 {
+        // Observation must still visit indirect, relay and leaf separately.
+        actor.start_backend_observation();
+        assert_eq!(actor.call(indirect, (2,)).unwrap(), 7 + 7 + 7);
+        assert_eq!(actor.take_backend_observation().unwrap().interpreted, 3);
+    }
+    let error = actor.call(indirect, (i32::MAX,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        error.location().unwrap().function().declaration.name(),
+        Some("indirect")
+    );
     let (input, done) = actor.pending::<i32>().unwrap();
     let task = actor
         .submit_with_cancel(parked, (&input,), &cancel)
@@ -461,7 +475,10 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
         }
         x + 1",
         )
-        .replace("before + p.hp + d", "before + p.hp + d + 100");
+        .replace("before + p.hp + d", "before + p.hp + d + 100")
+        // Neither indirect nor relay changes. Only leaf invalidates
+        // the transitive proof that ACTIVE.hp survives the call.
+        .replace("x + 3", "ACTIVE.hp = 19; x + 4");
     let checked = session
         .check_file_replacement(&first, URI.into(), successor, &cancel)
         .unwrap();
@@ -476,6 +493,7 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
     assert_eq!(task.outcome().unwrap().result().unwrap(), 29);
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 29);
+    assert_eq!(actor.call(indirect, (2,)).unwrap(), 7 + 19 + 8);
     assert_eq!(actor.call_with_cancel(run, (true, 2), &cancel).unwrap(), 29);
     assert_eq!(
         actor.call_with_cancel(run, (false, 2), &cancel).unwrap(),

@@ -7189,6 +7189,34 @@ park/resume with current inner calls. Revalidate transitive dependencies
 or execute the original read without replaying the call. Resume testing
 here uses the scheduler. Native resume coverage remains in NA08.
 
+**Field checkpoint 2026-12-16.** Use the
+[scheduler fixture](../crates/kagari/tests/fixtures/embedding/async/selected-effects.kgr)
+with JIT off, checked Release input in the SDK test profile. To avoid
+disabling substitution, trace the completed scalar field load in the
+Apple ARM64 segment with LLDB, grouping hits by frame and instruction.
+The initial call and retained closure each read 7 once. Following
+replacement, the resumed task, retained closure and fresh alias each
+read 7 then 19. Distinct inputs read 7 twice. The existing immediate
+successor substitution already covers this case.
+
+Evaluating `x * 2` before argument staging instead restored two loads.
+Both projections lacked the prior value. Allow checked scalar evaluation,
+literal loads and scalar copies while the receiver and first result are
+intact. An overwritten slot, changed receiver or incoming bypass still
+prevents reuse. No new VM state. Through a relay and a leaf, the VM now
+reads once, including on multiplication overflow. Observation sees all
+three frames. After replacing only the leaf with a writer, the two loads
+return 7 and 19 and the result is 34. The scheduler control without
+JIT and two counted JIT controls passed, along with fixture formatting,
+structure, formatting, workspace Clippy and diff checks.
+
+Keep an intervening operation *after* the call conservative. Computing
+`d * x` before the second read took two loads on success and only one
+on overflow. The normal return PC alone cannot establish substitution.
+Passing an unused reference through another helper also loses the scalar
+summary. Neither warrants a flag on every dispatch or moving a check.
+Revisit with D only if a guarded continuation can prove the binding.
+
 **Exit before integrating shared proofs into NA06.** Compare canonical
 and inline projections from the same verified product. Preserve ordinary targets, range and
 variant proofs independently of expansion budgets. Keep installation-only

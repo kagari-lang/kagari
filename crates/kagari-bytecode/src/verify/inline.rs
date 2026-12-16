@@ -49,8 +49,8 @@ pub struct FieldReuse {
 
 // A complete expression can trap or read, but cannot write or call out.
 // Keep this product-local effect separate from native transfer requirements.
-// Within a block argument staging touches only the outgoing window. No
-// other operation may intervene between the read, call and second read.
+// Preserve the first result through scalar argument evaluation, without
+// moving any of its checks. The call still owns only its immediate successor.
 pub(super) fn field_reuses(
     flows: &[VerifiedFlow],
     decoded: &[Vec<DecodedInstruction>],
@@ -67,7 +67,9 @@ pub(super) fn field_reuses(
             for (ordinal, pair) in range.clone().zip(code[range].windows(2)) {
                 cancel.check().map_err(|_| VerifyError::Cancelled)?;
                 let op = pair[0];
-                if matches!(op.opcode, Opcode::MoveToOutRef | Opcode::MoveToOutScalar) {
+                if let Some((source, _)) = prior
+                    && preserves_field_input(op, source)
+                {
                     continue;
                 }
                 if op.opcode == Opcode::CallDirect
@@ -92,6 +94,20 @@ pub(super) fn field_reuses(
         }
     }
     Ok(sites)
+}
+
+// The receiver is a local reference. Outgoing staging cannot overwrite it
+// or the earlier scalar. A checked scalar operation can only kill that
+// scalar on its successful continuation. Any other effect ends the proof.
+fn preserves_field_input(op: DecodedInstruction, source: u32) -> bool {
+    let dst = match (op.opcode, op.operands) {
+        (Opcode::MoveToOutRef | Opcode::MoveToOutScalar, _) => return true,
+        (Opcode::MoveScalar, Operands::Ab { a, .. }) => a,
+        (Opcode::LoadImmI, Operands::Imm { dst, .. }) => dst,
+        (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, .. }) => reg,
+        _ => return scalar_operation(op).is_some_and(|numeric| numeric.dst != source),
+    };
+    dst != source
 }
 
 fn scalar_field(op: DecodedInstruction) -> Option<(u32, (u32, u32, AggregateMember))> {

@@ -676,7 +676,7 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///selected-effects.kgr", SOURCE, &cancel);
     let id = function_ref(&product, "score");
-    let check = |product: &VerifiedCompactProgram, eligible: bool| {
+    let check = |product: &VerifiedCompactProgram, id, eligible: bool| {
         for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
             let body = jit::project(product, id, policy, &cancel).unwrap().unwrap();
             let reads = body
@@ -698,7 +698,8 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
             assert_eq!(prior, eligible.then_some(first));
         }
     };
-    check(&product, true);
+    check(&product, id, true);
+    check(&product, function_ref(&product, "indirect"), true);
     let ops = product.instructions(id).unwrap();
     let [first, _, _, call, after, add, ..] = ops else {
         panic!("missing score sequence")
@@ -744,10 +745,21 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
         .as_words()[0];
     project_evidence(&mut recycled, &cancel).unwrap();
     let recycled = VerifiedCompactProgram::new(recycled, &cancel).unwrap();
-    check(&recycled, false);
+    check(&recycled, id, false);
+    // A calculation before staging can also overwrite the first read.
+    let overwritten = SOURCE.replacen("val before = p.hp;", "val before = p.hp * x;", 1);
+    let overwritten = compile("memory:///selected-effects.kgr", &overwritten, &cancel);
+    let [read, multiply, ..] = overwritten.instructions(id).unwrap() else {
+        panic!("missing read and multiply")
+    };
+    assert!(matches!(
+        (read.operands, multiply.operands),
+        (Operands::AggregateRead { dst, .. }, Operands::Abc { a, .. }) if a == dst
+    ));
+    check(&overwritten, id, false);
     let other = SOURCE.replace("val after = p.hp;", "val after = enemy.hp;");
     let other = compile("memory:///selected-effects.kgr", &other, &cancel);
-    check(&other, false);
+    check(&other, id, false);
     // An edge entering the call may bypass the first load entirely.
     let join = SOURCE.replacen(
         "val before = p.hp;",
@@ -755,8 +767,13 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
         1,
     );
     let join = compile("memory:///selected-effects.kgr", &join, &cancel);
-    check(&join, false);
-    for (product, expected) in [(recycled, 2 + 7 + 3), (other, 7 + 9 + 3), (join, 2 + 7 + 3)] {
+    check(&join, id, false);
+    for (product, expected) in [
+        (recycled, 2 + 7 + 3),
+        (overwritten, 14 + 7 + 3),
+        (other, 7 + 9 + 3),
+        (join, 2 + 7 + 3),
+    ] {
         let program = link_jit(product, &cancel);
         let run = program.bind::<(bool, i32), i32>("run").unwrap();
         let mut actor = program.runtime(Default::default());
