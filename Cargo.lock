@@ -714,6 +714,7 @@ dependencies = [
  "kagari-codegen",
  "kagari-exec",
  "kagari-types",
+ "object 0.40.0",
 ]
 
 [[package]]

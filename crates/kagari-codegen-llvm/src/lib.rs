@@ -1,6 +1,7 @@
 //! Offline LLVM lowering of independently verified Compact SSA.
 mod function;
 mod integer;
+pub mod win64;
 
 use function::Function;
 use kagari_base::cancellation::CancellationToken;
