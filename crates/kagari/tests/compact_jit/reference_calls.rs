@@ -1173,4 +1173,19 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     );
     assert_eq!(actor.call(read, (&items,)).unwrap(), 47);
     assert_eq!(actor.call(ratio, (&items, 3, 2)).unwrap(), 25);
+
+    // Rebind the same literal on the second trip. Each pair shares a
+    // live cell and an immutable snapshot of the trip's starting value.
+    let steps = program.bind::<(i32,), i32>("captured_steps").unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(steps, (1,)).unwrap(), 27);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted), (11, 0));
+    let before = actor.jit_entries();
+    // 2 -> 4 -> 10, then 10 -> 21 -> 52.
+    assert_eq!(actor.call(steps, (2,)).unwrap(), 52);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 11 } else { 1 }
+    );
 }

@@ -52,6 +52,13 @@ use kagari_exec::{
 use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy};
 use std::{collections::BTreeMap, mem::offset_of, ops::Range};
 
+// Ordered reference and scalar prefixes from one live closure.
+#[derive(Default)]
+struct Captures {
+    refs: Vec<ir::Value>,
+    scalars: Vec<ir::Value>,
+}
+
 pub(crate) fn define(
     module: &mut impl Module,
     symbol: Option<&str>,

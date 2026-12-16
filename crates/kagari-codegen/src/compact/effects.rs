@@ -4,8 +4,8 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        ConstructorKind, DirectCall, EnumOp, EnumPayload, JitBody, JitInstruction, JitSlot,
-        NativeEffect, ScalarTerminator,
+        ClosureInputs, ConstructorKind, DirectCall, EnumOp, EnumPayload, JitBody, JitInstruction,
+        JitSlot, NativeEffect, ScalarTerminator,
     },
 };
 use std::collections::BTreeMap;
@@ -51,7 +51,15 @@ impl Summary {
 /// Generated bodies known from exact reference definitions in one
 /// invocation. Never keep a receiver address or a captured value.
 #[derive(Default)]
-pub struct Closures(BTreeMap<u32, usize>);
+pub struct Closures(BTreeMap<u32, Closure>);
+
+#[derive(Clone, Copy)]
+struct Closure {
+    target: usize,
+    // Keep the definition in the expansion's outermost caller, even
+    // when several forwarding bodies give it different local names.
+    receiver: u32,
+}
 
 impl Closures {
     /// Start an ordered expansion if all unconditional effects allow it.
@@ -81,8 +89,8 @@ impl Closures {
             .iter()
             .enumerate()
         {
-            if let Some(&target) = self.0.get(src) {
-                inputs.insert((base + i) as u32, target);
+            if let Some(&closure) = self.0.get(src) {
+                inputs.insert((base + i) as u32, closure);
             }
         }
         (!inputs.is_empty()).then_some(Self(inputs))
@@ -90,10 +98,18 @@ impl Closures {
 
     /// A singleton list or matching signature alone proves nothing.
     /// Only a generated constructor in this installation pins a body.
-    pub fn select(&self, group: &[DirectCall]) -> Option<usize> {
-        let receiver = group.first()?.captures?.receiver;
-        let target = *self.0.get(&receiver)?;
-        group.iter().position(|site| site.target == target)
+    /// Return the arm and its capture layout bound to the outer receiver.
+    pub fn select(&self, group: &[DirectCall]) -> Option<(usize, ClosureInputs)> {
+        let local = group.first()?.captures?.receiver;
+        let closure = self.0.get(&local)?;
+        let arm = group
+            .iter()
+            .position(|site| site.target == closure.target)?;
+        let inputs = ClosureInputs {
+            receiver: closure.receiver,
+            ..group[arm].captures?
+        };
+        Some((arm, inputs))
     }
 }
 
@@ -167,7 +183,14 @@ fn local(
             if let JitInstruction::Allocate(plan) = op
                 && let ConstructorKind::Closure(wire) = plan.site.kind
             {
-                summary.closures.0.insert(plan.site.dst, wire.index());
+                let receiver = plan.site.dst;
+                summary.closures.0.insert(
+                    receiver,
+                    Closure {
+                        target: wire.index(),
+                        receiver,
+                    },
+                );
             }
             if required.unconditional == NativeEffect::Runtime {
                 continue;

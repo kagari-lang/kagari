@@ -583,16 +583,13 @@ impl BodyLowering<'_> {
         credit: Option<ir::Value>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ir::Value>, BackendCompileError> {
-        let (captured_refs, captured_scalars) = match site.captures {
-            Some(inputs) => self.captures(inputs)?,
-            None => (Vec::new(), Vec::new()),
-        };
+        let captures = self.captures(site.captures)?;
         let body = self
             .bodies
             .get(site.target)
             .and_then(Option::as_ref)
             .ok_or_else(|| internal_error("unknown direct target"))?;
-        if captured_refs.len() + usize::from(site.args.roots) != body.ref_count {
+        if captures.refs.len() + usize::from(site.args.roots) != body.ref_count {
             return Err(internal_error("inconsistent direct root arity"));
         }
         let mut inputs = abi::inputs(body, self.vmctx, credit);
@@ -608,13 +605,13 @@ impl BodyLowering<'_> {
             } else {
                 body.refs.len()
             };
-            self.populate_roots(site, top, root_count, &captured_refs, cancel)?;
+            self.populate_roots(site, top, root_count, &captures.refs, cancel)?;
             inputs.extend([top, self.push_child(site)]);
         } else {
-            inputs.extend(captured_refs);
+            inputs.extend(captures.refs);
             self.root_arguments(site.args, &mut inputs)?;
         }
-        self.bind_scalars(site, body, &captured_scalars, |_, _, value| {
+        self.bind_scalars(site, body, &captures.scalars, |_, _, value| {
             inputs.push(value);
             Ok(())
         })?;
