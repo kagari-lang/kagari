@@ -447,7 +447,7 @@ fn charge(body: &JitBody, budget: usize) -> Option<usize> {
     body.blocks.iter().try_fold(left, |rest, b| {
         let left = rest.checked_sub(1)?.checked_sub(b.instructions.len())?;
         let left = b.instructions.iter().try_fold(left, |rest, op| match op {
-            JitInstruction::Dispatch(group) => rest.checked_sub(group.len()),
+            JitInstruction::Dispatch(group) => rest.checked_sub(group.arms.len()),
             _ => Some(rest),
         })?;
         match &b.terminator {

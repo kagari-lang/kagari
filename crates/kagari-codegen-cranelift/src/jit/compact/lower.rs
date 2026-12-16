@@ -533,7 +533,7 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::StageRoot { dst, src } => self.stage_copy(dst, src)?,
             JitInstruction::Call(site) => self.ordinary_call(site, cancel)?,
 
-            JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
+            JitInstruction::Dispatch(ref group) => self.dispatch(&group.arms, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,

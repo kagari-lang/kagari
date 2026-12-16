@@ -32,7 +32,7 @@ use std::fmt::Write;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
-    slice,
+    mem, slice,
 };
 
 pub(super) const REGION_BUDGET: usize = 128;
@@ -264,6 +264,39 @@ pub(super) fn prepare(
         let calls = select_expansions(i, body, bodies, &mut plans, cancel)?;
         pending.push((i, body, calls));
     }
+    // Select exact expansions across the image before spending any
+    // growth on predictions derived from those same incoming edges.
+    // Partial expansions retain a callable fallback.
+    if pending
+        .iter()
+        .any(|(_, _, calls)| !calls.predictions.is_empty())
+    {
+        let mut needed = vec![false; plans.len()];
+        for (_, _, calls) in &pending {
+            check_cancel(cancel)?;
+            for &(site, _) in &calls.surviving {
+                check_cancel(cancel)?;
+                if site.args.roots != 0 {
+                    needed[site.target] = true;
+                }
+            }
+        }
+        for (i, body, calls) in &mut pending {
+            check_cancel(cancel)?;
+            if needed[*i] && !calls.predictions.is_empty() {
+                let predictions = mem::take(&mut calls.predictions);
+                select_sites(
+                    *i,
+                    body,
+                    bodies,
+                    &mut plans,
+                    calls,
+                    predictions.into_iter().map(|op| (false, op)),
+                    cancel,
+                )?;
+            }
+        }
+    }
     let stack_order = resolve_exposure(&pending, &mut plans, cancel)?;
     for (i, body, calls) in pending {
         check_cancel(cancel)?;
@@ -279,6 +312,7 @@ pub(super) fn prepare(
 struct Pending<'a> {
     remaining: usize,
     surviving: Vec<(&'a DirectCall, bool)>,
+    predictions: Vec<&'a JitInstruction>,
 }
 
 /// Choose complete regions using installed effects, independent of declaration order.
@@ -289,9 +323,11 @@ fn select_expansions<'a>(
     plans: &mut [Plan],
     cancel: &CancellationToken,
 ) -> Result<Pending<'a>, BackendCompileError> {
-    let mut remaining = REGION_BUDGET;
-    let mut surviving = Vec::new();
-    let mut factories = Vec::new();
+    let mut pending = Pending {
+        remaining: REGION_BUDGET,
+        surviving: Vec::new(),
+        predictions: Vec::new(),
+    };
     // A standalone callee loses the caller's exact argument and needs
     // Runtime for its callback. Try to remove that boundary before
     // spending the same growth budget on ordinary machine edges.
@@ -302,7 +338,39 @@ fn select_expansions<'a>(
         .has_bindings()
         .then(|| ops.clone());
     let first = forwarded.into_iter().flatten().map(|op| (true, op));
-    for (binding_pass, op) in first.chain(ops.map(|op| (false, op))) {
+    let mut predictions = Vec::new();
+    let ordinary = ops.filter(|op| {
+        if matches!(op, JitInstruction::Dispatch(group) if group.from_input) {
+            predictions.push(*op);
+            return false;
+        }
+        true
+    });
+    select_sites(
+        i,
+        body,
+        bodies,
+        plans,
+        &mut pending,
+        first.chain(ordinary.map(|op| (false, op))),
+        cancel,
+    )?;
+    pending.predictions = predictions;
+    Ok(pending)
+}
+
+fn select_sites<'a>(
+    i: usize,
+    body: &'a JitBody,
+    bodies: &[Option<JitBody>],
+    plans: &mut [Plan],
+    pending: &mut Pending<'a>,
+    ops: impl Iterator<Item = (bool, &'a JitInstruction)>,
+    cancel: &CancellationToken,
+) -> Result<(), BackendCompileError> {
+    let mut factories = Vec::new();
+    let mut remaining = pending.remaining;
+    for (binding_pass, op) in ops {
         check_cancel(cancel)?;
         if binding_pass && !matches!(op, JitInstruction::Direct(site) if site.args.roots != 0) {
             continue;
@@ -322,7 +390,7 @@ fn select_expansions<'a>(
                 continue;
             }
             JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
-            JitInstruction::Dispatch(group) => (group.as_ref(), true),
+            JitInstruction::Dispatch(group) => (group.arms.as_ref(), true),
             // Only the current entry may assume the installed adapter.
             JitInstruction::Primitive { kind, .. } if kind.effect() != NativeEffect::Runtime => {
                 if plans[i].expansion == Expansion::None {
@@ -449,7 +517,7 @@ fn select_expansions<'a>(
                         .unwrap();
                     }
                 }
-                surviving.push((site, dynamic));
+                pending.surviving.push((site, dynamic));
             }
         }
     }
@@ -477,10 +545,8 @@ fn select_expansions<'a>(
             plans[i].fields.insert(object.home, object.words);
         }
     }
-    Ok(Pending {
-        remaining,
-        surviving,
-    })
+    pending.remaining = remaining;
+    Ok(())
 }
 
 /// Close the unframed proof over surviving direct edges. Calls left by
@@ -547,6 +613,7 @@ fn link_calls(
     let Pending {
         mut remaining,
         surviving,
+        ..
     } = pending;
     // Keep the public result pointer out of an expanded loop.
     // A different batch can still call a target fully expanded in this image.

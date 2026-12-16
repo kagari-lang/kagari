@@ -43,7 +43,7 @@ impl ClosureTags {
                 let JitInstruction::Dispatch(group) = op else {
                     continue;
                 };
-                for site in group {
+                for site in &group.arms {
                     let tag = &mut bodies[site.target].closure_tag;
                     if *tag == 0 && projected[site.target].is_some() {
                         *tag = 1;

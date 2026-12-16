@@ -7630,6 +7630,102 @@ edge as evidence for a surviving call.
   or unmeasured required cases open. Record the first expensive transition
   and its owner before reconsidering budgets.
 
+**First single-machine control, 2026-12-17.** The following checked
+source isolates a surviving body. Compare with the negative branch
+removed. Append seven or eight public factories of the form
+`pub fn make1() -> fn(i32) -> i32 { |n| n - 1 }` with distinct suffixes
+and constants. None runs. The ninth compatible closure changes no input.
+
+```text
+pub fn run(n: i32, f: fn(i32) -> i32) -> i32 {
+    if n < 0 { val cold: [i32] = [n; 2]; return cold[0i32]; }
+    var i = 0;
+    var total = 0;
+    while i < n { total += f(i); i += 1; }
+    total
+}
+pub fn apply(x: i32) -> i32 { run(50003, |i| i + x) }
+fn main() -> i32 { apply(1) }
+```
+
+At `d798e32e9`, the cold allocation prevents complete expansion of
+`run`. At eight candidates, the standalone body can check each tag.
+At nine, [projection](../crates/kagari-bytecode/src/native/jit/dispatch.rs)
+skipped the incoming parameter on the assumption that the caller would
+expand it. Wire 0 PC 11 then ran `CallClosure` through Runtime 50,003
+times, with zero interpreted entries. Removing the branch hid this gap.
+Suppressing expansion exposed it even in the smaller body at PC 5.
+The verified SSA constructor and argument were already available.
+
+Use [one input mapping](../crates/kagari-exec/src/jit.rs) for exact
+[expansion bindings](../crates/kagari-codegen/src/compact/effects.rs)
+and speculative arms. For overfull signatures, keep bounded predictions
+per receiving body, signature and formal SSA input. Local joins still
+use the pooled group. The [planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+first selects ordinary expansions across the image. Spend residual
+growth on the new predictions only for a body with a surviving incoming
+call carrying references. This is a conservative profitability test.
+Other calls to the body may pass different closures. Every arm still
+checks the live tag and uses live captures. Keep the ordinary miss,
+existing 8/128 limits, KBC and frame admission. Recompute exposure
+over the selected edges. Generating arms even for fully expanded
+callers raised nine-candidate Vec from 60.36 to 64.43 µs in the first
+comparison. Reject that version.
+
+**Local measurement.** Apple M1 Max, macOS 26.6.2 arm64, Rust 1.100.0,
+workspace Release with default build parallelism, `kagari-bench`
+source, jit and stdlib, eager JIT, default GC, 32 MiB actor, cancellation
+off. Build once per input with `kg build --release --overflow-checks on`.
+Reuse each stripped KBC across the baseline and working tree. Link
+after verification. Check observed frames separately and time a fresh
+actor without tracing. Four fresh process pairs in AB, BA, BA, AB order,
+serial, warm file cache, one warm and five measured batches of six
+entries. Execution is the median of process medians per entry. Vec
+repeats `values.iter().for_each(add)` on integers 1–8 for 6,251 rounds
+with a captured sum and unused matching factories. Results were
+1,250,175,006 and 225,036 respectively.
+
+| Input | Execution µs before → after | After range µs | Link ms before → after | Text bytes before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Plain 8 | 44.42 → 46.19 | 45.53–48.10 | 2.85 → 2.76 | 3452 → 3452 |
+| Plain 9 | 44.49 → 46.31 | 45.49–49.32 | 2.24 → 2.25 | 3204 → 3212 |
+| Cold branch 8 | 47.10 → 48.79 | 47.50–49.54 | 2.75 → 2.82 | 3832 → 3832 |
+| Cold branch 9 | 5929.38 → 48.96 | 47.51–50.17 | 2.25 → 2.83 | 3544 → 3896 |
+| Vec 8 | 58.91 → 57.28 | 57.12–57.76 | 40.81 → 41.25 | 71088 → 71088 |
+| Vec 9 | 60.58 → 58.45 | 57.65–60.96 | 40.22 → 40.42 | 70908 → 70916 |
+
+For the cold nine-target input the paired after/before range was
+0.0080–0.0085. The change costs 352 bytes and about 0.58 ms of link
+time in this input. The other scalar medians rose 3.6–4.1%, including
+unchanged text sizes. Repeating with reversed pair order and batches
+of 60 gave 41.98 → 41.77 µs for plain 8, 42.12 → 42.43 for plain 9,
+48.40 → 48.41 for cold 8 and 60.27 → 58.58 for Vec 9. The scalar
+slowdowns did not repeat. These probes establish no suite-wide speedup.
+
+A separate temporary `jit-dump` build disabled substitution after
+target collection and independently suppressed full and partial regions.
+All four modes returned the same sum on direct increment, captured
+increment at 1/8/9, both cold variants, a stable interface increment
+and a getter. With both off, the direct and interface cases recorded
+50,004 private calls including one wrapper. The closure cases recorded
+50,005 including two wrappers, one outer entry and no Runtime loop
+dispatches. The cold nine-target CLIF calls the guarded child and
+arm64 `bl` lands at its recorded entry. The ordinary miss remains.
+In normal mode that callback expands inside the surviving `run`.
+
+The [regression](../crates/kagari/tests/compact_jit/fields.rs) gives
+[the loop](../crates/kagari/tests/fixtures/embedding/jit/forwarded-loop.kgr)
+two same-signature inputs. Overflow one input and pass an unseen factory
+result to the other. Cold allocations keep both calls present. Normal
+execution requires one outer entry on the hit, private counting requires
+14 physical entries, and cancellation retains 14 polled entries.
+Local `compact_jit` checks passed for 10 normal cases covering these
+routes, captures, traps, retained code and reload, and four focused
+cases each with private counting and cancellation. P0 stays open for
+repeatable preparation controls, the matched called-CLIF bound, memory,
+remaining managed and lifecycle cases and independent workload checks.
+Windows and the full CI matrices remain unverified here.
+
 ##### NA05-C JIT inline budget allocation
 
 **Queued after the [native call P0](#na05-c-p0-native-call-protocol).**

@@ -262,7 +262,7 @@ impl CodePreparation<'_> {
                             site.slot = slots.wire_to_stable[site.target];
                         }
                         JitInstruction::Dispatch(ref mut group) => {
-                            for site in group {
+                            for site in &mut group.arms {
                                 if let Some(inputs) = &mut site.captures {
                                     inputs.dispatch_tag = bodies[site.target].closure_tag;
                                 }

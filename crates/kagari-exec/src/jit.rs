@@ -298,7 +298,7 @@ pub enum JitInstruction {
     Direct(Box<DirectCall>),
     /// A bounded group of exact-signature generated bodies. Dispatch
     /// requires a live closure in the current image on every execution.
-    Dispatch(Box<[DirectCall]>),
+    Dispatch(ClosureDispatch),
     /// A bounded substitution in the exact image, with its original call on a miss.
     Inline(Box<InlineCall>),
     /// An installed, non-reentrant operation on evaluated arguments.
@@ -618,6 +618,15 @@ impl CallSite {
     }
 }
 
+/// Guarded predictions in one image. An input-specific group only
+/// describes callers that pass constructors to this formal. It has
+/// no value for standalone code if all those callers expand the body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClosureDispatch {
+    pub arms: Box<[DirectCall]>,
+    pub from_input: bool,
+}
+
 /// Verified caller inputs. The selected body owns its frame layout.
 /// Read live captures before
 /// user parameters, including when constructing a private native frame.
@@ -633,6 +642,23 @@ pub struct DirectCall {
     pub target: usize,
     pub result: JitSlot,
     pub args: CallArgs,
+}
+
+impl DirectCall {
+    /// Pair each explicit reference input in the callee with its evaluated
+    /// SSA definition in the caller. Captures precede the explicit inputs.
+    pub fn forwarded_roots<'a>(
+        &self,
+        caller: &'a JitBody,
+        child: &JitBody,
+    ) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let base = child.param_count + self.captures.map_or(0, |c| usize::from(c.refs));
+        self.args
+            .deferred_roots(&caller.ssa.operands)
+            .iter()
+            .enumerate()
+            .map(move |(i, &src)| ((base + i) as u32, src))
+    }
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.

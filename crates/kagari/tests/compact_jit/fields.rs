@@ -932,6 +932,33 @@ fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
 }
 
 #[test]
+fn surviving_loop_predicts_each_closure_input_separately() {
+    let cancel = CancellationToken::default();
+    // Overflow the first callback's group. The loop's single constructor
+    // is still useful, but callers passing a factory result must miss.
+    let mut source = include_str!("../fixtures/embedding/jit/forwarded-loop.kgr").to_owned();
+    for i in 1..=8 {
+        source.push_str(&format!(
+            "pub fn extra{i}() -> i32 {{ walk(12, |x| x + {i}, other()) }}\n"
+        ));
+    }
+    let product = compile("memory:///forwarded-loop.kgr", &source, &cancel);
+    let program = link_jit(product, &cancel);
+    let run = program.bind::<(i32, i32), i32>("run").unwrap();
+    let extra = program.bind::<(), i32>("extra1").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call(run, (-1, 3)).unwrap(), -2);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(extra, ()).unwrap(), 132);
+    assert!(actor.jit_entries() - before >= 12);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(run, (12, 3)).unwrap(), 102);
+    // Both cold allocations prevent complete expansion. The physical
+    // calls to walk and all twelve callbacks must still be present.
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 14));
+}
+
+#[test]
 fn dynamic_join_uses_incoming_closures_without_excluding_other_callers() {
     let cancel = CancellationToken::default();
     for count in [8, 9] {

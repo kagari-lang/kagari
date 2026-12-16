@@ -8,12 +8,16 @@ use crate::{
     verify::VerifiedCompactProgram,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{CallTarget, ConstructorKind, Home, InlineCall, JitBody, JitInstruction};
+use kagari_exec::jit::{
+    CallTarget, ClosureDispatch, ConstructorKind, Home, InlineCall, JitBody, JitInstruction,
+};
 use kagari_types::ty::{Ty, TyKind};
 use std::collections::HashMap;
 
 type Signature<'a> = (&'a [Ty], &'a Ty);
-type Incoming<'a> = HashMap<(usize, Signature<'a>), Vec<u32>>;
+// Some(input) predicts one formal. None pools the signature for local
+// choices where the receiver can come from several inputs.
+type Incoming<'a> = HashMap<(usize, Signature<'a>, Option<u32>), Vec<u32>>;
 
 // Only overfull signatures need another scan. Use SSA definitions, never
 // the last physical slot write or the first N declarations in the product.
@@ -53,11 +57,17 @@ fn incoming_targets<'a>(
             let JitInstruction::Direct(site) = op else {
                 continue;
             };
-            for arg in site.args.deferred_roots(&body.ssa.operands) {
+            let Some(Some(child)) = image.get(site.target) else {
+                continue;
+            };
+            for (input, arg) in site.forwarded_roots(body, child) {
                 check(cancel)?;
-                if let Some(&(id, signature)) = made.get(arg) {
+                let Some(&(id, signature)) = made.get(&arg) else {
+                    continue;
+                };
+                for receiver in [Some(input), None] {
                     let group = incoming
-                        .entry((site.target, signature))
+                        .entry((site.target, signature, receiver))
                         .or_insert_with(Vec::new);
                     if group.len() <= DISPATCH_LIMIT && !group.contains(&id) {
                         group.push(id);
@@ -113,16 +123,16 @@ pub(super) fn specialize(
             let Some(mut ids) = targets.closures.get(&signature) else {
                 continue;
             };
+            let mut from_input = false;
             if ids.len() > DISPATCH_LIMIT {
-                // A forwarded argument is already bound exactly during
-                // expansion. Spend speculative arms only on local choices
-                // where the receiver can differ within one invocation.
-                if (receiver as usize) < body.param_count + body.ref_count {
-                    continue;
-                }
-                let Some(candidates) = incoming.get(&(index, signature)) else {
+                // Even an exactly bound argument needs a guarded route
+                // when the caller cannot expand this body.
+                let input =
+                    ((receiver as usize) < body.param_count + body.ref_count).then_some(receiver);
+                let Some(candidates) = incoming.get(&(index, signature, input)) else {
                     continue;
                 };
+                from_input = input.is_some();
                 ids = candidates;
             }
             if ids.len() > remaining {
@@ -134,7 +144,10 @@ pub(super) fn specialize(
                 .collect();
             if !group.is_empty() {
                 remaining -= group.len();
-                *op = JitInstruction::Dispatch(group.into_boxed_slice());
+                *op = JitInstruction::Dispatch(ClosureDispatch {
+                    arms: group.into_boxed_slice(),
+                    from_input,
+                });
             }
         }
     }

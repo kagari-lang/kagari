@@ -73,7 +73,7 @@ fn callback(op: &JitInstruction) -> Option<CallSite> {
             },
         ) => Some(*site),
         JitInstruction::Dispatch(group) => {
-            let site = group.first()?;
+            let site = group.arms.first()?;
             Some(CallSite {
                 target: CallTarget::Closure(site.captures?.receiver),
                 pc: site.pc.try_into().ok()?,
@@ -111,16 +111,10 @@ impl Closures {
         if !self.has_bindings() {
             return None;
         }
-        let base = child.param_count + site.captures.map_or(0, |c| usize::from(c.refs));
         let mut inputs = BTreeMap::new();
-        for (i, src) in site
-            .args
-            .deferred_roots(&caller.ssa.operands)
-            .iter()
-            .enumerate()
-        {
-            if let Some(&closure) = self.0.get(src) {
-                inputs.insert((base + i) as u32, closure);
+        for (input, src) in site.forwarded_roots(caller, child) {
+            if let Some(&closure) = self.0.get(&src) {
+                inputs.insert(input, closure);
             }
         }
         (!inputs.is_empty()).then_some(Self(inputs))
