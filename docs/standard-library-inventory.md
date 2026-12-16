@@ -1094,7 +1094,8 @@ a..     : RangeFrom<T>
 ```
 
 Construction is syntax, not a registered constructor. RangeFull is not generic.
-Range traversal awaits a library cursor; range construction does not install one.
+[Core](../library/core/core/ops.kgr) supplies independent Script cursors for
+bounded integer ranges. Open-ended ranges support bound inspection only.
 
 **Draft — gap**:
 

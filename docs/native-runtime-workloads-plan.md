@@ -1,0 +1,254 @@
+# Native runtime workloads on Windows
+
+**Scope on 2026-12-16.** This work starts from `e804b5469` on
+`codex/na05-runtime-workloads`. The [native plan](native-execution-architecture-design.md)
+owns shared phases, semantics and acceptance. Record Windows progress here.
+The following split keeps two machines from changing the same optimizer.
+
+| Owner | Work and handoff |
+| --- | --- |
+| Main branch (other machine) | Continue [NA05-A through E](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance) and NA06 in their existing order. This includes tiered publication, Host eligibility, enum execution, MIR reachability, loop proofs, closure selection, shared effects, guarded VM inlining, diagnostics and LLVM integration. |
+| Windows, independent | Start with W1, then W2 and W3. Own feature isolation, workload baselines, integer range source lowering within the agreed semantics, and heap reuse experiments. Keep probes under ignored `target/`. Do not change official workloads. |
+| Windows, coordinated | Collect W4 and W5 controls now. Integrate only after the relevant NA05-C facts land and ownership of the affected files is agreed. W6 is a later NA07 study. None of these blocks ongoing NA06 delivery. |
+
+Before each checkpoint fetch main, compare changes since the common base and
+record the tested revision and input hashes. If the other machine has changed
+a shared owner, reuse its implementation and rerun the affected control.
+Record the reproducer and required fact here for the owner of shared
+MIR passes, Compact projection, call planning, Exec ABI, backend lowering or
+publication. Avoid a second implementation. Recheck the combined product
+under [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance).
+Neither branch can close a shared phase in isolation.
+
+## Evidence and decisions
+
+Treat each mechanism as a hypothesis. Locate the first extra operation from
+typed lowering through verified Compact, native SSA and generated code.
+Compare the surviving work with a legal hand-CLIF control where applicable.
+Apply the [stability checks](native-execution-architecture-design.md#na05-optimization-stability)
+to a positive case, a counterexample and an independent workload. Record work
+counts, unobserved timings, variation, code size, preparation and memory costs.
+Remove prototypes with isolated wins or disproportionate complexity.
+
+**Historical controls only.** At `5b6a5236d` on Windows 11 x64, i9-12900K,
+Rust 1.100.0 and Cranelift 0.137.1, the Release workers used default Cargo
+parallelism, source, jit and stdlib, checked arithmetic, eager fixed-image
+JIT, ordinary GC and cancellation off. One driver ran fresh processes
+serially with warm file caches and no affinity. Full-size source controls
+used two warmups and five samples in each of four pairs ordered AB, BA, BA,
+AB. Times are medians of process
+medians in ms. Ratios are paired B/A medians and ranges. These rewrites
+preserved the tested result. They also changed other work and GC timing.
+
+| Case | Diagnostic change | A → B ms | B/A and range | Separate work counters |
+| --- | --- | --- | --- | --- |
+| DeltaBlue | Replace five large integer ranges in `chain_test` and `projection_test` with counted loops | 45.38 → 31.85 | 0.702 (0.670–0.736) | Interface calls 60,162 → 158, Runtime to JIT entries 72,261 → 12,251 |
+| CD | Pass coordinates through recursion and construct the key only after the voxel test | 76.58 → 62.19 | 0.809 (0.794–0.821) | Objects 3,337,070 → 2,093,639, reserve calls 1,866,131 → 304,857 |
+| Havlak | Skip empty predecessor work and defer the work list | 174.56 → 154.39 | 0.877 (0.868–1.029) | Objects 6,515,947 → 5,338,675. One pair regressed. This includes algorithmic savings. |
+
+| Original case | Charged MB | Java MB, default / EA off | Collections | Separate GC probe ms |
+| --- | ---: | ---: | ---: | ---: |
+| Richards | 0.18 | 0.12 / 0.12 | 1 | — |
+| DeltaBlue | 27.22 | 11.76 / 16.95 | 16 | 8.84 |
+| CD | 117.78 | 78.50 / 103.77 | 665 | 10.20 |
+| Havlak | 264.92 | 154.16 / 195.64 | 61 | 53.91 |
+| Storage, old literal leaves | 346.43 | 213.67 / 239.88 | 1,000 | 27.68 |
+
+Use the [untimed native counters](../benchmarks/suites/awfy/README.md#native-transfers-and-managed-storage)
+separately. GC durations average two warmups and three samples in an
+instrumented build. Never subtract them from other runs. Java used Zulu
+17.0.7+7, `-Xss16m`, 30 warmups and seven main-thread `ThreadMXBean`
+allocation deltas with and without `-XX:-DoEscapeAnalysis`. Disabling
+compressed references separately raised Storage to 319.18 MB. Charged slots
+and Java allocation bytes measure different things. Neither measures RSS.
+Richards handled 6.58M direct children with 20 Runtime entries. Its separate
+live-image time ratio of 0.874 against Java describes that workload only.
+
+## W1. Isolate products and refresh the baseline
+
+Keep [Web cancellation](spec/execution.md#opt-in-execution-cancellation)
+under [IP15](interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
+as a separate checkpoint. Verify all four graphs against the default-off
+manifest. Harden [the checker](../scripts/check_features.py)
+against missing packages masquerading as disabled features. Check actual
+Runtime, Exec and Std flags, SDK forwarding with source, and absence of
+frontend dependencies without source. Exercise both products with and
+without cancellation and recheck Worker stop/reset.
+
+Rebuild the [current Storage workload](../benchmarks/suites/awfy/micro/storage.kgr).
+`777a453cf` replaced ten literal arms by a dynamic reference repeat and
+changed the allocation path. Recompile matched artifacts, then reuse identical
+verified inputs for runtime-only pairs. Save worker hashes and resolved
+features. Separate build, linking, native preparation and warm execution.
+Use the [paired protocol](../benchmarks/suites/awfy/README.md#paired-runtime-changes)
+for diagnosis. Reproduce the official workload scale with
+
+```sh
+cargo build --locked --release -p kagari-bench --bin kagari-bench
+uv run python scripts/bench.py run awfy --full --engines jit,java-jit --runs 2 --warmups 30 --samples 11 --overflow-checks on
+```
+
+Report fixed and live installations separately. Verify the live route for
+[acceptance](native-execution-architecture-design.md#scorecard). Keep all 14
+official cases and ordinary shared structs, including CD's vectors. Separate
+manual rewrites, value types and hand-written controls from every score.
+
+## W2. Remove integer iteration overhead at the source
+
+Keep the six existing Native range representations and [Script cursors](../library/core/core/ops.kgr).
+Revisit moving ranges to KGR with the separate
+[value struct decision](implementation-roadmap.md#deferred-value-structs)
+after NA09. Ordinary structs retain identity even with all fields declared
+`val`. The [repeat rule](spec/value-semantics.md#repeat-arrays-and-bulk-replacement)
+now permits shared objects. Eligibility for repetition cannot prove value
+semantics. Leave explicit `.iter()`, `.next()`, custom iterators and
+collection traversal on their normal routes.
+
+[ResolvedIteration](../crates/kagari-sema/src/typeck/table.rs) records
+interfaces. It cannot alone establish that `iter`, `next` and their callees
+are permanently replaceable. First establish the semantic authority for
+[lowering](../crates/kagari-compiler/src/source/lower/stmt.rs). A caller-owned
+counted loop needs an explicit decision covering the canonical Core integer
+`Range` and `RangeInclusive` in `for`, like the caller-owned standard
+[propagation rules](spec/module-activation.md#live-installations-and-call-selection).
+Until then preserve [ordinary iteration](spec/builtins.md#iteration-protocols).
+Any optimization relying on a selected body needs a valid binding proof
+and an ordinary fallback before effects. Never freeze that choice into KBC.
+If this requires a change to the shared optimizer, pass the proof requirement
+to C and proceed with W3 independently.
+
+For eligible loops over the eight primitive integers evaluate bounds once
+in order, handle zero trips and descending bounds, and finish inclusive
+`MAX` without an extra increment. Check `continue`, `break`, early return,
+cleanup, cancellation, retained callers after reload and endpoint faults.
+Compare direct syntax and a reused range with independent traversals.
+Inspect MIR, stripped Compact, VM counts and native output for eliminated
+cursor, tuple and interface work. Reuse B/C proofs for general loops.
+
+## W3. Reduce allocation and page churn
+
+**Preserve identity.** Two calls to `Buffer::new(0u64)` for `Buffer<i32>`
+produce distinct objects. In the VM and actual JIT probe, `a === b` was
+false, `a === alias_of_a` true and two `to_array(0)` results distinct.
+[Identity](spec/value-semantics.md#identity-requires-statically-known-object-operands)
+and [fresh array copies](spec/builtins.md#backing-storage-and-guards)
+rule out a public singleton per element kind. Compare lazy private storage
+with proven elimination of unobserved allocations. Check first growth,
+aliasing, vacant reads, bounds, quota failures and GC. Measure container
+and backing allocations separately in [Vec](../library/std/std/collections/sequence/vec.kgr)
+and [Havlak](../benchmarks/suites/awfy/macro/havlak.kgr).
+[HashTable](../library/std/std/collections/hash.kgr) starts with eight slots.
+Keep changes to official SomVector outside acceptance.
+
+**Pacing and reuse.** [Actor classes](../crates/kagari-runtime/src/heap/page.rs)
+already keep some empty pages backed by live demand. The seven-page pool
+belongs to an [Engine](../crates/kagari-runtime/src/api/engine.rs).
+Measure contention across actors sharing an Engine before changing locking.
+Use the [existing allocation study](native-execution-architecture-design.md#deferred-review-of-shared-small-allocations)
+for the HotSpot TLAB comparison. Keep Kagari's slot and lifetime rules.
+
+Historical Storage sensitivity at `5b6a5236d`, same machine and profiles as
+above, separate instrumented Release workers, three pairs AB, BA, AB with
+two warmups and five samples each. Vary only the indicated minimum GC
+threshold or page cap within a row. Keep the hard heap limit fixed.
+
+| Controlled change | A → B ms | Median paired B/A and range | Approximate fresh 4 KiB requests per invocation |
+| --- | ---: | --- | --- |
+| 256 KiB → 8 MiB at 7 pages | 178.87 → 291.97 | 1.718 (1.478–2.038) | — |
+| 7 → 128 pages at 256 KiB | 117.06 → 111.31 | 0.934 (0.892–1.000) | 36,010 → 19 |
+| 7 → 2,304 pages at 8 MiB | 228.57 → 100.85 | 0.441 (0.386–0.463) | 86,476 → 281 |
+
+Count fresh blocks at pool misses in a separate log between the observed
+and timed actors' final collections, divided by five invocations. These
+are allocator requests. Do not infer OS faults or compare across rows.
+The 0.441 ratio applies only at 8 MiB. At seven pages the threshold
+increase also gave CD 1.309, DeltaBlue 0.766 and Havlak 0.902 (0.830–1.222).
+No single larger constant is justified.
+
+Repeat on the new baseline. Compare existing spares with bounded actor
+reuse and Engine spillover. Measure actual backing and retained bytes,
+pressure, allocator traffic, pauses, throughput and tick p99 for one actor,
+many actors, small quotas and idle recovery. Require explicit ownership,
+aggregate memory bounds, release on shrink or teardown and safe reentry.
+Keep the simpler policy if the benefit disappears.
+
+**Reservation handoff.** Separate expanded constructors, bitmap misses,
+dynamic repeats and actual collections. [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+deliberately shares the helper for expanded constructors after the
+[Bounce regression](native-execution-architecture-design.md#na04-consuming-the-linked-bitmap).
+Compare code placement and the shared leaf at identical source. Feed
+remaining costs to the [existing allocation review](native-execution-architecture-design.md#deferred-review-of-shared-small-allocations).
+A contiguous per-class cursor is conditional on residual cost and must
+satisfy the [reservation contract](native-execution-architecture-design.md#allocation-on-the-existing-heap).
+
+## W4. Separate cancellation from collection and dispatch
+
+An earlier workspace build enabled cancellation through feature unification
+and timed DeltaBlue near 1,070 ms. Exclude it from attribution. Repeat W1's
+package build with only `--features kagari/cancellation` added, save both
+workers, confirm resolved Exec features and use the same KBC. Measure polls,
+private calls, Runtime transfers, frame publication and root traffic. The
+default-off Java comparison cannot benefit from an opt-in-only fix.
+
+Coordinate with [NA05-C](native-execution-architecture-design.md#na05-c-shared-call-effects-and-binding).
+Trace [effects](../crates/kagari-codegen/src/compact/effects.rs),
+[frame planning](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs),
+[direct calls](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+and [Runtime admission](../crates/kagari-runtime/src/vm/jit.rs) together.
+A successful token check cannot collect or reenter. Distinguish a possible
+cancellation exit from normal-path publication needs. Restore private
+bindings and stack credit only when the required polls and recovery survive.
+Compare the existing helper against an atomic flag load with a stable
+[token lifetime](../crates/kagari-base/src/cancellation.rs) per invocation.
+Do not cache an uninitialized token as permanently clear.
+
+Check recursion without loops, inlining, self-tail replacement, taken
+backedges, Host reentry and retained code. Preserve the original fault PC,
+published roots, committed writes, sticky cancellation, cleanup and actor
+reuse. Verify default-off machine code and matching AOT policy independently.
+
+## W5. Materialize escaping keys once
+
+In [CD](../benchmarks/suites/awfy/macro/cd.kgr), a rejected voxel needs only
+coordinates. A successful insertion into `seen` can retain the key before
+`put_into_map` uses it again. The object escapes on one path. Preserve one
+identity on that path. Requiring no escape on any path misses this case.
+
+After C, build on [NA05 scalar replacement](native-execution-architecture-design.md#na05-scalar-replacement-after-expansion)
+and extend the [existing analysis](../crates/kagari-codegen/src/compact/objects.rs)
+only if matched evidence supports it. Evaluate small private scalar arguments
+across surviving direct calls, then a single materialization point dominating
+all escaping uses after pure guards. Prove freshness, stability through
+aliases, selected targets and all uses. A callee that performs no writes
+can still observe another alias's mutation. Retain the original object on
+unproven paths, including observable changes to allocation failure order,
+stack admission, roots, Host exposure or reload selection. Test an identity
+comparison, a writing callback and failure after committed effects.
+
+Share proofs between JIT and LLVM. Leave expansion budgets and physical
+calling conventions to each backend. Compare surviving calls, allocations,
+reserve traffic, code size and execution time separately. Avoid general
+loop-carried virtual object reconstruction unless new evidence requires it.
+
+## W6. Evaluate young collections in NA07
+
+Remeasure after W3 and W5. Historical Havlak traced 4.56M objects and
+scanned 15.26M slots. Measure survival and repeated old-graph scans under
+[sustained server load](native-execution-architecture-design.md#sustained-server-run)
+before prototyping a nonmoving young collection. A study can conclude
+that the current collector should stay.
+
+First inventory every path that can create an old-to-young edge. Cover VM,
+JIT and AOT field and array stores, [bulk copies and shifts](../crates/kagari-runtime/src/heap/arrays.rs),
+Buffer moves, initialization in reused slots, promotion, Native-owned edges
+and root publication. [Large objects](../crates/kagari-runtime/src/heap/storage.rs)
+have individual allocations. Only page-owned objects support page masking.
+Handle large reference arrays separately and exclude immortal storage.
+Specify when dirty metadata survives a young collection and when reuse,
+rollback or full sweeping clears it.
+
+Compare reachability with full tracing across forced collections, including
+survivors referenced solely from an old large array after bulk copy. Check
+weak references, finalization and failed marking. Weigh barrier cost on
+Richards, List and DeltaBlue against Havlak scans, pause tails and memory.
+Defer compressed references and collector replacement pending measured need.

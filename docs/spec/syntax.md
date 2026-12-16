@@ -1413,9 +1413,9 @@ See [String literals](#string-literals) for decoding and delimiter rules.
   type. Context supplies an endpoint type, otherwise normal integer inference
   applies. `RangeFull` has no type parameter. Bounds are immutable value data.
 - All six forms implement the authored `RangeBounds<T>` contract; `RangeFull`
-  implements it for any `T`. A bounds description is not an iterator. The
-  current bundle supplies no range cursor; `for` still requires an `Iterable`
-  implementation, as it does for any other source.
+  implements it for any `T`. Core supplies [iteration](builtins.md#iteration-protocols)
+  for bounded integer `Range<T>` and `RangeInclusive<T>`. Each traversal
+  creates an independent cursor. Open-ended ranges describe bounds only.
 - Array length is fixed at construction; there are no type-level lengths or
   borrowed slice views. Array indexing accepts a single integer, not a range.
 - closure syntax is included at the surface level; capture behavior is specified in the non-grammatical constraints section.

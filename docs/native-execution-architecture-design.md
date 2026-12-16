@@ -8,6 +8,10 @@ The [execution contract](spec/execution.md), [backend contract](spec/codegen-bac
 and [JIT ABI](spec/jit.md) describe the running system until the corresponding
 migrations land. The [product decisions](#product-decisions) govern the target.
 
+The [runtime workload plan](native-runtime-workloads-plan.md) tracks the
+separate Windows investigations, implementation boundaries and handoffs.
+This plan owns shared NA milestones and the final scorecard.
+
 ## Final architecture
 
 Kagari compiles the same verified program to an optimizing Cranelift JIT
@@ -7041,6 +7045,14 @@ Separate source compilation, verification, native preparation, linking,
 adoption, first call and warm execution. Preserve official inputs and oracles.
 Report checked and wrapping separately. Never substitute a wrapping result
 for a checked target or exclude a slow case after seeing the results.
+
+**AWFY equivalence.** Freeze the suite revision, algorithms, object model,
+inputs and oracles for each comparison. Keep ordinary shared structs in the
+scored programs, including CD's vectors. Measure any future value structs,
+manual scalarization, pooling or rewritten loops in separate controls only.
+Compiler transformations must preserve observable behavior. A workload
+revision requires a fresh matched baseline. No language extension relaxes
+the NA07 or NA09 targets.
 
 **JIT finish line.** Use Kagari elapsed time divided by reference elapsed
 time. For AWFY compute the ratio of the two engines' median process medians
