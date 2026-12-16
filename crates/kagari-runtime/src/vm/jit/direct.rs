@@ -185,7 +185,7 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.finishes += 1);
-    state.helper(None, |e, origin| {
+    state.helper(|e, origin| {
         let status = (control >> 32) as i32;
         if let Some((trap, word)) = ScalarTrap::from_status(status) {
             if let Some(site) = JitTrapOrigin::decode(result) {

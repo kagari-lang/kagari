@@ -4,8 +4,12 @@ use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
 use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
-use kagari_exec::ids::FunctionRef;
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{JitImage, roots::Point},
+};
 
+use super::ShadowRoots;
 use crate::{
     code::{BodyIndex, PreparedFunc},
     vm::{
@@ -26,6 +30,7 @@ impl Execution<'_> {
     /// points to a readable canonical snapshot for a scalar-only call.
     pub(super) unsafe fn call_from_jit(
         &mut self,
+        image: Option<&JitImage>,
         pc: usize,
         args: *const u64,
         origin: &mut FaultOrigin,
@@ -45,6 +50,7 @@ impl Execution<'_> {
             .expect("admitted native caller body");
         let caller = self.publish_pc(caller_body.exec_pc(pc));
         let instruction = *caller_body.record(caller.pc);
+        let roots = ShadowRoots::new(image, caller, Point::suspended(pc as u32));
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(
             caller_lease.image_id(),
@@ -63,6 +69,7 @@ impl Execution<'_> {
                 unsafe { self.stage_snapshot(args, &handoff, refs, scalars, result)? };
             }
             self.check_cancel()?;
+            roots.apply(self.scratch);
             self.call_linked_native(caller, result, linked, handoff)?;
             return Ok(Some(self.completed_jit_call(caller, result)));
         }
@@ -74,7 +81,7 @@ impl Execution<'_> {
                 return Err(Fault::InvalidEntry);
             }
             return self
-                .call_dynamic_from_jit(caller, caller_body, instruction, origin)
+                .call_dynamic_from_jit(caller, caller_body, instruction, roots, origin)
                 .map(Some);
         }
         self.check_cancel()?;
@@ -132,6 +139,7 @@ impl Execution<'_> {
             result,
             true,
         )?;
+        roots.apply(self.scratch);
         self.finish_jit_child(floor, origin).map(Some)
     }
 
@@ -142,6 +150,7 @@ impl Execution<'_> {
         caller: CallFrame,
         caller_body: &PreparedFunc,
         instruction: PreparedInstruction,
+        roots: ShadowRoots<'_>,
         origin: &mut FaultOrigin,
     ) -> Result<Returned, Fault> {
         match instruction.opcode() {
@@ -149,11 +158,12 @@ impl Execution<'_> {
                 self.check_cancel()?;
                 let floor = self.scratch.frames.len();
                 self.call_closure(caller_body, &instruction, true)?;
+                roots.apply(self.scratch);
                 self.finish_jit_child(floor, origin)
             }
             Opcode::CallInterface => {
                 let floor = self.scratch.frames.len();
-                match self.call_interface(caller, &instruction, InterfaceMode::Native)? {
+                match self.call_interface(caller, &instruction, InterfaceMode::Native(roots))? {
                     InterfaceDispatch::CompletedNative(result) => {
                         Ok(self.completed_jit_call(caller, result))
                     }

@@ -1,5 +1,5 @@
 //! Derive shadow slots at original word PCs, before substitutions.
-//! A pending call has transferred the window and consumed its receiver.
+//! A suspended call has transferred the window and consumed its receiver.
 //! An active callback still needs the instruction's local operands.
 use super::{ProjectionError, VerifiedFlow, check};
 use crate::{
@@ -195,7 +195,14 @@ pub(in crate::native) fn derive(
             for slot in writes(op) {
                 *recorder.touch(slot) &= !(1 << (slot % 64));
             }
-            if matches!(instruction.opcode, Opcode::CallDirect | Opcode::CallClosure) {
+            if matches!(
+                instruction.opcode,
+                Opcode::CallDirect
+                    | Opcode::CallClosure
+                    | Opcode::CallInterface
+                    | Opcode::CallHelper
+                    | Opcode::CallNative
+            ) {
                 recorder.record(Point::suspended(pc));
             }
             for slot in reads(op) {

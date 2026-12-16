@@ -10,8 +10,9 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault,
+    CallFrame, Execution, Fault, Scratch,
     call::{CallPrefix, ScriptCall},
+    jit::ShadowRoots,
 };
 
 pub(super) enum InterfaceDispatch {
@@ -19,12 +20,20 @@ pub(super) enum InterfaceDispatch {
     CompletedNative(ResultSlot),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum InterfaceMode {
+#[derive(Clone, Copy)]
+pub(super) enum InterfaceMode<'a> {
     /// Interpreter in the active image, with no observers or native tier.
     Batch,
     Interpreter,
-    Native,
+    Native(ShadowRoots<'a>),
+}
+
+impl InterfaceMode<'_> {
+    fn transferred(self, scratch: &mut Scratch) {
+        if let Self::Native(roots) = self {
+            roots.apply(scratch);
+        }
+    }
 }
 
 impl Execution<'_> {
@@ -140,7 +149,7 @@ impl Execution<'_> {
         &mut self,
         caller: CallFrame,
         instruction: &PreparedInstruction,
-        mode: InterfaceMode,
+        mode: InterfaceMode<'_>,
     ) -> Result<InterfaceDispatch, Fault> {
         self.check_cancel()?;
         let receiver = instruction.a();
@@ -158,7 +167,7 @@ impl Execution<'_> {
         // The site is frame-local, but every boxed witness selects its target
         // in the current execution image. Actor heaps cannot cross lineages.
         let image = self.image;
-        let target = if mode == InterfaceMode::Batch
+        let target = if matches!(mode, InterfaceMode::Batch)
             && let Some(body) = call.known(caller.pc, application)
         {
             InterfaceTarget::Script(ClosureTarget::Exact(body))
@@ -183,6 +192,7 @@ impl Execution<'_> {
                     linked.argument_counts,
                     self.limits,
                 )?;
+                mode.transferred(self.scratch);
                 self.call_linked_native(caller, result, linked, handoff)?;
                 return Ok(InterfaceDispatch::CompletedNative(result));
             }
@@ -196,7 +206,7 @@ impl Execution<'_> {
         };
         // A miss cannot commit the receiver prefix or consume user arguments.
         // Ordinary admission then owns bank growth and precise failures.
-        if mode != InterfaceMode::Batch
+        if !matches!(mode, InterfaceMode::Batch)
             || self
                 .call_handoff(caller, bases)
                 .try_enter_active(self.scratch, self.heap, script(), result, self.limits)
@@ -206,9 +216,10 @@ impl Execution<'_> {
                 self.call_handoff(caller, bases),
                 script(),
                 result,
-                mode == InterfaceMode::Native,
+                matches!(mode, InterfaceMode::Native(_)),
             )?;
         }
+        mode.transferred(self.scratch);
         Ok(InterfaceDispatch::Script)
     }
 }

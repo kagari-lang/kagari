@@ -354,13 +354,21 @@ Use the original call word in the caller's map. The child already owns the
 arguments. Never extend this clear into its window. An unpublished return
 needs no map lookup. Without a map the whole initialized prefix stays rooted.
 
-The [active callback](../../../crates/kagari-runtime/src/vm/jit.rs)
+The [active effect](../../../crates/kagari-runtime/src/vm/jit/effect.rs)
 uses the input mask once, after publication and before executing the
 operation. A fused string concatenation can allocate an array of parts
 and then collect again. Its newly written temporary must survive the
 second allocation. Poll failures and completion of published returns
 do not restart an operation. All partially staged arguments stay rooted
 independently of whether their source declarations are still live.
+
+[Calls through Runtime](../../../crates/kagari-runtime/src/vm/jit/call.rs)
+use the same handoff position as private calls. Keep the caller's map
+and base index through admission. Reacquire the bank after a possible
+resize. Enter the Script frame, including its captures or unboxed
+receiver, before retiring caller locals. A Native target owns a staged
+window instead. An [interface](../../../crates/kagari-runtime/src/vm/interfaces.rs)
+must transfer the receiver into that window before retiring its box.
 
 The [verifier](../../../crates/kagari-bytecode/src/verify/flow.rs)
 intersects definite types and joins the **maximum possible staged

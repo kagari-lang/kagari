@@ -1,8 +1,8 @@
 //! Liveness of initialized local shadow slots. The overlapping outgoing
 //! window follows its own argument staging and transfer rules.
 
-/// The original word PC orders both sides of a call. Only a pending
-/// direct or closure call may use the second position.
+/// The original word PC orders both sides of a call. Only a call
+/// with transferred inputs may use the second position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Point {
     pc: u32,
@@ -43,7 +43,7 @@ pub struct LocalRoots {
 }
 
 impl LocalRoots {
-    /// Look up a reachable operation or pending call in the defining body.
+    /// Look up a reachable operation or suspended call in the defining body.
     pub fn masks(&self, point: Point) -> impl Iterator<Item = u64> + '_ {
         self.lanes.iter().map(move |runs| {
             let at = runs.partition_point(|run| run.through < point);
