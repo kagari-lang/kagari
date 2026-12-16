@@ -1103,6 +1103,7 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
     let mut actor = program.runtime(RuntimeLimits::default());
     let item = actor.call_with_cancel(make, (0,), &cancel).unwrap();
     for observed in [true, false] {
+        let before = actor.jit_entries();
         if observed {
             actor.start_backend_observation();
         }
@@ -1134,8 +1135,16 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
                 .is_nan()
         );
         if observed {
-            assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
+            assert_eq!(actor.take_backend_observation().unwrap().jit, 6);
         }
+        // The wide helper has no root bank. Its sealed sqrt expands in
+        // both calls unless observation or cancellation needs the boundary.
+        let expected = if observed || EXECUTION_CANCELLATION {
+            6
+        } else {
+            4
+        };
+        assert_eq!(actor.jit_entries() - before, expected);
     }
     assert_eq!(actor.call_with_cancel(read, (&item,), &cancel).unwrap(), 8);
 }

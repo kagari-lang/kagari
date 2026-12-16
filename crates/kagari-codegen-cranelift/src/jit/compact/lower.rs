@@ -144,7 +144,7 @@ pub(super) fn define_linked(
     let root_base = credit.map(|_| builder.declare_var(pointer));
     let mut lower = BodyLowering {
         maps: output.maps(),
-        direct_heap: plan.direct_heap,
+        plan,
         cancel,
         flow: Flow::new(&mut builder, body, cancel)?,
         root_base,
@@ -274,7 +274,7 @@ enum Ingress {
 
 struct BodyLowering<'a> {
     maps: Option<&'a mut Maps>,
-    direct_heap: bool,
+    plan: &'a Plan,
     cancel: &'a CancellationToken,
     flow: Flow<'a>,
     builder: FunctionBuilder<'a>,
@@ -290,7 +290,7 @@ struct BodyLowering<'a> {
     runtime: ir::Value,
     calls: CallLowering,
     site_signature: Option<ir::SigRef>,
-    direct_calls: DirectCalls<'a>,
+    direct_calls: DirectCalls,
     region: Option<Region<'a>>,
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
@@ -341,7 +341,7 @@ impl<'a> BodyLowering<'a> {
                 .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             self.staged_end = self.staged_limit(block.staged_entry)?;
             let outgoing = self.successor_limit(body, &block.terminator, cancel)?;
-            if self.direct_heap
+            if self.plan.direct_heap
                 && block.staged_entry == 0
                 && outgoing == self.outgoing_refs.start
                 && let Some(path) = InlineLoop::select(body, index, &mut recovery_budget)

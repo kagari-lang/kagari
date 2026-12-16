@@ -11,14 +11,13 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap::{self, ArrayKind},
     jit::{
-        ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks,
-        JitSlot, JitVmCtx, ScalarOperand, ScalarPrimitive, ScalarSnapshot, Transfer,
-        origins::Transition,
+        ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, Intrinsic,
+        JitBanks, JitSlot, JitVmCtx, ScalarOperand, ScalarSnapshot, Transfer, origins::Transition,
     },
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, abi};
+use super::{BodyLowering, Expansion, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -30,7 +29,7 @@ impl BodyLowering<'_> {
         root: u32,
         count: ScalarOperand,
     ) -> Result<(), BackendCompileError> {
-        if !self.direct_heap {
+        if !self.plan.direct_heap {
             return Ok(());
         }
         // The sole writer dominates each direct use. Re-executing the
@@ -226,7 +225,7 @@ impl BodyLowering<'_> {
         dst: u32,
         index: u32,
     ) -> Result<(), BackendCompileError> {
-        if !self.direct_heap {
+        if !self.plan.direct_heap {
             self.prepare_outgoing()?;
             return self.effect(pc, [None; 2], None);
         }
@@ -330,7 +329,7 @@ impl BodyLowering<'_> {
         layout: FieldLayout,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
-        if !self.direct_heap {
+        if !self.plan.direct_heap {
             self.prepare_outgoing()?;
             return self.access_effect(pc, None, transfer);
         }
@@ -449,7 +448,7 @@ impl BodyLowering<'_> {
         {
             return Err(internal_error("invalid managed array transfer"));
         }
-        if !self.direct_heap {
+        if !self.plan.direct_heap {
             self.prepare_outgoing()?;
             return self.access_effect(pc, Some(index), transfer);
         }
@@ -585,6 +584,33 @@ impl BodyLowering<'_> {
         kind: InstalledOp,
         mut args: CallArgs,
     ) -> Result<(), BackendCompileError> {
+        if let InstalledOp::Intrinsic(op, dst) = kind {
+            if self.plan.expansion == Expansion::None {
+                self.prepare_outgoing()?;
+                return self.replay(pc, args, Some(dst), false, self.cancel);
+            }
+            match op {
+                Intrinsic::Sqrt(width) => {
+                    let ty = match width {
+                        FloatType::F32 => ValueType::F32,
+                        FloatType::F64 => ValueType::F64,
+                    };
+                    let operand = self.scalar_input(args.scalars, 0)?;
+                    let (actual, value) = self.argument(operand)?;
+                    if actual != ty {
+                        return Err(internal_error("mismatched sqrt operand"));
+                    }
+                    let result = self.builder.ins().sqrt(value);
+                    self.write(dst, ty, result)?;
+                }
+                Intrinsic::Length => {
+                    let ptr = self.root_input(args, 0)?;
+                    let value = self.physical_length(ptr);
+                    self.write_bits(dst, value)?;
+                }
+            }
+            return self.retire_staged();
+        }
         let receiver = u32::from(args.ref_base);
         // A Native leaf borrows the real bank on both hit and miss.
         // Stage once and retire that prefix on a successful private return.
@@ -599,13 +625,9 @@ impl BodyLowering<'_> {
             args.deferred = false;
         }
         let miss = self.miss_block();
-        let active = self.builder.ins().load(
-            types::I8,
-            MemFlagsData::trusted(),
-            self.vmctx,
-            offset_of!(JitVmCtx, installed_primitives) as i32,
-        );
-        self.require(active, miss);
+        if self.plan.expansion == Expansion::None {
+            self.require_current(miss)?;
+        }
         let scalar = match kind {
             InstalledOp::NativeLeaf { slot, dst } => {
                 // This noncollecting borrow keeps all SSA inputs live on a miss.
@@ -630,35 +652,12 @@ impl BodyLowering<'_> {
                 }
                 None
             }
-            InstalledOp::Sqrt(width, dst) => {
-                let ty = match width {
-                    FloatType::F32 => ValueType::F32,
-                    FloatType::F64 => ValueType::F64,
-                };
-                let operand = self.scalar_input(args.scalars, 0)?;
-                let (actual, value) = self.argument(operand)?;
-                if actual != ty {
-                    return Err(internal_error("mismatched sqrt operand"));
-                }
-                let result = self.builder.ins().sqrt(value);
-                self.write(dst, ty, result)?;
-                Some(dst)
-            }
-            InstalledOp::Scalar(
-                ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength,
-                dst,
-            ) => {
-                let ptr = self.root_input(args, 0)?;
-                let value = self.physical_length(ptr);
-                self.write_bits(dst, value)?;
-                Some(dst)
-            }
             kind => {
                 let ptr = self.root_input(args, 0)?;
                 let length = self.physical_length(ptr);
                 let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
                 match kind {
-                    InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
+                    InstalledOp::ReadScalar(element, dst)
                         if !matches!(
                             element,
                             ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never
@@ -795,7 +794,7 @@ impl BodyLowering<'_> {
         text: bool,
         invert: bool,
     ) -> Result<(), BackendCompileError> {
-        if !self.direct_heap {
+        if !self.plan.direct_heap {
             self.prepare_outgoing()?;
             return self.effect(pc, [None; 2], Some(dst));
         }

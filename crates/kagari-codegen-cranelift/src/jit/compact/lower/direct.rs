@@ -23,15 +23,14 @@ use kagari_exec::{
 };
 use std::{collections::BTreeMap, mem::offset_of};
 
-pub(super) struct DirectCalls<'a> {
-    plan: &'a Plan,
+pub(super) struct DirectCalls {
     imports: BTreeMap<FuncId, ir::FuncRef>,
     finish: Option<ir::SigRef>,
 }
 
-impl<'a> DirectCalls<'a> {
+impl DirectCalls {
     pub(super) fn new(
-        plan: &'a Plan,
+        plan: &Plan,
         module: &mut impl Module,
         function: &mut ir::Function,
         cancel: &CancellationToken,
@@ -46,7 +45,6 @@ impl<'a> DirectCalls<'a> {
             }
         }
         Ok(Self {
-            plan,
             imports,
             finish: None,
         })
@@ -82,7 +80,7 @@ impl BodyLowering<'_> {
         };
         let replay = |this: &mut Self| this.replay(site.pc, site.args, result, false, cancel);
         let slot = match site.slot {
-            Some(slot) if self.direct_heap && !EXECUTION_CANCELLATION => slot,
+            Some(slot) if self.plan.direct_heap && !EXECUTION_CANCELLATION => slot,
             _ => return replay(self),
         };
         // The evaluated operands carry the stable slot's signature even
@@ -132,7 +130,7 @@ impl BodyLowering<'_> {
                 receiver,
                 ancestor,
                 method,
-            } if self.direct_heap && !EXECUTION_CANCELLATION => (receiver, ancestor, method),
+            } if self.plan.direct_heap && !EXECUTION_CANCELLATION => (receiver, ancestor, method),
             _ => {
                 self.prepare_outgoing()?;
                 return replay(self);
@@ -279,10 +277,7 @@ impl BodyLowering<'_> {
         let inputs = first
             .captures
             .ok_or_else(|| internal_error("missing closure receiver"))?;
-        if !group
-            .iter()
-            .any(|site| self.direct_calls.plan.route(site).is_some())
-        {
+        if !group.iter().any(|site| self.plan.route(site).is_some()) {
             self.prepare_outgoing()?;
             return self.fallback_call(first, cancel);
         }
@@ -301,7 +296,7 @@ impl BodyLowering<'_> {
         );
         let mut returned = None;
         for site in group {
-            let Some(route) = self.direct_calls.plan.route(site) else {
+            let Some(route) = self.plan.route(site) else {
                 continue;
             };
             let matched = self.builder.create_block();
@@ -356,7 +351,7 @@ impl BodyLowering<'_> {
         if let Some(parent) = &self.region {
             return self.expand(site, parent.failure, parent.path, false, cancel);
         }
-        let Some(route) = self.direct_calls.plan.route(site) else {
+        let Some(route) = self.plan.route(site) else {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };

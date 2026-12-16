@@ -176,7 +176,7 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             inline(&mut site.body, &mut site.args, names);
         }
         JitInstruction::Primitive { kind, .. } => match kind {
-            InstalledOp::Sqrt(_, dst) | InstalledOp::Scalar(_, dst) => names.write(dst),
+            InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => names.write(dst),
             InstalledOp::ReadRoot(dst) | InstalledOp::NativeLeaf { dst: Some(dst), .. } => {
                 names.write_root(dst)
             }

@@ -294,7 +294,6 @@ impl Execution<'_> {
         // An explicitly polled scalar leaf can expand without machine credit.
         // All other calls retain Runtime's cancellation boundaries.
         let stack_credit = if active && !EXECUTION_CANCELLATION {
-            context.installed_primitives = 1;
             let largest = image
                 .largest_frame()
                 .max(bindings.map_or(0, |code| code.peak));
