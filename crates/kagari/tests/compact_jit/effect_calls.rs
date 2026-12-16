@@ -631,13 +631,15 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     program.publish(update).unwrap();
 
     let before = actor.jit_entries();
+    // v1 adjustment would add 17. Only the adopted getter reads the
+    // second field of the captured v1 key and leaves the divisor zero.
     let Err(error) = actor.call_with_cancel(invoke, (0,), &cancel) else {
         panic!("the retained closure did not reach the current trap");
     };
     assert_eq!(
         actor.jit_entries() - before,
-        counted_entries(4, 5),
-        "only current can bypass Runtime after the retained helper and hash method"
+        counted_entries(4, 6),
+        "the adopted getter and division can both bypass Runtime"
     );
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(error.to_string(), "integer division by zero");

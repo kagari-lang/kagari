@@ -25,7 +25,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
-use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitScalarFn};
+use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitLeafFn};
 use std::{
     mem,
     sync::{Arc, Mutex},
@@ -71,7 +71,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .iter()
                     .map(|((pc, target), call)| {
                         let native = match call {
-                            Call::Scalar | Call::Expand { .. } => None,
+                            Call::Terminal | Call::Expand { .. } => None,
                             Call::Machine(target, ..) => Some(target.id),
                         };
                         (*pc, *target, native)
@@ -151,10 +151,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         bounds.code_bytes as usize,
                     )
                 };
-                let scalar = export.map(|core| {
+                let leaf = export.map(|core| {
                     let pointer = module.get_finalized_function(core.id);
-                    // SAFETY: the unframed core has the typed scalar signature.
-                    let function = unsafe { mem::transmute::<*const u8, JitScalarFn>(pointer) };
+                    // SAFETY: the unframed core has the typed leaf signature.
+                    let function = unsafe { mem::transmute::<*const u8, JitLeafFn>(pointer) };
                     (
                         function,
                         current.core_stack.expect("declared core") as usize,
@@ -170,7 +170,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     } else {
                         JitEntry::new(function, stack, bytes)
                     };
-                    entry.with_linkage(local_roots, imports, scalar)
+                    entry.with_linkage(local_roots, imports, leaf)
                 })
             })
             .collect();

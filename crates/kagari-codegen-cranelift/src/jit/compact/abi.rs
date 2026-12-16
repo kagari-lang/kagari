@@ -21,10 +21,10 @@ use kagari_exec::{
         origins::{Part, Transition},
     },
 };
-use std::mem::offset_of;
+use std::{iter, mem::offset_of};
 
 /// A private declaration in one JIT module. The platform ABI assigns
-/// typed scalar arguments to registers and the caller's outgoing area.
+/// typed arguments to registers and the caller's outgoing area.
 #[derive(Clone, Copy)]
 pub(super) struct Target {
     pub(super) id: FuncId,
@@ -39,7 +39,9 @@ impl Target {
 }
 
 pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: Option<ir::Value>) -> Vec<ir::Value> {
-    let mut values = Vec::with_capacity(2 + body.param_count);
+    let mut values = Vec::with_capacity(
+        2 + body.param_count + if credit.is_none() { body.ref_count } else { 0 },
+    );
     values.push(ctx);
     values.extend(credit);
     values
@@ -104,12 +106,15 @@ pub(super) fn has_loop(body: &JitBody) -> bool {
     body.blocks.iter().any(|block| is_latch(&block.terminator))
 }
 
-pub(super) fn core_signature(module: &dyn Module, framed: bool) -> Signature {
+pub(super) fn core_signature(module: &dyn Module, framed: bool, refs: usize) -> Signature {
     let mut sig = module.make_signature();
     sig.params
         .push(AbiParam::new(module.target_config().pointer_type()));
     if framed {
         sig.params.push(AbiParam::new(types::I64));
+    } else {
+        sig.params
+            .extend(iter::repeat_n(AbiParam::new(types::I64), refs));
     }
     sig.returns.extend([AbiParam::new(types::I64); 2]);
     sig
@@ -126,7 +131,11 @@ pub(super) fn declare_core(
         .slots
         .get(..child.param_count)
         .ok_or_else(|| internal_error("Compact JIT parameters exceed slot count"))?;
-    let mut sig = core_signature(module, exposure == FrameExposure::DuringCall);
+    let mut sig = core_signature(
+        module,
+        exposure == FrameExposure::DuringCall,
+        child.ref_count,
+    );
     for &ty in params {
         check_cancel(cancel)?;
         sig.params.push(AbiParam::new(scalar_type(ty)?));
@@ -191,6 +200,16 @@ pub(super) fn status(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
     b.ins().ireduce(types::I32, high)
 }
 
+fn root_bank(b: &mut FunctionBuilder, ctx: ir::Value) -> ir::Value {
+    let pointer = b.func.dfg.value_type(ctx);
+    let flags = MemFlagsData::trusted();
+    let runtime = b
+        .ins()
+        .load(pointer, flags, ctx, offset_of!(JitVmCtx, runtime) as i32);
+    b.ins()
+        .load(pointer, flags, runtime, offset_of!(JitBanks, roots) as i32)
+}
+
 pub(super) fn adapter(
     module: &mut impl Module,
     body: &JitBody,
@@ -213,6 +232,13 @@ pub(super) fn adapter(
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
     let available = core.framed().then(|| credit(&mut b, ctx));
     let mut inputs = inputs(body, ctx, available);
+    if !core.framed() && body.ref_count != 0 {
+        let roots = root_bank(&mut b, ctx);
+        for index in 0..body.ref_count {
+            check_cancel(cancel)?;
+            inputs.push(banks::bank_word(&mut b, roots, index as u32)?);
+        }
+    }
     for (index, &ty) in body.slots[..body.param_count].iter().enumerate() {
         check_cancel(cancel)?;
         inputs.push(load_parameter(&mut b, args, index, ty)?);
@@ -255,13 +281,7 @@ pub(super) fn adapter(
     // Use the renewed root base, never the one preceding the call.
     if !EXECUTION_CANCELLATION && body.outgoing_refs != 0 {
         let pointer = module.target_config().pointer_type();
-        let flags = MemFlagsData::trusted();
-        let runtime = b
-            .ins()
-            .load(pointer, flags, ctx, offset_of!(JitVmCtx, runtime) as i32);
-        let roots = b
-            .ins()
-            .load(pointer, flags, runtime, offset_of!(JitBanks, roots) as i32);
+        let roots = root_bank(&mut b, ctx);
         banks::clear_words(&mut b, roots, banks::root_window(body, pointer)?)?;
     }
     publish(&mut b, ctx, code);

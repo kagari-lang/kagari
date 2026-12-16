@@ -35,7 +35,7 @@ use kagari_exec::{
     declarations::native::BufferMethod,
     jit::{
         COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitImage,
-        JitScalarBinding, JitTrapOrigin, JitVmCtx, PollSite, ScalarTrap,
+        JitLeafBinding, JitTrapOrigin, JitVmCtx, PollSite, ScalarTrap,
         roots::{LocalRoots, Point},
     },
 };
@@ -185,7 +185,7 @@ impl Execution<'_> {
         entry: &JitEntry,
         publication: u64,
         headroom: usize,
-    ) -> Vec<JitScalarBinding> {
+    ) -> Vec<JitLeafBinding> {
         let mut bindings = Vec::new();
         let imports = entry.imports();
         if bindings.try_reserve_exact(imports.len()).is_err() {
@@ -201,8 +201,8 @@ impl Execution<'_> {
                 else {
                     return None;
                 };
-                let (function, stack) = target.scalar()?;
-                (stack <= headroom).then_some(JitScalarBinding {
+                let (function, stack) = target.leaf()?;
+                (stack <= headroom).then_some(JitLeafBinding {
                     function: Some(function),
                     body: index.index(),
                 })

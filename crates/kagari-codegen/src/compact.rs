@@ -3,7 +3,10 @@ use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBody, JitImage, JitInstruction, JitSlot, ScalarTerminator},
+    jit::{
+        ArrayBounds, FieldLayout, FieldShape, JitBody, JitImage, JitInstruction, JitSlot,
+        ScalarTerminator, Transfer,
+    },
 };
 
 /// Compiles an image of verified Compact bodies for in-process execution.
@@ -48,7 +51,8 @@ pub unsafe trait CompactJitCompiler {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum FrameExposure {
     /// Only the machine frame is live. A terminal scalar trap carries
-    /// its own origin. No roots, polls or stateful transfers are possible.
+    /// its own origin. References can live in registers. No polls,
+    /// visible writes or stateful transfers are possible.
     Never,
     /// The frame must be recoverable throughout the call.
     #[default]
@@ -56,20 +60,30 @@ pub enum FrameExposure {
 }
 
 impl FrameExposure {
-    /// Start with the body's required root storage, including unused slots.
-    pub fn for_layout(body: &JitBody) -> Self {
-        if !body.banked() {
-            Self::Never
-        } else {
-            Self::DuringCall
-        }
-    }
-
-    /// A surviving call or installed primitive includes its slow paths.
-    /// Floating remainder and scalar hashing use stateless scalar helpers.
+    /// On a target with direct heap access, classify the selected operation.
+    /// A direct read of an initialized object needs no shadow slot.
+    /// Include every cold edge. A checked variant, text comparison or
+    /// unresolved array bound can transfer to Runtime. Keep writes out
+    /// of terminal expansions until their commit order is represented.
     pub fn instruction(&mut self, op: &JitInstruction) {
         match op {
-            JitInstruction::Constant { .. }
+            JitInstruction::CopyRoot { .. }
+            | JitInstruction::Equal { text: false, .. }
+            | JitInstruction::Field {
+                layout:
+                    FieldLayout {
+                        shape: FieldShape::Struct | FieldShape::Tuple | FieldShape::Cell,
+                        ..
+                    },
+                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                ..
+            }
+            | JitInstruction::Array {
+                bounds: ArrayBounds::InRange,
+                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                ..
+            }
+            | JitInstruction::Constant { .. }
             | JitInstruction::Copy { .. }
             | JitInstruction::Numeric { .. }
             | JitInstruction::Hash { .. } => {}
@@ -80,7 +94,6 @@ impl FrameExposure {
             | JitInstruction::BindArrayLength { .. }
             | JitInstruction::Array { .. }
             | JitInstruction::Field { .. }
-            | JitInstruction::CopyRoot { .. }
             | JitInstruction::StageRoot { .. }
             | JitInstruction::Call(_)
             | JitInstruction::Direct(_)

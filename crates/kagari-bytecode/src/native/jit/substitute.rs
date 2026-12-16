@@ -235,7 +235,19 @@ impl Projection<'_> {
             } else {
                 InlineArgs::Snapshot(call.args.scalars)
             };
-            let body = self.forward_getter(&body, &args, block).unwrap_or(body);
+            // Preserve ordinary call identity for the image planner, including
+            // old callers which must import the adopted implementation. Only
+            // a forwarded producer carries facts absent from the callee.
+            let body = match self.forward_getter(&body, &args, block) {
+                Some(producer) => producer,
+                None if !EXECUTION_CANCELLATION
+                    && matches!(call.target, CallTarget::Current(_))
+                    && result.is_some() =>
+                {
+                    return None;
+                }
+                None => body,
+            };
             Some(InlineCall {
                 pc: call.pc,
                 target: call.target,

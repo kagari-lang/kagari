@@ -170,7 +170,7 @@ A [same-image direct call](../architecture/runtime/calls.md#same-image-machine-c
 may share the invocation context and overlap the caller's outgoing
 area with the child's roots. Check private permission and machine
 stack headroom before entering the child. A bound established at
-caller admission can cover repeated terminal scalar calls. Include
+caller admission can cover repeated terminal calls. Include
 the largest such callee's final private stack requirement. Without
 that space select a compatible implementation that fits before any
 effects, or report real stack exhaustion. When the child can publish,
@@ -178,7 +178,7 @@ also require a spare frame and both complete bank extents. A pending
 child may reuse the published caller's outgoing scalar storage
 for the current transfer. Preserve partially staged arguments across any
 non-consuming operation. Retain the precise parent PC and all live bank
-contents. Initialize all root locals before entry. An unstaged private
+contents. Initialize all physical root locals before entry. An unstaged private
 suffix may remain uninitialized until first use. At a control-flow
 join, a partial argument on even one incoming path can still be a root.
 Losing a definite type does not establish an empty slot. Publication
@@ -212,14 +212,16 @@ establish which edge ran in a different build.
 Backend observation selects the ordinary route. Use it to check
 coverage independently of unobserved execution and timing.
 
-An installed scalar leaf without roots, shared staging, polls or stateful
-transfers needs no Scratch frame or bank space. Its machine call leaves
+A private read-only leaf without shared staging, reference results,
+polls or stateful transfers needs no additional Scratch frame or bank
+space. It can receive opaque references directly. No root word may
+outlive the noncollecting interval without a protected home. Its machine call leaves
 the pending chain and root base untouched. On a terminal trap, publish
 any pending ancestors, preserve the parent's call PC and identify the
 fault by the selected child's image-local body and faulting word.
 Check this obligation for each selected dispatch arm. A stateless
 scalar helper can satisfy it even if arithmetic can trap. Apply the
-same rule after full scalar expansion. A private failure result can
+same rule after full read-only expansion. A private failure result can
 carry the original body and physical call word through an unframed
 child. The public entry conveys that origin in `JitVmCtx::trap_origin`
 on a scalar trap. Initialize it to zero for each invocation. A fault
@@ -270,7 +272,7 @@ target and reserves actual frame and bank storage
 before committing a child frame. Each native entry also checks thread stack
 headroom independently of VM limits.
 
-References never travel through the scalar ABI. An internal reference return
+References never travel through the public scalar ABI. An internal reference return
 writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. The Runtime invocation begins with
 `JitBanks`. Its reference base follows each active child. The
@@ -456,7 +458,7 @@ If reuse is denied the site uses ordinary call admission. See
 [activation](module-activation.md#live-installations-and-call-selection) and
 [execution](execution.md).
 
-A retained general JIT entry can call an adopted unframed scalar
+A retained general JIT entry can call an adopted unframed leaf
 implementation through an ordinary stable slot. Keep the original
 argument evaluation and the compatible signature checked at link.
 The adopted implementation supplies its own effect and stack proofs.
