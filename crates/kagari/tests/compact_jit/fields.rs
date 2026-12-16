@@ -654,12 +654,13 @@ fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
     assert_eq!(at.word_pc(), division);
     // Even with only field uses, inspect can collect between them.
     check_denied(actor.call(across, (3,)).unwrap_err());
-    // Both arguments name the same object, whose identity is compared.
+    // Forwarding to same_meter exposes identity even below match_meter.
     check_denied(actor.call(identity, (3,)).unwrap_err());
     if EXECUTION_CANCELLATION {
         check_denied(actor.call(run, (3, 2)).unwrap_err());
     } else {
         let before = actor.jit_entries();
+        // add_sample writes through one argument and advance reads the alias.
         assert_eq!(actor.call(run, (3, 2)).unwrap(), 9 + 12 + 15);
         assert_eq!(actor.jit_entries() - before, 1);
     }

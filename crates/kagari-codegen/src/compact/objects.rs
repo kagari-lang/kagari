@@ -76,7 +76,6 @@ pub fn promote<'a>(
             } else if let JitInstruction::Direct(site) = op
                 && terminal.contains(&site.pc)
             {
-                let child = bodies[site.target].as_ref().expect("terminal expansion");
                 for (slot, &id) in site
                     .args
                     .deferred_roots(&body.ssa.operands)
@@ -84,7 +83,7 @@ pub fn promote<'a>(
                     .enumerate()
                 {
                     cancel.check()?;
-                    if candidates.contains_key(&id) && field_parameter(child, slot) {
+                    if candidates.contains_key(&id) && field_parameter(bodies, site.target, slot) {
                         consume(&mut candidates, id);
                     }
                 }
@@ -194,21 +193,42 @@ fn field_receiver(op: &JitInstruction) -> Option<u32> {
     }
 }
 
-fn field_parameter(body: &JitBody, slot: usize) -> bool {
-    let Some(facts) = &body.ssa.local_roots else {
-        return false;
-    };
-    let usage = facts.usage[slot];
-    let input = (body.param_count + slot) as u32;
-    usage.writes == 0
-        && usage.reads != 0
-        && body
-            .blocks
-            .iter()
-            .flat_map(|b| &b.instructions)
-            .filter(|op| field_receiver(op) == Some(input))
-            .count()
-            == usage.reads as usize
+// Each pending argument belongs to a complete expansion, so the copied
+// graph already bounds the walk. A forwarding read is accounted for only
+// if every use of that particular child input is itself a field access.
+fn field_parameter(bodies: &[Option<JitBody>], target: usize, slot: usize) -> bool {
+    let mut pending = vec![(target, slot)];
+    while let Some((target, slot)) = pending.pop() {
+        let body = bodies[target].as_ref().expect("terminal expansion");
+        let Some(facts) = &body.ssa.local_roots else {
+            return false;
+        };
+        let usage = facts.usage[slot];
+        if usage.writes != 0 || usage.reads == 0 {
+            return false;
+        }
+        let input = (body.param_count + slot) as u32;
+        let mut accounted = 0;
+        for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+            if field_receiver(op) == Some(input) {
+                accounted += 1;
+            } else if let JitInstruction::Direct(site) = op
+                && site.captures.is_none()
+            {
+                let args = site.args.deferred_roots(&body.ssa.operands);
+                for (index, &id) in args.iter().enumerate() {
+                    if id == input {
+                        pending.push((site.target, index));
+                        accounted += 1;
+                    }
+                }
+            }
+        }
+        if accounted != usage.reads {
+            return false;
+        }
+    }
+    true
 }
 
 // Query each run once, even when many transfers see the same live set.
