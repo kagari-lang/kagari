@@ -30,7 +30,7 @@ use kagari_mir::{
 };
 use kagari_runtime::{
     compact::{ArrayRoot, CompactProviders, DebugPoint, DriveStatus},
-    error::RuntimeErrorKind,
+    error::RuntimeErrorKind::{IndexOutOfBounds, ScriptTrap},
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
@@ -420,16 +420,21 @@ fn guarded_field_chain_runs_once_and_keeps_each_checked_iteration() {
 
     let record = program.bind::<(), ArrayRoot<i32>>("record").unwrap();
     let checked = program
-        .bind::<(ArrayRoot<i32>, i32, u64), i32>("checked")
+        .bind::<(ArrayRoot<i32>, i32, u64, bool), i32>("checked")
         .unwrap();
     let saved = program.bind::<(ArrayRoot<i32>,), i32>("saved").unwrap();
-    for (second, n, kind, pc, committed) in [
-        (2, 3, RuntimeErrorKind::IndexOutOfBounds, index, 21),
-        (i32::MAX, 2, RuntimeErrorKind::ScriptTrap, multiply, 7),
-        (i32::MAX / 7, 2, RuntimeErrorKind::ScriptTrap, add, 7),
+    for (second, n, shorten, kind, pc, committed) in [
+        (2, 3, false, IndexOutOfBounds, index, 21),
+        // The original array would trap at multiplication. The shorter
+        // replacement must instead fail at the index on the second trip.
+        (i32::MAX, 2, true, IndexOutOfBounds, index, 7),
+        (i32::MAX, 2, false, ScriptTrap, multiply, 7),
+        (i32::MAX / 7, 2, false, ScriptTrap, add, 7),
     ] {
         let progress = actor.call(record, ()).unwrap();
-        let error = actor.call(checked, (&progress, second, n)).unwrap_err();
+        let error = actor
+            .call(checked, (&progress, second, n, shorten))
+            .unwrap_err();
         assert_eq!(error.kind(), kind);
         let at = error.location().unwrap();
         assert_eq!(at.function().declaration.name(), Some("accumulate"));

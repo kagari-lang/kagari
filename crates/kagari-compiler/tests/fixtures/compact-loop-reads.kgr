@@ -7,12 +7,14 @@ struct Player {
     var hp: i32
 }
 
-fn accumulate(player: Player, levels: [i32], n: u64, progress: [i32]) -> i32 {
+fn accumulate(player: Player, initial: [i32], next: [i32], n: u64, progress: [i32]) -> i32 {
+    var levels = initial;
     var total = 0;
     var i = 0u64;
     while i < n {
         total += player.cfg.damage * levels[i];
         progress[0] = total;
+        levels = next;
         i += 1;
     }
     total
@@ -26,13 +28,19 @@ pub fn saved(progress: [i32]) -> i32 {
     progress[0]
 }
 
-pub fn checked(progress: [i32], second: i32, n: u64) -> i32 {
+pub fn checked(progress: [i32], second: i32, n: u64, shorten: bool) -> i32 {
     val player = Player { cfg: Config { damage: 7 }, hp: 1 };
-    accumulate(player, [1, second], n, progress)
+    val levels = [1, second];
+    val next = if shorten {
+        [1]
+    } else {
+        levels
+    };
+    accumulate(player, levels, next, n, progress)
 }
 
 pub async fn observe(n: u64) -> i32 {
-    checked(record(), 2, n)
+    checked(record(), 2, n, false)
 }
 
 fn changing(first: Player, next: Player, alias: Player) -> i32 {

@@ -6991,25 +6991,26 @@ a changed payload, a mixed-variant join, an effectful `?` conversion and
 a nested option. Show which operations disappeared and which checks remain.
 Use independent examples for enum folding and loop placement.
 
-**Existing loop-read requirement.** Start with
-`total += player.cfg.damage * levels[i]`. The current [MIR LICM](../crates/kagari-mir/src/passes/licm.rs)
-moves scalar literals. Reuse the rotated loop's guarded entry for an
-invariant, initialized receiver and [stable fields](#d03-field-stability).
-Move only reads guaranteed to execute there, preserving the first fault,
-live roots, source origins and cancellation. Keep mutable elements in the
-loop. A test against `n` alone gives no bound against `levels.len()`.
-Check zero and one trip, a changing receiver, a short array on the backedge,
-and distinct index, multiply and add failures after completed effects.
+**Guarded loop reads rechecked 2026-12-16.** The [existing implementation](#na05-guarded-stable-loop-reads)
+already moves the guaranteed stable prefix on the taken edge. Keep it.
+For `total += player.cfg.damage * levels[i]`, call the
+[fixture kernel](../crates/kagari-compiler/tests/fixtures/compact-loop-reads.kgr)
+without progress writes or array replacement, using damage 7, `[2; 64]`
+and an independent u64 trip count. Count only the kernel via
+`drive_observed` on stripped checked Release input with JIT and cancellation
+off, test profile on the same M1 Max. Zero, one and 64 trips cost 5/13/454
+VM instructions versus 5/15/456 with a manual zero-trip guard and one
+read before the loop. Both read 0/2/2 fields and 0/1/64 elements. Automatic
+placement needs 14 operations and 19 words, manual 18 and 24. At 64 trips
+both return 896.
 
-A diagnostic on `b3fe9726f` compared the original loop with a hand-written
-zero-trip return followed by one read of `damage`. Use a `u64` index from
-zero, damage 7 and `[2; 64]`. Pass the array and trip count separately.
-On M1 Max with Rust 1.100.0, workspace test profile, one VM driver,
-JIT and cancellation off, stripped checked Release scripts loaded once,
-`drive_observed` counted 580 → 456 kernel instructions and 128 → 2 field
-reads for 64 trips, 13 → 15 instructions for one trip and 5 → 5 for zero.
-This is a source-level control. The extra test costs work on short loops.
-Reproduce against the current compiler before accepting an automatic pass.
+Extend the existing fault control. With `[1, i32::MAX]` and two iterations,
+replacing the array by `[1]` on the backedge faults on the second index.
+Without replacement it faults on multiplication. Both retain the first
+write of 7. The guarded field chain test also checks addition, a changing
+receiver, zero trips and exact PCs. It passed locally, as did fixture
+formatting, structure, formatting, workspace Clippy and diff checks.
+No new LICM implementation or speed estimate is needed.
 
 #### NA05-C Shared call effects and binding
 
