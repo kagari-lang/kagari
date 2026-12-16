@@ -281,6 +281,7 @@ fn optimize_graph(
     ranges::order_exits(context);
     context.egraph_pass(isa, &mut ControlPlane::default())?;
     ranges::fold_proven_edges(context);
+    invariants::move_guards(context);
     Ok(())
 }
 

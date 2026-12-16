@@ -1,8 +1,8 @@
-use super::{Load, place};
+use super::{Load, move_guards, place};
 use cranelift_codegen::{
     Context,
     cursor::{Cursor, FuncCursor},
-    ir::{AbiParam, InstBuilder, MemFlagsData, types::I64},
+    ir::{AbiParam, InstBuilder, InstructionData, MemFlagsData, SourceLoc, types::I64},
     settings, verify_function,
 };
 use std::array;
@@ -58,4 +58,70 @@ fn an_invariant_tagged_word_is_not_an_admitted_address() {
     assert_eq!(context.func.layout.inst_block(safe), Some(entry));
     assert_eq!(context.func.layout.inst_block(guarded), Some(body));
     verify_function(&context.func, &settings::Flags::new(settings::builder())).unwrap();
+}
+
+#[test]
+fn only_an_iteration_independent_exit_can_bypass_the_header() {
+    enum Exit {
+        Invariant,
+        CarriedCondition,
+        CarriedResult,
+    }
+
+    for case in [Exit::Invariant, Exit::CarriedCondition, Exit::CarriedResult] {
+        let mut context = Context::new();
+        let func = &mut context.func;
+        func.signature.params.push(AbiParam::new(I64));
+        func.signature.returns.push(AbiParam::new(I64));
+        let [entry, head, body, exit, done] = array::from_fn(|_| func.dfg.make_block());
+        let empty = func.dfg.append_block_param(entry, I64);
+        let count = func.dfg.append_block_param(head, I64);
+        let result = func.dfg.append_block_param(done, I64);
+        let mut c = FuncCursor::new(func);
+        c.insert_block(entry);
+        let start = c.ins().iconst(I64, 2);
+        c.ins().jump(head, &[start.into()]);
+        c.insert_block(head);
+        let condition = if matches!(case, Exit::CarriedCondition) {
+            count
+        } else {
+            empty
+        };
+        let test = c.ins().brif(condition, exit, &[], body, &[]);
+        c.insert_block(body);
+        let next = c.ins().iadd_imm_s(count, -1);
+        c.ins()
+            .brif(next, head, &[next.into()], done, &[next.into()]);
+        c.insert_block(exit);
+        // A use in the successor need not be an argument of the test.
+        let value = if matches!(case, Exit::CarriedResult) {
+            count
+        } else {
+            start
+        };
+        c.ins().jump(done, &[value.into()]);
+        c.insert_block(done);
+        c.ins().return_(&[result]);
+        let origin = SourceLoc::new(123);
+        func.set_srcloc(test, origin);
+
+        context.flowgraph();
+        move_guards(&mut context);
+        let func = &context.func;
+        verify_function(func, &settings::Flags::new(settings::builder())).unwrap();
+        let (at, success) = match case {
+            Exit::Invariant => (entry, head),
+            _ => (head, body),
+        };
+        let branch = func.layout.last_inst(at).unwrap();
+        assert_eq!(func.srcloc(branch), origin);
+        let InstructionData::Brif { blocks, .. } = func.dfg.insts[branch] else {
+            panic!("missing guard at {at}");
+        };
+        let pool = &func.dfg.value_lists;
+        assert_eq!(blocks.map(|b| b.block(pool)), [exit, success]);
+        if matches!(case, Exit::Invariant) {
+            assert!(blocks[1].args(pool).eq([start.into()]));
+        }
+    }
 }
