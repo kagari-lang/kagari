@@ -4517,7 +4517,7 @@ calls. No change to its 8,192 limit.
 operands. [Go 1.27.3 prove](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L1573-L1632)
 relates lengths to their receivers and scopes restrictions to
 [dominating outcomes](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L2261-L2301).
-Here neither branch alone dominates the use. The [shared analysis](../crates/kagari-codegen/src/compact/bounds.rs)
+Here neither branch alone dominates the use. The [shared analysis](../crates/kagari-codegen/src/compact/guards.rs)
 carries the pair over jumps and renames it simultaneously on entry.
 The two edges supply 105 and 111 to parameter 116. Both compare
 against the length of 102. No assumption about the increment,
@@ -4699,7 +4699,7 @@ entry at word 131 and the backedge at 143 check the selected index
 against four. After the recursive call the hand loop above stores and
 advances directly. On `7a3305cde` the JIT compared the index against
 four again at 140 and checked carry on the unit step at 141. The
-[shared analysis](../crates/kagari-codegen/src/compact/bounds.rs)
+[shared analysis](../crates/kagari-codegen/src/compact/guards.rs)
 only transferred a bound supplied by an installed length.
 
 **From scratch** carry the strict upper bound through the same incoming
@@ -4925,6 +4925,48 @@ renumbering, overlapping arguments, return and loop PCs. Three library
 cases covered invalidation and exclusive aliases. Backend calls,
 substitution, origins and loop tests and implementation gates passed.
 CI pending.
+
+### NA05 variant selection before expansion
+
+In vec_iter at word 13 the true outcome selects Some. The payload at
+16 consumes the same SSA value. On `3db7f0780` Cranelift removed the
+second comparison after expansion planning had already classified the
+payload as a potential transfer back to Runtime.
+
+**From scratch** use the same [incoming edge proof](../crates/kagari-codegen/src/compact/guards.rs)
+for the selected carrier as for array limits. A matching scalar ordinal
+or the only nonempty direct variant permits local extraction. Keep the
+wrong-variant path for every other case. Both the effect summary and
+emission consume the proof from the defining body. No layout inference
+from a tag number alone.
+
+**Evidence.** Same checked Release [method](#na05-enum-carriers-and-cursor-control).
+vec_iter lost one of nine indirect call sites before optimization.
+The hot instructions still load the cursor and store its index.
+The active body grew from 1,192 to 1,208 bytes. Routes, allocation
+and collection matched on all six counted controls. Four paired
+processes per side gave overlapping ranges throughout. No speedup
+claim. Preparation across the six timed micro images took 236.90 /
+234.64 ms, 404,564 / 402,184 bytes. Collection code took 138,664 /
+137,792 bytes. Median µs and paired ratios follow.
+
+| Case | Before / after | Ratio and range |
+| --- | ---: | ---: |
+| vec_iter | 150.65 / 150.38 | 0.997 (0.992–1.017) |
+| vec_each | 179.85 / 180.58 | 1.006 (0.991–1.019) |
+| vec_get | 59.19 / 58.98 | 0.994 (0.971–1.001) |
+| vec_index | 47.94 / 48.15 | 1.015 (0.977–1.033) |
+| option_chain | 70.27 / 70.40 | 0.999 (0.979–1.004) |
+| result_chain | 70.35 / 70.31 | 0.998 (0.973–1.033) |
+| vec_std reserved | 5.29 / 5.54 | 1.047 (0.976–1.071) |
+| map_std full | 225.73 / 224.85 | 0.992 (0.984–1.001) |
+
+**Local checks.** Three shared guard cases include a stale loop
+receiver, differing ordinals and selection of an empty variant.
+Runtime checked the wrong-variant fault. Eighteen backend cases
+and seventeen SDK cases per ordinary, counted and cancellation
+build passed, including payloads, checked traps and retained calls.
+Implementation gates passed. CI and escape analysis remain open.
 
 ### Evidence at each checkpoint
 

@@ -68,7 +68,7 @@ part before defining its result. A late loop input may weaken a
 bound. Never use a partially solved interval as a proof.
 
 An installed length intrinsic can use the same captured count.
-A [guarded access](../../crates/kagari-codegen/src/compact/bounds.rs)
+A [guarded access](../../crates/kagari-codegen/src/compact/guards.rs)
 can omit its comparison when every incoming edge establishes the
 full unsigned bound after parameter binding. For `i < a.len()` both
 the receiver and the index must match. For `i < 4` the array must
@@ -78,6 +78,13 @@ nothing about the next iteration until its guard succeeds.
 The proofs belong to the defining body under that installation.
 General entries retain their original call and checks. Always obtain
 the current base and preserve store and retention requirements.
+
+The same incoming-edge rule permits local enum extraction. For
+`Some(x)` the true branch must select the exact scalar ordinal or
+the sole nonempty direct variant of the receiver used at extraction.
+All predecessors must agree after binding block parameters. Keep
+the wrong-variant fault when the proof is missing. A header tag alone
+does not prove either representation.
 
 Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers

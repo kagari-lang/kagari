@@ -1,6 +1,6 @@
 //! Native compilation boundary for independently checked Compact facts.
-pub mod bounds;
 pub mod effects;
+pub mod guards;
 
 use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;

@@ -243,7 +243,7 @@ impl BodyLowering<'_> {
         rhs: ir::Value,
     ) -> Result<ir::Value, BackendCompileError> {
         if let Exit::Trap(pc) = exit
-            && self.operation_plan().bounds.fits(pc)
+            && self.operation_plan().summary.guards.fits(pc)
         {
             return Ok(plain(&mut self.builder, op, lhs, rhs));
         }
