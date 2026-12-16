@@ -60,12 +60,19 @@ listed symbol before allowing the bundle to be mounted. Call
 obtain a `Program`. Provider requirements apply to the complete artifact, not
 just to the functions entered by a given invocation.
 
+The producer fixes the installation's update mode. The Cranelift producer
+builds Reloadable bundles. A Static installation rejects every script update
+before acquiring the candidate, including under `AllowFallback`. Deploy a
+different Static image as a new installation. The host independently selects
+an entry requirement.
+
 - `AotPolicy::RequireEntry` requires DLL code for the normal entry. Use
   `program.runtime(limits).run_entry(&cancel)` for synchronous execution;
   scheduler entry and bytecode-only successor preparation are rejected.
   Internal callees may still interpret.
-- `AotPolicy::AllowFallback` accepts named exports without `main` and permits a
-  compatible bytecode-only successor. Current calls then select the successor,
+- `AotPolicy::AllowFallback` accepts named exports without `main`. A Reloadable
+  installation then permits a compatible bytecode-only successor.
+  Current calls then select the successor,
   not code from the old DLL. Already admitted frames and retained closures
   keep their exact leases. Their ordinary inner calls still select the current
   implementation under the [reload contract](module-activation.md#live-installations-and-call-selection).
@@ -88,8 +95,11 @@ The bytecode is mode neutral; the generated DLL is not.
 
 A bundle contains `program.kbc`, `program.dll` and `native.kgm`. The manifest has
 format/build and runtime/helper ABI identifiers, the fixed target, BLAKE3
-hashes of the exact bytecode and DLL, a `cancellation: bool`, and a strictly
-ordered sparse body table. This single policy field records the producer's
+digests, the update mode, a `cancellation: bool` and a strictly ordered sparse
+body table. Hash the exact bytecode unchanged. Hash the ASCII mode name
+(`static` or `reloadable`), one zero byte and the exact DLL bytes in order.
+Changing the mode alone invalidates the image digest. The cancellation
+field records the producer's
 effective `EXECUTION_CANCELLATION` value. The loader must match it against its own
 effective value and reject a mismatch before opening the DLL, even if its hashes
 and other metadata are valid. See the [manifest owner](../../crates/kagari-exec/src/native_bundle.rs)
@@ -105,7 +115,7 @@ Reported stack bounds are also checked against thread headroom at invocation.
 **Native code is trusted host code.** Metadata and hashes establish
 correspondence, not publisher authenticity, correctness of generated code or the
 accuracy of its reported stack bound. The unsafe caller must trust the producer
-and dependencies to uphold the native ABI, exact body semantics and no-unwind
+and dependencies to uphold the update mode, native ABI, exact body semantics and no-unwind
 contract, and keep the resolved paths immutable from validation through the
 last retained use. OS library initialization and destruction can execute code.
 The loader opens the canonical image path with DLL-directory/System32 search

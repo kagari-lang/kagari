@@ -31,7 +31,9 @@ use crate::{
     vm::native::guard::GuardOperation,
 };
 
-use super::{BodyIndex, LinkError, PreparedFunc, SlotPlan, native::NativeDispatch, poll};
+use super::{
+    BodyIndex, LinkError, PreparedFunc, SlotPlan, aot::AotMount, native::NativeDispatch, poll,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeTier {
@@ -51,10 +53,9 @@ pub(crate) enum CompiledCode {
     Bytecode,
     Jit(PublishedJit),
     Tiered(Tiered),
-    AotRequired(JitImage),
     // A raw successor has no native code of its own, but exact leases in its
     // lineage can still enter old AOT bodies.
-    AotFallback(Option<JitImage>),
+    Aot(Option<AotMount>),
 }
 
 impl CompiledCode {
@@ -67,18 +68,14 @@ impl CompiledCode {
     }
 
     pub(crate) fn requires_aot_entry(&self) -> bool {
-        matches!(self, Self::AotRequired(_))
-    }
-
-    pub(super) fn is_aot(&self) -> bool {
-        matches!(self, Self::AotRequired(_) | Self::AotFallback(_))
+        matches!(self, Self::Aot(Some(mount)) if mount.require_entry)
     }
 
     pub(crate) fn entry(&self, index: BodyIndex, epoch: u64) -> Option<NativeEntry<'_>> {
         let tier = match self {
             Self::Bytecode => return None,
             Self::Jit(_) | Self::Tiered(_) => NativeTier::Jit,
-            Self::AotRequired(_) | Self::AotFallback(_) => NativeTier::Aot,
+            Self::Aot(_) => NativeTier::Aot,
         };
         let image = self.image(index, epoch)?;
         Some(NativeEntry {
@@ -92,8 +89,8 @@ impl CompiledCode {
         match self {
             Self::Tiered(tiered) => tiered.code_bytes(),
             Self::Jit(code) => code.image.code_bytes(),
-            Self::AotRequired(image) | Self::AotFallback(Some(image)) => image.code_bytes(),
-            Self::Bytecode | Self::AotFallback(None) => 0,
+            Self::Aot(Some(mount)) => mount.image.code_bytes(),
+            Self::Bytecode | Self::Aot(None) => 0,
         }
     }
 
@@ -117,19 +114,14 @@ impl CompiledCode {
             Self::Bytecode => None,
             Self::Tiered(tiered) => tiered.image(index.index() as usize, epoch),
             Self::Jit(code) => Some(&code.image),
-            Self::AotRequired(image) => Some(image),
-            Self::AotFallback(image) => image.as_ref(),
+            Self::Aot(mount) => Some(&mount.as_ref()?.image),
         }
     }
 }
 
 pub(super) enum CodePreparation<'a> {
     Jit(&'a JitPreparationConfig),
-    AotMount {
-        image: JitImage,
-        require_entry: bool,
-    },
-    AotFallbackSuccessor,
+    Aot(Option<AotMount>),
 }
 
 impl CodePreparation<'_> {
@@ -155,21 +147,7 @@ impl CodePreparation<'_> {
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, JitPreparationConfig), LinkError> {
         match self {
-            Self::AotMount {
-                image,
-                require_entry,
-            } => {
-                let code = if require_entry {
-                    CompiledCode::AotRequired(image)
-                } else {
-                    CompiledCode::AotFallback(Some(image))
-                };
-                Ok((code, JitPreparationConfig::default()))
-            }
-            Self::AotFallbackSuccessor => Ok((
-                CompiledCode::AotFallback(None),
-                JitPreparationConfig::default(),
-            )),
+            Self::Aot(mount) => Ok((CompiledCode::Aot(mount), JitPreparationConfig::default())),
             Self::Jit(config) => {
                 if let Some(queue) = config.worker() {
                     return Ok((

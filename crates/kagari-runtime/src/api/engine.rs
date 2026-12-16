@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::verify::VerifiedCompactProgram;
-use kagari_exec::jit::JitImage;
+use kagari_exec::{jit::JitImage, native_bundle::UpdateMode};
 
 use crate::{
     code::{Bindings, LinkError, StagedProgram, aot::AotAdmissionError},
@@ -88,8 +88,10 @@ impl Engine {
     /// the normal entry must be compiled and cannot be scheduled or replaced by
     /// a bytecode-only update. Other bodies may run in the interpreter.
     ///
+    /// Static installations reject all script updates regardless of entry policy.
+    ///
     /// # Safety
-    /// The caller must validate the image against this exact product, and trust
+    /// The caller must validate the update mode and the image against this exact product, and trust
     /// every populated entry and its dependencies to implement the Compact
     /// machine ABI and verified body semantics, including safepoints, stack
     /// bounds, and no unwind. The image owner must keep them live and immutable.
@@ -98,12 +100,14 @@ impl Engine {
         &self,
         product: VerifiedCompactProgram,
         image: JitImage,
+        updates: UpdateMode,
         require_entry: bool,
         cancel: &CancellationToken,
     ) -> Result<Program, AotAdmissionError> {
         let linked = StagedProgram::link_aot(
             product,
             image,
+            updates,
             require_entry,
             self.linker.installed(),
             cancel,

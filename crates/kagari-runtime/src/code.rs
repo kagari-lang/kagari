@@ -34,7 +34,7 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     heap::ArrayKind,
     ids::FunctionRef,
-    jit::JitImage,
+    native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     statics::StaticDescriptor,
     updates::{DemandEnvelope, limits::UpdateError},
@@ -44,7 +44,6 @@ use thiserror::Error;
 
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
-    aot::AotAdmissionError,
     closure_tags::ClosureTags,
     compiled::{CodePreparation, CompiledCode},
     constants::Constants,
@@ -113,6 +112,9 @@ pub enum LinkError {
 
     #[error("cannot prepare a bytecode-only update for an AOT-required entry")]
     RequiredAotUpdate,
+
+    #[error("a static AOT installation does not accept script updates")]
+    StaticAotUpdate,
 
     #[error("cannot establish compact declaration correspondence: {0}")]
     ReloadIdentity(DefinitionReferenceError),
@@ -493,81 +495,39 @@ impl StagedProgram {
         )
     }
 
-    pub(super) fn link_aot(
-        product: VerifiedCompactProgram,
-        image: JitImage,
-        require_entry: bool,
-        bindings: Bindings,
-        cancel: &CancellationToken,
-    ) -> Result<Self, AotAdmissionError> {
-        poll(cancel)?;
-        let expected = product.program().functions.len();
-        let actual = image.body_count();
-        if actual != expected {
-            return Err(AotAdmissionError::BodyTableSize { expected, actual });
-        }
-        let linked = Self::link_against(
-            product,
-            None,
-            HostInstallation::new(bindings.host),
-            bindings.native,
-            CodePreparation::AotMount {
-                image,
-                require_entry,
-            },
-            cancel,
-        )?;
-        let image = &linked.image;
-        if require_entry
-            && image
-                .entry()
-                .and_then(|slot| image.body_index(slot))
-                .filter(|index| image.code.body(*index).is_some_and(|body| !body.is_async))
-                .and_then(|index| image.code.compiled.entry(index, u64::MAX))
-                .is_none()
-        {
-            return Err(AotAdmissionError::WrongEntry);
-        }
-        Ok(linked)
-    }
-
-    pub(super) fn check_successor(&self, cancel: &CancellationToken) -> Result<(), LinkError> {
-        poll(cancel)?;
-        if self.image.code.compiled.requires_aot_entry() {
-            return Err(LinkError::RequiredAotUpdate);
-        }
-        Ok(())
-    }
-
     pub(super) fn prepare_successor(
         &self,
         cancel: &CancellationToken,
         prepare: impl FnOnce(&ProgramImage) -> Result<CompactProgram, LinkError>,
     ) -> Result<Self, LinkError> {
-        self.check_successor(cancel)?;
-        let draft = prepare(&self.image)?;
-        let verified = VerifiedCompactProgram::new(draft, cancel).map_err(|error| match error {
-            VerifyError::Cancelled => LinkError::Cancelled,
-            error => LinkError::CandidateVerification(error),
-        })?;
-        self.prepare_verified_successor(verified, cancel)
+        self.prepare_verified_successor(cancel, |_, _| {
+            let draft = prepare(&self.image)?;
+            VerifiedCompactProgram::new(draft, cancel).map_err(|error| match error {
+                VerifyError::Cancelled => LinkError::Cancelled,
+                error => LinkError::CandidateVerification(error),
+            })
+        })
     }
 
-    pub(super) fn retained_requirements(&self) -> (&DemandEnvelope, &[NamedDeclaration]) {
-        self.reload.demands.for_lowering()
-    }
-
-    pub(super) fn prepare_verified_successor(
+    /// Admit the bytecode update against this exact snapshot before acquiring input.
+    pub(super) fn prepare_verified_successor<E: From<LinkError>>(
         &self,
-        verified: VerifiedCompactProgram,
         cancel: &CancellationToken,
-    ) -> Result<Self, LinkError> {
-        self.check_successor(cancel)?;
-        let code = if self.image.code.compiled.is_aot() {
-            CodePreparation::AotFallbackSuccessor
-        } else {
-            CodePreparation::Jit(&self.reload.jit)
+        build: impl FnOnce(&DemandEnvelope, &[NamedDeclaration]) -> Result<VerifiedCompactProgram, E>,
+    ) -> Result<Self, E> {
+        poll(cancel)?;
+        let code = match &self.image.code.compiled {
+            CompiledCode::Aot(Some(mount)) if mount.updates == UpdateMode::Static => {
+                return Err(LinkError::StaticAotUpdate.into());
+            }
+            CompiledCode::Aot(Some(mount)) if mount.require_entry => {
+                return Err(LinkError::RequiredAotUpdate.into());
+            }
+            CompiledCode::Aot(_) => CodePreparation::Aot(None),
+            _ => CodePreparation::Jit(&self.reload.jit),
         };
+        let (demands, headers) = self.reload.demands.for_lowering();
+        let verified = build(demands, headers)?;
         Self::link_against(
             verified,
             Some(self),
@@ -576,6 +536,7 @@ impl StagedProgram {
             code,
             cancel,
         )
+        .map_err(E::from)
     }
 
     fn link_against(

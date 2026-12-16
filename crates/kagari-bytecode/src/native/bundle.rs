@@ -248,7 +248,7 @@ mod tests {
         },
         exports::ExportNamespace,
         native_bundle::{
-            MAX_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest, symbol,
+            MAX_IMAGE_BYTES, MAX_STACK_BYTES, NativeBody, NativeBundleManifest, UpdateMode, symbol,
         },
         updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
     };
@@ -276,7 +276,7 @@ mod tests {
             entry_pc: 1,
             ..caller
         };
-        NativeBundleManifest::new(BUILD, [1; 32], vec![caller, callee])
+        NativeBundleManifest::new(BUILD, UpdateMode::Static, [1; 32], vec![caller, callee])
     }
 
     fn decode_raw(manifest: &NativeBundleManifest) -> Result<NativeBundleManifest, BundleError> {

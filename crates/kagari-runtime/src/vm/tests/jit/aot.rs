@@ -13,6 +13,7 @@ use kagari_exec::{
         Home::Scalar, JitBlock, JitEntry, JitEntryFn, JitImage, JitInstruction, JitSlot, JitVmCtx,
         NativeSsa, ScalarTerminator,
     },
+    native_bundle::UpdateMode,
 };
 
 use crate::{
@@ -121,7 +122,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     // SAFETY: this image contains no machine code; Runtime must reject its table.
     let wrong_size = unsafe { JitImage::new(Vec::new(), Arc::new(StaticCode)) };
     assert!(
-        matches!(unsafe { engine.link_aot(verified, wrong_size, false, &cancel) },
+        matches!(unsafe { engine.link_aot(verified, wrong_size, UpdateMode::Reloadable, false, &cancel) },
         Err(AotAdmissionError::BodyTableSize { expected: count, actual: 0 }) if count == expected)
     );
 
@@ -131,7 +132,7 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let no_main = image(&verified, owner, false);
     // SAFETY: `image` checks the populated entries against this exact seal.
     assert!(matches!(
-        unsafe { engine.link_aot(verified, no_main, true, &cancel) },
+        unsafe { engine.link_aot(verified, no_main, UpdateMode::Reloadable, true, &cancel) },
         Err(AotAdmissionError::WrongEntry)
     ));
     assert!(rejected.upgrade().is_none());
@@ -139,9 +140,10 @@ fn aot_required_mount_checks_the_exact_entry_and_rejects_raw_updates() {
     let verified = product();
     let native = image(&verified, Arc::new(StaticCode), true);
     // SAFETY: `image` checks the populated entries against this exact seal.
-    let program = unsafe { engine.link_aot(verified, native, true, &cancel) }
-        .unwrap()
-        .into_shared();
+    let program =
+        unsafe { engine.link_aot(verified, native, UpdateMode::Reloadable, true, &cancel) }
+            .unwrap()
+            .into_shared();
     let named = program.bind::<(), i32>("other").unwrap();
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
@@ -203,7 +205,20 @@ fn aot_fallback_scheduler_interprets_each_entered_frame() {
         .prepare(&bodies, &cancel)
         .unwrap();
     // SAFETY: the shim verified the exact projected leaf, and main has no machine entry.
-    let program = unsafe { Engine::default().link_aot(verified, native, false, &cancel) }.unwrap();
+    let program =
+        unsafe { Engine::default().link_aot(verified, native, UpdateMode::Static, false, &cancel) }
+            .unwrap()
+            .into_shared();
+    assert!(matches!(
+        program.prepare_update_with::<LinkError>(&cancel, |_, _| panic!(
+            "static update acquired input"
+        )),
+        Err(LinkError::StaticAotUpdate)
+    ));
+    assert!(matches!(
+        program.prepare_update(compile_draft(URI, AFTER, &cancel), &cancel),
+        Err(LinkError::StaticAotUpdate)
+    ));
     let mut actor = program.runtime(RuntimeLimits::default());
     actor.start_backend_observation();
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(37));
@@ -247,8 +262,15 @@ fn aot_fallback_successor_uses_old_code_only_for_a_real_retained_closure() {
     let owner = Arc::new(StaticCode);
     let retired = Arc::downgrade(&owner);
     let native = image(&product, owner, false);
-    let base =
-        StagedProgram::link_aot(product, native, false, Bindings::default(), &cancel).unwrap();
+    let base = StagedProgram::link_aot(
+        product,
+        native,
+        UpdateMode::Reloadable,
+        false,
+        Bindings::default(),
+        &cancel,
+    )
+    .unwrap();
     let [make, invoke, other] =
         ["make", "invoke", "other"].map(|name| base.bind_export(name).unwrap());
     let publication = Arc::new(SharedProgram::new(base));
