@@ -133,6 +133,7 @@ unsafe impl JitPreparation for ScalarShim {
         let body = bodies[self.target.index()].as_ref();
         let expected = JitBody {
             // This identity shim is valid on initial link and replacement.
+            scalar_receiver: false,
             export_leaf: body.is_some_and(|b| b.export_leaf),
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0)]),
@@ -957,6 +958,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
         assert_eq!(
             projected,
             Some(&JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: NativeSsa {
                     homes: Box::new([Scalar(0), Scalar(1)]),

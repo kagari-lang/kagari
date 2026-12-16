@@ -54,3 +54,42 @@ pub fn reread(use_second: bool) -> i32 {
     first.left = 31;
     receiver.read() - before
 }
+
+struct Weight {
+    val amount: f64
+}
+
+trait Mix {
+    fn mix(self, input: Weight, scale: f64) -> f64;
+}
+
+impl Mix for f64 {
+    fn mix(self, input: Weight, scale: f64) -> f64 {
+        self + input.amount * scale
+    }
+}
+
+impl Mix for Weight {
+    fn mix(self, input: Weight, scale: f64) -> f64 {
+        self.amount * scale - input.amount
+    }
+}
+
+fn capture_mix(number: Mix, weight: Mix, input: Weight) -> fn(bool, f64) -> f64 {
+    |scalar: bool, scale: f64| {
+        val receiver = if scalar {
+            number
+        } else {
+            weight
+        };
+        receiver.mix(input, scale)
+    }
+}
+
+static val MIXED: fn(bool, f64) -> f64 = capture_mix(
+    1.25f64, Weight { amount: 7.0f64 }, Weight { amount: 4.0f64 }
+);
+
+pub fn mixed(scalar: bool, scale: f64) -> f64 {
+    MIXED(scalar, scale)
+}

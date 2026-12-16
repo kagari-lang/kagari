@@ -242,7 +242,7 @@ home in the high half. The value word can hold scalar bits, an
 opaque reference or zero for Unit. A child never publishes a PC for its
 caller. A C adapter publishes its own PC only on success and can
 write only a scalar to the output pointer.
-Each scalar parameter uses its Compact register type, including for
+Each ordinary scalar input uses its Compact register type, including for
 looping bodies. The platform assigns registers and outgoing stack
 locations. Only a compatible JIT leaf signature may cross images.
 AOT calls retain their own checked boundary.
@@ -256,6 +256,16 @@ Thus a retained `value.read()` can load the box's receiver and call the
 current implementation even if the old image expanded a different getter.
 A missing entry keeps the original call. The same binding identifies
 the callee for fault reporting.
+
+Projection fixes the unframed method signature from the verified
+declaration and first parameter, independently of visible applications.
+If that parameter is a scalar, pass its bits as the first i64 after
+the context. The method unpacks them to its register type. For
+`value.mix(input, scale)`, both a boxed f64 and a managed receiver
+thus use `(context, receiver word, input root, f64 scale)`. The same
+core accepts a direct machine call, a stable import or the public
+adapter. The receiver word of a scalar method never enters the root
+set. A framed child still uses the regular bank and credit protocol.
 
 For example, an adopted `read(card)` can require only a field load.
 Whether a frame can become visible depends on all selected operations

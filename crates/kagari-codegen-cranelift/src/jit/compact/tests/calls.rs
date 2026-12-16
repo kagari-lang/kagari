@@ -76,6 +76,8 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
     // The final float follows sub-word arguments and exceeds the FP registers.
     const FIRST_FLOAT: usize = 528;
     let mut slots = vec![I64; FIRST_FLOAT];
+    // A scalar receiver precedes the roots on the private machine edge.
+    slots[0] = I32;
     slots.extend([F64; 10]);
     slots.extend([Unit, Bool, I32, F64]);
     let count = slots.len() as u16;
@@ -88,6 +90,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         terminator,
     };
     let body = |blocks| JitBody {
+        scalar_receiver: false,
         export_leaf: false,
         ssa: NativeSsa {
             homes: (0..count).map(Scalar).chain([Root(0), Root(1)]).collect(),
@@ -118,13 +121,21 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         }),
         block(Branch {
             condition: Truthy(first_root + 2),
-            yes: 4,
+            yes: 5,
             no: 3,
         }),
         block(Trap { pc: 9 }),
         block(Return {
             pc: 7,
             value: JitSlot::Scalar(last),
+        }),
+        block(Branch {
+            condition: LessI32 {
+                lhs: 0,
+                rhs: Immediate(-17),
+            },
+            yes: 4,
+            no: 3,
         }),
     ]);
     let mut homes = leaf.ssa.homes.to_vec();
@@ -139,6 +150,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         invert: true,
     });
     leaf.export_leaf = true;
+    leaf.scalar_receiver = true;
     // The caller exchanges the first and last floating-point arguments.
     let result = JitSlot::Scalar(first_root + 3);
     let mut caller = body(vec![block(Return {
@@ -172,6 +184,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
     caller.blocks[0]
         .instructions
         .push(Direct(Box::new(DirectCall {
+            scalar_receiver: true,
             slot: Some(FunctionRef::new(42)),
             captures: None,
             pc: 2048,
@@ -199,6 +212,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
     let nan = 0x7ff8_0000_0000_1234;
     let negative_zero = (-0.0_f64).to_bits();
     let mut input = vec![0; slots.len()];
+    input[0] = (-18_i64) as u64;
     input[FIRST_FLOAT] = nan;
     input[last as usize - 2..].copy_from_slice(&[1, (-17_i64) as u64, negative_zero]);
     for (index, pc, expected, children) in [(1, 2051, nan, 1), (0, 7, negative_zero, 0)] {
@@ -382,6 +396,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -502,6 +517,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
 fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
     let child = || JitBody {
+        scalar_receiver: false,
         export_leaf: false,
         ssa: NativeSsa {
             homes: Box::new([
@@ -615,6 +631,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
 
 fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
     let caller = JitBody {
+        scalar_receiver: false,
         export_leaf: false,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Scalar(1), Root(0)]),
@@ -632,6 +649,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
             parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![Direct(Box::new(DirectCall {
+                scalar_receiver: false,
                 slot: None,
                 captures: None,
                 pc: 4,
@@ -773,6 +791,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             Ty::builtin(BuiltinType::F64),
         ]));
         JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -892,6 +911,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     let mut missing = body(vec![
         Constant { dst: 7, bits: 31 },
         Direct(Box::new(DirectCall {
+            scalar_receiver: false,
             slot: None,
             pc: 12,
             target: 2,
@@ -1075,6 +1095,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,

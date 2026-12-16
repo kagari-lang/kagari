@@ -3575,6 +3575,53 @@ boundaries. Fifteen backend cases and three polled cases passed.
 Structure, format, workspace Clippy and diff passed. Full suites and
 platforms stay in CI.
 
+### NA03 one method signature
+
+The [mixed receiver case](../crates/kagari/tests/fixtures/embedding/jit/uniform-interface.kgr)
+alternates `Weight` and `f64` at one ordinal. At 50351e2f9 the old
+closure's two calls and the new closure's scalar call took 2, 3 and
+2 public entries. Only the scalar arms reconstructed the call in
+Runtime. Both now use the same method address convention. The
+[verifier](../crates/kagari-bytecode/src/catalog/interfaces.rs)
+requires the exact impl method or bridge. Fix the first scalar's
+carrier at projection from that identity and signature. This also
+covers a direct caller compiled before the method became a supplier.
+No application scan or register-class decision at the indirect site.
+
+From scratch keep one core. Go 1.27.3
+[generates wrappers](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/noder/reader.go#L4094-L4149)
+for distinct receiver representations and can tail-transfer after
+adjusting pointers. An experimental JIT adapter converting to the
+ordinary typed signature emitted eight extra AArch64 instructions,
+including linkage, register moves, `bl` and a second return. It needed
+a second address, stack bound and origin range. Removed it. A single
+bitcast in the selected core accepts the box word directly. Retain
+typed user FP parameters and ordinary framed calls.
+
+Same host, features and paired protocol as [above](#na03-adopted-interface-leaves).
+Accumulate 5,000 calls with 1.25, a rooted 4.0 and scale 0.5,
+changing addition to subtraction. Require -3,750. Baseline retained
+581.67 us, fresh 565.52 us. Quiet adapter vs single-core pairs
+17.755/17.757 us retained, 17.610/17.609 fresh. No timing win
+attributed to removing the wrapper. Handwritten Cranelift with the
+same in-loop table, argument order, status branch and FP arithmetic
+took 17.081 us. Both spill FP state around the indirect call.
+Retained concrete method vs equivalent ordinary function 17.415/17.418 us,
+fresh expanded 4.823/4.816 us. Discarded a run overlapping builds
+(raw retained 18.54–26.19 us). Diagnostic interface runs show 5,000
+private methods, zero publications or finishes. Machine code still
+stages and clears the root in the residual interface loop. Carry the
+already computed staging proof through residual calls next.
+
+The ordinary SDK counts are now 2, 2 and 1. Observation preserves
+three entries and the new closure alone adds 1,000. The wide ABI case
+also checks a negative receiver before two roots, distinct staged
+inputs, stack arguments, NaN payload and negative zero through public,
+same-image and retained routes. Passed two projection, fifteen backend,
+three polled backend, seven Runtime and five SDK cases (ordinary,
+counting and cancellation). Fixture format, structure, workspace format,
+Clippy and diff passed. CI owns full suites and other platforms.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

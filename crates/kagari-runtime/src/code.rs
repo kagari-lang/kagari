@@ -745,8 +745,7 @@ impl StagedProgram {
             .dispatch
             .specialize(&mut projected, &bodies, &slots, cancel)?;
         let active_funcs = slots.active_slots(previous, image_id, cancel)?;
-        let methods =
-            MethodPlan::link(&interfaces, &active_funcs, &bodies, &mut projected, cancel)?;
+        let methods = MethodPlan::link(&interfaces, &active_funcs, &mut projected, cancel)?;
         let (compiled, jit) = code.prepare(projected, wire_entry, cancel)?;
         let methods = methods.bind(&compiled, cancel)?;
         let interface_slots = interface_link.finish();

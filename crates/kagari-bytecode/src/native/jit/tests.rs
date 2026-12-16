@@ -533,6 +533,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 },
             }),
             JitInstruction::Direct(Box::new(DirectCall {
+                scalar_receiver: false,
                 slot: None,
                 pc: 8,
                 target: 1,

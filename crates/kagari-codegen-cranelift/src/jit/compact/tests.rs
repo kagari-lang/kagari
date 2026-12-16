@@ -273,6 +273,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         &mut owner,
         [
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: NativeSsa::default(),
                 overflow: Default::default(),
@@ -293,6 +294,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: scalars(&[0]),
                 overflow: Default::default(),
@@ -313,6 +315,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: NativeSsa {
                     homes: Box::new([Root(0)]),
@@ -372,6 +375,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
         &mut owner,
         [
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: scalars(&[0, 1, 0]),
                 overflow: Default::default(),
@@ -401,6 +405,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: scalars(&[0, 1, 2, 3, 2, 2, 2, 2]),
                 overflow: Default::default(),
@@ -455,6 +460,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: scalars(&[0, 1]),
                 overflow: Default::default(),
@@ -532,6 +538,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: scalars(&[0; 4]),
             overflow: Default::default(),
@@ -577,6 +584,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         &mut owner,
         [
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: NativeSsa {
                     local_roots: None,
@@ -618,6 +626,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 ],
             },
             JitBody {
+                scalar_receiver: false,
                 export_leaf: false,
                 ssa: NativeSsa {
                     local_roots: None,
@@ -707,6 +716,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -818,6 +828,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: scalars(&[0]),
             overflow: Default::default(),

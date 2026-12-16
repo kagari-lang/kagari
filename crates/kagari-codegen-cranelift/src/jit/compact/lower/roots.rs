@@ -55,9 +55,9 @@ impl BodyLowering<'_> {
         }
         if self.root_base.is_some() {
             self.reload_roots(Point::before(0))?;
-        } else if let Ingress::Core(block) = ingress {
+        } else if let Ingress::Core { block, receiver } = ingress {
             for (index, &var) in self.root_vars.iter().take(body.ref_count).enumerate() {
-                let input = self.builder.block_params(*block)[index + 1];
+                let input = self.builder.block_params(*block)[index + 1 + usize::from(*receiver)];
                 self.builder.def_var(var.expect("private input"), input);
             }
         }
