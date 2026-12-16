@@ -367,6 +367,7 @@ impl GcHeap {
     }
 
     // The caller owns the same initialization obligation as for new storage.
+    #[inline]
     fn reserve_existing(&mut self, class: usize) -> Option<GcPtr> {
         let bytes = *SLOT_SIZES.get(class)?;
         // A miss leaves collection and failure selection to the ordinary
