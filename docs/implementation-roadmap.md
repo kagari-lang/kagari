@@ -431,9 +431,12 @@ uses actual execution storage and machine stack capacity across the
 interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
-landed independently. [NA04](native-execution-architecture-design.md#na04-stable-fields-and-private-inputs)
-continues with managed accesses and allocation. Earlier retained-call,
-performance and platform gaps remain open. NA07 is a
+landed independently. [NA05 is active](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance).
+It extends MIR loop optimization and shares verified call effects with
+the interpreter while native expansion and retained binding work continue.
+Keep Compact as the sole KBC executable representation. Separate reusable
+native proofs from backend expansion policy before NA06 integration.
+Earlier retained-call, performance and platform gaps remain open. NA07 is a
 synchronous checkpoint. NA08 delivers [async native lowering](native-execution-architecture-design.md#async-native-lowering)
 for Cranelift JIT and LLVM AOT. NA09 requires the [integrated product](native-execution-architecture-design.md#closing-the-plan)
 to meet the [JIT scorecard](native-execution-architecture-design.md#scorecard),

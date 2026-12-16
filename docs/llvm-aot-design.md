@@ -74,10 +74,10 @@ publication. A required entry does not guarantee native callees.
 ```
 
 Both source and source-free builds pass through the same verification
-boundary. The [shared JIT and AOT design](jit-v2-architecture-design.md#shared-jit-and-aot-design)
-proposes how to separate verified operations, binding lifetimes and
-backend choices. The [native migration](native-execution-architecture-design.md#migration-and-acceptance)
-shares scalar SSA after NA01 and managed handoff after NA03. LLVM owns its
+boundary. NA06 consumes the [shared native input](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
+derived from verified Compact, including stripped KBC. Use the same
+definitions, use facts and candidate identities as the JIT. Apply only
+bindings justified by the deployment mode. LLVM owns its
 private calling convention. Cross-image and cross-backend calls use a
 checked adapter. Start with the [existing projection](../crates/kagari-bytecode/src/native/jit.rs)
 and its canonical call sites. Keep body slots, closure entry PCs, scalar
@@ -104,7 +104,7 @@ portable IR, a second verifier or a backend dependency on MIR.
 | `kagari-compiler` | Source checking, specialization, typed MIR and Compact emission. Own correspondence for any future MIR-derived input. |
 | `kagari-bytecode` | Verify the entire artifact, derive product-local facts, project eligible bodies and independently verify manifest records. |
 | `kagari-exec` | Own shared executable facts, native entry and helper ABI, target layout contracts and address-free image metadata. |
-| `kagari-codegen` | Define the offline compiler handoff and errors when a second producer needs it. Return the object and per-body evidence. |
+| `kagari-codegen` | Share native proofs over projected bodies with the JIT. Define the offline compiler handoff and errors. Return the object and per-body evidence. |
 | `kagari-codegen-llvm` | Generate and verify LLVM IR, optimize and emit object code, and establish machine-level requirements. No source, bytecode or Runtime dependency. |
 | `kagari` and `kg` | Choose producer and target, apply coverage policy, link, validate and publish. Keep file and process orchestration out of Runtime. |
 | `kagari-runtime` | Link providers, select implementations, admit frames, enforce limits, own roots, traps, leases and publication. |

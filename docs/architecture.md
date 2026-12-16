@@ -533,11 +533,12 @@ A recoverable result is not compiler input. Sema checks the reachable closure an
 validates source views (roots, completion, ownership and scoped references); the
 compiler matches independent executable provider and reload provenance evidence
 before elaborating those views without rechecking source types.
-MIR owns concrete typed operations, explicit CFG/effects/origins and checked execution facts.
-Compiler owns
-lowering, not script execution. Backends consume the verified handoff without
-recovering semantics from bytecode or re-resolving syntax. Runtime owns shared
-execution services; the VM supplies the interpreter frame driver.
+MIR owns concrete typed operations, explicit CFG, effects and origins.
+Its [optimizations](../crates/kagari-mir/src/passes.rs) change the Compact
+program consumed by every engine. The compiler owns lowering. Executable
+consumers derive data flow from verified operations without resolving
+source syntax or types. Runtime owns shared execution services and the VM
+drives interpreter frames.
 
 After substitution, [concrete lowering](../crates/kagari-compiler/src/source/lower/completion.rs)
 distinguishes normal completion from divergence before recording executable
@@ -570,6 +571,14 @@ borrows the seal before Runtime consumes the verified parts. The linker can
 specialize authenticated adapters for its installation. Offline compilation
 uses canonical calls. [Backend contracts](spec/codegen-backend.md) specify
 the shared representation, machine code ownership and lifetime.
+
+The verifier already derives [small call summaries](../crates/kagari-bytecode/src/verify/inline.rs)
+for both [VM preparation](../crates/kagari-runtime/src/code/inline.rs) and
+[native substitution](../crates/kagari-bytecode/src/native/jit/substitute.rs).
+The interpreter consumes prepared Compact records. Only native projection
+builds [SSA definitions and joins](../crates/kagari-bytecode/src/native/ssa.rs).
+The [NA05 plan](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
+extends this sharing to stable loop reads and effects of selected callees.
 
 Graph admission first validates every module's local structure, then builds one
 operation-owned set of proof resources and module/declaration/receiver indexes.
@@ -1734,8 +1743,9 @@ and selected acceptance boundaries; the roadmap retains unrun CI/platform scope.
 
 ## Baseline Cranelift native execution
 
-`CompactJitCompiler` receives verified Compact scalar bodies with exact word
-PCs. Cranelift emits an immutable JIT image owned by the verified code lease.
+`CompactJitCompiler` receives projected synchronous bodies with scalar and
+reference definitions and exact fault PCs. Cranelift emits an immutable JIT
+image owned by the verified code lease.
 Runtime selects eligible bodies before entry, including at scalar call sites;
 unsupported callees can interpret. A generated body that has started reports its
 own trap or cancellation and is never restarted by a fallback engine. The

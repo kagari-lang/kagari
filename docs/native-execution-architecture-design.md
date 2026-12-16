@@ -20,6 +20,7 @@ these capabilities in stages. Every row below must hold in the final product.
 | Required outcome | Evidence in the delivered system |
 | --- | --- |
 | One semantic input | Both backends consume typed scalar and reference SSA built from verified operations. Source and stripped KBC retain use facts, effects, exact origins and fallback inputs. Trace representative operations through emitted machine code. |
+| Interpreter benefits from shared optimization | With JIT off, show fewer executed field reads in a loop and across a proven call. Check the original behavior on aliases and after publication. Measure VM preparation and unobserved execution separately. |
 | Native calls independent of interpreter frames | Within an owned compilation, ordinary calls that survive inlining pass native values directly in registers or ABI stack arguments. Pure edges require no Scratch frame, bank switching, pending chain, logical depth charge, diagnostic counter update or Runtime dispatch. Inspect surviving recursion and wide arguments. |
 | Optimized managed code | Proven field and array access, specialized generics, closures, interface calls and allocation use the same native pipeline. Show bounds checks and object allocations disappearing on positive controls and surviving when aliases, escape or observable behavior require them. |
 | Precise recovery | Keep references in native values between boundaries. At collection, reentry, failure and suspension identify live roots, exact operations, completed effects and owners. Restore the right continuation or unwind once. Demonstrate real collection across compiled frames. |
@@ -143,16 +144,20 @@ Async bodies here still ran in the interpreter. No LLVM result is implied.
 
 ```mermaid
 flowchart TD
-    Source["Checked source and typed MIR"] --> Emit["Compact emission"]
+    Source["Checked source and typed MIR"] --> MIR["Shared MIR optimization and reverification"]
+    MIR --> Emit["Compact emission"]
     Emit --> Verify["Independent verification"]
     Artifact["Source-free KBC"] --> Verify
-    Verify --> Facts["1. Verified operations and use facts"]
+    Verify --> Facts["1. Verified operations, use facts and call summaries"]
+    Facts --> Bind["Selected targets and effects within binding lifetime"]
     Facts --> Interpreter["Interpreter preparation"]
+    Bind --> Interpreter
     Facts --> SSA["2. NativeSsa"]
     SSA --> Sync["Synchronous bodies"]
     SSA --> Async["Async entry and resume states"]
     Sync --> Opt["3. Native optimization"]
     Async --> Opt
+    Bind --> Opt
     Opt --> Plan["4. Managed execution contract and call plan"]
     Plan --> CL["Cranelift JIT"]
     Plan --> LLVM["LLVM AOT"]
@@ -172,8 +177,9 @@ flowchart TD
    Represent resume inputs as typed definitions with a verified state
    identity. Adapters and recovery may use physical bank indices. Keep
    value identity independent of those indices. Keep this graph out of KBC and the interpreter.
-3. **Native optimization.** Share control-flow analysis, effect summaries,
-   inlining, range and alias analysis, escape analysis and scalar replacement.
+3. **Native optimization.** Reuse verified and bound facts. Share analysis of
+   the projected graph between native producers, including ranges, aliases,
+   escape and scalar replacement exposed by expansion.
    The JIT can bound work per batch. Offline builds may analyze the closed
    set available to the chosen deployment.
 4. **Managed execution.** Exec defines the entry and handoff obligations.
@@ -237,13 +243,29 @@ reduced the equal-length loop from 29 to 19 instructions. Its full-suite
 preparation sweep found only one additional SSA use in Storage. Measure
 coverage and end-to-end benefit before generalizing this result.
 
-Use verified operations as the sole production input. Prefer a bound MIR
-fact when reconstruction loses material information. Evaluate direct MIR input
-only in experiments. Bind any additional input to exact bodies,
-operations, accesses, effects, origins and dependencies. Independently check
-claims that affect executable safety. A hash establishes identity alone.
-Stripped KBC must still work without the compiler. Require equivalent behavior
-and measure optimization coverage on both routes. Graph shape may differ.
+### Compact and SSA reconstruction
+
+Keep Compact as the sole executable representation in KBC. NA05 adds no
+wire sections or identifiers. Source retention remains independent of JIT
+selection. VM-only linking skips native projection. JIT and offline AOT
+build transient SSA from verified operations even with all source stripped.
+Keep direct MIR input experimental.
+
+OpenJDK 21u C2 updates its [value mapping during parsing](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/opto/parse2.cpp#L1695-L1702)
+and [merges incoming definitions](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/opto/parse1.cpp#L1802-L1826).
+Kagari already has typed local and outgoing banks. Its [join resolver](../crates/kagari-bytecode/src/native/ssa/joins.rs)
+follows verified predecessors and installs parameters before traversing
+cycles. Rebuilding a reaching definition needs no original MIR temp ID.
+Proving that a call preserves a field still requires its actual effects.
+
+Revisit extra input only for a measured loss of precision or preparation
+cost. Hold optimizations fixed and compare reconstruction with the smallest
+independently checkable fact bound to a body, operation, operands, access,
+origin and dependencies. Consider a full graph only if that leaves a
+material gap. Include compressed bytes, decoding, verification including
+correspondence, peak memory, projection, linking and code generation.
+Charge any reconstruction needed to check agreement. Two valid graphs and
+matching hashes alone cannot establish equivalent effects or failures.
 
 ## Product decisions
 
@@ -397,11 +419,25 @@ matrix remain CI gates. Executable SSA remains open.
 
 ### Scope of the shared optimizer
 
-Keep Kagari-specific proofs here. Leave generic folding, GVN, LICM, SROA
-of lowered storage, unrolling, vectorization, instruction selection and
-register allocation to the backend where supported. Start LLVM at O2 and
-compare O3 on matched inputs. Add a shared transform only for a measured
-gap or semantics the backend cannot see. Avoid expanding a call twice.
+Place each proof at the earliest stage where its assumptions hold. Use
+the existing crates and the two existing SSA representations. Keep the
+interpreter independent of source analysis and native code generation.
+Like [rustc MIR passes](https://rustc-dev-guide.rust-lang.org/mir/optimizations.html),
+optimize typed operations before code generation. Kagari's retained
+callers can outlive the callees used during compilation, so only facts
+that survive compatible updates can justify permanent rewrites.
+
+| Lifetime | Owner and decision | Consumption |
+| --- | --- | --- |
+| All compatible installations | MIR rewrites stable field chains, local memory accesses, private constructors and loop control when the language and declaration contracts suffice. Reverify the transformed program. | Every engine gets the resulting Compact operations. |
+| Exact verified product | Bytecode verifies operands, control flow and access. Derive reusable call summaries and use facts here. Exec owns the shared executable contracts. | VM preparation and native projection consume the same proven inputs. |
+| Selected implementations | The linker binds actual targets, layouts and providers. Resolve effects against all dependencies used by the proof. | VM selects prepared operations. Native optimization specializes the projected graph. Recheck on adoption or use the checked route. |
+| Native compilation | Codegen analyzes definitions and uses exposed by expansion. Each producer selects profitable expansions, physical roots, ABI, recovery maps and machine code. | Cranelift JIT and LLVM AOT may choose different code for the same proven operation. |
+
+After lowering, leave generic folding, GVN, LICM, SROA of lowered storage,
+unrolling, vectorization, instruction selection and register allocation to
+the backend where supported. Start LLVM at O2 and compare O3 on matched
+inputs. Avoid expanding a call twice.
 
 Decouple [array facts and direct candidates](../crates/kagari-bytecode/src/native/jit.rs)
 from `CallPolicy::Inline`, build-host configuration and the 128-unit budget.
@@ -860,7 +896,7 @@ Keep changes in language behavior separate from backend performance.
 | NA02 | Remove frame quotas and move precise private counts to diagnostics in separate changes. Deliver private scalar calls with native argument passing and separate platform helpers. | Migrate specs, SDK and consumers together. Exercise real storage exhaustion, machine stack, reentry, recursion, cancellation and retained selection. Check 26/27 and 128/129 against an unchanged interpreter storage layout. Measure counters separately from ABI changes. Inspect surviving recursive and wide calls for interpreter staging and per-call version checks. Keep managed handoff intact. |
 | NA03 | Introduce managed calls, precise shadow roots, code leases, fault metadata and mixed-stack transitions. | Pass the handoff case, Host panic and reentry, forced GC, diagnostic capture, v1/v2 closures, stored interfaces, queued and parked work. Demonstrate private managed calls and [cold retained calls](#native-routes-after-adoption) without per-call interpreter publication or Runtime dispatch for pure native edges. Remove superseded frame machinery on these paths. |
 | NA04 | Lower proven field, array, callable and interface accesses. Simplify the shared reservation leaf before selective bitmap or cursor experiments. | Check [D03](#d03-field-stability) with all-`val` and mixed structs, alias writes, distinct identities, Host retention, mixed sizes, page boundaries, holes, tiny quotas and collection. Recheck allocation after publication. Compare Storage, Havlak, CD and allocation kernels including pause and memory costs. |
-| NA05 | Expand interprocedural effects, inlining, devirtualization, loop optimization and scalar replacement. Rebind hot retained JIT code. | Change a pure helper to one that collects and verify roots and effects. Compare surviving and expanded calls, checked and wrapping kernels, `map_std`, `vec_std`, `vec_each` and `vec_iter`. Check identity, side effects, trap order and code growth. Inspect emitted code for eliminated dispatch, allocations and checks. Retire duplicate proof paths after migrating all consumers, including the interpreter. |
+| NA05 | Deliver [shared optimization and interpreter acceptance](#na05-shared-optimization-and-interpreter-acceptance). Expand interprocedural effects, inlining, devirtualization, loop optimization and scalar replacement. Rebind hot retained JIT code. | Demonstrate reduced VM work with JIT off. Change a pure helper to one that collects and verify roots and effects. Compare surviving and expanded calls, checked and wrapping kernels, `map_std`, `vec_std`, `vec_each` and `vec_iter`. Check identity, side effects, trap order and code growth. Inspect emitted code for eliminated dispatch, allocations and checks. Retire duplicate proof paths after migrating all consumers, including the interpreter. |
 | NA06 | Integrate LLVM with shared contracts and precise roots. | Stress shadow roots. Compare physical maps only if justified. Inspect final machine bounds and adapters per target. Demonstrate actual compiler-free Static and Reloadable execution under the relevant LA gates, including native retained calls, mixed fallback and unload. |
 | NA07 | Close synchronous gaps against the final native model. Optimize current and retained code and remove temporary synchronous bridges. | Run the synchronous scorecard and sustained ticks. Meet the JIT [reload budgets](#hot-reload-acceptance) and first AWFY milestone. Report mixed async execution explicitly. Carry every remaining performance miss into NA09 with a measured cause or open hypothesis. |
 | NA08 | Deliver [async native lowering](#async-native-lowering) for Cranelift JIT and LLVM AOT on the shared continuation contract. | Prove native entry and resume on both backends, including stripped input, real suspension, collection, cancellation, failure and v1/v2 resumption with current native callees. Verify no suspension bookkeeping appears on ordinary synchronous edges. |
@@ -6186,6 +6222,73 @@ loader-only check, scoped dependency graphs, structure, formatting,
 workspace all-target Clippy and diff checks passed. Actual Windows
 execution, other targets and full suites remain CI scope.
 
+### NA05 shared optimization and interpreter acceptance
+
+**Active, 2026-12-16.** Through `4cffa5fc0`, native expansion supports
+[private struct results](#na05-scalar-replacement-after-expansion),
+[loop field placement](#na05-field-reads-in-expanded-loops) and
+[exact closure arguments](#na05-closure-arguments-in-complete-expansions).
+Finish checking field uses through forwarded arguments, including identity
+tests in nested callees. Keep the collection and retained-call regressions
+open. The following shared optimizations are pending.
+
+**1. Reduce loop work before Compact emission.** Start with
+`total += player.cfg.damage * levels[i]`. The current [MIR LICM](../crates/kagari-mir/src/passes/licm.rs)
+moves scalar literals. Reuse the rotated loop's guarded entry for an
+invariant, initialized receiver and [stable fields](#d03-field-stability).
+Move only reads guaranteed to execute there, preserving the first fault,
+live roots, source origins and cancellation. Keep mutable elements in the
+loop. A test against `n` alone gives no bound against `levels.len()`.
+Check zero and one trip, a changing receiver, a short array on the backedge,
+and distinct index, multiply and add failures after completed effects.
+
+A diagnostic on `b3fe9726f` compared the original loop with a hand-written
+zero-trip return followed by one read of `damage`. Use a `u64` index from
+zero, damage 7 and `[2; 64]`. Pass the array and trip count separately.
+On M1 Max with Rust 1.100.0, workspace test profile, one VM driver,
+JIT and cancellation off, stripped checked Release scripts loaded once,
+`drive_observed` counted 580 → 456 kernel instructions and 128 → 2 field
+reads for 64 trips, 13 → 15 instructions for one trip and 5 → 5 for zero.
+This is a source-level control. The extra test costs work on short loops.
+Reproduce against the current compiler before accepting an automatic pass.
+
+**2. Share selected call effects.** Start with direct scalar helpers using
+the existing [verified summaries](../crates/kagari-bytecode/src/verify/inline.rs).
+Keep [MIR's call barrier](../crates/kagari-mir/src/passes/memory.rs) when
+purity depends on the current body. Separate [semantic effects](#calls-and-effects)
+from [native transfer requirements](../crates/kagari-codegen/src/compact/effects.rs).
+Feed the same proven effect to [VM call preparation](../crates/kagari-runtime/src/code/control.rs)
+and native planning. First handle a straight-line scalar reread with the
+same receiver, field and still-live result. Preserve the original operation
+for other incoming paths, observation and unproved or stale bindings.
+
+Read `p.hp` before and after `d = calculate(enemy, x)` and return
+`before + after + d`. With `hp = 7`, `x = 2` and a checked `x + 1` helper,
+require 17 and one field read on the optimized path. Overflow must still
+fail inside the helper. After
+publishing a helper that first stores 19 to `enemy.hp`, require 29 on an
+alias and 17 for distinct players. Exercise a reentrant Host write and a
+collecting successor. Check fresh calls, a retained closure and real
+park/resume with current inner calls. Revalidate transitive dependencies
+or execute the original read without replaying the call. Resume testing
+here uses the scheduler. Native resume coverage remains in NA08.
+
+**3. Before NA06 integration**, compare canonical and inline projections
+from the same verified product. Preserve ordinary targets, range and
+variant proofs independently of expansion budgets. Keep installation-only
+assumptions explicit. Check both surviving and expanded calls. Remove a
+duplicate analysis only after all its consumers have migrated and negative
+cases still reach the intended checked path.
+
+**Acceptance.** Hold KBC format fixed. Compare before/after MIR, Compact,
+prepared VM operations and generated code on source and stripped inputs.
+With JIT disabled, demonstrate fewer executed reads on both positive cases.
+Count actual fast-path work separately when observation disables substitution.
+Time unobserved VM execution and report short-loop and collection regressions
+alongside steady-state gains. Separate build, bytes, verification, VM link,
+peak memory and JIT preparation. Keep [input experiments](#compact-and-ssa-reconstruction)
+separate. Native timings alone cannot close this work.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
@@ -6314,6 +6417,8 @@ implementation. Reuse still-valid evidence for unchanged paths. Repeat
 affected measurements after any change to shared lowering, register use,
 allocation, root publication or deployment that could alter the result.
 
+- The [NA05 interpreter evidence](#na05-shared-optimization-and-interpreter-acceptance)
+  holds with JIT off on the integrated product.
 - All required native routes, including retained code and both async
   producers, execute correctly. No synchronous bridge or duplicate
   production pipeline remains to perform migrated work.
