@@ -4010,6 +4010,48 @@ reference vacancy, bounds, raw invalid storage, substitution and
 sampled cancellation tests passed. Fixture and local implementation
 checks passed. Broader matrices remain in CI.
 
+### NA04 invariant entry guards
+
+Close the measured packed array gap here, ahead of general NA05
+loop work. After scalar placement, a header containing only an
+invariant branch still ran once per iteration. The write must be
+valid for even one iteration. The read can fail only **after** the
+write. LLVM 21.1 [trivial unswitching](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Transforms/Scalar/SimpleLoopUnswitch.cpp#L498-L560)
+separates an invariant exit and [stops at effects](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Transforms/Scalar/SimpleLoopUnswitch.cpp#L1053-L1126).
+
+From scratch keep this in the [Cranelift backend](../crates/kagari-codegen-cranelift/src/jit/compact/lower/invariants.rs).
+After e-graph optimization and range folding, exchange a sole header
+test with its unconditional entry jump. Keep edge arguments and
+origins. Require a single-entry body dominating the only backedge,
+and every use of header parameters dominated by that body. CLIF
+can use parameters directly on exit paths. Inspect those uses as
+well as branch operands. No array recognition or loop copies.
+
+Same [packed protocol](#na04-canonical-packed-stores) against
+`7eb2da53b`. Four alternating pairs, 3.498 to 3.233 us (3.232–3.276),
+1.04 times hand. Same text size and transfers. Both warm loops now
+have the same eleven arm64 instructions. At 50,000 iterations,
+four alternating pairs with -350,000 required and 512 calls per
+hand batch, SDK 31.159 us and hand 31.063 us. The smaller relative
+gap is consistent with fixed entry costs.
+
+In separate stripped SDK runs with and without counting, empty
+write and read inputs both skipped on zero trips. Write fault at
+kernel word 5 preserved 5, read fault at word 6 left -9 committed.
+One private call and one recovery publication per counted fault.
+
+Full checked JIT AWFY controls on the [baseline machine](#na00-baseline-and-attribution),
+workspace release defaults, cold artifact caches, matching bytes,
+build and preparation excluded. Four alternating process pairs,
+two warmups and five samples. Median paired ratios for Bounce 0.988,
+Storage 0.993, CD 0.997 and Havlak 1.001. Every range includes 1.
+All full native. No macro gain claimed.
+
+Local CLIF tests cover carried conditions, exit uses, origins and
+range folding. SDK tests sample aliases, ordered faults, pending
+roots, Buffer, enum, abstraction and cancellation paths. Local
+implementation checks passed. Full and platform suites remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
