@@ -225,9 +225,11 @@ any pending ancestors, preserve the parent's call PC and identify the
 fault by the selected child's image-local body and faulting word.
 Check this obligation for each selected dispatch arm. A stateless
 scalar helper can satisfy it even if arithmetic can trap. Apply the
-same rule after full read-only expansion. A private failure result can
-carry the original body and physical call word through an unframed
-child. The public entry conveys that origin in `JitVmCtx::trap_origin`
+same rule after full read-only expansion and across acyclic
+private calls whose entire machine stack requirement is reserved
+before entry. A private failure result carries the original body
+through every unframed child and the call word of the nearest
+physical caller. The public entry conveys that origin in `JitVmCtx::trap_origin`
 on a scalar trap. Initialize it to zero for each invocation. A fault
 in the physical frame needs no separate origin.
 
@@ -473,7 +475,8 @@ failure. When the implementation cannot be bound, including for
 insufficient headroom or a stateful replacement, use the ordinary
 call at its original PC. Never replay a started call. On a terminal
 scalar trap the caller's lease owns the call word and the adopted
-lease owns the failing body and word, including an expanded child.
+lease owns the failing body and word, including nested private and
+expanded children.
 
 An interface call can select an adopted leaf in its own view or
 a verified ancestor. Keep the receiver's applied ancestry position

@@ -3754,6 +3754,54 @@ three related SDK cases passed, four SDK cases also in diagnostic
 and cancellation builds. Fixture format, structure, workspace
 format and Clippy, links and diff passed. Full suites stay in CI.
 
+### NA03 unframed call paths
+
+A closure sums 5,000 calls to `read(First { left: 3, right: 7 })`.
+Replace `left` by five ordinary calls ending at `right`, subtracting
+and adding one twice on return. Both actors must obtain 35,000.
+Two edges survive full expansion. Treating either as a possible
+Runtime transfer prevented binding even the outer getter. A single
+expansion limit thus caused 5,000 callbacks in the retained loop.
+
+From scratch separate frame visibility from code duplication.
+[Resolve exposure](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+over surviving direct edges after choosing expansions. A child
+that cannot publish and fits in the caller's machine reservation
+has no admission miss. Propagate that fact in leaf-first order.
+Keep dynamic admission on cycles and paths to stateful operations.
+Use the same order on final machine bounds, including exported
+cores. [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/cmd/link/internal/ld/stackcheck.go#L144-L271)
+computes maximum call heights for non-splitting paths and rejects
+unbounded growth. Kagari has no goroutine stack growth. Use an
+iterative walk, include final probes and leave recursive admission
+to the existing caller. A trap crosses unframed cores with its
+own body and fault word. Only the physical caller supplies the
+observable call word.
+
+Same [read protocol](#na03-adopted-interface-leaves) against
+`6181c19f0`. Retained 516.095 to 12.979 us (12.972–13.001), fresh
+44.463 to 11.045 us (11.038–11.062). Separate retained counts
+changed from 5,003 public entries to two, 15,000 private entries,
+no publication or finishes. Only the outer closure callback remains.
+Hand CLIF with preadmitted indirect call, both direct calls, checked
+sum and matching scalar failures took 10.870 us (10.865–10.870).
+Both AArch64 callees call directly and test the signed result.
+The innermost Kagari load reads a full word and still adds then
+subtracts one after the checked decrement. The hand control drops
+the cancelling pair. The retained loop still checks the table,
+credit and slot on each iteration. NA05 owns loop placement and
+arithmetic simplification. This is warm kernel evidence only.
+
+The old origin test expected a pending middle caller at word 8.
+Now check zero spare space, no published PC and outer word 3 even
+for a nested failure through a bound core. Keep the pending case
+with polling. Passed 15 backend cases, three polled and two with
+counts, including transitive peak arithmetic and overflow. Passed
+14 focused SDK cases and 13 in each of ordinary, counting and
+cancellation builds including real stack exhaustion, collection,
+retention and traps. Structure, format, workspace Clippy, links
+and diff passed. Full suites and platforms remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

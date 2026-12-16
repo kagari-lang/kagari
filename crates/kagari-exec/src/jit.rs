@@ -1182,6 +1182,8 @@ pub struct JitCode {
 /// zero as an i64 carrier before the references. A reference receiver
 /// already occupies that position. Results are two i64s, payload and control.
 /// Negative control carries a scalar trap status in its upper half.
+/// On failure the payload is zero for a local trap or a [JitTrapOrigin]
+/// for a nested trap in this image.
 /// Success carries the word PC below and the u16 source slot above
 /// for a reference (zero otherwise). Protect a returned reference
 /// before any stateful transfer.
@@ -1263,6 +1265,7 @@ impl JitEntry {
     /// linked signatures. Null bindings preserve the original call.
     /// The export must implement [JitLeafFn] for this body with the supplied
     /// stack bound, no frame publication, literals or stateful transitions.
+    /// These guarantees cover every nested private call in the export.
     /// An attached map must match the exact local prefix and cover every
     /// root readable before replacement, including active operands until
     /// the callee owns the arguments and any receiver prefix.

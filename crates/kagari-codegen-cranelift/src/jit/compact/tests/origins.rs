@@ -1,10 +1,13 @@
 use super::*;
 use crate::jit::compact::plan::REGION_BUDGET;
-use kagari_exec::jit::{
-    DirectCall,
-    JitInstruction::{Direct, Equal},
-    JitTrapOrigin,
-    origins::Part,
+use kagari_exec::{
+    ids::FunctionRef,
+    jit::{
+        DirectCall,
+        JitInstruction::{Direct, Equal},
+        JitLeafBinding, JitTrapOrigin,
+        origins::Part,
+    },
 };
 
 // Stop without publishing. This leaves the triggering child's live
@@ -79,7 +82,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     let call = |pc, target, words| {
         Direct(Box::new(DirectCall {
             scalar_receiver: false,
-            slot: None,
+            slot: (target == 1).then(|| FunctionRef::new(0)),
             captures: None,
             pc,
             target,
@@ -118,32 +121,38 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         rhs: Some(Immediate(delta)),
     };
     // The machine child can fail its own add or either expanded add.
-    // The physical caller stays at 8. Only the final instruction map
-    // can distinguish all the intermediate call sites.
+    // Without polling both machine edges fit in the outer bound.
+    // General admission still replays the first call at word 3.
     let mut leaf = vec![add(13, 1)];
-    // With no poll, admitting the middle caller also reserves its
-    // terminal child. Zero spare machine frames still miss at word 3.
-    let required = if EXECUTION_CANCELLATION { 2 } else { 1 };
-    let mut probes = vec![(41, required), (i32::MAX, required), (41, required - 1)];
+    enum Route {
+        Current,
+        Miss,
+        Retained,
+    }
+
+    let mut probes = vec![
+        (41, Route::Current),
+        (i32::MAX, Route::Current),
+        (41, Route::Miss),
+    ];
     let outgoing = usize::from(!EXECUTION_CANCELLATION);
     if !EXECUTION_CANCELLATION {
         leaf.extend([call(14, 3, 2), Copy { src: 1, dst: 3 }]);
-        probes.extend([(i32::MAX - 1, required), (i32::MAX - 2, required)]);
+        probes.extend([
+            (i32::MAX - 1, Route::Current),
+            (i32::MAX - 2, Route::Retained),
+        ]);
     }
     leaf.extend((leaf.len() as u32..=REGION_BUDGET as u32).map(|src| Copy { src, dst: src + 1 }));
     let leaf = body(leaf, outgoing, 17 + REGION_BUDGET);
     let inner = body(vec![add(21, 2), call(22, 4, 1)], 1, 24);
     let deepest = body(vec![add(31, 3)], 0, 32);
+    let mut middle = caller(8, 2, 1 + outgoing as u32);
+    middle.as_mut().unwrap().export_leaf = Some(0);
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
-            &[
-                caller(3, 1, 2),
-                caller(8, 2, 1 + outgoing as u32),
-                leaf,
-                inner,
-                deepest,
-            ],
+            &[caller(3, 1, 2), middle, leaf, inner, deepest],
             &CancellationToken::default(),
         )
         .unwrap();
@@ -205,7 +214,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         );
         assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
     }
-    for (input, machine) in probes {
+    for (input, route) in probes {
         let mut sites = [u32::MAX; 2];
         let mut scalars = [input as u64, 0, 0];
         let mut recovery = Recovery {
@@ -224,21 +233,41 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             record_miss,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(1, machine, [0, 2]);
+        let admitted = !matches!(route, Route::Miss);
+        let current = EXECUTION_CANCELLATION || matches!(route, Route::Current);
+        let binding;
+        ctx.capacity = if EXECUTION_CANCELLATION {
+            JitCapacity::available(1, 1 + u32::from(admitted), [0, 2])
+        } else if current {
+            JitCapacity::available(0, 0, [0, 0])
+        } else if matches!(route, Route::Retained) {
+            // The deepest failure crosses a stable slot into a core
+            // whose own machine call is included in its exported bound.
+            let (function, _) = image.entry(1).unwrap().leaf().unwrap();
+            binding = JitLeafBinding {
+                function: Some(function),
+                body: 1,
+            };
+            ctx.bindings = ptr::from_ref(&binding);
+            ctx.method_rows = [].as_ptr();
+            JitCapacity::RETAINED
+        } else {
+            JitCapacity::INACTIVE
+        };
         ctx.finish = Some(record_trap);
         let mut out = UNWRITTEN;
         let entry = image.entry(0).unwrap();
-        // SAFETY: one PC and the middle caller's window fit. The leaf
-        // receives no publication space. Neither child reads roots.
+        // SAFETY: only the polling build borrows the middle window and
+        // one PC. Both calls receive their initialized scalar operand.
+        // Slot zero names the pinned middle core whenever enabled.
         let status = unsafe {
             entry
-                .select(true)
+                .select(current)
                 .invoke(&mut ctx, scalars.as_ptr(), &mut out)
         };
         let banks = recovery.banks;
-        if machine < required {
-            // The exhausted edge recovers the evaluated argument,
-            // even though its caller has since overwritten that home.
+        if !admitted {
+            // The miss must still recover the value preceding the overwrite.
             let (pc, pending, first) = if EXECUTION_CANCELLATION {
                 (8, 1, 3)
             } else {
@@ -262,11 +291,21 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             };
             assert_eq!(status, ScalarTrap::Overflow.status(word).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
-            assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
-            assert_eq!(recovery.origin, Some(JitTrapOrigin { body, caller_pc: 8 }));
+            if EXECUTION_CANCELLATION {
+                assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
+                assert_eq!(recovery.origin, Some(JitTrapOrigin { body, caller_pc: 8 }));
+            } else {
+                assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
+                assert_eq!(recovery.origin, None);
+                assert_eq!(
+                    JitTrapOrigin::decode(ctx.trap_origin),
+                    Some(JitTrapOrigin { body, caller_pc: 3 })
+                );
+            }
         } else {
             assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, 5, 42));
-            assert_eq!((banks.pending, sites), (0, [3, u32::MAX]));
+            let first = if EXECUTION_CANCELLATION { 3 } else { u32::MAX };
+            assert_eq!((banks.pending, sites), (0, [first, u32::MAX]));
         }
     }
 }

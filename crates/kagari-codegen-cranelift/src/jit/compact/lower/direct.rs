@@ -508,8 +508,9 @@ impl BodyLowering<'_> {
             .band_imm_s(bits, !JitTrapOrigin::CALLER_MASK as i64);
         let rebased = self.builder.ins().bor(nested, caller);
         let origin = self.builder.ins().select(bits, rebased, origin);
-        if self.out.is_some() && matches!(target, LeafTarget::Bound(_)) {
-            // Only a standalone public entry is certainly the outer frame.
+        if self.out.is_some() || self.root_base.is_none() {
+            // A public entry reports to Runtime. An unframed core passes
+            // the failing body to its parent without publishing a frame.
             let status = abi::high_word(&mut self.builder, terminal);
             self.return_failure(status, origin);
         } else {
