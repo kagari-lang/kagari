@@ -2076,8 +2076,11 @@ Vec and List indexing use checked `Index` calls. `MutableList.set` replaces a sl
 preserves once-only root/index/RHS evaluation and completed effects.
 
 The [shared array layout](architecture/runtime.md#arrays-buffers-and-guards)
-uses packed scalar or managed slots. Fixed arrays allow bounded replacement,
-not holes or growth. Script collections control allocation and logical edits
+uses packed scalar or managed slots. Repetition stores one evaluated value.
+Core's `array::from_fn` roots a private array across synchronous callback reentry.
+GC traces each completed edge and skips vacant slots. Only a fully initialized
+fixed array can escape. Core's fill and copy methods share typed heap operations
+with repetition and Buffer moves. Script collections control allocation and logical edits
 through `Buffer<T>` operations. There is no automatic Rust Vec conversion.
 String interpolation still uses fixed `[String]` temporary storage.
 

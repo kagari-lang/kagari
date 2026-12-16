@@ -12,7 +12,7 @@ use kagari_types::{
     language::{Protocol, binding, constructors::language_type},
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{GenericParam, NominalTy, Ty},
+    ty::{GenericParam, NominalTy, Ty, TyKind},
 };
 
 pub(crate) fn invalid(name: &str) -> Diagnostic {
@@ -112,7 +112,7 @@ fn foundation(
     let name = id.name()?;
     let (binder, arity) = match (id.kind()?, id.depth()) {
         (DefinitionKind::Function, 1) => match (owner, name) {
-            (("kagari-core", "ops"), _) => (id, 1),
+            (("kagari-core", "ops"), _) | (("kagari-core", "array"), "from_fn") => (id, 1),
             (("kagari-core", "task"), "join") => (id, 2),
             (("kagari-core", "task"), "try_join") => (id, 3),
             _ => return None,
@@ -125,7 +125,11 @@ fn foundation(
             match (owner, parent.occurrence()?, name) {
                 (("kagari-core", "task"), 0, "spawn") => (id, 1),
                 (("kagari-core", "task"), 1, "cancel")
-                | (("kagari-core", "array"), 0, "len")
+                | (
+                    ("kagari-core", "array"),
+                    0,
+                    "len" | "fill" | "copy" | "copy_from" | "copy_within",
+                )
                 | (("kagari-core", "array"), 1, "index")
                 | (("kagari-alloc", "buffer"), 0, _) => (parent, 1),
                 _ => return None,
@@ -216,6 +220,16 @@ fn foundation(
             future(wrap(Ty::tuple(vec![t, b]))),
         ));
     }
+    if owner == ("kagari-core", "array") && name == "from_fn" {
+        let make = Ty::new(TyKind::Function {
+            params: vec![uint.clone()],
+            result: Box::new(t.clone()),
+        });
+        return Some(signature(
+            &[("count", uint), ("make", make)],
+            Ty::array(Box::new(t)),
+        ));
+    }
     if owner == ("kagari-core", "array") && name == "index" {
         let array = Ty::array(Box::new(t.clone()));
         return Some(
@@ -249,6 +263,15 @@ fn foundation(
         ),
         (("kagari-core", "task"), "cancel") => signature(&[this], unit),
         (("kagari-core", "array"), "len") => signature(&[this], uint),
+        (("kagari-core", "array"), "fill") => signature(&[this, ("value", t)], unit),
+        (("kagari-core", "array"), "copy") => signature(&[this], receiver.clone()),
+        (("kagari-core", "array"), "copy_from") => {
+            signature(&[this, ("source", receiver.clone())], unit)
+        }
+        (("kagari-core", "array"), "copy_within") => signature(
+            &[this, ("source", uint.clone()), ("target", uint), count],
+            unit,
+        ),
         (("kagari-alloc", "buffer"), method) => match method {
             "new" => signature(&[("capacity", uint)], receiver.clone()),
             "capacity" => signature(&[this], uint),

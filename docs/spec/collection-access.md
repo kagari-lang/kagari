@@ -355,9 +355,10 @@ val map: HashMap<String, i32> = HashMap::new();
 val set: HashSet<i32> = HashSet::new();
 ```
 
-Array literals and `[value; count]` construct builtin fixed-length arrays. Repetition
-retains its value-only rule, including empty results. Distinct reference objects
-require separate construction.
+Array literals and `[value; count]` construct builtin fixed-length arrays.
+Repetition shares references. `core::array::from_fn` invokes a callback for
+each position. See [array construction and bulk replacement](value-semantics.md#repeat-arrays-and-bulk-replacement)
+for `fill`, `copy`, `copy_from` and `copy_within`.
 
 `collect::<C>()` delegates to `FromIterator`. Vec and VecDeque collect in
 source order. HashSet keeps the first of equal members. HashMap collects

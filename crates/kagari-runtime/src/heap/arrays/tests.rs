@@ -153,6 +153,20 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
     // SAFETY: the poll protects the sole incoming edge. Subsequent collections
     // retain the array or the scoped buffer, never an unregistered local copy.
     unsafe {
+        // An attached class is reusable only while a poll would be a no-op.
+        // A miss must leave the same charge for the collecting instruction.
+        let small = ArrayInit::RepeatRef(source, 3);
+        heap.init_array(small, admit).unwrap();
+        let charged = heap.live_bytes() - baseline;
+        assert!(heap.try_repeat_ref(source, 3).is_some());
+        let before = heap.live_bytes();
+        assert_eq!(before, baseline + 2 * charged);
+        heap.collect_after_next_allocation();
+        assert!(heap.try_repeat_ref(source, 3).is_none());
+        assert_eq!(heap.live_bytes(), before);
+        heap.collect(&[source]).unwrap();
+        assert_eq!(heap.live_bytes(), baseline);
+
         let bytes = 8 + 1025 * size_of::<GcSlot>();
         heap.set_min_gc_threshold(baseline + bytes);
         let rejected = heap.init_array(init, |heap, upcoming| {

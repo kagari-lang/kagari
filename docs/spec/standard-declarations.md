@@ -111,7 +111,8 @@ is sufficient. They are not available for provider registration or replacement.
 - `core::future::Future<T>`, `core::task::Task<T>` and `TaskScope` have reserved
   storage. `spawn`, `cancel`, `join` and `try_join` use the checked task contracts.
 - `[T]` has builtin construction and checked access. [Core](../../library/core/core/array.kgr)
-  declares the foundation `len` and `Index<u64>::index` operations; `is_empty`,
+  declares the foundation `from_fn`, `fill`, `copy`, `copy_from`, `copy_within`,
+  `len` and `Index<u64>::index` operations. `is_empty`,
   `Iterable`, the cursor and ordered `PartialEq` have Script bodies.
 - The range constructors and private [endpoint helpers](../../library/core/core/ops.kgr)
   have exact language identities. Bounded integer traversal is Script.

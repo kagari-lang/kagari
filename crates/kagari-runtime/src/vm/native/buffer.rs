@@ -30,7 +30,7 @@ impl Execution<'_> {
                 if kind == ArrayKind::Never && count != 0 {
                     return Err(Fault::Trap);
                 }
-                return self.allocate_buffer(kind, count).map(Returned::Ref);
+                return self.allocate_array_storage(kind, count).map(Returned::Ref);
             }
             BufferOperation::ToArray => {
                 return self
@@ -100,18 +100,6 @@ impl Execution<'_> {
         Ok(Returned::Unit)
     }
 
-    fn allocate_buffer(&mut self, kind: ArrayKind, count: u32) -> Result<GcSlot, Fault> {
-        self.heap
-            .alloc_array(kind, count, |heap, bytes| {
-                // SAFETY: the complete outgoing window is live until publication.
-                unsafe { self.scratch.poll_heap(heap, &self.image.code, bytes) }
-            })
-            .map_err(|error| match error {
-                Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
-                error => error,
-            })
-    }
-
     fn buffer_prefix(
         &mut self,
         kind: ArrayKind,
@@ -135,7 +123,7 @@ impl Execution<'_> {
             }
         }
         let count = u32::try_from(count).map_err(|_| Fault::ArrayIndexOutOfBounds)?;
-        let target = self.allocate_buffer(kind, count)?;
+        let target = self.allocate_array_storage(kind, count)?;
         if kind != ArrayKind::Unit {
             for start in (0..count as usize).step_by(CHUNK) {
                 self.check_cancel()?;

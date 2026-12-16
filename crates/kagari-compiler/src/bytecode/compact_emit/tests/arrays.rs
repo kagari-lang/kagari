@@ -228,7 +228,7 @@ fn source_array_repeat_uses_evaluated_elements_and_exact_u64_count() {
 }
 
 #[test]
-fn array_repeat_verifier_rejects_wrong_types_and_nonrepeatable_shared_objects() {
+fn array_repeat_verifier_rejects_wrong_scalar_and_reference_operands() {
     let cancel = CancellationToken::default();
     let product = emit(&mir_with_level(ARRAYS, OptLevel::None), &cancel).unwrap();
     let verified = VerifiedCompactProgram::new(product.clone(), &cancel).unwrap();
@@ -250,36 +250,20 @@ fn array_repeat_verifier_rejects_wrong_types_and_nonrepeatable_shared_objects() 
         );
     }
 
-    // Exact and initialized operands don't make a shared array repeatable,
-    // even when the element is itself a value-like tuple.
+    // The array itself is an initialized reference, but not its element type.
     for name in ["set_nested", "set_wrapped"] {
         let mut nested = product.clone();
         let id = function_id(&nested, name);
         let store = instruction(verified.instructions(id).unwrap(), Opcode::ArraySetRef);
-        let Operands::Abc {
-            a,
-            b: index,
-            c: value,
-        } = store.operands
-        else {
+        let Operands::Abc { a, b: index, c: _ } = store.operands else {
             unreachable!()
         };
-        let forged = encode(
-            Opcode::ArrayRepeatRef,
-            Operands::Abc {
-                a,
-                b: value,
-                c: index,
-            },
-        )
-        .unwrap();
+        let forged = encode(Opcode::ArrayRepeatRef, Operands::Abc { a, b: a, c: index }).unwrap();
         nested.functions[id.index()].words[store.start_pc..store.next_pc]
             .copy_from_slice(forged.as_words());
         assert_eq!(
             VerifiedCompactProgram::new(nested, &cancel).unwrap_err(),
-            VerifyError::InvalidProduct(
-                "array repeat requires an inhabited builtin or repeatable tuple element"
-            )
+            VerifyError::InvalidProduct("local operand exact type")
         );
     }
 }

@@ -6222,6 +6222,98 @@ loader-only check, scoped dependency graphs, structure, formatting,
 workspace all-target Clippy and diff checks passed. Actual Windows
 execution, other targets and full suites remain CI scope.
 
+### Shared fixed arrays and Storage (2026-12-16)
+
+The [array contract](spec/value-semantics.md#repeat-arrays-and-bulk-replacement)
+separates one evaluated value from one call per index. Java 17
+[Arrays.fill and setAll](https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/util/Arrays.html)
+illustrate the distinction. Rust 1.100
+[array::from_fn](https://doc.rust-lang.org/std/array/fn.from_fn.html) visits
+ascending indices and skips the empty case. Kagari accepts a runtime `u64`
+count and owns a shared GC object. Its [runtime](architecture/runtime.md#arrays-buffers-and-guards)
+roots a private result through callback reentry. Each callback still incurs a
+synchronous call. The implementation uses no intermediate collection.
+
+Repetition keeps Compact's typed scalar and reference operations and exact
+operand verification. The compiler and verifier no longer require recursive
+proof of immutable identity. Host storage checks remain mandatory. Sealed
+Core declarations and the existing Native import path cover `from_fn`, `fill`,
+`copy`, `copy_from` and `copy_within`, with refreshed Core and Std images.
+The wire schema is unchanged. Cranelift can ask Runtime to initialize a
+small reference repeat without collection. The ordinary effect still owns
+Host admission, large allocations, pressure and faults on misses. LLVM keeps
+the general effect. No additional portable representation is needed.
+
+The [Storage](../benchmarks/suites/awfy/micro/storage.kgr) leaf now repeats
+`Tree::Empty` using one RNG draw. The old ten-arm literal version kept its
+fixed allocations on the fast path. A first dynamic implementation entered
+the general effect for 4,096,000 leaves per 1,000 trees and took 546.82 ms
+in each JIT run. An attached-page leaf reduced this to 127.69 and 129.38 ms.
+Allowing Rust to inline the shared layout and initialization for the known
+reference kind gave the final measurements below.
+
+| Checked Storage, ms per 1,000 trees | Ten arms | Dynamic repeat |
+| --- | ---: | ---: |
+| Cranelift JIT, full-native | 124.79 / 126.36 | 112.07 / 112.06 |
+| Interpreter | 893.40 / 890.50 | 806.68 / 806.18 |
+| Standalone KBC bytes | 3,223 | 2,843 |
+
+Local arm64 M1 Max, 32 GiB, macOS 26.6.2, rustc 1.100.0, Cranelift 0.137.1,
+Cargo release with default parallelism, source + jit + stdlib, cancellation
+off and default GC. Combine `som/random.kgr` and the Storage source with
+`fn main() -> i32 { run(1000) }` under the same filename, using the version
+at `5b6a5236d` for the ten arms. Prebuild with `kg build --release --overflow-checks on`.
+Run `kagari-bench awfy jit full 6 11 0 true storage 0 FILE.kbc` and the
+`vm full 2 5` counterpart. Each pair reports warmed sample medians, alternating
+old/new then new/old in fresh serial processes with frame observation outside
+timing. The measurement excludes compilation. It covers this workload only.
+The [window probe](../benchmarks/tools/storage_windows.py) reconstructs literal
+arms separately to preserve the cold argument-window experiment.
+
+Local checks passed for semantic inference, Compact repeat emission and
+malformed operands, heap reservation and GC, Host rejection, Core-only
+source-free execution, and VM/JIT staged arguments, callback failure and
+overlapping moves. The bulk fixture also passed with cancellation enabled.
+Both 17-slot window probes (cold references and rare scalars) ran full-native.
+The initial image build lacked the new Native selectors. Registering the
+adapters and regenerating Core then Std resolved it and image verification
+passed. Structure, formatting, workspace Clippy and diff checks passed.
+The full CI matrix, LLVM execution and other AWFY cases were outside this
+focused check. No speedup was measured for per-element callbacks.
+
+#### Deferred review of shared small allocations
+
+Revisit if profiles show material cost in allocation callbacks or class
+selection. This review does not block NA05 or NA06. The Storage comparison
+above changed the source as well as the allocation path, so it cannot predict
+the benefit of removing the remaining callback.
+
+Objects, arrays and Buffer already draw from the same actor heap.
+[Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+can consume a linked bitmap directly for eligible fixed layouts. Dynamic
+reference repeats and Buffer creation use [Runtime helpers](../crates/kagari-runtime/src/heap/arrays.rs).
+[LLVM](../crates/kagari-codegen-llvm/src/function.rs) still routes constructors
+and repeats through ordinary effects.
+
+1. Evaluate extending the existing allocation description to cover a checked
+   runtime count, element width and initialization policy. Preserve the
+   distinction between a complete fixed array and vacant Buffer slots.
+2. Let each backend lower the same reservation rules using target-linked
+   layout data. Keep process-local offsets out of portable artifacts.
+   Check Host eligibility, quota and GC pressure before committing. Fully
+   initialize and publish before any safepoint. On a miss, leave the heap
+   unchanged and resume the original operation at its PC.
+3. Compare against today's helpers at identical source and optimization
+   settings. Measure callback counts, code size, time and heap charges on
+   Storage, Bounce, CD and Havlak. [NA04](#na04-consuming-the-linked-bitmap)
+   found that duplicating the sequence in expanded calls could slow Bounce.
+
+Defer a variable-size thread-local allocation buffer (TLAB). OpenJDK 25
+[C2 advances a thread-local cursor](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/gc/shared/c2/barrierSetC2.cpp#L704-L750).
+Kagari relies on page strides for marking and sweeping. If allocation still
+dominates, first evaluate the [per-class cursor](#allocation-on-the-existing-heap)
+with its rollback, reentry and quota rules.
+
 ### NA05 shared optimization and interpreter acceptance
 
 **Active, 2026-12-16.** Through `4cffa5fc0`, native expansion supports

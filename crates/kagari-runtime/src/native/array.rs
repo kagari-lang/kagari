@@ -1,7 +1,6 @@
 //! Prepare the element bank and result contract for a concrete Core array operation.
 
 use kagari_exec::{
-    abi::representation::SlotBank,
     declarations::native::{BufferMethod, is_buffer_declaration},
     heap::ArrayKind,
     native_import::{NativeImport, callables::NativeCallableApplication},
@@ -11,18 +10,25 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 
+use std::slice;
+
 use super::binding::ResultEncoding;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ArrayOperation {
     Length,
     Index,
+    FromFn,
+    Fill,
+    Copy,
+    CopyFrom,
+    CopyWithin,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreparedArray {
     pub(crate) operation: ArrayOperation,
-    pub(crate) bank: SlotBank,
+    pub(crate) kind: ArrayKind,
 }
 
 impl ArrayOperation {
@@ -32,18 +38,29 @@ impl ArrayOperation {
         result: &Ty,
         selected: &[NativeCallableApplication],
     ) -> Option<(PreparedArray, ResultEncoding)> {
-        let (receiver, rest) = params.split_first()?;
-        let TyKind::Array(element) = receiver.kind() else {
+        if !selected.is_empty() {
             return None;
+        }
+        let array = match self {
+            Self::FromFn => result,
+            _ => params.first()?,
         };
-        let expected = match (self, rest, selected) {
-            (Self::Length, [], []) => matches!(result.kind(), TyKind::Builtin(BuiltinType::U64)),
-
-            (Self::Index, [index], []) => {
-                matches!(index.kind(), TyKind::Builtin(BuiltinType::U64))
-                    && result == element.as_ref()
+        let element = array.array_element()?;
+        let uint = Ty::builtin(BuiltinType::U64);
+        let unit = Ty::builtin(BuiltinType::Unit);
+        let expected = match (self, params) {
+            (Self::Length, [_]) => result == &uint,
+            (Self::Index, [_, key]) => key == &uint && result == element,
+            (Self::FromFn, [count, make]) => {
+                count == &uint
+                    && matches!(make.kind(), TyKind::Function { params, result } if params.as_slice() == slice::from_ref(&uint) && result.as_ref() == element)
             }
-
+            (Self::Fill, [_, value]) => value == element && result == &unit,
+            (Self::Copy, [_]) => result == array,
+            (Self::CopyFrom, [_, source]) => source == array && result == &unit,
+            (Self::CopyWithin, [_, from, to, count]) => {
+                from == &uint && to == &uint && count == &uint && result == &unit
+            }
             _ => false,
         };
         if !expected {
@@ -51,7 +68,7 @@ impl ArrayOperation {
         }
         let prepared = PreparedArray {
             operation: self,
-            bank: SlotBank::for_value(element),
+            kind: ArrayKind::for_element(element),
         };
         // An array of Never can exist, but its checked index can only fail.
         // Length still returns an ordinary scalar value.

@@ -541,6 +541,21 @@ with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
 
+The [Core adapter](../../crates/kagari-runtime/src/vm/native/array_access.rs)
+allocates one private, traceable array for `from_fn`. The Native argument window
+roots the closure and a separate root retains the array across each synchronous
+reentry. Each returned edge passes Host retention checks before the store.
+Only the complete array is returned. Failure releases the private root and
+keeps completed callback effects. An uninhabited element type admits only
+an empty tail, so a positive count must execute the first diverging callback.
+
+A [Cranelift repeat](../../crates/kagari-codegen-cranelift/src/jit/compact/lower/allocation.rs)
+may hand a live reference and count to an actor-local leaf when Host handles
+are absent. The heap chooses the class using its existing array layout and
+charges an attached slot only below the collection threshold. A miss leaves
+the instruction uncommitted. The ordinary effect publishes live operands,
+including staged arguments, and owns any collection or diagnostic.
+
 For a direct length result, [Native linking](../../crates/kagari-runtime/src/native/binding.rs)
 selects the scalar adapter after checking the array receiver and u64
 result. An adapted result keeps its declared conversion. Both read the
@@ -562,9 +577,11 @@ Managed slots start vacant. A vacant slot is not a valid element, including
 an inline enum: reading it fails. GC follows object edges, skipping vacancies
 and immediates. Releasing a range clears managed edges, not scalar bytes.
 Copy checks both ranges and physical kinds before an overlap-safe move that
-also preserves vacancies. Only a buffer may receive such moves or releases.
-No pointer or slice survives the short heap operation. Growth allocates a new
-object with the old one still rooted and charged; the Script owner publishes
+also preserves vacancies. Only a buffer may receive vacancies or release slots.
+Fixed arrays accept copies from complete arrays of the same type after both
+intervals pass validation. No pointer or slice survives the short heap operation.
+Growth allocates a new object with the old one still rooted and charged.
+The Script owner publishes
 the replacement after preparing it. Physical capacity determines the managed
 scan range, even for a nearly empty buffer. See the [sparse scan control](../performance-baseline.md#sc06-script-collections-windows-x64).
 

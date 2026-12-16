@@ -107,8 +107,8 @@ alias[0] = b'Z';
 
 `first` and `alias` now contain Z, B, NUL and FF; `second` still contains A, B,
 NUL and FF. Each evaluation of a byte-string literal creates fresh storage, even
-for `b""` or `br""`. Copying or returning an existing array shares that array
-instead. Compare contents with `==` and storage identity with `===`: separately
+for `b""` or `br""`. Assigning or returning an existing array shares it.
+Use `first.copy()` to get separate storage with the same elements. Compare contents with `==` and storage identity with `===`: separately
 evaluated empty byte arrays have equal contents but different identities.
 Elements can be replaced, but the array cannot grow. A fresh Core array cursor
 reads the current elements, including replacements made before their turn.

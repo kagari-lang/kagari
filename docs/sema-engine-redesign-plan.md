@@ -927,9 +927,7 @@ Why this requires explicit mode separation and isolated state:
   (`self.solving = true` with `BodyCheckpoint` → rollback →
   `self.solving = false`) because Round 0 suppresses final-only checks like
   [`joins.rs#L187`](../crates/kagari-sema/src/typeck/body/joins.rs#L187)
-  (`check_enum_coverage`),
-  [`body.rs#L643`](../crates/kagari-sema/src/typeck/body.rs#L643)
-  (`supports_array_repetition`), and
+  (`check_enum_coverage`) and
   [`numeric.rs#L45`](../crates/kagari-sema/src/typeck/body/numeric.rs#L45)
   (`ScalarValue`).
 - However, three naive shortcuts are **invalid** against the current

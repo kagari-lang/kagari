@@ -81,8 +81,13 @@ enum Provider {
     TryJoin,
     Spawn,
     Cancel,
+    FromFn,
     Length,
     Index,
+    Fill,
+    Copy,
+    CopyFrom,
+    CopyWithin,
     Buffer(BufferMethod),
 }
 
@@ -113,6 +118,7 @@ impl Provider {
         let owner = (module.package().as_str(), module.segment(0)?);
         if id.depth() == 1 && id.kind() == Some(DefinitionKind::Function) {
             return match (owner, id.name()?) {
+                (("kagari-core", "array"), "from_fn") => Some(Self::FromFn),
                 (("kagari-core", "task"), "join") => Some(Self::Join),
                 (("kagari-core", "task"), "try_join") => Some(Self::TryJoin),
                 _ => None,
@@ -130,6 +136,10 @@ impl Provider {
             (("kagari-core", "task"), 0, "spawn") => Self::Spawn,
             (("kagari-core", "task"), 1, "cancel") => Self::Cancel,
             (("kagari-core", "array"), 0, "len") => Self::Length,
+            (("kagari-core", "array"), 0, "fill") => Self::Fill,
+            (("kagari-core", "array"), 0, "copy") => Self::Copy,
+            (("kagari-core", "array"), 0, "copy_from") => Self::CopyFrom,
+            (("kagari-core", "array"), 0, "copy_within") => Self::CopyWithin,
             (("kagari-core", "array"), 1, "index") => Self::Index,
             (("kagari-alloc", "buffer"), 0, method) => Self::Buffer(match method {
                 "new" => BufferMethod::New,
@@ -163,7 +173,7 @@ impl Provider {
         let (owner, arity) = match self {
             Self::Join => (id, 2),
             Self::TryJoin => (id, 3),
-            Self::Spawn => (id, 1),
+            Self::Spawn | Self::FromFn => (id, 1),
             _ => (id.parent().expect("foundation method"), 1),
         };
         // Public method tables split the impl binder out of the standalone signature.
@@ -239,6 +249,37 @@ impl Provider {
                 ),
             ),
             Self::Cancel => (vec![("self", storage("Task", vec![t]))], unit),
+            Self::FromFn => {
+                let make = Ty::new(TyKind::Function {
+                    params: vec![uint.clone()],
+                    result: Box::new(t.clone()),
+                });
+                (
+                    vec![("count", uint), ("make", make)],
+                    Ty::array(Box::new(t)),
+                )
+            }
+            Self::Fill => (
+                vec![("self", Ty::array(Box::new(t.clone()))), ("value", t)],
+                unit,
+            ),
+            Self::Copy => {
+                let array = Ty::array(Box::new(t));
+                (vec![("self", array.clone())], array)
+            }
+            Self::CopyFrom => {
+                let array = Ty::array(Box::new(t));
+                (vec![("self", array.clone()), ("source", array)], unit)
+            }
+            Self::CopyWithin => (
+                vec![
+                    ("self", Ty::array(Box::new(t))),
+                    ("source", uint.clone()),
+                    ("target", uint.clone()),
+                    ("count", uint),
+                ],
+                unit,
+            ),
             Self::Length => (vec![("self", Ty::array(Box::new(t)))], uint),
             Self::Index => (
                 vec![("self", Ty::array(Box::new(t.clone()))), ("key", uint)],
@@ -337,6 +378,10 @@ pub(crate) fn method_context_valid(
         Provider::Buffer(_)
         | Provider::Spawn
         | Provider::Cancel
+        | Provider::Fill
+        | Provider::Copy
+        | Provider::CopyFrom
+        | Provider::CopyWithin
         | Provider::Length
         | Provider::Index => {
             let Some(first) = signature.params.first() else {

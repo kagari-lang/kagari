@@ -592,15 +592,23 @@ Hash bound to generic Set.
 Fixed-length array operations in [`core::array`](spec/builtins.md#namespaces-and-prelude):
 
 ```text
+array::from_fn<T>(count: u64, make: fn(u64) -> T) -> [T]
+
 [T] {
     len(self) -> u64
     is_empty(self) -> bool
+    fill(self, value: T)
+    copy(self) -> [T]
+    copy_from(self, source: [T])
+    copy_within(self, source: u64, target: u64, count: u64)
     index(self, index: u64) -> T
     eq(self, other: [T]) -> bool where T: PartialEq
 }
 ```
 
-Construction uses literal/repeat syntax; indexed assignment is language syntax.
+Repetition shares a value. `from_fn` computes each element in order.
+[Bulk copies](spec/value-semantics.md#repeat-arrays-and-bulk-replacement) are shallow.
+Indexed assignment uses language syntax.
 Core supplies array `Iterable`; arrays are not `List`/`MutableList`. They have
 no installed `new`/`from`/`default`/`from_iter`/`get`/`set` methods or `Eq`/`Hash`.
 

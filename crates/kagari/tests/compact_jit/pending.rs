@@ -1,11 +1,13 @@
 //! Physical handoff and cleanup when an unobserved caller has pending children.
 use super::{
-    MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions, link_jit, opcode_pc,
+    MIXED, MIXED_URI, compile, core_engine, counted_entries, function_ref, instructions, link_jit,
+    opcode_pc,
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::project_evidence,
     verify::VerifiedCompactProgram,
+    wire,
     word::{Opcode, Operands, encode},
 };
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
@@ -13,6 +15,60 @@ use kagari_runtime::{
     compact::{ArrayRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
+
+#[test]
+fn array_bulk_operations_keep_partial_construction_private_across_collection() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/embedding/jit/array-bulk.kgr");
+    let product = compile("memory:///array-bulk.kgr", source, &cancel);
+    let bytes = wire::encode(product.program(), &cancel).unwrap();
+    let decoded = wire::decode(&bytes, &cancel).unwrap();
+    let verified = VerifiedCompactProgram::new(decoded, &cancel).unwrap();
+    let vm = core_engine(&cancel)
+        .unwrap()
+        .link(verified, &cancel)
+        .unwrap();
+    for (program, jit) in [(vm, false), (link_jit(product, &cancel), true)] {
+        let build = program.bind::<(), i32>("build").unwrap();
+        let staged = program.bind::<(u64,), u64>("staged").unwrap();
+        let make = program.bind::<(), ArrayRoot<i32>>("make").unwrap();
+        let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+        let fail = program.bind::<(ArrayRoot<i32>, i32), ()>("fail").unwrap();
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes: 32 * 1024,
+            ..RuntimeLimits::default()
+        });
+        // Force a length fault, a small repeat and a large fallback
+        // while the first argument of inspect is live.
+        let err = actor
+            .call_with_cancel(staged, (u64::MAX,), &cancel)
+            .unwrap_err();
+        assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        for count in [3, 1025] {
+            assert_eq!(
+                actor.call_with_cancel(staged, (count,), &cancel).unwrap(),
+                16
+            );
+        }
+        let values = actor.call_with_cancel(make, (), &cancel).unwrap();
+        for (mode, expected) in [(0, 123), (1, 123), (2, 523)] {
+            let err = actor
+                .call_with_cancel(fail, (&values, mode), &cancel)
+                .unwrap_err();
+            assert_eq!(err.kind(), RuntimeErrorKind::IndexOutOfBounds);
+            assert_eq!(
+                actor.call_with_cancel(read, (&values,), &cancel).unwrap(),
+                expected
+            );
+        }
+        actor.start_backend_observation();
+        assert_eq!(actor.call_with_cancel(build, (), &cancel).unwrap(), 42);
+        let frames = actor.take_backend_observation().unwrap();
+        assert_eq!(frames.jit > 0, jit);
+        assert_eq!(frames.interpreted > 0, !jit);
+        assert_eq!(actor.call_with_cancel(build, (), &cancel).unwrap(), 42);
+    }
+}
 
 #[test]
 fn pending_callers_preserve_temporaries_and_publish_before_collection() {

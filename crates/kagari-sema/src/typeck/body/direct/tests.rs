@@ -168,9 +168,6 @@ fn direct_and_fallback_match_forced_solving_before_body_publication() {
                 kind,
                 DiagnosticKind::NonExhaustiveEnumMatch { .. }
             )));
-            assert!(has(
-                |kind| matches!(kind, DiagnosticKind::StandardConstraintNotSatisfied { constraint, .. } if constraint == "array repetition without shared mutable objects")
-            ));
         } else {
             assert_eq!(direct.diagnostics().len(), 2);
             assert!(matches!(

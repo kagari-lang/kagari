@@ -85,7 +85,7 @@ impl Checker<'_, '_> {
                 } else {
                     SlotBank::Ref
                 };
-                effect = self.array_repeat(bank, a, b, c, budget)?;
+                effect = self.array_repeat(bank, a, b, c)?;
                 origin = true;
             }
             (Opcode::DisplayString, Operands::Ab { a, b }) => {

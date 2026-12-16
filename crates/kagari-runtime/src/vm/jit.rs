@@ -303,6 +303,7 @@ impl Execution<'_> {
         if active {
             context.no_host_handles = u8::from(no_host_handles);
             context.reserve = Some(reserve);
+            context.repeat_ref = Some(repeat_ref);
             context.native_leaf = Some(native_leaf);
         }
         context.finish = Some(direct::finish);
@@ -663,6 +664,16 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
         c.misses += usize::from(slot.is_null());
     });
     slot
+}
+
+/// Like reserve, but the count chooses the class at execution time. The
+/// verified reference operand stays live even in an unpublished child.
+unsafe extern "C" fn repeat_ref(runtime: *mut c_void, value: *mut c_void, count: u64) -> *mut u8 {
+    // SAFETY: the active invocation owns the heap. The machine caller has
+    // excluded Host handles and supplied one transparent root-bank word.
+    let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
+    let element = unsafe { ptr::from_ref(&value).cast::<GcSlot>().read() };
+    leaf(state, |e| unsafe { e.heap.try_repeat_ref(element, count) })
 }
 
 /// A sealed same-image operation. Read the current window, which can

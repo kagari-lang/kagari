@@ -14,7 +14,24 @@ use core::ops::Index;
 
 use core::option::{Option, Some, None};
 
+/// Build a fresh array by calling make once per index in ascending order.
+/// A zero count never calls make. Returning the same object preserves its identity.
+pub native fn from_fn<T>(count: u64, make: fn(u64) -> T) -> [T];
+
 impl<T> [T] {
+    /// Replace every element with the same value, sharing any referenced objects.
+    pub native fn fill(self, value: T);
+
+    /// Return a fresh array with the same elements and shared object references.
+    pub native fn copy(self) -> [T];
+
+    /// Replace all elements from source. Unequal lengths trap before any write.
+    pub native fn copy_from(self, source: [T]);
+
+    /// Copy count elements within this array, allowing overlapping ranges.
+    /// Both ranges must fit before any element changes.
+    pub native fn copy_within(self, source: u64, target: u64, count: u64);
+
     /// Return whether the collection has no entries.
     ///
     /// # Examples

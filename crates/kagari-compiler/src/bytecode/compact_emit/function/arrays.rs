@@ -8,7 +8,7 @@ use kagari_exec::abi::representation::{SlotBank, SlotType};
 use kagari_mir::instruction::MirValue;
 use kagari_types::{
     scalar::BuiltinType,
-    ty::{Ty, TyKind, access::supports_array_repetition},
+    ty::{Ty, TyKind},
 };
 
 impl Lowering<'_, '_> {
@@ -96,17 +96,8 @@ impl Lowering<'_, '_> {
         span: Span,
     ) -> Result<(), EmitError> {
         let [dst, value, count] = [dst, value, count].map(|value| self.slots.value(value));
-        let repeatable = match element.kind() {
-            TyKind::Builtin(_) => !element.is_never(),
-            TyKind::Tuple(_) => supports_array_repetition(element, |_| None, self.cancel),
-            _ => false,
-        };
-        check_cancel(self.cancel)?;
-        if !repeatable {
-            return Err(self.unsupported(
-                span,
-                "array repeat requires an inhabited builtin or repeatable tuple element",
-            ));
+        if element.is_never() {
+            return Err(self.unsupported(span, "uninhabited array element"));
         }
         if self.array_element(dst) != Some(element)
             || !matches!(self.slots.ty(value), SlotType::Value(ty) if ty == element)

@@ -220,7 +220,8 @@ timing columns from this worker.
   the shared pool and side tables. No collection means no sample.
 
 The [window diagnostic](../../tools/storage_windows.py) runs a checked
-`run(200)` perturbation separately. By default it changes the size of
+`run(200)` perturbation separately. It expands the dynamic `Tree::Empty`
+repeat into ten literal arms for this diagnostic only. By default it changes the size of
 an untaken array arm. Pass `--scalars` to change the number of arguments
 of a cold call, or `--rare` to take the extra arm once per tree. Compare
 logical frames only within one variant. Keep these cases out of the full score.

@@ -2,7 +2,7 @@ use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
-use kagari_exec::abi::representation::SlotBank;
+use kagari_exec::{abi::representation::SlotBank, heap::ArrayKind};
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
@@ -170,6 +170,24 @@ impl Execution<'_> {
             let tuple = self.heap.alloc_tuple(&refs, &scalars)?;
             Ok(self.heap.root(tuple)?)
         }
+    }
+
+    /// Private array storage is safe to trace. Never publish a fixed array
+    /// until all its reference slots have been initialized.
+    pub(super) fn allocate_array_storage(
+        &mut self,
+        kind: ArrayKind,
+        count: u32,
+    ) -> Result<GcSlot, Fault> {
+        self.heap
+            .alloc_array(kind, count, |heap, bytes| {
+                // SAFETY: the complete outgoing window is live until publication.
+                unsafe { self.scratch.poll_heap(heap, &self.image.code, bytes) }
+            })
+            .map_err(|error| match error {
+                Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,
+                error => error,
+            })
     }
 
     pub(super) fn make_array(

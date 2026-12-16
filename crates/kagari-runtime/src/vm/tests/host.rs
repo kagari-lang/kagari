@@ -574,7 +574,7 @@ fn durable_host_is_rejected_by_array_and_enum_construction_after_operand_effects
     assert_host_storage(&vm.active, result, Opcode::MakeArrayRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 21);
 
-    let result = probe_storage_operand(&mut vm, &repeat, Opcode::ArrayRepeatRef, &player, &cancel);
+    let result = vm.run_named(&repeat, &args, &cancel);
     assert_host_storage(&vm.active, result, Opcode::ArrayRepeatRef);
     assert_eq!(run_scalar(&mut vm, &read, &args, &cancel), 22);
 
@@ -851,14 +851,12 @@ fn probe_storage_operand(
         if op == opcode {
             let instruction = vm.active.code.body(frame.body).unwrap().record(frame.pc);
             let src = match op {
-                Opcode::ArrayRepeatRef => instruction.b(),
                 Opcode::ArraySetRef => instruction.c(),
                 Opcode::StoreStaticRef => instruction.a(),
                 _ => unreachable!("expected a storage operation"),
             };
-            // Source rejects repeating Host values, and populated targets
-            // cannot start with Host contents. Exercise the VM guard with a
-            // live proxy at the value operand only, after normal admission.
+            // Populated targets cannot start with Host contents. Exercise the
+            // guard with a live proxy at the value operand after admission.
             scratch.refs[(frame.ref_base + src) as usize] = host_slot;
         }
     };

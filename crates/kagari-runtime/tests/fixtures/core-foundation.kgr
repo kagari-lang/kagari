@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-use core::array as _;
+use core::array::from_fn;
 
 use core::char::CharTryFromError;
 
@@ -100,6 +100,12 @@ pub fn check_array(index: u64, expected_len: u64, expected_value: i32) -> bool {
 pub fn index_empty(divisor: u64) -> i32 {
     val values: [!] = [];
     values[values.len() / divisor]
+}
+
+pub fn generate_empty(count: u64) -> u64 {
+    val empty: [!] = [];
+    val generated: [!] = from_fn(count, |i| empty[i]);
+    generated.len()
 }
 
 struct ArrayItem {

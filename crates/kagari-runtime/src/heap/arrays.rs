@@ -38,7 +38,7 @@ pub(crate) enum ArrayValue {
     Ref(GcSlot),
 }
 
-/// Complete inputs for a fixed array. Only Buffer allocation permits holes.
+/// Complete inputs for a fixed array. Only private storage may contain holes.
 #[derive(Clone, Copy)]
 pub(crate) enum ArrayInit<'a> {
     Scalars(ArrayKind, &'a [u64]),
@@ -51,13 +51,39 @@ impl GcHeap {
     /// Reserve a new Buffer only if the ordinary allocation poll is a no-op.
     /// Never share even an empty Buffer. The caller roots the fresh object.
     pub(crate) fn try_new_buffer(&mut self, kind: ArrayKind, count: u64) -> Option<*mut u8> {
-        let layout = ArrayLayout::new(kind, u32::try_from(count).ok()?).ok()?;
+        // SAFETY: zero scalars and vacant slots introduce no edges.
+        unsafe { self.try_array(kind, u32::try_from(count).ok()?, None) }
+    }
+
+    /// # Safety
+    /// The input must be a live, storable reference or immediate of the
+    /// verified element type. Root the fresh result before any safepoint.
+    #[inline]
+    pub(crate) unsafe fn try_repeat_ref(&mut self, value: GcSlot, count: u64) -> Option<*mut u8> {
+        let count = u32::try_from(count).ok()?;
+        if value.is_null() {
+            return None;
+        }
+        let init = ArrayInit::RepeatRef(value, count);
+        // SAFETY: the input stays live through this noncollecting fill.
+        unsafe { self.try_array(ArrayKind::Ref, count, Some(init)) }
+    }
+
+    // The initializer must match this exact layout. Only an existing slot
+    // below the collection threshold can be consumed without publishing roots.
+    #[inline]
+    unsafe fn try_array(
+        &mut self,
+        kind: ArrayKind,
+        count: u32,
+        init: Option<ArrayInit<'_>>,
+    ) -> Option<*mut u8> {
+        let layout = ArrayLayout::new(kind, count).ok()?;
         let class = Classes::class_for(layout.complete)?;
         let ptr = self.reserve_existing(class)?;
         let slot = ptr.uninitialized();
-        // SAFETY: the exact slot fits this array. Zero scalars and vacant
-        // reference slots introduce no edges and cannot cause collection.
-        unsafe { layout.initialize(ptr, false, None) };
+        // SAFETY: initialization cannot fail after the reservation commits.
+        unsafe { layout.initialize(ptr, false, init) };
         Some(slot)
     }
 
@@ -180,10 +206,22 @@ impl GcHeap {
         unsafe { slot.array()?.insert(index, 0, ArrayValue::Ref(child)) }
     }
 
+    /// # Safety
+    /// The array must be live and writable. The exact element must satisfy
+    /// the same admission and liveness requirements as a single store.
+    pub(crate) unsafe fn array_fill(
+        &mut self,
+        slot: GcSlot,
+        value: ArrayValue,
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()?.fill(value) }
+    }
+
     /// Copy physical slots, including holes. Both ranges are checked before mutation.
     /// # Safety
     /// Both slots must be live in this actor, with identical verified element
-    /// types. The destination must be a writable Buffer, never a fixed array.
+    /// types and writable destination. Only a Buffer may receive holes.
+    /// A published fixed array may only copy from another complete array.
     pub(crate) unsafe fn array_copy(
         &mut self,
         src: GcSlot,

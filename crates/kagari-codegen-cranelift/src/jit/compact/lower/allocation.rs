@@ -59,6 +59,33 @@ impl BodyLowering<'_> {
         })
     }
 
+    pub(super) fn repeat_ref(
+        &mut self,
+        pc: usize,
+        dst: u32,
+        src: u32,
+        count: u32,
+    ) -> Result<(), BackendCompileError> {
+        let miss = self.miss_block();
+        let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, repeat_ref));
+        self.require(callback, miss);
+        self.require_no_host_handles(miss);
+        let value = self.load_root(src)?;
+        let length = self.read_bits(count)?;
+        let sig = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer, self.pointer, types::I64],
+            self.pointer,
+        );
+        let result = self.invoke(sig, callback, &[self.runtime, value, length]);
+        self.require(result, miss);
+        self.store_root(dst, result)?;
+        // Unlike a literal, a repeat uses locals and must preserve any
+        // partially staged arguments on both the fast and collecting paths.
+        self.recover(miss, |this| this.effect(pc, [Some(count), None], None))
+    }
+
     fn reserve_slot(&mut self, plan: &Allocation, miss: Block) -> Value {
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
         self.require(reserve, miss);

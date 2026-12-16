@@ -1,5 +1,4 @@
 //! Semantic type expressions and scoped generic constraints; no execution representation.
-pub mod access;
 pub mod binder;
 mod bounds;
 mod display;

@@ -546,6 +546,12 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::ArrayRepeat {
                 pc,
                 dst,
+                value: JitSlot::Root(src),
+                count,
+            } if self.plan.may_reserve => self.repeat_ref(pc, dst, src, count)?,
+            JitInstruction::ArrayRepeat {
+                pc,
+                dst,
                 value,
                 count,
             } => self.frame_effect(

@@ -647,14 +647,12 @@ impl Adapter {
                 {
                     NativeInvoker::Scalar(ScalarPrimitive::ArrayLength)
                 } else if matches!(prepared.operation, ArrayOperation::Index)
-                    && prepared.bank == SlotBank::Scalar
+                    && SlotBank::for_value(provider_result) == SlotBank::Scalar
                     && !provider_result.is_never()
                     && !matches!(provider_result.kind(), TyKind::Builtin(BuiltinType::Unit))
                     && import.result_adapter.is_none()
                 {
-                    NativeInvoker::Scalar(ScalarPrimitive::Read(ArrayKind::for_element(
-                        provider_result,
-                    )))
+                    NativeInvoker::Scalar(ScalarPrimitive::Read(prepared.kind))
                 } else {
                     NativeInvoker::Array(prepared)
                 };

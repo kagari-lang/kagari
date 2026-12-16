@@ -9,10 +9,7 @@ use crate::{
     word::{Opcode, formatting::BuiltinFormat},
 };
 use kagari_exec::abi::representation::{SlotBank, SlotType};
-use kagari_types::{
-    scalar::BuiltinType,
-    ty::{Ty, TyKind, access::supports_array_repetition},
-};
+use kagari_types::{scalar::BuiltinType, ty::Ty};
 use std::iter::repeat_n;
 
 impl Checker<'_, '_> {
@@ -77,27 +74,9 @@ impl Checker<'_, '_> {
         dst: u32,
         src: u32,
         count: u32,
-        budget: &mut Budget<'_>,
     ) -> Result<Effect, VerifyError> {
         let (local, element) = self.layout.array(dst)?;
-        let repeatable = match element.kind() {
-            TyKind::Builtin(_) => !element.is_never(),
-            TyKind::Tuple(_) => {
-                let nodes = element
-                    .wire_node_count(None)
-                    .map_err(|_| VerifyError::Limit("array repeat tuple type"))?;
-                budget.work(nodes)?;
-                // Nominal enum payloads aren't part of this structural subset.
-                let repeatable = supports_array_repetition(element, |_| None, budget.cancel);
-                budget.check()?;
-                repeatable
-            }
-            _ => false,
-        };
-        require(
-            repeatable,
-            "array repeat requires an inhabited builtin or repeatable tuple element",
-        )?;
+        require(!element.is_never(), "uninhabited array element")?;
         require(
             bank == SlotBank::for_value(element),
             "array repeat element bank",

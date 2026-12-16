@@ -13,7 +13,12 @@ use crate::{
 
 pub(super) fn register(bindings: &mut NativeModule) {
     bindings.extend([
+        Binding::function("from_fn", ArrayOperation::FromFn),
         Binding::method("impl<T> [T]", "len", ArrayOperation::Length),
+        Binding::method("impl<T> [T]", "fill", ArrayOperation::Fill),
+        Binding::method("impl<T> [T]", "copy", ArrayOperation::Copy),
+        Binding::method("impl<T> [T]", "copy_from", ArrayOperation::CopyFrom),
+        Binding::method("impl<T> [T]", "copy_within", ArrayOperation::CopyWithin),
         Binding::method("impl<T> Index<u64> for [T]", "index", ArrayOperation::Index),
     ]);
 }

@@ -7,10 +7,9 @@ use stacker::remaining_stack;
 
 use kagari_exec::ids::FunctionRef;
 
-#[cfg(test)]
-use super::closures::resolve_closure;
 use super::{
     Argument, Execution, ExecutionError, Fault, FaultOrigin, Value,
+    closures::resolve_closure,
     statics::{abandoned_initializer, initializer_failure},
 };
 use crate::{
@@ -55,7 +54,6 @@ impl Execution<'_> {
     /// # Safety
     /// `receiver` must be a live, function-typed argument rooted below the
     /// nested frame, in this execution's heap and lineage.
-    #[cfg(test)]
     pub(super) unsafe fn reenter(
         &mut self,
         receiver: GcSlot,

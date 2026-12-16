@@ -21,6 +21,7 @@ pub(in crate::heap) struct ArrayLayout {
 }
 
 impl ArrayLayout {
+    #[inline]
     pub(in crate::heap) fn new(kind: ArrayKind, count: u32) -> Result<Self, GcError> {
         if kind == ArrayKind::Never && count != 0 {
             return Err(GcError::InvalidSlot);
@@ -52,6 +53,7 @@ impl ArrayLayout {
     }
 
     // The caller owns this exact reservation, with matching, validated inputs.
+    #[inline]
     pub(in crate::heap) unsafe fn initialize(
         self,
         ptr: GcPtr,
@@ -71,14 +73,9 @@ impl ArrayLayout {
                     ptr::copy_nonoverlapping(values.as_ptr(), data.cast(), len)
                 }
                 Some(ArrayInit::RepeatRef(value, _)) => fill(data, len, value),
-                Some(ArrayInit::RepeatScalar(_, bits, _)) => match self.kind.width() {
-                    0 => (),
-                    1 => fill(data, len, bits as u8),
-                    2 => fill(data, len, bits as u16),
-                    4 => fill(data, len, bits as u32),
-                    8 => fill(data, len, bits),
-                    _ => unreachable!("scalar width"),
-                },
+                Some(ArrayInit::RepeatScalar(_, bits, _)) => {
+                    fill_scalar(data, len, self.kind, bits)
+                }
                 Some(ArrayInit::Scalars(_, values)) => {
                     let width = self.kind.width();
                     for (index, &bits) in values.iter().enumerate() {
@@ -94,6 +91,20 @@ impl ArrayLayout {
 unsafe fn fill<T: Copy>(data: *mut u8, len: usize, value: T) {
     unsafe { slice::from_raw_parts_mut(data.cast::<MaybeUninit<T>>(), len) }
         .fill(MaybeUninit::new(value));
+}
+
+// The caller has exclusive access to a tail of this exact kind and length.
+unsafe fn fill_scalar(data: *mut u8, len: usize, kind: ArrayKind, bits: u64) {
+    unsafe {
+        match kind.width() {
+            0 => (),
+            1 => fill(data, len, bits as u8),
+            2 => fill(data, len, bits as u16),
+            4 => fill(data, len, bits as u32),
+            8 => fill(data, len, bits),
+            _ => unreachable!("scalar width"),
+        }
+    }
 }
 
 // The index must be in range and the width must match the scalar layout.
@@ -140,6 +151,21 @@ impl GcSlot {
 }
 
 impl Array {
+    pub(in crate::heap) unsafe fn fill(self, value: ArrayValue) -> Result<(), GcError> {
+        // SAFETY: the caller owns the live tail. Validate its physical encoding
+        // before replacing any slots. No collection can observe a partial fill.
+        match value {
+            ArrayValue::Scalar(bits) if admits(self.kind, bits) => {
+                unsafe { fill_scalar(self.data, self.len, self.kind, bits) };
+            }
+            ArrayValue::Ref(edge) if self.kind == ArrayKind::Ref && !edge.is_null() => {
+                unsafe { fill(self.data, self.len, edge) };
+            }
+            _ => return Err(GcError::InvalidSlot),
+        }
+        Ok(())
+    }
+
     #[inline]
     fn range(&self, start: usize, count: usize) -> Result<(), GcError> {
         if start > self.len || count > self.len - start {

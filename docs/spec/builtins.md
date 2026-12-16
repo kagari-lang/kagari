@@ -40,7 +40,7 @@ identities, including associated members, constructors, documentation and naviga
 | `core::default` | Default |
 | `core::num` | ParseError, TryFromIntError, scalar conversions, defaults, parsing, aggregation, integer policies and float utilities |
 | `core::char` | CharTryFromError and character default/conversion implementations |
-| `core::array` | Fixed-length array `len`, `is_empty`, `Index<u64>`, `Iterable` and conditional `PartialEq` |
+| `core::array` | Fixed-length array `from_fn`, `fill`, `copy`, `copy_from`, `copy_within`, `len`, `is_empty`, `Index<u64>`, `Iterable` and conditional `PartialEq` |
 | `core::option`, `core::result` | Option and Result |
 | `core::future` | Cold single-drive Future |
 | `core::task` | Task, TaskScope, SpawnError and cold two-input join/try_join |
@@ -482,7 +482,7 @@ They are not magic control-flow constructs.
 Checked numeric operations, comparisons, bitwise operators and explicit numeric
 casts follow [value semantics](value-semantics.md). No implicit numeric conversion
 is introduced. Repetition evaluates its element and count once, from left to right,
-and requires a repeatable value type even for an empty result.
+even for an empty result. Repeated references preserve object identity.
 
 String is an immutable value. Ordinary cooked strings support
 [identifier-only interpolation](syntax.md#interpolated-strings): `{name}` selects

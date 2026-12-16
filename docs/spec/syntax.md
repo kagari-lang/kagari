@@ -1782,11 +1782,10 @@ copying of an accumulated prefix. Result text is not a locale-sensitive or stabl
 serialization format. Parser depth, diagnostics and cancellation limits apply.
 
 
-Repeat arrays `[value; count]` evaluate the value once and require its type to
-contain no shared mutable objects, including recursively inside Tuple or enum
-members. To construct distinct objects, evaluate a constructor for each element,
-for example `[Cell { value: 1 }, Cell { value: 1 }]`. See
-[the value contract](value-semantics.md#repeat-arrays-and-bulk-replacement).
+Repeat arrays `[value; count]` evaluate both operands once from left to right.
+All positions share any referenced object. For distinct objects, import
+`core::array` and use `array::from_fn(count, |i| Cell { value: i })`.
+See [the value contract](value-semantics.md#repeat-arrays-and-bulk-replacement).
 
 ## Async syntax
 

@@ -19,11 +19,17 @@ def source(width: int, rare: bool, scalars: bool = False) -> str:
     root = ROOT / awfy.SUITE
     text = (root / "som/random.kgr").read_text(encoding="utf-8") + "\n"
     text += (root / "micro/storage.kgr").read_text(encoding="utf-8")
-    arm = "                1 => [e],"
-    match = "val slots = match random.next() % 10 + 1 {"
+    repeat = "val slots = [Tree::Empty; (random.next() % 10 + 1) as u64];"
     build = "self.build_tree_depth(7, random);"
-    if any(text.count(piece) != 1 for piece in (arm, match, build)):
+    if any(text.count(piece) != 1 for piece in (repeat, build)):
         raise ValueError("Storage source changed, review the diagnostic transformation")
+    # Keep the diagnostic's literal windows and cold branch independent of
+    # the official workload's dynamic repeat.
+    match = "val slots = match random.next() % 10 + 1 {"
+    arms = [f"                {n if n < 10 else '_'} => [{', '.join(['e'] * n)}]" for n in range(1, 11)]
+    text = text.replace(repeat, "val e = Tree::Empty;\n            " + match + "\n" +
+                        ",\n".join(arms) + "\n            };")
+    arm = arms[0] + ","
     if rare:
         # Count seven is the first leaf. Preserve every RNG update.
         text = text.replace(match, """val pick = random.next() % 10 + 1;

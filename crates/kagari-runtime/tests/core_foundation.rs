@@ -149,6 +149,18 @@ fn assert_core_behavior(program: &Program, cancel: &CancellationToken) {
         assert_eq!(location.function().declaration.name(), Some("array"));
         assert!(location.source().is_some());
     }
+    // A nonempty request must reach the diverging callback before
+    // any attempt to materialize an impossible element.
+    let generate = program.bind::<(u64,), u64>("generate_empty").unwrap();
+    assert_eq!(actor.call_with_cancel(generate, (0,), cancel).unwrap(), 0);
+    let error = actor.call_with_cancel(generate, (1,), cancel).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let span = error.location().unwrap().source().unwrap().span();
+    assert_eq!(
+        &FOUNDATION[span.start as usize..span.end as usize],
+        "empty[i]"
+    );
+
     let empty = program.bind::<(u64,), i32>("index_empty").unwrap();
     for (divisor, kind, site) in [
         (0, RuntimeErrorKind::ScriptTrap, "values.len() / divisor"),

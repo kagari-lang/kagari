@@ -1261,6 +1261,10 @@ pub struct JitVmCtx {
     /// that base to load its row base. Adding the method ordinal to
     /// the selected base addresses a binding index.
     pub method_rows: *const usize,
+    /// Build a small reference array from a live element and a u64 length.
+    /// Requires no Host handles. Null is a side-effect-free miss. A non-null
+    /// result must be rooted before a transfer. The leaf cannot collect.
+    pub repeat_ref: Option<unsafe extern "C" fn(*mut c_void, *mut c_void, u64) -> *mut u8>,
 }
 
 impl JitVmCtx {
@@ -1287,6 +1291,7 @@ impl JitVmCtx {
             constant_owner: u32::MAX,
             reserve: None,
             native_leaf: None,
+            repeat_ref: None,
             direct_entries: 0,
             finish: None,
             constants: ptr::null(),

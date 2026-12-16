@@ -40,8 +40,8 @@ pub enum Label {
 
 pub fn repeat_array(player: Player) {
     player.hp = 22;
-    val words = ["original"; 3];
-    words[0] = "replacement";
+    val players = [player; 3];
+    players[0].hp = 99;
 }
 
 static var SAVED: [Label] = [Label::Original];

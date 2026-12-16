@@ -10,7 +10,7 @@ use crate::{
         BodyTypeEnv, TypeIndexes, applications, completion,
         diagnostics::expr_diagnostic_span,
         inference::InferenceTable,
-        queries::{BorrowedSema, Recorder, SemaQueries},
+        queries::{BorrowedSema, Recorder},
         scalar::ScalarValue,
         state::TypeCheckState,
         trait_solver::{BODY_SEARCH_LIMITS, TraitSolver},
@@ -30,7 +30,7 @@ use kagari_types::{
     language::Protocol,
     range::RangeKind,
     scalar::BuiltinType,
-    ty::{Ty, TyKind, access::supports_array_repetition},
+    ty::{Ty, TyKind},
 };
 
 use kagari_base::{
@@ -698,43 +698,6 @@ impl<'a> BodyChecker<'a> {
             ExprKind::ArrayRepeat { value, count } => {
                 let member = expected.and_then(Ty::array_element);
                 let element = self.infer_expr_with_coercion(*value, env, member);
-                let cancel = self.cancel;
-                if !self.mode.is_solving()
-                    && !supports_array_repetition(
-                        &element,
-                        |instance| {
-                            if self.interrupted() {
-                                return None;
-                            }
-                            let contract = self.queries().enum_signature(&instance.declaration)?;
-                            let substitution = contract
-                                .generic_params
-                                .iter()
-                                .cloned()
-                                .zip(instance.arguments.iter().cloned())
-                                .collect();
-                            Some(
-                                contract
-                                    .variants
-                                    .iter()
-                                    .flat_map(|v| &v.payload)
-                                    .map(|ty| ty.substitute(&substitution))
-                                    .collect(),
-                            )
-                        },
-                        cancel,
-                    )
-                {
-                    self.diagnostics.push(
-                        Diagnostic::error(DiagnosticKind::StandardConstraintNotSatisfied {
-                            type_name: self.declarations.display_type(&element),
-                            constraint: "array repetition without shared mutable objects".into(),
-                            reason: "initialize each element separately to create distinct objects"
-                                .into(),
-                        })
-                        .with_span(self.lowered.module.expr_span(*value)),
-                    );
-                }
                 let length_type = Ty::builtin(BuiltinType::U64);
                 let actual = self.infer_expr_with_coercion(*count, env, Some(&length_type));
                 if actual.conflicts_with(&length_type) {
