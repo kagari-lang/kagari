@@ -4180,6 +4180,55 @@ SDK identity, ordered faults, pending collection, Buffer, closure,
 publication and sampled cancellation tests passed. Fixture format
 and implementation gates passed. CI matrices pending.
 
+### NA04 active page word
+
+The [Storage regression](#na04-initialized-references-at-stores)
+motivated following the call common to both the hand and generated
+success loops. In the [page allocator](../crates/kagari-runtime/src/heap/page.rs)
+a bit left in the current word proved there were free slots, yet
+the class separately compared the word number with four after each
+take. All hits entered a second machine function and loaded stride
+from the page header despite admission knowing the charged size.
+
+From scratch keep a single bitmap. Go 1.27.3 separates [cached
+consumption](https://github.com/golang/go/blob/go1.27.3/src/runtime/malloc.go#L967-L988)
+from [word search](https://github.com/golang/go/blob/go1.27.3/src/runtime/mbitmap.go#L1097-L1158).
+Kagari publishes occupancy before advancing an exhausted word and
+can immediately reuse holes after rollback. Keep both the search
+and change of active page with the owning class. Only the final bit
+can trigger either. Use the class stride for address and charge,
+still checking it against the page header in debug builds. Marking
+continues to use the actual header. No new pointer or capacity lease.
+
+Same [escaping pair protocol](#na04-shared-reservation-and-post-sweep-storage)
+against `702d1a47b`. Outlining only the word search moved the extra
+call to reservation or class lookup. Reject both (1.124 and 1.129,
+more saved registers). Moving the class transition with the search
+gave 259.52 to 253.35 us. Rust emitted two anonymous stride tables.
+With one shared static table, arm64 loads stride once and branches
+around the transition call whenever another bit remains. 259.84
+to 250.06 us (0.932–0.965). The callback saves 80 bytes instead of
+64 plus 16 in a nested call. Page bounds checks remain.
+
+Same full AWFY pairs against `702d1a47b`, baseline artifact cache
+warm, candidate cold. Storage 0.978 (0.970–1.005), Bounce 0.954,
+CD 0.997 and Havlak 0.998. All ranges include 1. A direct comparison
+with `f47b09f97` before both changes, warm caches, four alternating
+pairs, three warmups and nine samples, gave Storage 154.07 to
+151.91 ms (0.964–1.011). The slowdown did not persist. Its precise
+machine cause remains open. No reliable macro speedup claimed.
+[Diagnostic counts](#na04-shared-reservation-and-post-sweep-storage)
+and space agreed including retained peaks. Investigate the remaining
+allocation callback and active page lookup together before attempting
+to introduce another allocator.
+
+Local Runtime tests exercised every page stride, holes, shared
+credit, rollover, closure metadata, exact limits, quarantine,
+tracing and rollback. Repeated geometry, sweep credit and rollback
+under release. SDK pending roots, effects, publication, closures
+and references, plus local implementation checks passed. Platform
+and full matrix evidence remains in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

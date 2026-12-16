@@ -13,7 +13,8 @@ use super::GcError;
 
 pub(super) const PAGE_BYTES: usize = 4096;
 pub(super) const DATA_OFFSET: usize = 128;
-pub(super) const SLOT_SIZES: [usize; 7] = [16, 32, 48, 64, 128, 256, 512];
+// Admission and slot addressing share this table across codegen units.
+pub(super) static SLOT_SIZES: [usize; 7] = [16, 32, 48, 64, 128, 256, 512];
 const ALIGN: usize = 16;
 const WORDS: usize = 4;
 const MASK_BITS: usize = u64::BITS as usize;
@@ -152,20 +153,16 @@ impl Page {
         unsafe { &mut *self.block.base().cast() }
     }
 
-    fn allocate(&mut self) -> GcPtr {
+    fn take_bit(&mut self, stride: usize) -> GcPtr {
         let word = self.word;
         debug_assert!(word < WORDS && self.free != 0);
+        debug_assert_eq!(stride, usize::from(self.header().slot_size));
         let bit = self.free.trailing_zeros() as usize;
         self.free &= self.free - 1;
         let index = word * MASK_BITS + bit;
-        let offset = DATA_OFFSET + index * usize::from(self.header().slot_size);
-        if self.free == 0 {
-            self.commit_word();
-            self.word += 1;
-            self.seek_free_word();
-        }
-        // SAFETY: the valid free bits and this page's stride bound the offset.
-        unsafe { self.block.slot_ptr(offset) }
+        // SAFETY: the owning class supplies its stride. The free bits
+        // cover only complete slots of this class within the page.
+        unsafe { self.block.slot_ptr(DATA_OFFSET + index * stride) }
     }
 
     fn commit_word(&mut self) {
@@ -249,16 +246,28 @@ impl Class {
             self.pages.swap(0, last);
             self.available = 1;
         }
-        Ok(self.take_slot())
+        Ok(self.take_slot(class))
     }
 
-    fn take_slot(&mut self) -> GcPtr {
+    fn take_slot(&mut self, class: usize) -> GcPtr {
         let page = &mut self.pages[self.available - 1];
-        let ptr = page.allocate();
-        if page.is_full() {
-            self.available -= 1;
+        let ptr = page.take_bit(SLOT_SIZES[class]);
+        if page.free == 0 {
+            Self::advance(page, &mut self.available);
         }
         ptr
+    }
+
+    // Only an exhausted word can change the active page. Publish it
+    // before selecting the next word or returning to the available prefix.
+    #[inline(never)]
+    fn advance(page: &mut Page, available: &mut usize) {
+        page.commit_word();
+        page.word += 1;
+        page.seek_free_word();
+        if page.is_full() {
+            *available -= 1;
+        }
     }
 
     fn sweep(&mut self, pool: Option<&PagePool>, available_bytes: &mut usize) -> usize {
@@ -336,9 +345,10 @@ impl Classes {
         SLOT_SIZES.iter().position(|&size| layout.size() <= size)
     }
 
+    #[inline]
     pub(super) fn existing(&mut self, class: usize) -> Option<GcPtr> {
         let current = &mut self.0[class];
-        (current.available != 0).then(|| current.take_slot())
+        (current.available != 0).then(|| current.take_slot(class))
     }
 
     pub(super) fn allocate(
