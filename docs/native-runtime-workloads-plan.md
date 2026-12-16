@@ -103,6 +103,45 @@ Both default-off WASM products built with wasm-bindgen 0.2.129. The
 infinite-loop Worker stop/reset case passed in Chrome 158. This exercises
 Worker replacement. Same-Worker preemption was outside this check.
 
+**Checked full AWFY.** Same Windows machine, toolchain, Release features
+and scheduling as the historical controls. Use the command above for each
+route. The live diagnostic changes only the benchmark's installation to
+`program.into_shared()` before creating both the observed and timed actors,
+with no publication. Use a separately built worker and its own cache key.
+Both routes returned the oracle and reported full native frames in all 14
+cases. The table gives warm JIT / Java elapsed time, using the median of
+two process medians per engine, then an equal-weight geometric mean.
+The two Java runs were independent. Their drift rules out inferring the
+reload tax by dividing these columns.
+
+| Workload | Fixed | Live |
+| --- | ---: | ---: |
+| All 14 | 2.109× | 1.993× |
+| 9 micro | 1.705× | 1.718× |
+| 5 macro | 3.093× | 2.604× |
+| Storage | 3.115× | 3.438× |
+| DeltaBlue | 4.474× | 3.847× |
+| CD | 3.157× | 2.680× |
+| Havlak | 8.023× | 5.710× |
+| Richards | 0.965× | 0.906× |
+
+Four compile workers, zero KBC cache hits per route, 1.43 / 2.13 s to
+precompile all cases. The final incremental worker builds took 30.74 s
+fixed and 79 s live with different cache states. Warm samples exclude
+building the workers, KBC, linking and native preparation. Discarded stale
+local Release outputs after a removed E0216 repeat diagnostic and a
+provider mismatch. Rebuilt the affected dependencies and compared every
+new KBC byte for byte.
+Both routes had identical inputs and artifacts. SHA-256 identifiers follow.
+
+| Input | SHA-256 |
+| --- | --- |
+| Full workload | `29e63c772087b83bba61ebdd33123cb6ae22daf48850a10b8e81512994d38855` |
+| Fixed worker | `f64b6171b99a2dfd1e17397ec6cc4b41f5d7f526b811d41600563ddc5c604c37` |
+| Live worker | `08d7dc582533e45b244ceae4740871c1dea3ce4d43308c88d56d6fcb0322f1ff` |
+| Concatenated lowercase KBC hashes sorted by case name, no separator | `4fb7dc10ab8eafd86534f4c1089de032a31ddb840e90efb2046f1918112cc15a` |
+| Storage KBC | `636326d9cc97ea5c2e6b2ce9f9a656ed54db5818d6fd228644f24cdadff12e94` |
+
 ## W2. Remove integer iteration overhead at the source
 
 Keep the six existing Native range representations and [Script cursors](../library/core/core/ops.kgr).
