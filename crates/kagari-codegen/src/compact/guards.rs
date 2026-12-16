@@ -9,8 +9,12 @@ use kagari_exec::{
         comparison::{Comparison, ComparisonDomain},
         operation::ScalarOperation,
     },
+    operations::LoopPredicate,
 };
-use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
+use kagari_types::{
+    arithmetic::{IntegerBinaryOp, OverflowPolicy},
+    scalar::IntegerType,
+};
 use std::collections::BTreeMap;
 
 /// Proven operations in a single checked graph. A length supplied by
@@ -44,6 +48,8 @@ enum Limit {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Fact {
     Below(Limit),
+    /// Both signed operands are nonnegative on this edge.
+    IndexBelow(u32),
     Scalar(u16),
     Direct,
 }
@@ -59,6 +65,17 @@ struct Incoming {
     remaining: usize,
     common: Option<Guard>,
 }
+
+// Scalar and root definitions share one SSA namespace. Record only
+// definitions consumed by an edge or a guarded operation.
+enum Definition<'a> {
+    Limit(Limit),
+    Widened(u32),
+    Count(u32),
+    Test(&'a JitInstruction),
+}
+
+type Definitions<'a> = BTreeMap<u32, Definition<'a>>;
 
 impl Guards {
     /// Whether the original array access at this word needs no bounds branch.
@@ -127,8 +144,7 @@ impl Guards {
     }
 
     fn solve(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
-        let mut limits = BTreeMap::new();
-        let mut tests = BTreeMap::new();
+        let mut defs = Definitions::default();
         let mut incoming = vec![Incoming::default(); body.blocks.len()];
         for block in &body.blocks {
             cancel.check()?;
@@ -138,32 +154,8 @@ impl Guards {
             }
             for op in &block.instructions {
                 cancel.check()?;
-                match *op {
-                    JitInstruction::Constant { dst, bits } => {
-                        limits.insert(dst, Limit::Constant(bits));
-                    }
-                    JitInstruction::Primitive {
-                        kind: InstalledOp::Intrinsic(Intrinsic::Length, dst),
-                        args,
-                        ..
-                    } => {
-                        if let &[receiver] = args.deferred_roots(&body.ssa.operands) {
-                            limits.insert(dst, Limit::Length(receiver));
-                        }
-                    }
-                    JitInstruction::Numeric {
-                        op: ScalarOperation::Compare { .. },
-                        dst,
-                        ..
-                    }
-                    | JitInstruction::Enum {
-                        operation: EnumOp::Tag { .. },
-                        dst,
-                        ..
-                    } => {
-                        tests.insert(dst, op);
-                    }
-                    _ => {}
+                if let Some((id, definition)) = Definition::from_op(op, &body.ssa.operands) {
+                    defs.insert(id, definition);
                 }
             }
         }
@@ -177,8 +169,8 @@ impl Guards {
                 yes,
                 no,
             } = block.terminator
-                && let Some(test) = tests.get(&id)
-                && let Some(guard) = Guard::positive(test, &limits)
+                && let Some(Definition::Test(test)) = defs.get(&id)
+                && let Some(guard) = Guard::positive(test, &defs)
             {
                 if let Fact::Scalar(tag) = guard.fact
                     && let [
@@ -196,6 +188,10 @@ impl Guards {
                         .insert(site.pc, Proof::Branch(VariantBranch { tag, condition: id }));
                 }
                 edges.push((from, yes, guard));
+            } else if let Some((to, guard)) =
+                Guard::counted_edge(&block.terminator, body.overflow, &defs)
+            {
+                edges.push((from, to, guard));
             }
         }
 
@@ -208,9 +204,16 @@ impl Guards {
                 continue;
             }
             let block = &body.blocks[to];
-            let Some(guard) = guard.rename(body, from, to, cancel)? else {
+            let Some(mut guard) = guard.rename(body, from, to, cancel)? else {
                 continue;
             };
+            // A latch can preserve a range only for the very parameter
+            // being advanced. A different input may start below zero.
+            if let ScalarTerminator::ForLoop { index, .. } = body.blocks[from].terminator
+                && guard.subject != index
+            {
+                continue;
+            }
             let state = &mut incoming[to];
             if *state.common.get_or_insert(guard) != guard {
                 continue;
@@ -221,7 +224,13 @@ impl Guards {
             }
             for op in &block.instructions {
                 cancel.check()?;
-                proven.record(guard, op, &limits);
+                proven.record(guard, op, &defs);
+                if let JitInstruction::Copy { dst, src } = *op
+                    && guard.subject == src
+                    && matches!(guard.fact, Fact::IndexBelow(_))
+                {
+                    guard.subject = dst;
+                }
             }
             if let ScalarTerminator::Jump { target, .. } = block.terminator {
                 edges.push((to, target, guard));
@@ -230,7 +239,7 @@ impl Guards {
         Ok(proven)
     }
 
-    fn record(&mut self, guard: Guard, op: &JitInstruction, limits: &BTreeMap<u32, Limit>) {
+    fn record(&mut self, guard: Guard, op: &JitInstruction, defs: &Definitions) {
         match *op {
             JitInstruction::Array {
                 pc,
@@ -238,10 +247,7 @@ impl Guards {
                 index,
                 bounds,
                 ..
-            } if guard.subject == index
-                && let Fact::Below(limit) = guard.fact
-                && limit.covers(receiver, bounds) =>
-            {
+            } if guard.covers(receiver, index, bounds, defs) => {
                 self.0.insert(pc, Proof::InRange);
             }
             JitInstruction::Numeric {
@@ -256,7 +262,7 @@ impl Guards {
                 ..
             } if lhs == guard.subject
                 && let Fact::Below(limit) = guard.fact
-                && let Some(Limit::Constant(step)) = resolve(rhs, limits)
+                && let Some(Limit::Constant(step)) = resolve(rhs, defs)
                 && limit.permits_add(step) =>
             {
                 self.0.insert(pc, Proof::Fits);
@@ -269,10 +275,58 @@ impl Guards {
     }
 }
 
-fn resolve(value: ScalarOperand, limits: &BTreeMap<u32, Limit>) -> Option<Limit> {
+impl<'a> Definition<'a> {
+    fn from_op(op: &'a JitInstruction, operands: &[u32]) -> Option<(u32, Self)> {
+        match *op {
+            JitInstruction::Constant { dst, bits } => {
+                Some((dst, Self::Limit(Limit::Constant(bits))))
+            }
+            JitInstruction::Primitive {
+                kind: InstalledOp::Intrinsic(Intrinsic::Length, dst),
+                args,
+                ..
+            } => {
+                let &[receiver] = args.deferred_roots(operands) else {
+                    return None;
+                };
+                Some((dst, Self::Limit(Limit::Length(receiver))))
+            }
+            JitInstruction::Numeric {
+                op:
+                    ScalarOperation::IntegerConvert {
+                        source: IntegerType::I32,
+                        target: IntegerType::U64,
+                    },
+                dst,
+                lhs: ScalarOperand::Slot(src),
+                ..
+            } => Some((dst, Self::Widened(src))),
+            JitInstruction::BindArrayLength {
+                root,
+                length: ScalarOperand::Slot(count),
+            } => Some((root, Self::Count(count))),
+            JitInstruction::Numeric {
+                op: ScalarOperation::Compare { .. },
+                dst,
+                ..
+            }
+            | JitInstruction::Enum {
+                operation: EnumOp::Tag { .. },
+                dst,
+                ..
+            } => Some((dst, Self::Test(op))),
+            _ => None,
+        }
+    }
+}
+
+fn resolve(value: ScalarOperand, defs: &Definitions) -> Option<Limit> {
     match value {
         ScalarOperand::Immediate(n) => Some(Limit::Constant(u64::try_from(n).ok()?)),
-        ScalarOperand::Slot(id) => limits.get(&id).copied(),
+        ScalarOperand::Slot(id) => match defs.get(&id)? {
+            Definition::Limit(limit) => Some(*limit),
+            _ => None,
+        },
     }
 }
 
@@ -298,7 +352,66 @@ impl Limit {
 }
 
 impl Guard {
-    fn positive(test: &JitInstruction, limits: &BTreeMap<u32, Limit>) -> Option<Self> {
+    fn covers(self, receiver: u32, index: u32, bounds: ArrayBounds, defs: &Definitions) -> bool {
+        match self.fact {
+            Fact::Below(limit) => self.subject == index && limit.covers(receiver, bounds),
+            Fact::IndexBelow(limit) => {
+                let Some(Definition::Count(count)) = defs.get(&receiver) else {
+                    return false;
+                };
+                matches!(defs.get(count), Some(Definition::Widened(n)) if *n == limit)
+                    && matches!(defs.get(&index), Some(Definition::Widened(i)) if *i == self.subject)
+            }
+            _ => false,
+        }
+    }
+
+    // Base edges prove 0 <= i < n. A successful positive checked step
+    // preserves the lower bound. In wrapping mode only a unit step follows
+    // from i < n <= MAX. The backedge itself proves next < n.
+    fn counted_edge(
+        term: &ScalarTerminator,
+        overflow: OverflowPolicy,
+        defs: &Definitions,
+    ) -> Option<(usize, Guard)> {
+        let (to, subject, limit) = match *term {
+            ScalarTerminator::Branch {
+                condition:
+                    ScalarCondition::LessI32 {
+                        lhs,
+                        rhs: ScalarOperand::Slot(limit),
+                    },
+                yes,
+                ..
+            } => {
+                let Some(Definition::Limit(Limit::Constant(bits))) = defs.get(&lhs) else {
+                    return None;
+                };
+                i32::try_from(*bits).ok()?;
+                (yes, lhs, limit)
+            }
+            ScalarTerminator::ForLoop {
+                predicate: LoopPredicate::Less,
+                next,
+                limit,
+                step,
+                back,
+                ..
+            } if step == 1 || (step > 0 && overflow == OverflowPolicy::Checked) => {
+                (back, next, limit)
+            }
+            _ => return None,
+        };
+        Some((
+            to,
+            Guard {
+                subject,
+                fact: Fact::IndexBelow(limit),
+            },
+        ))
+    }
+
+    fn positive(test: &JitInstruction, defs: &Definitions) -> Option<Self> {
         match *test {
             JitInstruction::Numeric {
                 op:
@@ -311,7 +424,7 @@ impl Guard {
                 ..
             } => Some(Self {
                 subject,
-                fact: Fact::Below(resolve(limit, limits)?),
+                fact: Fact::Below(resolve(limit, defs)?),
             }),
             JitInstruction::Enum {
                 operation:
@@ -365,6 +478,9 @@ impl Guard {
             cancel.check()?;
             // A loop can overwrite the very parameter tested last time.
             // Compare against both original IDs, never a partially renamed pair.
+            if self.fact == Fact::IndexBelow(param) {
+                return Ok(None);
+            }
             if self.fact == Fact::Below(Limit::Length(value)) {
                 next.fact = Fact::Below(Limit::Length(param));
             } else if value == self.subject {
@@ -382,8 +498,36 @@ mod tests {
     use super::*;
     use kagari_exec::{
         heap::ArrayKind,
-        jit::{BlockParams, CallArgs, JitBlock, JitSlot, JumpKind, NativeSsa, Transfer},
+        jit::{BlockParams, CallArgs, JitBlock, JitSlot, Join, JumpKind, NativeSsa, Transfer},
     };
+
+    fn block(instructions: Vec<JitInstruction>, terminator: ScalarTerminator) -> JitBlock {
+        JitBlock {
+            parameters: BlockParams::default(),
+            staged_entry: 0,
+            instructions,
+            terminator,
+        }
+    }
+
+    fn fragment(joins: Vec<Join>, blocks: Vec<JitBlock>) -> JitBody {
+        JitBody {
+            overflow: Default::default(),
+            export_leaf: None,
+            scalar_receiver: false,
+            slots: vec![],
+            refs: Box::default(),
+            param_count: 0,
+            ref_count: 0,
+            outgoing_refs: 0,
+            outgoing_scalars: 0,
+            ssa: NativeSsa {
+                joins: joins.into_boxed_slice(),
+                ..Default::default()
+            },
+            blocks,
+        }
+    }
 
     fn guarded_loop() -> JitBody {
         // SSA fragment. On the first edge i0 < a.len(), on the back
@@ -392,12 +536,6 @@ mod tests {
         let mut joins = Vec::new();
         params.push(&mut joins, &[0, 2], 8, [0, 1]);
         params.push(&mut joins, &[0, 2], 9, [2, 3]);
-        let block = |instructions, terminator| JitBlock {
-            parameters: BlockParams::default(),
-            staged_entry: 0,
-            instructions,
-            terminator,
-        };
         let check = |input, index, dst, yes| {
             let mut args = CallArgs {
                 roots: 1,
@@ -441,22 +579,9 @@ mod tests {
         let mut header = check(1, 3, 6, 2);
         header.parameters = params;
         header.instructions.insert(0, access);
-        JitBody {
-            overflow: Default::default(),
-            export_leaf: None,
-            scalar_receiver: false,
-            slots: vec![],
-            refs: Box::default(),
-            param_count: 0,
-            ref_count: 0,
-            outgoing_refs: 0,
-            outgoing_scalars: 0,
-            ssa: NativeSsa {
-                joins: joins.into_boxed_slice(),
-                operands: Box::new([0, 1]),
-                ..Default::default()
-            },
-            blocks: vec![
+        let mut body = fragment(
+            joins,
+            vec![
                 check(0, 2, 4, 1),
                 header,
                 block(
@@ -474,7 +599,9 @@ mod tests {
                     },
                 ),
             ],
-        }
+        );
+        body.ssa.operands = Box::new([0, 1]);
+        body
     }
 
     #[test]
@@ -541,6 +668,105 @@ mod tests {
             unreachable!()
         };
         *no = 2;
+        assert!(!proven(&body));
+    }
+
+    #[test]
+    fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
+        // Allocate from n, start at zero via a copy, compare against n on
+        // both edges and access through a separate conversion of the index.
+        let mut header = BlockParams::default();
+        let mut joins = Vec::new();
+        header.push(&mut joins, &[1, 2], 6, [5, 9]);
+        let widen = |dst, lhs| JitInstruction::Numeric {
+            pc: dst as usize,
+            op: ScalarOperation::IntegerConvert {
+                source: IntegerType::I32,
+                target: IntegerType::U64,
+            },
+            dst,
+            lhs: ScalarOperand::Slot(lhs),
+            rhs: None,
+        };
+        let entry = block(
+            vec![
+                JitInstruction::Constant { dst: 2, bits: 0 },
+                widen(3, 0),
+                JitInstruction::BindArrayLength {
+                    root: 4,
+                    length: ScalarOperand::Slot(3),
+                },
+            ],
+            ScalarTerminator::Branch {
+                condition: ScalarCondition::LessI32 {
+                    lhs: 2,
+                    rhs: ScalarOperand::Slot(0),
+                },
+                yes: 1,
+                no: 3,
+            },
+        );
+        let init = block(
+            vec![JitInstruction::Copy { dst: 5, src: 2 }],
+            ScalarTerminator::Jump {
+                target: 2,
+                kind: JumpKind::Fallthrough,
+            },
+        );
+        let reads = vec![
+            widen(7, 6),
+            JitInstruction::Array {
+                pc: 10,
+                bounds: ArrayBounds::Dynamic,
+                receiver: 4,
+                index: 7,
+                kind: ArrayKind::I32,
+                transfer: Transfer::ReadScalar(8),
+            },
+        ];
+        let latch = |index, step| ScalarTerminator::ForLoop {
+            predicate: LoopPredicate::Less,
+            pc: 11,
+            index,
+            next: 9,
+            limit: 0,
+            step,
+            back: 2,
+            exit: 3,
+        };
+        let mut loop_body = block(reads, latch(6, 1));
+        loop_body.parameters = header;
+        let exit = block(
+            vec![],
+            ScalarTerminator::Return {
+                pc: 12,
+                value: JitSlot::Empty,
+            },
+        );
+        let mut body = fragment(joins, vec![entry, init, loop_body, exit]);
+        let proven = |body: &JitBody| {
+            Guards::derive(body, &CancellationToken::default())
+                .unwrap()
+                .in_range(10)
+        };
+        body.overflow = OverflowPolicy::Wrapping;
+        assert!(proven(&body));
+        body.blocks[2].terminator = latch(6, 2);
+        assert!(!proven(&body));
+        body.overflow = OverflowPolicy::Checked;
+        assert!(proven(&body));
+        body.blocks[2].terminator = latch(6, -1);
+        assert!(!proven(&body));
+        body.blocks[2].terminator = latch(1, 1);
+        assert!(!proven(&body));
+        body.blocks[2].terminator = latch(6, 1);
+        body.blocks[0].instructions[1] = widen(3, 1);
+        assert!(!proven(&body));
+        body.blocks[0].instructions[1] = widen(3, 0);
+        body.blocks[0].instructions[0] = JitInstruction::Constant {
+            dst: 2,
+            bits: u64::MAX,
+        };
         assert!(!proven(&body));
     }
 

@@ -6022,6 +6022,53 @@ reserved 0.986. JIT ratios 1.000/1.000/1.002/1.003/1.015.
 Against 9b4e5a6b2 the same five VM controls took
 0.836/0.830/0.942/0.971/0.958×. No claim for other CPUs or producers.
 
+### NA05 counted indices and converted extents
+
+**Decision.** From scratch keep relational bounds in the shared
+[SSA guards](../crates/kagari-codegen/src/compact/guards.rs). For
+`[0; n as u64]` and `a[i as u64]`, an interval on either operand alone
+loses their relationship. The existing BindArrayLength names the exact
+constructor and count. Index definitions, counts, constants and tests
+now share one sparse table. Carry 0 ≤ i < n through the initial copy
+and simultaneous join. Demand agreement on every edge, including the
+latch feeding precisely the parameter it advances. Drop the proof on
+replacement of the compared limit. Only the same two widened operands
+can consume it. Never reuse an array base across collection.
+
+Go 1.25.0 [loopbce](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/ssa/loopbce.go#L147-L223)
+relates a parameter to its update and tests progress and overflow.
+Kagari has an explicit less-than latch. On its successful edge a
+positive checked step preserved nonnegativity. Under wrapping, a unit
+step fits because i < n ≤ MAX. The step and its original failure and
+poll remain. A negative initial value, unrelated recurrence, descending
+step, possible wrap or independent array length retains the access check.
+No target-specific recognition or extra information in KBC.
+
+**Evidence.** Same M1 Max, Rust 1.100.0, locked workspace Release,
+default parallelism, checked script_collections and sampling as
+[the arithmetic control](#na05-arithmetic-in-the-interpreter-segment).
+Against 363ce1a1b, six alternating fresh pairs with warm kernels,
+JIT vec_array reserved 2334 → 2041 ns, paired ratio 0.875 (0.842–0.893),
+vec_expanded 1.000, vec_std 0.954 (0.939–1.048), map_std full 1.001,
+map_chain full 1.005, map_expanded replace 1.023 (1.000–1.046).
+Unchanged Compact projection throughout the collections image.
+Only wire 154 changed optimized IR. All four extra bounds branches
+identified against hand CLIF disappeared. ARM64 472 → 364 bytes,
+total 137836 → 137728. Allocation, arithmetic traps and managed return
+remain. No build-time or overall performance claim.
+
+**Checks.** The focused SSA test failed at the first positive before
+implementation. Four guard and three Cranelift range cases passed.
+A separate stripped Release control allocated an array of twos and
+summed it with an i32 index. With checked and wrapping products the
+VM and actual JIT returned 0, 2 and 128 for 0, 1 and 64 trips. Length
+3 with two trips returned 4. Length 2 with three trips and a negative
+start both failed at ArrayGetScalar word 10, IndexOutOfBounds. Reuse
+returned 16. Seven native entries vs zero per product. Five counted
+JIT and three cancellation SDK cases, structure, formatting, workspace
+all-target Clippy and diff checks passed. Full suites, other targets
+and LLVM execution remain open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
