@@ -10,7 +10,7 @@ use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy, i32_binary};
 
 use crate::{
     code::{
-        BodyIndex, CodeLease, ExecPc, PreparedFunc,
+        BodyIndex, CodeLease, ExecPc, PreparedFunc, ProgramImage,
         aggregate::field_operand,
         inline::{InlineAction, Operand, Value as InlineValue},
     },
@@ -63,6 +63,20 @@ pub(super) struct ScriptCall<'body, 'prefix> {
     pub(super) prefix: CallPrefix<'prefix>,
 }
 
+impl<'body> ScriptCall<'body, '_> {
+    /// Ordinary calls always select the current body, including in a retained caller.
+    #[inline]
+    pub(super) fn direct(image: &'body ProgramImage, slot: FunctionRef) -> Option<Self> {
+        let index = image.body_index(slot)?;
+        Some(Self {
+            index,
+            body: image.code.body(index)?,
+            retained: None,
+            prefix: CallPrefix::None,
+        })
+    }
+}
+
 impl Execution<'_> {
     pub(super) fn call_helper(
         &mut self,
@@ -86,35 +100,6 @@ impl Execution<'_> {
             false,
         )?;
         Ok(())
-    }
-
-    /// Enter the current body of `slot` for an ordinary call from `caller`.
-    #[inline]
-    pub(super) fn call(
-        &mut self,
-        caller: CallFrame,
-        caller_body: &PreparedFunc,
-        slot: FunctionRef,
-        bases: [u32; 2],
-        result: ResultSlot,
-    ) -> Result<CallFrame, Fault> {
-        // Ordinary calls select current code even in a retained frame.
-        let index = self
-            .image
-            .body_index(slot)
-            .expect("linked current dispatch");
-        let body = self.image.code.body(index).expect("linked direct target");
-        self.admit_script_call(
-            CallHandoff::new(caller_body, caller, bases),
-            ScriptCall {
-                index,
-                body,
-                retained: None,
-                prefix: CallPrefix::None,
-            },
-            result,
-            false,
-        )
     }
 
     pub(super) fn admit_script_call(
@@ -164,17 +149,14 @@ impl Execution<'_> {
         &mut self,
         caller: CallFrame,
         body: &PreparedFunc,
-        slot: FunctionRef,
+        target: BodyIndex,
         outgoing: u32,
     ) -> Option<ExecPc> {
         #[cfg(test)]
         if self.before_instruction.is_some() {
             return None;
         }
-        if caller.image != 0
-            || self.image.body_index(slot) != Some(caller.body)
-            || !caller.plain_caller_return()
-        {
+        if caller.image != 0 || target != caller.body || !caller.plain_caller_return() {
             return None;
         }
         debug_assert_eq!(body.bank_extents[0], 0);
@@ -429,7 +411,7 @@ impl CallHandoff {
     /// The VM has staged only the arguments. Initialize the remaining slots.
     #[inline]
     pub(super) fn try_enter_direct(
-        self,
+        &self,
         scratch: &mut Scratch,
         index: BodyIndex,
         body: &PreparedFunc,

@@ -13,9 +13,8 @@ use super::ShadowRoots;
 use crate::{
     code::{BodyIndex, PreparedFunc},
     vm::{
-        CallFrame, Execution, Fault, FaultOrigin, Returned, RunOutcome,
+        CallFrame, Execution, Fault, FaultOrigin, Returned,
         call::{CallHandoff, CallPrefix, ScriptCall},
-        dispatch::ReturnBoundary,
         interfaces::{InterfaceDispatch, InterfaceMode},
     },
 };
@@ -88,18 +87,18 @@ impl Execution<'_> {
         let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
         let target = instruction.extension().function_target();
         let bases = [instruction.a(), instruction.b()];
-        let (index, lease, retained) = if instruction.opcode() == Opcode::CallDirect {
+        let target = if instruction.opcode() == Opcode::CallDirect {
             let slot = FunctionRef::new(target as usize);
-            let index = self.image.body_index(slot).ok_or(Fault::InvalidEntry)?;
-            (index, &self.image.code, None)
+            ScriptCall::direct(self.image, slot).ok_or(Fault::InvalidEntry)?
         } else {
-            (
-                BodyIndex::new(target),
-                caller_lease,
-                (caller.image != 0).then(|| Arc::clone(caller_lease)),
-            )
+            let index = BodyIndex::new(target);
+            ScriptCall {
+                index,
+                body: caller_lease.body(index).ok_or(Fault::InvalidEntry)?,
+                retained: (caller.image != 0).then(|| Arc::clone(caller_lease)),
+                prefix: CallPrefix::None,
+            }
         };
-        let callee = lease.body(index).ok_or(Fault::InvalidEntry)?;
         let handoff = CallHandoff::new(caller_body, caller, bases);
         if !args.is_null() {
             // SAFETY: the call site's sealed contract matches the selected signature.
@@ -107,8 +106,8 @@ impl Execution<'_> {
                 self.stage_snapshot(
                     args,
                     &handoff,
-                    callee.ref_param_count,
-                    callee.scalar_param_count,
+                    target.body.ref_param_count,
+                    target.body.scalar_param_count,
                     result,
                 )?;
             }
@@ -117,28 +116,13 @@ impl Execution<'_> {
             && instruction.opcode() == Opcode::CallDirect
             && instruction.is_self_tail()
             && self
-                .restart_self_tail(
-                    caller,
-                    caller_body,
-                    FunctionRef::new(target as usize),
-                    bases[1],
-                )
+                .restart_self_tail(caller, caller_body, target.index, bases[1])
                 .is_some()
         {
             return Ok(None);
         }
         let floor = self.scratch.frames.len();
-        self.admit_script_call(
-            handoff,
-            ScriptCall {
-                index,
-                body: callee,
-                retained,
-                prefix: CallPrefix::None,
-            },
-            result,
-            true,
-        )?;
+        self.admit_script_call(handoff, target, result, true)?;
         roots.apply(self.scratch);
         self.finish_jit_child(floor, origin).map(Some)
     }
@@ -218,13 +202,7 @@ impl Execution<'_> {
         floor: usize,
         origin: &mut FaultOrigin,
     ) -> Result<Returned, Fault> {
-        let returned =
-            match self.drive_until_boundary(floor, ReturnBoundary::Internal, origin, None, true)? {
-                RunOutcome::Complete(returned) => returned,
-                RunOutcome::Waiting(_) => {
-                    return Err(Fault::SuspensionUnavailable);
-                }
-            };
+        let returned = self.run_sync(floor, origin)?;
         let frame = *self.scratch.frames.last().expect("completed callee");
         self.return_to_caller(frame, returned)?;
         Ok(returned)

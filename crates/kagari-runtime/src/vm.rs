@@ -845,15 +845,13 @@ impl<'a> Execution<'a> {
     }
 
     fn run_from(&mut self, floor: usize, fault_origin: &mut FaultOrigin) -> Result<Value, Fault> {
-        match self.drive_from(floor, fault_origin, None, true)? {
-            RunOutcome::Complete(value) => Ok(value),
-            RunOutcome::Waiting(_) => Err(Fault::SuspensionUnavailable),
-        }
+        let returned = self.run_sync(floor, fault_origin)?;
+        self.finish(returned)
     }
 
     #[cfg(test)]
     fn drive_loop(&mut self, fault_origin: &mut FaultOrigin) -> Result<RunOutcome, Fault> {
-        self.drive_from(0, fault_origin, None, true)
+        self.drive_task(fault_origin, None, true)
     }
 
     fn in_static_initializer(&self) -> bool {
@@ -894,11 +892,13 @@ impl<'a> Execution<'a> {
         *frame
     }
 
-    fn finish(&mut self, frame: CallFrame, returned: Returned) -> Result<Value, Fault> {
+    fn finish(&mut self, returned: Returned) -> Result<Value, Fault> {
         match returned {
             Returned::Unit => Ok(Value::Unit),
             Returned::Scalar(bits) => Ok(Value::Scalar(bits)),
             Returned::Ref(slot) => {
+                self.check_parkable(&[slot], false)?;
+                let frame = *self.scratch.frames.last().expect("returning frame");
                 let ty = self.body(frame).signature.result.clone();
                 // SAFETY: the return is live in the bank or leased by the
                 // active lineage. There is no safepoint before registration.

@@ -780,7 +780,7 @@ impl Task {
             }),
             _ => None,
         };
-        let next = match execution.drive_from(0, &mut origin, debug, fresh_frame) {
+        let next = match execution.drive_task(&mut origin, debug, fresh_frame) {
             Ok(RunOutcome::Complete(value)) => {
                 if matches!(self.owner, TaskOwner::Host { .. }) {
                     let frame = *execution.scratch.frames.last().expect("returning frame");
