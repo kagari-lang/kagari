@@ -227,8 +227,8 @@ flowchart LR
 Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
 The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
 adds a private signature and a C adapter for surviving machine targets
-and callers expanding a loop. Inherited unframed implementations
-also need a callable core for retained callers. This keeps the external result pointer
+and callers expanding a loop. Unframed implementations exported to
+stable slots or interface tables also need a callable core. This keeps the external result pointer
 out of the expanded loop. Other bodies need only a C entry.
 For a scalar leaf `inc(5)` this lets a generated caller pass context
 and the value 5 directly. A child that can expose its frame also
@@ -246,6 +246,16 @@ Each scalar parameter uses its Compact register type, including for
 looping bodies. The platform assigns registers and outgoing stack
 locations. Only a compatible JIT leaf signature may cross images.
 AOT calls retain their own checked boundary.
+
+The [method linker](../../../crates/kagari-runtime/src/code/interfaces/methods.rs)
+indexes the adopted implementations by immutable application and method
+ordinal. Each application owns a contiguous row. The table lives with
+the adopted image, independently of the caller's code lease. A reference
+receiver is already the first word of a private leaf's managed parameters.
+Thus a retained `value.read()` can load the box's receiver and call the
+current implementation even if the old image expanded a different getter.
+A missing entry keeps the original call. The same binding identifies
+the callee for fault reporting.
 
 For example, an adopted `read(card)` can require only a field load.
 Whether a frame can become visible depends on all selected operations
@@ -313,6 +323,12 @@ An eligible invocation can have zero available in every lane.
 so subtracting even the largest valid demand leaves every guard bit set.
 This excludes even a zero-storage substitution in a retained or observed
 body, an excluded activation or one with a sticky reentry failure.
+With an admitted table a retained general entry can instead receive
+one machine credit. Its publication lane stays at 0xffff, so every
+current-image route still fails the packed check. Only a non-null
+method table allows the separate machine lane test. Current children
+spend the remaining machine credit of their caller. Each credit covers
+the larger of the executing image's bound and the adopted table's peak.
 
 ```mermaid
 flowchart LR

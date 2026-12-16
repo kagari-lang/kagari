@@ -49,7 +49,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             // The second branch overwrites slot one before its call.
             ssa: NativeSsa {
                 local_roots: None,
@@ -185,7 +185,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
-        inherited: false,
+        export_leaf: false,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Root(0)]),
             ..NativeSsa::default()
@@ -269,7 +269,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 2 });
         }
         JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: if banked {
@@ -398,7 +398,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
@@ -490,7 +490,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([Scalar(0), Root(0), Root(1)]),
@@ -585,7 +585,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             ("Scalar", TagStorage::Immediate),
         ]
         .map(|(name, storage)| JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 homes: Box::new([Root(0), Scalar(0)]),
                 ..NativeSsa::default()

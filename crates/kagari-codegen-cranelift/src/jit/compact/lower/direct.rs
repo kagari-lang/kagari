@@ -17,8 +17,8 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{
-        COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitLeafBinding, JitSlot,
-        JitTrapOrigin, JitVmCtx, origins::Transition,
+        COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, DirectCall, JitBanks, JitCapacity,
+        JitLeafBinding, JitSlot, JitTrapOrigin, JitVmCtx, origins::Transition,
     },
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -57,6 +57,18 @@ impl<'a> DirectCalls<'a> {
 struct Child {
     parent_roots: Option<ir::Value>,
     inputs: Vec<ir::Value>,
+}
+
+struct LeafCall<'a> {
+    pc: usize,
+    result: JitSlot,
+    args: CallArgs,
+    sources: &'a [u32],
+}
+
+enum LeafTarget {
+    Local(usize),
+    Bound(ir::Value),
 }
 
 impl BodyLowering<'_> {
@@ -108,16 +120,136 @@ impl BodyLowering<'_> {
         self.require(table, miss);
         let offset = (index * size_of::<JitLeafBinding>()) as i64;
         let binding = self.builder.ins().iadd_imm_u(table, offset);
-        let function = self.builder.ins().load(
+        self.bound_leaf(
+            LeafCall {
+                pc: site.pc,
+                result: site.result,
+                args: site.args,
+                sources: site.deferred_roots(&self.flow.body.ssa.operands),
+            },
+            binding,
+            None,
+            miss,
+        )
+    }
+
+    // Both a residual interface operation and the miss of a substituted
+    // method retain the original view, receiver and argument snapshot.
+    pub(super) fn ordinary_call(
+        &mut self,
+        site: CallSite,
+        sources: &[u32],
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let pc = site.pc as usize;
+        let replay = |this: &mut Self| {
+            this.replay(
+                pc,
+                site.args,
+                sources,
+                site.scalar_result(),
+                site.self_tail,
+                cancel,
+            )
+        };
+        if !self.direct_heap || EXECUTION_CANCELLATION {
+            return replay(self);
+        }
+        let CallTarget::Interface {
+            receiver,
+            method: Some(ordinal),
+            ..
+        } = site.target
+        else {
+            return replay(self);
+        };
+        let miss = self.miss_block();
+        let boxed = self.load_root(receiver)?;
+        let binding = self.method_binding(boxed, ordinal, miss)?;
+        let receiver = self.prefix_word(boxed, 0);
+        self.bound_leaf(
+            LeafCall {
+                pc,
+                result: site.result,
+                args: site.args,
+                sources,
+            },
+            binding,
+            Some(receiver),
+            miss,
+        )?;
+        self.recover(miss, replay)
+    }
+
+    // A box names a lineage-stable application. The adopted table covers
+    // all applications and the verifier proved the exact view and ordinal.
+    fn method_binding(
+        &mut self,
+        boxed: ir::Value,
+        ordinal: u32,
+        miss: ir::Block,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let flags = MemFlagsData::trusted().with_readonly();
+        let rows = self.builder.ins().load(
             self.pointer,
             flags,
+            self.vmctx,
+            offset_of!(JitVmCtx, method_rows) as i32,
+        );
+        self.require(rows, miss);
+        let credit = self.calls.credit()?;
+        let machine = self
+            .builder
+            .ins()
+            .band_imm_s(credit, JitCapacity::MACHINE as i64);
+        self.require(machine, miss);
+        let application =
+            self.builder
+                .ins()
+                .load(types::I32, MemFlagsData::trusted(), boxed, heap::AUX as i32);
+        let application = self.builder.ins().uextend(self.pointer, application);
+        let offset = self
+            .builder
+            .ins()
+            .imul_imm_u(application, size_of::<usize>() as i64);
+        let row = self.builder.ins().iadd(rows, offset);
+        let base = self.builder.ins().load(self.pointer, flags, row, 0);
+        let index = self.builder.ins().iadd_imm_u(base, i64::from(ordinal));
+        let offset = self
+            .builder
+            .ins()
+            .imul_imm_u(index, size_of::<JitLeafBinding>() as i64);
+        let methods = self.builder.ins().load(
+            self.pointer,
+            flags,
+            self.vmctx,
+            offset_of!(JitVmCtx, methods) as i32,
+        );
+        Ok(self.builder.ins().iadd(methods, offset))
+    }
+
+    fn bound_leaf(
+        &mut self,
+        site: LeafCall<'_>,
+        binding: ir::Value,
+        receiver: Option<ir::Value>,
+        miss: ir::Block,
+    ) -> Result<(), BackendCompileError> {
+        let function = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted().with_readonly(),
             binding,
             offset_of!(JitLeafBinding, function) as i32,
         );
         self.require(function, miss);
-        let mut signature = abi::core_signature(self.module, false, usize::from(site.args.roots));
+        let mut signature = abi::core_signature(
+            self.module,
+            false,
+            usize::from(site.args.roots) + usize::from(receiver.is_some()),
+        );
         let mut inputs = vec![self.vmctx];
-        self.root_arguments(site, &mut inputs)?;
+        inputs.extend(receiver);
+        self.root_arguments(site.args, site.sources, &mut inputs)?;
         for operand in self.arguments(site.args.scalars)? {
             check_cancel(self.cancel)?;
             let (ty, value) = self.argument(operand)?;
@@ -138,7 +270,13 @@ impl BodyLowering<'_> {
         if COUNT_PRIVATE_ENTRIES {
             self.count_child();
         }
-        self.complete_terminal(site, bits, terminal, Some(binding))
+        self.complete_terminal(
+            site.pc,
+            site.result,
+            bits,
+            terminal,
+            LeafTarget::Bound(binding),
+        )
     }
 
     pub(super) fn dispatch(
@@ -321,16 +459,23 @@ impl BodyLowering<'_> {
             return Ok(Some([bits, terminal, roots]));
         }
 
-        self.complete_terminal(site, bits, terminal, None)?;
+        self.complete_terminal(
+            site.pc,
+            site.result,
+            bits,
+            terminal,
+            LeafTarget::Local(site.target),
+        )?;
         Ok(None)
     }
 
     fn complete_terminal(
         &mut self,
-        site: &DirectCall,
+        pc: usize,
+        result: JitSlot,
         bits: ir::Value,
         terminal: ir::Value,
-        binding: Option<ir::Value>,
+        target: LeafTarget,
     ) -> Result<(), BackendCompileError> {
         // A leaf can fail only with a scalar trap. Preserve the actual
         // parent for publication and send the child's origin on this exit.
@@ -339,15 +484,21 @@ impl BodyLowering<'_> {
         let done = self.builder.create_block();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
         self.builder.switch_to_block(fault);
-        self.publish_roots(site.pc)?;
+        self.publish_roots(pc)?;
         self.prepare_outgoing()?;
-        let origin = JitTrapOrigin::encode(site.target, site.pc)
-            .ok_or_else(|| internal_error("invalid private trap origin"))?;
+        let origin = JitTrapOrigin::encode(
+            match target {
+                LeafTarget::Local(index) => index,
+                LeafTarget::Bound(_) => 0,
+            },
+            pc,
+        )
+        .ok_or_else(|| internal_error("invalid private trap origin"))?;
         let caller = self
             .builder
             .ins()
             .iconst(types::I64, (origin & JitTrapOrigin::CALLER_MASK) as i64);
-        let origin = if let Some(binding) = binding {
+        let origin = if let LeafTarget::Bound(binding) = target {
             let body = self.builder.ins().load(
                 types::I32,
                 MemFlagsData::trusted().with_readonly(),
@@ -368,16 +519,16 @@ impl BodyLowering<'_> {
             .band_imm_s(bits, !JitTrapOrigin::CALLER_MASK as i64);
         let rebased = self.builder.ins().bor(nested, caller);
         let origin = self.builder.ins().select(bits, rebased, origin);
-        if binding.is_some() {
-            // A retained invocation has no pending ancestors.
+        if self.out.is_some() && matches!(target, LeafTarget::Bound(_)) {
+            // Only a standalone public entry is certainly the outer frame.
             let status = abi::high_word(&mut self.builder, terminal);
             self.return_failure(status, origin);
         } else {
-            self.finish_child(site.pc, terminal, origin)?;
+            self.finish_child(pc, terminal, origin)?;
             self.builder.ins().jump(done, &[]);
         }
         self.builder.switch_to_block(done);
-        match site.result {
+        match result {
             JitSlot::Empty => {}
             JitSlot::Scalar(dst) => self.write_bits(dst, bits)?,
             JitSlot::Root(dst) => self.store_root(dst, bits)?,
@@ -484,7 +635,11 @@ impl BodyLowering<'_> {
             Some(roots)
         } else {
             inputs.extend(captured_refs);
-            self.root_arguments(site, &mut inputs)?;
+            self.root_arguments(
+                site.args,
+                site.deferred_roots(&self.flow.body.ssa.operands),
+                &mut inputs,
+            )?;
             None
         };
         self.bind_scalars(site, body, &captured_scalars, |_, _, value| {
@@ -501,13 +656,13 @@ impl BodyLowering<'_> {
     // may have been staged before a later expression mutated their source.
     fn root_arguments(
         &mut self,
-        site: &DirectCall,
+        args: CallArgs,
+        sources: &[u32],
         inputs: &mut Vec<ir::Value>,
     ) -> Result<(), BackendCompileError> {
-        let sources = site.deferred_roots(&self.flow.body.ssa.operands);
-        for index in 0..site.args.roots {
+        for index in 0..args.roots {
             check_cancel(self.cancel)?;
-            inputs.push(self.root_input(sources, site.args.ref_base.into(), index)?);
+            inputs.push(self.root_input(sources, args.ref_base.into(), index)?);
         }
         Ok(())
     }

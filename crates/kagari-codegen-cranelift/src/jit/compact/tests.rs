@@ -273,7 +273,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
         &mut owner,
         [
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: NativeSsa::default(),
                 overflow: Default::default(),
                 slots: vec![],
@@ -293,7 +293,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: scalars(&[0]),
                 overflow: Default::default(),
                 slots: vec![I64],
@@ -313,7 +313,7 @@ fn compact_jit_returns_write_exact_pcs_without_invoking_helpers() {
                 }],
             },
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: NativeSsa {
                     homes: Box::new([Root(0)]),
                     ..NativeSsa::default()
@@ -372,7 +372,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
         &mut owner,
         [
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: scalars(&[0, 1, 0]),
                 overflow: Default::default(),
                 slots: vec![I64, I64],
@@ -401,7 +401,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: scalars(&[0, 1, 2, 3, 2, 2, 2, 2]),
                 overflow: Default::default(),
                 slots: vec![F64, F64, F64, F64],
@@ -455,7 +455,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
                 }],
             },
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: scalars(&[0, 1]),
                 overflow: Default::default(),
                 slots: vec![I32, I64],
@@ -532,7 +532,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: scalars(&[0; 4]),
             overflow: Default::default(),
             slots: vec![I32],
@@ -577,7 +577,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
         &mut owner,
         [
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: NativeSsa {
                     local_roots: None,
                     joins: counted_joins,
@@ -618,7 +618,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
                 ],
             },
             JitBody {
-                inherited: false,
+                export_leaf: false,
                 ssa: NativeSsa {
                     local_roots: None,
                     joins: aliased_joins,
@@ -707,7 +707,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
                 joins,
@@ -818,7 +818,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: scalars(&[0]),
             overflow: Default::default(),
             slots: vec![U64],

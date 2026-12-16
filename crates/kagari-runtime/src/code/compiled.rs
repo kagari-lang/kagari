@@ -195,7 +195,7 @@ impl NativeDispatch {
         }
         for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
-            body.inherited =
+            body.export_leaf =
                 slots.wire_to_stable[wire].is_some_and(|s| s.index() < slots.inherited);
             // Installed primitives replay the original call through the bank ABI.
             let banked = body.banked();

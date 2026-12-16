@@ -88,7 +88,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         terminator,
     };
     let body = |blocks| JitBody {
-        inherited: false,
+        export_leaf: false,
         ssa: NativeSsa {
             homes: (0..count).map(Scalar).chain([Root(0), Root(1)]).collect(),
             ..NativeSsa::default()
@@ -138,7 +138,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         text: false,
         invert: true,
     });
-    leaf.inherited = true;
+    leaf.export_leaf = true;
     // The caller exchanges the first and last floating-point arguments.
     let result = JitSlot::Scalar(first_root + 3);
     let mut caller = body(vec![block(Return {
@@ -382,7 +382,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1].map(Scalar)),
@@ -502,7 +502,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
 fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
     let child = || JitBody {
-        inherited: false,
+        export_leaf: false,
         ssa: NativeSsa {
             homes: Box::new([
                 Scalar(0),
@@ -615,7 +615,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
 
 fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
     let caller = JitBody {
-        inherited: false,
+        export_leaf: false,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Scalar(1), Root(0)]),
             operands: Box::new([0, 1]),
@@ -773,7 +773,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             Ty::builtin(BuiltinType::F64),
         ]));
         JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([
@@ -1075,7 +1075,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let [entry] = compile(
         &mut owner,
         [JitBody {
-            inherited: false,
+            export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),

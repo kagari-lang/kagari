@@ -19,8 +19,9 @@ use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
-        CallArgs, InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity,
-        JitVmCtx, PollSite, ScalarSnapshot, ScalarTerminator, origins::Transition,
+        CallArgs, CallSite, InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody,
+        JitCapacity, JitSlot, JitVmCtx, PollSite, ScalarSnapshot, ScalarTerminator,
+        origins::Transition,
     },
 };
 use std::mem::{offset_of, size_of};
@@ -242,12 +243,15 @@ impl BodyLowering<'_> {
                 args.deferred_roots(&self.flow.body.ssa.operands),
             ),
         };
-        self.replay(
-            site.pc as usize,
-            inputs,
+        self.ordinary_call(
+            CallSite {
+                pc: site.pc,
+                args: inputs,
+                target: site.target,
+                result: site.result().map_or(JitSlot::Empty, JitSlot::Scalar),
+                self_tail: false,
+            },
             roots,
-            site.result(),
-            false,
             cancel,
         )
     }

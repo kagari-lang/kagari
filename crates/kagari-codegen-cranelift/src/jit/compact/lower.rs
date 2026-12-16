@@ -455,14 +455,7 @@ impl<'a> BodyLowering<'a> {
             JitInstruction::StageRoot { dst, src } => self.stage_copy(dst, src)?,
             JitInstruction::Call(site) => {
                 self.prepare_outgoing()?;
-                self.replay(
-                    site.pc as usize,
-                    site.args,
-                    &[],
-                    site.scalar_result(),
-                    site.self_tail,
-                    cancel,
-                )?;
+                self.ordinary_call(site, &[], cancel)?;
             }
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
