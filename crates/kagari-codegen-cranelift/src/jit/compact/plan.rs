@@ -359,7 +359,7 @@ fn link_calls(
     // Keep the public result pointer out of an expanded loop.
     // Earlier callers may still import a target fully expanded in this image.
     let export =
-        body.inherited && !EXECUTION_CANCELLATION && plans[i].exposure == FrameExposure::Never;
+        body.export_leaf && !EXECUTION_CANCELLATION && plans[i].exposure == FrameExposure::Never;
     if plans[i].expansion == Expansion::Loop || export {
         plans[i].declare(module, body, cancel)?;
     }

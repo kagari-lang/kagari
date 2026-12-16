@@ -121,7 +121,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         &routes,
                     )
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
-                let export = plan.core.filter(|c| body.inherited && !c.framed());
+                let export = plan.core.filter(|c| body.export_leaf && !c.framed());
                 let imports = general.unwrap_or(plan).imports.into_boxed_slice();
                 linkage.push((
                     imports,

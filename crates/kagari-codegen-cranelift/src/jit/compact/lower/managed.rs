@@ -365,7 +365,7 @@ impl BodyLowering<'_> {
 
     /// A verified interface box and a closure have immutable argument
     /// words after their header. The owner stays rooted during the read.
-    fn prefix_word(&mut self, owner: ir::Value, index: u16) -> ir::Value {
+    pub(super) fn prefix_word(&mut self, owner: ir::Value, index: u16) -> ir::Value {
         self.builder.ins().load(
             types::I64,
             MemFlagsData::trusted(),

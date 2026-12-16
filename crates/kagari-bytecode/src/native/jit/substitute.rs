@@ -97,7 +97,7 @@ impl Projection<'_> {
         let CallTarget::Closure(receiver) = site.call.target else {
             return None;
         };
-        let ty = self.program.function(self.id)?.refs[receiver as usize].semantic_type();
+        let ty = self.function.refs[receiver as usize].semantic_type();
         let TyKind::Function { params, result } = ty.kind() else {
             return None;
         };
@@ -150,7 +150,6 @@ impl Projection<'_> {
             }
             _ => return None,
         };
-        let caller = self.program.function(self.id)?;
         let id = FunctionRef::new(target as usize);
         let callee = self.program.function(id)?;
         // A machine edge shares one compiled target. Expansion and tier
@@ -164,7 +163,7 @@ impl Projection<'_> {
         let (r, rend) = placement(
             args.roots,
             args.ref_base,
-            caller.refs.len(),
+            self.function.refs.len(),
             ref_count as u32,
         )?;
         let (s, send) = placement(
@@ -420,17 +419,13 @@ impl Projection<'_> {
                     },
                 })
             }
-            CallTarget::Interface { receiver, contract } => {
-                // Supertrait dispatch requires a view adjustment. Only the
-                // exact source view indexes this producer's target array.
-                let contract = self.program.interface_call(self.id, contract)?;
-                let ty = self.program.function(self.id)?.refs[receiver as usize].semantic_type();
-                if !matches!(ty.kind(), TyKind::Trait(view) if view == &contract.interface) {
-                    return None;
-                }
+            CallTarget::Interface {
+                receiver,
+                method: Some(ordinal),
+                ..
+            } => {
                 let method = |table: &CompactVTable, bank| {
-                    let CompactTarget::Function(function) =
-                        *table.targets.get(contract.method_slot as usize)?
+                    let CompactTarget::Function(function) = *table.targets.get(ordinal as usize)?
                     else {
                         return None;
                     };
@@ -450,6 +445,7 @@ impl Projection<'_> {
                 // Linking requires a supplier for every inherited application.
                 // Compare full plans so the common operation includes the
                 // receiver bank, field layout, argument shifts and admission.
+                let ty = self.function.refs[receiver as usize].semantic_type();
                 let group = self.targets.interfaces.get(ty)?;
                 if group.len() > DISPATCH_LIMIT {
                     return None;

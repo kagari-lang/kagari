@@ -472,6 +472,15 @@ call at its original PC. Never replay a started call. On a terminal
 scalar trap the caller's lease owns the call word and the adopted
 lease owns the failing body and word, including an expanded child.
 
+An exact interface call can also select an adopted leaf. Projection
+keeps the ordinal only when the receiver's verified view is the
+declaring view. The box supplies a stable application and a concrete
+receiver. The adopted image supplies the method address and trap body
+for that application and ordinal. Apply the same private entry, stack
+and failure rules as for a stable slot. This grants no permission to
+expand a method from a retained image. A required view adjustment or
+missing binding takes ordinary dispatch with the evaluated arguments.
+
 ## Non-collecting reservation
 
 A linked JIT constructor can request a slot of its exact allocator class

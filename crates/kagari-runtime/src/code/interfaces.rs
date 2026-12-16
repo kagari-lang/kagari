@@ -1,3 +1,5 @@
+pub(crate) mod methods;
+
 use std::{
     collections::{HashMap, hash_map::Entry},
     mem,

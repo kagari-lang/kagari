@@ -13,7 +13,7 @@ use super::{
     ssa::{definitions::Definitions, extent, roots},
 };
 use crate::{
-    program::{CompactVTable, SwitchTable, TypedConstant},
+    program::{CompactFunction, CompactVTable, SwitchTable, TypedConstant},
     verify::{
         ReferenceFact, SelfTailCall, VerifiedCompactProgram,
         flow::VerifiedFlow,
@@ -173,7 +173,7 @@ fn project_with(
         program,
         code,
         constants,
-        switches: &function.switches,
+        function,
         self_tail_calls: program.self_tail_calls(id).ok_or_else(invalid)?,
         slots: &slots,
         has_roots: !function.refs.is_empty() || function.max_out_refs != 0,
@@ -185,7 +185,7 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
-        inherited: false,
+        export_leaf: false,
         ssa,
         overflow: program.program().overflow,
         slots,
@@ -238,7 +238,7 @@ struct Projection<'a> {
     program: &'a VerifiedCompactProgram,
     code: &'a [DecodedInstruction],
     constants: &'a [TypedConstant],
-    switches: &'a [SwitchTable],
+    function: &'a CompactFunction,
     self_tail_calls: &'a [SelfTailCall],
     slots: &'a [ValueType],
     has_roots: bool,
@@ -248,7 +248,8 @@ struct Projection<'a> {
 
 impl Projection<'_> {
     fn switch(&self, index: u32) -> Result<&SwitchTable, ProjectionError> {
-        self.switches
+        self.function
+            .switches
             .get(index as usize)
             .ok_or(ProjectionError::Function(self.id))
     }
@@ -707,7 +708,20 @@ impl Projection<'_> {
                 Operands::CallInterface {
                     receiver, contract, ..
                 },
-            ) => call(CallTarget::Interface { receiver, contract }),
+            ) => {
+                let binding = &self.function.interface_calls[contract as usize];
+                let source = self.function.refs[receiver as usize].semantic_type();
+                // A supertrait call needs a view adjustment before its method
+                // ordinal can index the receiver's table.
+                let method =
+                    matches!(source.kind(), TyKind::Trait(view) if view == &binding.interface)
+                        .then_some(binding.method_slot);
+                call(CallTarget::Interface {
+                    receiver,
+                    contract,
+                    method,
+                })
+            }
             _ => {
                 if let Some(access) = self.managed.project(instruction, self.cancel)? {
                     access

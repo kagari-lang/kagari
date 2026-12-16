@@ -329,7 +329,9 @@ impl Execution<'_> {
         // All other calls retain Runtime's cancellation boundaries.
         let stack_credit = if active && !EXECUTION_CANCELLATION {
             context.installed_primitives = 1;
-            let largest = image.largest_frame();
+            let largest = image
+                .largest_frame()
+                .max(state.execution.image.methods.peak);
             headroom
                 .checked_div(largest)
                 .unwrap_or(0)
@@ -343,6 +345,16 @@ impl Execution<'_> {
                 stack_credit,
                 [refs as u32, slots as u32],
             );
+        }
+        if private && !EXECUTION_CANCELLATION {
+            let methods = &state.execution.image.methods;
+            if !methods.targets.is_empty() && headroom >= methods.peak {
+                context.method_rows = methods.rows.as_ptr();
+                context.methods = methods.targets.as_ptr();
+                if !active {
+                    context.capacity = JitCapacity::RETAINED_METHOD;
+                }
+            }
         }
         let mut result = 0;
         #[cfg(feature = "jit-dump")]

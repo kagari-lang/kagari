@@ -3523,6 +3523,58 @@ covering reentry, retention, pending collection and reference workloads.
 Structure, format, workspace Clippy and diff passed. Full integration
 and platform coverage remain in CI. Recheck whole workloads at NA07.
 
+### NA03 adopted interface leaves
+
+Saving a closure over a `Read` box keeps the loop, while publishing a
+getter from `left` to `right` changes every ordinary `read()`. Previously
+the exact view proof ended at substitution. Its miss rebuilt the call
+in Runtime on every iteration. Keep the checked ordinal through SSA.
+Link a row for each stable application against the adopted implementations.
+Use the same leaf transfer, return and fault protocol as a retained slot.
+One machine credit covers any bound target. An old caller cannot enter
+its obsolete expansion. A new or pending caller can take the same edge.
+
+From scratch keep this separation. Go 1.27.3 pairs
+[data with a table](https://github.com/golang/go/blob/go1.27.3/src/internal/abi/iface.go#L12-L45),
+[matches method implementations](https://github.com/golang/go/blob/go1.27.3/src/runtime/iface.go#L209-L262)
+before exposing a successful table and
+[selects by offset](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssagen/ssa.go#L5236-L5244).
+Kagari must keep old boxes useful across adoption. Only the application
+and receiver survive in the box. Code addresses and trap body indices
+belong to the adopted image. This step covers exact-view reference
+receivers with eager JIT leaves. Scalar receivers, tier publication
+and adjusted views remain open in NA03. Native and exposing callees
+keep their original transitions.
+
+M1 Max, macOS 26.6.2, Rust 1.100, Cranelift 0.137.1, release benchmark
+features with eager JIT, default GC, checked, cancellation off, default
+build parallelism. One warm thread, no compile or adoption time.
+Capture `First { left: 3, right: 7 }`, with a second supplier retaining
+`left`. Sum 5,000 reads after publication, require 35,000. Four
+alternating baseline/change process pairs, retained then fresh per
+process, double to 15 ms, discard three batches and take the median
+of eleven. Against 49c7505b7 retained 545.77 to 9.61 us (9.605–9.931),
+fresh 2.641 to 2.669 us. Separate counts replace 5,000 interface
+callbacks by 5,000 private entries, zero publications and finishes.
+Only the outer closure call still enters Runtime. Fresh expands both.
+
+Two handwritten Cranelift controls use the same checked addition,
+receiver, record stride and indirect leaf, preadmitted with no SDK
+or replay. Four processes each, 4,096 calls per batch, same discard
+and sample count. Lookup in loop 5.43 us, preloaded 4.67 us. AArch64
+still tests activation, table, machine credit and method, then loads
+the receiver and calls through a register. The controls isolate part
+of that cost. They do not establish equivalence to the expanded loop.
+The general body still lacks an adoption-specific invariant target.
+NA05 owns recovering that fact before loop placement.
+
+Five SDK cases passed in ordinary, counting and cancellation builds,
+including both receivers and the third image's exact division trap.
+Seven Runtime cases cover view, provider, ownership and cancellation
+boundaries. Fifteen backend cases and three polled cases passed.
+Structure, format, workspace Clippy and diff passed. Full suites and
+platforms stay in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

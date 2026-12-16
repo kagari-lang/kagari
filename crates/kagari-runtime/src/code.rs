@@ -58,6 +58,7 @@ use self::{
     inline::ScalarAction,
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
+        methods::{MethodPlan, MethodTable},
     },
     native::{AdmittedNatives, NativeAdmission, NativeDispatch, NativeSlots, NativeTargets},
     reload::{ReloadFacts, ReloadPlan},
@@ -346,6 +347,7 @@ pub(super) struct ProgramImage {
     // A successful link must fill every inherited named slot; only staging has holes.
     active_funcs: Box<[ActiveSlot]>,
     interfaces: InterfaceTables,
+    pub(super) methods: MethodTable,
     statics: Box<[StaticBinding]>,
     host: HostInstallation,
     natives: NativeDispatch,
@@ -742,11 +744,14 @@ impl StagedProgram {
         natives
             .dispatch
             .specialize(&mut projected, &bodies, &slots, cancel)?;
+        let active_funcs = slots.active_slots(previous, image_id, cancel)?;
+        let methods =
+            MethodPlan::link(&interfaces, &active_funcs, &bodies, &mut projected, cancel)?;
         let (compiled, jit) = code.prepare(projected, wire_entry, cancel)?;
+        let methods = methods.bind(&compiled, cancel)?;
         let interface_slots = interface_link.finish();
 
         poll(cancel)?;
-        let active_funcs = slots.active_slots(previous, image_id, cancel)?;
         let lineage_id = previous.map_or(image_id, |base| base.image.code.lineage_id());
         let collections = EntryLink {
             lineage_id,
@@ -782,6 +787,7 @@ impl StagedProgram {
                 literals,
                 active_funcs,
                 interfaces,
+                methods,
                 statics,
                 host,
                 natives: natives.dispatch,

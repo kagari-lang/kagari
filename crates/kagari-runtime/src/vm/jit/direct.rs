@@ -180,7 +180,7 @@ unsafe fn publish_scalars(
 ///
 /// # Safety
 /// The caller passes its active invocation and the exact child control
-/// word. A trap without a child frame names the selected same-image body
+/// word. A trap without a child frame names the selected adopted body
 /// and its caller's word. All pending ancestors are ready for publication.
 pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, result: u64) -> i32 {
     // SAFETY: generated code releases the invocation for this callback.
@@ -226,7 +226,7 @@ pub(super) fn private_trap(
         .body(caller.body)
         .and_then(|from| from.checked_instruction(site.caller_pc as usize))
         .ok_or(Fault::InvalidEntry)?;
-    let valid_call = call.opcode() == Opcode::CallDirect
+    let valid_call = matches!(call.opcode(), Opcode::CallDirect | Opcode::CallInterface)
         || (caller.image == 0 && call.opcode() == Opcode::CallClosure);
     if !valid_call
         || e.image

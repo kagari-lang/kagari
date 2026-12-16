@@ -797,6 +797,12 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     let saved = program.bind::<(), i32>("saved").unwrap();
     let mut actor = program.runtime(Default::default());
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
+    // The original closure and both equivalent getters can expand together.
+    let entries = warm_inline_call(&mut actor, saved, &cancel, "saved", 41, 3);
+    let before = actor.jit_entries();
+    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
+    assert_eq!(actor.jit_entries() - before, entries);
+
     actor.start_backend_observation();
     assert_eq!(
         actor.call_with_cancel(selected, (true,), &cancel).unwrap(),
@@ -839,38 +845,68 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         assert_eq!(shallow.jit_entries(), 2);
     }
 
+    let publish = |text: &str| {
+        let replacement = session
+            .check_file_replacement(&checked, URI.into(), text.into(), &cancel)
+            .unwrap();
+        let update = session
+            .prepare_update(&program, &replacement, &lowering)
+            .unwrap();
+        program.publish(update).unwrap();
+    };
     // Change the field ordinal and the closure body independently.
     // Only closures created after publication add the new offset.
     let changed = SOURCE
         .replacen("self.left", "self.right", 1)
         .replace("|| value.read()", "|| value.read() + 1000");
-    let replacement = session
-        .check_file_replacement(&checked, URI.into(), changed, &cancel)
-        .unwrap();
-    let update = session
-        .prepare_update(&program, &replacement, &lowering)
-        .unwrap();
-    program.publish(update).unwrap();
-    assert_eq!(
-        actor.call_with_cancel(selected, (false,), &cancel).unwrap(),
-        19
-    );
-    assert_eq!(
-        actor.call_with_cancel(selected, (true,), &cancel).unwrap(),
-        73
-    );
+    publish(&changed);
+    for (first, expected) in [(false, 19), (true, 73)] {
+        let before = actor.jit_entries();
+        assert_eq!(
+            actor.call_with_cancel(selected, (first,), &cancel).unwrap(),
+            expected
+        );
+        assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
+    }
     assert_eq!(
         actor.call_with_cancel(reread, (false,), &cancel).unwrap(),
         0
     );
-    // The saved wrapper, retained closure and current method all enter JIT.
-    actor.start_backend_observation();
-    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 73);
-    let counts = actor.take_backend_observation().unwrap();
-    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
-    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 73);
+    // Only the retained closure still needs its own Runtime entry.
     let mut fresh = program.runtime(Default::default());
     assert_eq!(fresh.call_with_cancel(saved, (), &cancel).unwrap(), 1073);
+    for (runtime, expected, public) in [(&mut actor, 73, 2), (&mut fresh, 1073, 1)] {
+        warm_inline_call(runtime, saved, &cancel, "saved", expected, 3);
+        let before = runtime.jit_entries();
+        assert_eq!(
+            runtime.call_with_cancel(saved, (), &cancel).unwrap(),
+            expected
+        );
+        assert_eq!(runtime.jit_entries() - before, counted_entries(public, 3));
+    }
+
+    // The retained closure's interface call must report the adopted
+    // method's fault, even when the method has no physical frame.
+    let division = "self.right / (self.left - 41)";
+    let failing = changed.replace("self.right", division);
+    publish(&failing);
+    actor.start_backend_observation();
+    let observed = actor.call_with_cancel(saved, (), &cancel).unwrap_err();
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    let expected = observed.location().unwrap();
+    let before = actor.jit_entries();
+    let error = actor.call_with_cancel(saved, (), &cancel).unwrap_err();
+    assert_eq!(actor.jit_entries() - before, counted_entries(2, 3));
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer division by zero");
+    let at = error.location().unwrap();
+    assert_eq!(at.function(), expected.function());
+    assert_eq!(at.image_id(), expected.image_id());
+    assert_eq!(at.word_pc(), expected.word_pc());
+    assert_eq!(
+        source_expression(at.source().unwrap(), URI, &failing),
+        division
+    );
 }
 
 #[test]

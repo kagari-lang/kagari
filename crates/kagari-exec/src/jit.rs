@@ -29,8 +29,8 @@ use crate::{
 /// reference values solely in SSA until their last use.
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBody {
-    /// A prior image can call this named implementation by stable slot.
-    pub inherited: bool,
+    /// An adopted slot or interface witness can call this implementation.
+    pub export_leaf: bool,
     /// The policy of the verified program, shared by every body in this image.
     pub overflow: OverflowPolicy,
     /// Physical scalar layout, including the types of SSA definition homes.
@@ -502,7 +502,12 @@ pub enum CallTarget {
     /// Reference definition containing the closure and its selected body.
     Closure(u32),
     /// Reference definition and caller-local interface contract.
-    Interface { receiver: u32, contract: u32 },
+    Interface {
+        receiver: u32,
+        contract: u32,
+        /// Ordinal in the boxed view. Absent when dispatch requires an upcast.
+        method: Option<u32>,
+    },
 }
 
 /// Contiguous scalar operands at an absolute offset in the caller's bank.
@@ -1037,6 +1042,11 @@ impl JitCapacity {
     /// Every lane starts at 0xffff. Subtracting any valid demand leaves
     /// all four guard bits set, without borrowing from a neighboring lane.
     pub const INACTIVE: Self = Self(u64::MAX);
+    /// Only the adopted method table may spend this machine frame.
+    /// Other lanes stay disabled, including for zero-demand expansions.
+    pub const RETAINED_METHOD: Self = Self(!Self::MACHINE | (1 << 16));
+    /// Machine credit is meaningful only with an admitted method table.
+    pub const MACHINE: u64 = 0xffff_0000;
     pub const GUARDS: u64 = 0x8000_8000_8000_8000;
     const LIMIT: u32 = 0x7fff;
 
@@ -1127,6 +1137,10 @@ pub struct JitVmCtx {
     pub trap_origin: u64,
     /// Null or the immutable leaf imports of this retained invocation.
     pub bindings: *const JitLeafBinding,
+    /// Either both null, or the adopted image's method rows and targets.
+    /// A box's immutable application indexes rows of binding offsets.
+    pub method_rows: *const usize,
+    pub methods: *const JitLeafBinding,
 }
 
 impl JitVmCtx {
@@ -1147,6 +1161,8 @@ impl JitVmCtx {
             return_pc: usize::MAX,
             trap_origin: 0,
             bindings: ptr::null(),
+            method_rows: ptr::null(),
+            methods: ptr::null(),
             capacity: JitCapacity::INACTIVE,
             installed_primitives: 0,
             no_host_handles: 0,
@@ -1206,7 +1222,7 @@ pub type JitLeafFn = unsafe extern "C" fn();
 
 /// One selected ordinary target. A missing entry preserves the original
 /// call. The dense body index names the adopted image for trap reporting.
-#[derive(Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 #[repr(C)]
 pub struct JitLeafBinding {
     pub function: Option<JitLeafFn>,
@@ -1338,7 +1354,11 @@ impl JitCode {
     /// Reacquire local and static roots from the renewed banks before further use.
     /// Non-null bindings must cover the general entry's imports, with
     /// each present target admitted for stack and pinned in the adopted
-    /// image for this invocation. Initialize the trap origin to zero. The selection
+    /// image for this invocation. Method rows must cover every live box
+    /// and exact ordinal in its view. Bindings there take the receiver
+    /// word first, then user roots and typed scalars. Each available
+    /// machine credit must cover every bound method's private peak.
+    /// Initialize the trap origin to zero. The selection
     /// must match the context's active capacity. Active
     /// capacity requires a matching current image. Machine calls need
     /// initialized JitBanks with no pending calls, a valid finish callback
