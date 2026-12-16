@@ -36,6 +36,10 @@ pub(crate) enum Value {
         subtract: bool,
     },
     Field(u16),
+    Choice {
+        condition: u16,
+        arms: Box<[ScalarExpr; 2]>,
+    },
     Sequence {
         steps: Arc<[Step]>,
         result: Input,
@@ -52,6 +56,12 @@ impl InlineAction {
     pub(super) fn prepare(target: InlineTarget) -> Option<Self> {
         let (value, depth) = match target {
             InlineTarget::Store => return Some(Self::Store),
+            InlineTarget::Choice { condition, arms } => {
+                return Some(Self::Scalar {
+                    value: Value::Choice { condition, arms },
+                    depth: 1,
+                });
+            }
             InlineTarget::Scalar { value, depth } => (value, depth),
         };
         let value = match value {

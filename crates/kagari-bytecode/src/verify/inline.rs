@@ -25,11 +25,17 @@ const MAX_DEPTH: u32 = 4;
 const MAX_OPS: usize = 16;
 const LANES: usize = 16;
 
-/// A complete product-local body. Only the scalar form excludes writes.
+/// A complete product-local body. Only the store form can write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineTarget {
     /// Nesting bounds compilation work and identifies hidden cancellation polls.
     Scalar { value: ScalarExpr, depth: u32 },
+    /// Complete call-free scalar paths in false, true order. Only the
+    /// selected path may run, including any checked arithmetic.
+    Choice {
+        condition: u16,
+        arms: Box<[ScalarExpr; 2]>,
+    },
     /// One checked scalar field store at entry followed by a unit return.
     /// Select the current target and admit the call before committing it.
     Store,
@@ -137,12 +143,14 @@ pub(super) fn derive(
     owners: &[ModuleRef],
     decoded: &[Vec<DecodedInstruction>],
     closures: &[Option<ClosureEntry>],
+    flows: &[VerifiedFlow],
     cancel: &CancellationToken,
 ) -> Result<Vec<Option<InlineTarget>>, VerifyError> {
     // Each sweep visits at most the verified product size. Recursive
     // cycles without a complete expression never seed themselves.
     let functions = &program.functions;
     let mut known = vec![None; functions.len()];
+    let mut path = Vec::new();
     for depth in 1..=MAX_DEPTH {
         let mut new_scalar = false;
         for (id, f) in functions.iter().enumerate() {
@@ -154,14 +162,28 @@ pub(super) fn derive(
             {
                 continue;
             }
-            if let Some(summary) = summarize(
-                f,
-                &decoded[id],
-                closures[id].as_ref(),
-                &known,
-                depth,
-                &program.modules[owners[id].index()].constants,
-            ) {
+            let constants = &program.modules[owners[id].index()].constants;
+            let code = &decoded[id];
+            if let Some(DecodedInstruction {
+                operands: Operands::Branch { condition, .. },
+                ..
+            }) = code.first()
+            {
+                // A branch cannot seed a straight-line reduction. Its arms
+                // never depend on another summary, so visit them only once.
+                if depth == 1
+                    && closures[id].is_none()
+                    && f.refs.is_empty()
+                    && f.max_out_refs == 0
+                    && f.max_out_scalars == 0
+                {
+                    known[id] = choice(f, code, &flows[id], *condition, constants, &mut path);
+                }
+                continue;
+            }
+            if let Some(summary) =
+                summarize(f, code, closures[id].as_ref(), &known, depth, constants)
+            {
                 // Only scalar expressions can seed another reduction.
                 new_scalar |= matches!(summary, InlineTarget::Scalar { .. });
                 known[id] = Some(summary);
@@ -172,6 +194,54 @@ pub(super) fn derive(
         }
     }
     Ok(known)
+}
+
+// The verified successor order is fallthrough, target. Walk each arm
+// independently through a shared tail to keep its reaching definitions
+// and checked step order. Reuse one bounded buffer across the product.
+fn choice(
+    f: &CompactFunction,
+    code: &[DecodedInstruction],
+    flow: &VerifiedFlow,
+    condition: u32,
+    constants: &[TypedConstant],
+    path: &mut Vec<DecodedInstruction>,
+) -> Option<InlineTarget> {
+    let &[fallthrough, target] = flow.successors(0) else {
+        return None;
+    };
+    let [no, yes] = match code[0].opcode {
+        Opcode::JumpIfTrue | Opcode::JumpIfTrueLong => [fallthrough, target],
+        Opcode::JumpIfFalse | Opcode::JumpIfFalseLong => [target, fallthrough],
+        _ => return None,
+    };
+    let mut arm = |entry: u32| {
+        path.clear();
+        path.reserve(MAX_OPS);
+        let mut block = entry as usize;
+        loop {
+            let ops = &code[flow.operations(block)];
+            let last = ops.last()?.opcode;
+            let jump = matches!(last, Opcode::Jump | Opcode::JumpLong);
+            path.extend_from_slice(&ops[..ops.len() - usize::from(jump)]);
+            match flow.successors(block) {
+                [] if last == Opcode::ReturnScalar => break,
+                &[next] if next as usize > block => block = next as usize,
+                _ => return None,
+            }
+        }
+        // No callee facts means even a zero-argument call with an implicit
+        // poll fails the proof. No reference slots can supply a field read.
+        let InlineTarget::Scalar { value, .. } = summarize(f, path, None, &[], 1, constants)?
+        else {
+            return None;
+        };
+        Some(value)
+    };
+    Some(InlineTarget::Choice {
+        condition: u16::try_from(condition).ok()?,
+        arms: Box::new([arm(no)?, arm(yes)?]),
+    })
 }
 
 fn summarize(
@@ -247,7 +317,7 @@ fn summarize(
                 let InlineTarget::Scalar {
                     value,
                     depth: nested,
-                } = known[target as usize].as_ref()?
+                } = known.get(target as usize)?.as_ref()?
                 else {
                     return None;
                 };

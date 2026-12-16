@@ -446,13 +446,13 @@ Linked unboxed enum construction (A) is implemented. Checked scalar
 reuse and comparison normalization (B) are implemented. Enum reconstruction now
 reuses unchanged returns, and guarded loop reads cover replacement on
 the backedge. Shared range, recursive cutoff and field controls (C)
-are implemented. Continue with guarded VM choices (D). The
+are implemented. Guarded scalar choices (D) are implemented. The
 [fast path review](native-execution-architecture-design.md#na05-fast-path-review)
 assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
 nonallocating enum execution, MIR simplification and loop reads. NA05-C
 shares verified call effects and separates reusable proofs from backend
 expansion policy with NA06.
-NA05-D evaluates guarded VM inlining independently of LLVM delivery. Apply
+Keep general VM inlining deferred. Apply
 [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
 to every candidate while native expansion and retained binding work continue.
 Keep Compact as the sole KBC executable representation.

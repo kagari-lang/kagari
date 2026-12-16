@@ -154,6 +154,69 @@ pub(super) fn function(
 }
 
 #[test]
+fn selected_scalar_arm_keeps_the_other_arm_cold() {
+    let cancel = CancellationToken::default();
+    let verified = compile_with_level("compact-kernel.kgr", SCALARS, OptLevel::Release);
+    let [caller, helper] = ["through_select", "select"].map(|name| function(&verified, name).1);
+    let image = StagedProgram::link(verified, &cancel).unwrap();
+    let [caller, helper] = [caller, helper].map(|id| image.function_ref(&id).unwrap());
+    let mut vm = Vm::dedicated(image.image, RuntimeLimits::default());
+    let args = |a: i32, take: bool| {
+        [
+            Argument::Scalar(a as u64),
+            Argument::Scalar(take as u64),
+            Argument::Scalar(i32::MAX as u64),
+        ]
+    };
+    // Only the caller fits. Both unused arms would overflow. A checked miss
+    // or running the unselected arm would require a physical helper frame.
+    vm.limits.bytes = entry_bytes(&vm.active, caller);
+    for (a, take, expected) in [(2, false, i32::MAX - 2), (-1, true, -i32::MAX)] {
+        assert!(
+            matches!(vm.run(caller, &args(a, take), &cancel), Ok(Value::Scalar(bits)) if bits == expected as u64)
+        );
+    }
+    assert!(
+        matches!(vm.run(caller, &args(2, true), &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
+    );
+    vm.start_backend_observation();
+    assert!(
+        matches!(vm.run(caller, &args(2, false), &cancel), Err(error) if matches!(error.fault, Fault::StackOverflow))
+    );
+    assert_eq!(vm.take_backend_observation().unwrap().interpreted, 1);
+    vm.limits.bytes = RuntimeLimits::default().bytes;
+    let Err(error) = vm.run(caller, &args(2, true), &cancel) else {
+        panic!("selected product must overflow")
+    };
+    assert!(matches!(error.fault, Fault::Overflow));
+    let location = error.location.unwrap();
+    assert_eq!(location.body, vm.active.body_index(helper).unwrap());
+    let span = location.source.unwrap().span;
+    assert_eq!(&SCALARS[span.start as usize..span.end as usize], "a * b");
+    assert_idle(vm.dedicated.as_ref().unwrap());
+
+    // Cancel after entry without installing an observer, which would turn
+    // off substitution before reaching the call poll.
+    let banks = vm.active.function(caller).unwrap().bank_extents;
+    vm.with_execution(banks, &cancel, |execution| {
+        execution.enter(caller, &args(2, false)).unwrap();
+        cancel.cancel();
+        let mut origin = FaultOrigin::Instruction;
+        let result = execution.run_loop(&mut origin);
+        if EXECUTION_CANCELLATION {
+            assert!(matches!(result, Err(Fault::Cancelled)));
+            let at = execution.location(origin).unwrap();
+            let body = execution.image.function(caller).unwrap();
+            assert_eq!(at.body, execution.image.body_index(caller).unwrap());
+            assert_eq!(body.instruction(at.pc).opcode(), Opcode::CallDirect);
+        } else {
+            assert!(matches!(result, Ok(Value::Scalar(bits)) if bits == (i32::MAX - 2) as u64));
+        }
+    });
+    assert_idle(vm.dedicated.as_ref().unwrap());
+}
+
+#[test]
 fn source_free_scalar_calls_and_overflow_use_linked_origin() {
     let cancel = CancellationToken::default();
     let verified = compile(SCALARS);

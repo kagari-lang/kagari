@@ -8,6 +8,20 @@ fn calculate(enemy: Player, x: i32) -> i32 {
     x + 1
 }
 
+static val CLAIMS: Player = Player { hp: 0 };
+
+fn award(x: i32, double: bool) -> i32 {
+    if !double {
+        x
+    } else {
+        x + x
+    }
+}
+
+pub fn claim(x: i32) -> i32 {
+    award(x, true)
+}
+
 fn score(p: Player, enemy: Player, x: i32) -> i32 {
     val before = p.hp;
     val d = calculate(enemy, x);
@@ -19,7 +33,7 @@ fn make() -> fn(Player, i32) -> i32 {
     |p: Player, x: i32| {
         val before = p.hp;
         val d = calculate(p, x);
-        before + p.hp + d
+        before + p.hp + d + award(x, true)
     }
 }
 
@@ -44,7 +58,7 @@ pub async fn parked(input: Future<i32>) -> i32 {
     val x = input.await;
     val before = p.hp;
     val d = calculate(p, x);
-    before + p.hp + d
+    before + p.hp + d + award(x, true)
 }
 
 static val ACTIVE: Player = Player { hp: 7 };

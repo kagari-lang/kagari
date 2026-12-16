@@ -325,6 +325,13 @@ impl CallHandoff {
             InlineValue::Sequence { ref steps, result } => {
                 evaluate(steps, result, bits, body.overflow)?
             }
+            InlineValue::Choice {
+                condition,
+                ref arms,
+            } => {
+                let (steps, result) = arms[usize::from(bits(condition) != 0)].computation()?;
+                evaluate(steps, result, bits, body.overflow)?
+            }
             InlineValue::Field(ordinal) => {
                 let operation = &body.suffix(body.entry_pc)[usize::from(ordinal)];
                 let slot = operation.a() as usize;

@@ -423,6 +423,7 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
     let lowering = options.lowering.clone();
     let shared = link(&first, options, &cancel).into_shared();
     let run = shared.bind::<(bool, i32), i32>("run").unwrap();
+    let claim = shared.bind::<(i32,), i32>("claim").unwrap();
     let indirect = shared.bind::<(i32,), i32>("indirect").unwrap();
     let saved = shared.bind::<(), i32>("saved").unwrap();
     let parked = shared
@@ -441,7 +442,8 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
     let at = fault.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("calculate"));
     assert_eq!(at.word_pc(), 0);
-    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 17);
+    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 17 + 4);
+    assert_eq!(actor.call(claim, (2,)).unwrap(), 4);
     assert_eq!(actor.call(indirect, (2,)).unwrap(), 7 + 7 + 7);
     if HELPER_ENTRIES == 0 {
         // Observation must still visit indirect, relay and leaf separately.
@@ -475,6 +477,12 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
         }
         x + 1",
         )
+        // The selected arm now calls the collecting helper, commits one
+        // increment and can still trap. A replay would increment twice.
+        .replace(
+            "x + x",
+            "CLAIMS.hp += calculate(Player { hp: 0 }, 0); x + x + CLAIMS.hp",
+        )
         .replace("before + p.hp + d", "before + p.hp + d + 100")
         // Neither indirect nor relay changes. Only leaf invalidates
         // the transitive proof that ACTIVE.hp survives the call.
@@ -491,8 +499,18 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
         .unwrap();
     assert!(done.complete(2).unwrap());
     assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
-    assert_eq!(task.outcome().unwrap().result().unwrap(), 29);
-    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 29);
+    assert_eq!(task.outcome().unwrap().result().unwrap(), 29 + 4 + 1);
+    assert_eq!(
+        actor.call_with_cancel(saved, (), &cancel).unwrap(),
+        29 + 4 + 2
+    );
+    let error = actor.call(claim, (i32::MAX,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        error.location().unwrap().function().declaration.name(),
+        Some("award")
+    );
+    assert_eq!(actor.call(claim, (0,)).unwrap(), 4);
     assert_eq!(actor.call(indirect, (2,)).unwrap(), 7 + 19 + 8);
     assert_eq!(actor.call_with_cancel(run, (true, 2), &cancel).unwrap(), 29);
     assert_eq!(

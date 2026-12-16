@@ -7317,6 +7317,50 @@ Compare unobserved call counts and time against the existing route. Adopt
 only if E supports the added complexity. Otherwise remove the prototype
 and record the limiting cost. General VM inlining is not an LLVM prerequisite.
 
+**Decision 2026-12-16.** Adopt a bounded [verified choice](../crates/kagari-bytecode/src/verify/inline.rs).
+Keep the existing ordinary call and field dependency rules. Require a
+boolean input at entry and two complete forward scalar paths, possibly
+sharing a return. Both must pass the existing expression proof without
+calls, references, loops or writes. Reuse the 16-operation body and
+eight-step expression limits. No callee lookup during evaluation.
+The selected body's action computes only the chosen arm. A failed
+checked evaluation has committed nothing. Fall back at the original
+call with its evaluated arguments and normal storage admission. A
+replacement that allocates or writes follows ordinary execution.
+
+For [select](../crates/kagari-runtime/tests/fixtures/compact-kernel.kgr)
+choosing `a * b` or `b - a`, ordinary execution used a second frame
+and 8/9 Compact instructions including the caller. The caller alone
+needs 80 bytes on this host. With only that space, both successful
+branches now finish, even when the other arm would overflow. Observation
+and a selected overflow still need the helper frame. With enough space,
+overflow reports the multiplication. A separate poll test cancels after
+entry. After replacement a collecting call precedes a write and possible
+overflow. The resumed task, old closure, failing call and fresh call
+advance the stored value exactly once each. Both VM cancellation
+configurations, SDK VM and counted JIT scheduler tests and the shared
+field fixture passed.
+
+Use the E Release setup, VM only. Sum 50,003 calls with `a = i % 31 + 1`
+and `b = 2`. Compare ordinary execution against a diagnostic switch on
+the same expression builder. Four processes per arm, balanced order,
+one warm and five timed groups of six. Median µs for true, false and
+alternating inputs were 1610/1231, 1615/1269 and 1739/1378. Reversing
+polarity gave 1715/1349. Scoring triple damage every fifth hit plus
+`i % 8` on every hit gave 1894/1560. Existing straight additions and
+subtractions stayed near 955 µs. With the switch removed and a reusable
+verification buffer, alternating and scoring took 1355 and 1574 µs
+(1348–1361 and 1560–1589). The repeat's false control was noisy
+(1614–4429 µs). VM link medians were 85–97 µs in the original comparison.
+
+On this target verification reuses at most 896 bytes of instruction
+scratch per product plus the expression builder. Each selected body
+owns 48 bytes for two expressions plus any step storage. Prepared
+function and action sizes remain 408 and 32 bytes. No per-site copy,
+extra roots, new KBC section or native inline rule. Keep general VM CFG
+expansion deferred. Fixture formatting, structure, formatting, workspace
+Clippy and diff checks passed locally.
+
 #### NA05-E Workload and regression acceptance
 
 Run the [automated stability checks](#na05-optimization-stability) for
