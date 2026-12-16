@@ -432,10 +432,23 @@ interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
 landed independently. [NA05 is active](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance).
-It extends MIR loop optimization and shares verified call effects with
-the interpreter while native expansion and retained binding work continue.
-Keep Compact as the sole KBC executable representation. Separate reusable
-native proofs from backend expansion policy before NA06 integration.
+Start NA05-E with [automated stability checks](native-execution-architecture-design.md#na05-optimization-stability).
+Pair behavior and work assertions in CI with opt-in optimization diagnostics
+and periodic timing on dedicated hardware. Reproduce each P0 miss before
+fixing it, beginning with [tiered JIT publication](native-execution-architecture-design.md#na05-p0-tiered-jit-publication).
+Share unchanged entry and binding pages across publications, preserve
+activation snapshots and admit later hot roots under real memory budgets.
+The other P0 items are MIR reachability before promotion (B) and forwarded
+closure identity independent of dispatch budgets (C). The
+[fast path review](native-execution-architecture-design.md#na05-fast-path-review)
+assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
+nonallocating enum execution, MIR simplification and loop reads. NA05-C
+shares verified call effects and separates reusable proofs from backend
+expansion policy with NA06.
+NA05-D evaluates guarded VM inlining independently of LLVM delivery. Apply
+[NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
+to every candidate while native expansion and retained binding work continue.
+Keep Compact as the sole KBC executable representation.
 Earlier retained-call, performance and platform gaps remain open. NA07 is a
 synchronous checkpoint. NA08 delivers [async native lowering](native-execution-architecture-design.md#async-native-lowering)
 for Cranelift JIT and LLVM AOT. NA09 requires the [integrated product](native-execution-architecture-design.md#closing-the-plan)

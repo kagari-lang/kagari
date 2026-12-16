@@ -20,7 +20,7 @@ these capabilities in stages. Every row below must hold in the final product.
 | Required outcome | Evidence in the delivered system |
 | --- | --- |
 | One semantic input | Both backends consume typed scalar and reference SSA built from verified operations. Source and stripped KBC retain use facts, effects, exact origins and fallback inputs. Trace representative operations through emitted machine code. |
-| Interpreter benefits from shared optimization | With JIT off, show fewer executed field reads in a loop and across a proven call. Check the original behavior on aliases and after publication. Measure VM preparation and unobserved execution separately. |
+| Interpreter benefits from shared optimization | With JIT off, show fewer executed field reads in a loop and across a proven call. Apply [NA05-E](#na05-e-workload-and-regression-acceptance) to enum and call optimizations. Check aliases and publication. Measure VM preparation and unobserved execution separately. |
 | Native calls independent of interpreter frames | Within an owned compilation, ordinary calls that survive inlining pass native values directly in registers or ABI stack arguments. Pure edges require no Scratch frame, bank switching, pending chain, logical depth charge, diagnostic counter update or Runtime dispatch. Inspect surviving recursion and wide arguments. |
 | Optimized managed code | Proven field and array access, specialized generics, closures, interface calls and allocation use the same native pipeline. Show bounds checks and object allocations disappearing on positive controls and surviving when aliases, escape or observable behavior require them. |
 | Precise recovery | Keep references in native values between boundaries. At collection, reentry, failure and suspension identify live roots, exact operations, completed effects and owners. Restore the right continuation or unwind once. Demonstrate real collection across compiled frames. |
@@ -693,9 +693,13 @@ Native acceptance requires compiled retained bodies and current callees.
 Keep the [staged publication and separate dispatch](jit-v2-architecture-design.md#installation-selection-invalidation-and-ordinary-calls)
 lesson from Erlang/OTP 27.3.4. Kagari also selects current ordinary calls
 within the same module. Exclude live instruction patching, OSR, general
-deoptimization, tiered compilation, object migration, a second SSA pipeline
-and fine-grained whole-program invalidation from this plan. Reconsider a
-mechanism only against a measured miss and a simpler matched alternative.
+deoptimization, additional compilation tiers, object migration, a second
+SSA pipeline and fine-grained whole-program invalidation from this plan.
+[NA05 P0](#na05-p0-tiered-jit-publication) repairs publication and
+scheduling in the existing optional background JIT. Its measured coverage
+gap justifies this change in scope. Keep the current tier selection API.
+Reconsider other mechanisms only against a measured miss and a simpler
+matched alternative.
 
 ### Async native lowering
 
@@ -896,7 +900,7 @@ Keep changes in language behavior separate from backend performance.
 | NA02 | Remove frame quotas and move precise private counts to diagnostics in separate changes. Deliver private scalar calls with native argument passing and separate platform helpers. | Migrate specs, SDK and consumers together. Exercise real storage exhaustion, machine stack, reentry, recursion, cancellation and retained selection. Check 26/27 and 128/129 against an unchanged interpreter storage layout. Measure counters separately from ABI changes. Inspect surviving recursive and wide calls for interpreter staging and per-call version checks. Keep managed handoff intact. |
 | NA03 | Introduce managed calls, precise shadow roots, code leases, fault metadata and mixed-stack transitions. | Pass the handoff case, Host panic and reentry, forced GC, diagnostic capture, v1/v2 closures, stored interfaces, queued and parked work. Demonstrate private managed calls and [cold retained calls](#native-routes-after-adoption) without per-call interpreter publication or Runtime dispatch for pure native edges. Remove superseded frame machinery on these paths. |
 | NA04 | Lower proven field, array, callable and interface accesses. Simplify the shared reservation leaf before selective bitmap or cursor experiments. | Check [D03](#d03-field-stability) with all-`val` and mixed structs, alias writes, distinct identities, Host retention, mixed sizes, page boundaries, holes, tiny quotas and collection. Recheck allocation after publication. Compare Storage, Havlak, CD and allocation kernels including pause and memory costs. |
-| NA05 | Deliver [shared optimization and interpreter acceptance](#na05-shared-optimization-and-interpreter-acceptance). Expand interprocedural effects, inlining, devirtualization, loop optimization and scalar replacement. Rebind hot retained JIT code. | Demonstrate reduced VM work with JIT off. Change a pure helper to one that collects and verify roots and effects. Compare surviving and expanded calls, checked and wrapping kernels, `map_std`, `vec_std`, `vec_each` and `vec_iter`. Check identity, side effects, trap order and code growth. Inspect emitted code for eliminated dispatch, allocations and checks. Retire duplicate proof paths after migrating all consumers, including the interpreter. |
+| NA05 | Repair [tiered publication](#na05-p0-tiered-jit-publication) at P0. Deliver [NA05-A through E](#na05-shared-optimization-and-interpreter-acceptance) alongside native inlining, devirtualization, loop optimization and scalar replacement. Rebind hot retained JIT code. | Demonstrate reduced VM work with JIT off. Change a pure helper to one that collects and verify roots and effects. Compare surviving and expanded calls, checked and wrapping kernels, `map_std`, `vec_std`, `vec_each` and `vec_iter`. Check identity, side effects, trap order and code growth. Inspect emitted code for eliminated dispatch, allocations and checks. Retire duplicate proof paths after migrating all consumers, including the interpreter. |
 | NA06 | Integrate LLVM with shared contracts and precise roots. | Stress shadow roots. Compare physical maps only if justified. Inspect final machine bounds and adapters per target. Demonstrate actual compiler-free Static and Reloadable execution under the relevant LA gates, including native retained calls, mixed fallback and unload. |
 | NA07 | Close synchronous gaps against the final native model. Optimize current and retained code and remove temporary synchronous bridges. | Run the synchronous scorecard and sustained ticks. Meet the JIT [reload budgets](#hot-reload-acceptance) and first AWFY milestone. Report mixed async execution explicitly. Carry every remaining performance miss into NA09 with a measured cause or open hypothesis. |
 | NA08 | Deliver [async native lowering](#async-native-lowering) for Cranelift JIT and LLVM AOT on the shared continuation contract. | Prove native entry and resume on both backends, including stripped input, real suspension, collection, cancellation, failure and v1/v2 resumption with current native callees. Verify no suspension bookkeeping appears on ordinary synchronous edges. |
@@ -6316,15 +6320,479 @@ with its rollback, reentry and quota rules.
 
 ### NA05 shared optimization and interpreter acceptance
 
-**Active, 2026-12-16.** Through `4cffa5fc0`, native expansion supports
+**Active, 2026-12-16.** Baseline `777a453cf`. Native expansion already supports
 [private struct results](#na05-scalar-replacement-after-expansion),
 [loop field placement](#na05-field-reads-in-expanded-loops) and
 [exact closure arguments](#na05-closure-arguments-in-complete-expansions).
-Finish checking field uses through forwarded arguments, including identity
-tests in nested callees. Keep the collection and retained-call regressions
-open. The following shared optimizations are pending.
+Continue checking field uses through forwarded arguments, including identity
+tests in nested callees. Collection and retained-call regressions remain open.
 
-**1. Reduce loop work before Compact emission.** Start with
+**Priority update.** Start with the first [automated stability controls](#na05-optimization-stability)
+under E. Reproduce each P0 failure before its repair. The first architecture
+change is [tiered JIT publication](#na05-p0-tiered-jit-publication).
+The other P0 items are [MIR reachability](#na05-b-mir-value-and-loop-simplification)
+and [forwarded closures](#na05-c-shared-call-effects-and-binding). Close all
+three before accepting NA05. Run E for each change. Independent work on
+existing Host checks and NA06 can continue. All three fixes remain open.
+
+| Step | Status and next decision |
+| --- | --- |
+| [Tiered JIT](#na05-p0-tiered-jit-publication) | P0. Replace the lifetime batch cap with incremental publication and measured resource limits. Check mixed execution separately. |
+| [NA05-A](#na05-a-nonallocating-enum-construction) | Separate Host checks from dispatch eligibility before extending the VM segment to linked enum representations. |
+| [NA05-B](#na05-b-mir-value-and-loop-simplification) | P0 for reachability before promotion. Separate scalar reuse from memory invalidation. Retain comparison, enum and loop controls. |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | P0 for closure identity across calls. Extend shared range, recursive bound and field proofs with NA06. |
+| [NA05-D](#na05-d-guarded-vm-inlining) | Evaluate after A–C. Decide whether remaining call costs justify a bounded VM expansion. |
+| [NA05-E](#na05-e-workload-and-regression-acceptance) | Start now. Establish [stability controls and diagnostics](#na05-optimization-stability) for each repair. Repeat at integration. Include hash table hits and the string allocation decision. |
+
+Apply the [fast path review](#na05-fast-path-review) within A–E.
+Keep Compact as the only executable KBC representation. Reuse MIR,
+verified Compact facts and the existing native SSA projection. C defines the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
+Existing NA06 work can continue while D is evaluated.
+
+**Why investigate.** In [Towers](../benchmarks/suites/awfy/micro/towers.kgr),
+`pop_disk_from` reads an option, updates the pile, clears the disk link and
+returns `Some(top)`. The caller immediately tests and projects that result.
+[Direct storage](../crates/kagari-bytecode/src/verify/layout.rs) already avoids
+a box for this payload on arm64. Each successful reconstruction still stages
+an operand and executes `MakeEnum`.
+
+On `777a453cf`, returning the original option after the same writes reduced
+`MakeEnum` from 14,762,400 to 9,847,800 per 600 towers. Direct calls stayed
+at 19,668,601. VM process medians were 927.10 / 922.03 ms before and
+847.09 / 843.83 ms after. This source control also removed one staged move
+per transfer. It does not isolate dispatch cost or predict an automatic gain.
+Reproduce with `val original = self.piles[pile]`, `val top = original?` and
+`original` as the success result. Keep the official input unchanged.
+M1 Max arm64, macOS 26.6.2, rustc 1.100.0, default Cargo parallelism,
+release worker with source, jit and stdlib, VM selected, checked arithmetic,
+normal GC, cancellation off. Prebuild both KBCs, use fresh serial processes
+in reverse order on round two, two warmups and three samples each. Count
+instructions separately. See [IE20](compiler-mir-modernization-plan.md#ie20-one-reference-options-and-temporary-elimination)
+for the earlier storage and fixed-target experiments.
+
+#### NA05 fast path review
+
+**2026-12-16, `777a453cf`.** A scan of compiler, verifier, VM and native
+selection found no dispatch keyed to the AWFY case names. Two controls
+did expose large costs from changes unrelated to the work performed.
+Address them within A–C and repeat the controls under E. These are local
+diagnostics, outside the official scorecard.
+
+**A. Registering an unused Host type.** Compare the same KBC bytes with
+[standard_engine and host_engine](../benchmarks/src/micro_ops.rs). Only
+the latter binds the empty `Marker` type. Neither issues a handle. Times
+are µs per entry, before and after registration. Ratios above one are slower.
+
+| Workload | VM | VM ratio | Cranelift JIT | JIT ratio |
+| --- | ---: | ---: | ---: | ---: |
+| [Arithmetic](../benchmarks/suites/matched/arithmetic.kgr) | 192.32 → 514.65 | 2.68× | 31.18 → 31.51 | 1.01× |
+| `i = add(i)` with `add(x) = x + 1` | 659.40 → 1316.52 | 2.00× | 15.64 → 15.62 | 1.00× |
+| [Reference array exchange](../benchmarks/suites/matched/micro_ops/data.kgr) | 451.11 → 1599.15 | 3.54× | 19.75 → 19.66 | 1.00× |
+| [Towers](../benchmarks/suites/awfy/micro/towers.kgr), 600 | 916286 → 1490471 | 1.63× | 28638 → 28624 | 1.00× |
+| [Ray sampling](../examples/numeric-sampling.kgr) | 41.51 → 50.62 | 1.22× | 32.77 → 32.82 | 1.00× |
+
+[VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs) uses the presence
+of a Host store to disable the entire macOS arm64 segment and several
+call shortcuts. Even arithmetic loses the segment. The array case also
+enters [storage checks](../crates/kagari-runtime/src/vm/host.rs). These
+timings do not isolate each contribution. [Native entry](../crates/kagari-runtime/src/vm/jit.rs)
+already distinguishes registration from handle issuance for guarded writes.
+
+Split eligibility by operation. Let scalar work proceed with an installed
+schema. For potentially retaining operations, prove admission for the
+current activation or exit to Rust at the original PC before committing.
+The [arm64 safety contract](../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
+currently excludes active storage checks. Removing the outer condition
+alone would allow unchecked stores. Reacquire facts and register loans
+after reentry. Check live scoped borrows, issued and revoked handles,
+rejected stores, debug stepping, cancellation and mixed native fallback.
+Keep call selection and observation independent. Apply the existing
+[unused Host control](#scorecard) separately to VM and JIT. CPython 3.11
+[PEP 659](https://peps.python.org/pep-0659/) similarly limits a miss to
+one instruction. Kagari can use verified operations and activation state.
+
+**B/C. Recursive admission depends on operand encoding (open).**
+[Branch fusion](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/branches.rs)
+turns `n <= 1` into an inverted register comparison against 1. Both
+`n < 2` and `2 > n` use `JumpIfLtI32Imm`. [Projection](../crates/kagari-bytecode/src/native/jit.rs)
+preserves the distinction. The [Cranelift worker](../crates/kagari-codegen-cranelift/src/jit/compact/lower/recursion.rs)
+requires an empty entry and a right-hand immediate. For `n <= 1`, Compact
+and NativeSsa retain the definition of 1, the operands and the branch
+polarity. Together they still prove the base case `!(1 < n)`. The worker's
+`prove` rejects this encoding before deriving the cutoff. This case needs
+no extra KBC hints or serialized SSA. All JIT probes ran entirely in native
+code and returned matching results within each pair. Timings include all
+changes in code generation, including recursive calls.
+
+| Checked i32 input and change | VM µs | JIT µs | JIT ratio | Image text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| [fib(23)](../benchmarks/suites/matched/fibonacci.kgr), `n < 2` → `n <= 1` | 2573 → 2703 | 71.67 → 699.54 | 9.76× | 2408 → 1636 |
+| `leaves(32)`, `n < 3` → `n <= 2` | 335.71 → 350.88 | 11.10 → 87.79 | 7.91× | 2252 → 1636 |
+| `leaves(156)` with `n < 127` → `leaves(157)` with `n < 128` | 336.92 → 342.05 | 11.07 → 88.55 | 8.00× | 2252 → 1636 |
+
+`leaves` returns 1 at the cutoff and otherwise adds `leaves(n - 2)` and
+`leaves(n - 3)`. All four inputs return 5842 with identical tree shape.
+Only 127 fits the signed byte in the last pair. Swapping operands to
+`2 > n` in Fibonacci retained 2408 bytes and 71.51 µs.
+
+Normalize typed integer predicates in B where representable, as in
+[LLVM 22.1 InstCombine](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Transforms/InstCombine/InstCombineCompares.cpp#L6671-L6690).
+C must also derive the bound from verified constant definitions on
+source-free input. The immediate width should affect encoding only.
+Respect signed extrema, evaluation order and branch polarity. Keep the
+ordinary route for unresolved or effectful inputs. Preserve the worker's
+decrease, overflow, stack and cancellation requirements. [HotSpot 25 C2](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/bytecodeInfo.cpp#L405-L435)
+limits recursive inline depth. Kagari additionally needs its proof before
+omitting managed frames.
+
+**NA05-E decision on the private worker.** Compare the worker against
+ordinary recursive calls with the same range facts and general inlining
+budget. Measure surviving calls, warm time, preparation and text size on
+both recurrences above. Retain the worker only for a repeatable benefit
+beyond Fibonacci that justifies its separate proof and emission code.
+Otherwise retire it once the general path meets the same correctness and
+[performance requirements](#scorecard). Record the decision before adding
+more worker patterns.
+
+**Other findings from inspection.** These costs have not been isolated.
+
+- C/D should test an independent instruction between field reads and an
+  equivalent guard with reversed arms. [Field reuse](../crates/kagari-bytecode/src/verify/inline.rs)
+  relies on adjacency apart from argument staging. The [VM conditional exit](../crates/kagari-runtime/src/code/control.rs)
+  matches a four-record prefix. Prefer reuse from verified effects and
+  reaching values. A partial exit proves nothing about the other arm.
+- E should vary a cold division or call and a second loop helper.
+  [E-graph selection](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
+  can reject a whole function on a division or remainder.
+  [InlineLoop](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+  isolates recovery for one scalar substitution. Measure warm execution,
+  preparation and growth before changing these [cost controls](jit-v2-architecture-design.md#selective-cranelift-optimization).
+- Keep representation-based enum storage, [shared bounds proofs](../crates/kagari-codegen/src/compact/guards.rs)
+  consumed by [LLVM](../crates/kagari-codegen-llvm/src/function/access.rs)
+  and class-based heap reservation. Go 1.24 [nextFreeFast](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go#L881-L906)
+  also consumes available slots from a bitmap. Kagari owns actor quotas,
+  initialization and publication. Reference repeats and Buffer already
+  share `try_array`. Use the [allocation review](#deferred-review-of-shared-small-allocations)
+  before adding more constructor callbacks.
+
+**Method.** Same machine and release configuration as the Towers control
+above, Cranelift 0.137.1. A temporary optimized driver linked the release
+libraries. Prebuild checked KBC, verify and link per fresh process. Check
+results and exclusive tier selection on a separate actor. Time a fresh
+unobserved actor with a 32 MiB stack limit after one warm batch. Report
+the median of process medians over five batches each. Run serially in
+forward and reverse order, four processes per alternative, two for Towers.
+Use 50,003 iterations for the first three rows. Batch sizes in table order
+were 50, 40, 70, 1 and 160, then 15 for Fibonacci and 20 for leaves.
+A shorter pilot had one unstable reference array JIT process (31–92 µs
+per entry). The table uses the longer matched batches for both engines
+and both configurations. The four JIT process medians per side were
+19.58–20.21 and 19.64–19.95 µs.
+Ray sampling includes eight extra processes per alternative after the first
+four gave a 1.11× JIT ratio. JIT process medians spanned 27.22–33.31 and
+27.08–34.09 µs. VM ranges were disjoint across all five workloads.
+Fibonacci JIT ranges were 71.47–72.97 and 695.59–702.91 µs. No live
+handle workload, LLVM execution or other platform was measured here.
+
+#### NA05 optimization stability
+
+**Planned under [NA05-E](#na05-e-workload-and-regression-acceptance).**
+First automate the 17-root publication order control. Add the dead branch
+and forwarded closure pairs with their respective P0 repairs. Use the
+existing owner tests, [SDK budget test](../crates/kagari/tests/compact_jit/fields.rs)
+and [tiered tests](../crates/kagari/tests/compact_jit/tiered.rs). Demonstrate
+that the new assertion detects the original miss on `777a453cf`, then
+land it with the fix. Keep extending the same checks as A–D progress.
+
+**Design rules.** Resolve semantics and safety before choosing expansion
+or spending dispatch budget. Derive facts from typed operations and reaching
+values across equivalent encodings. Scope dependencies to the affected
+value, operation, binding and lifetime. On a miss, preserve independent
+proofs and optimized sites. Widen fallback only where a shared invariant
+requires it. Record the failed premise at its owner. A budget, layout
+choice or source spelling cannot establish correctness.
+
+**Metamorphic tests.** Define a baseline, one controlled transformation,
+the input domain, the affected site and a relation to check. Generate
+bounded variants deterministically at the owning test. Use existing
+fixtures for fixed programs and generated scales for threshold cases.
+Distinguish equivalent programs from tests that hold only the measured
+path constant. For the latter, check the changed path against its own
+oracle. Keep diagnostic variants outside the scored workloads.
+
+| Transformation | Required evidence on the matched path | Control that can legitimately differ |
+| --- | --- | --- |
+| Add a folded-away branch before the Item loop or reorder independent pure locals | Both loop bodies have zero `MakeStruct` and no reads of the eliminated fields. Check the same result and live effects. | Escaping object, capture evidence or observable evaluation order |
+| Swap equivalent integer comparisons or change immediate width with matched recursion depth | Recover the right cutoff and preserve admission and the overflow proof. | Signed extrema, nondecreasing recursion or cancellation |
+| Nest an independent guard or add a cold array access | Preserve the dominated range or `Fits` fact, including on stripped KBC. | Changed receiver, conflicting join or overflowing input |
+| Add unused same-signature closures or move a cold call across a budget boundary | At 1/8/9 candidates and 128/129 sites preserve the exact forwarded target. Count surviving Runtime calls separately from expansion. | A different live closure tag or an ordinary call rebound after reload |
+| Register an unused Host type or publish only an unrelated native entry | Run identical KBC. Confirm eligible scalar dispatch and VM substitutions at the unchanged target. | A retaining store requiring Host checks or a newly selected native callee |
+| Reverse independent root arrival with sufficient memory | Synchronize publication in the test worker. Require all 17 entries and the same late-root tier in either order. | Actual resource exhaustion must preserve admitted code and a safe fallback |
+
+Keep the fixed pairs small. Periodically vary constants, block placement,
+declaration order and candidate counts with a recorded seed. On failure,
+shrink the changed input while preserving the behavior oracle, the route
+and the missed optimization. Retain a minimal witness at the owning layer.
+[DEAD, ASPLOS 2022](https://ethz.ch/content/dam/ethz/special-interest/infk/ast-dam/documents/Theodoridis-ASPLOS22-DCE-Paper.pdf)
+compares surviving markers to expose missed eliminations. Prefer existing
+Kagari operations as witnesses so probes cannot introduce an escape or
+an extra effect.
+
+**Three checks.** Apply the first two to the selected deterministic cases
+on every [CI run](../.github/workflows/ci.yml). Run the third periodically
+on a dedicated performance machine.
+
+1. **Behavior.** Check each result against an independent expectation.
+   Compare effects, fault kind and mapped origin, committed writes, cleanup
+   and reload selection where relevant. Include the negative control and
+   prove it reaches the intended guard. Sample VM, actual native execution
+   and stripped input at their existing integration boundaries.
+2. **Work.** Assert the required property on each side as well as the
+   relation between them. Two equally slow variants can otherwise pass.
+   Inspect selected MIR, verified Compact, native proofs and actual routes
+   at their owners, following [Rust mir-opt](https://rustc-dev-guide.rust-lang.org/tests/compiletest.html#mir-opt).
+   Count allocations, field reads, guards, calls and dispatches appropriate
+   to the case. Distinguish static sites from dynamic counts. Use narrow
+   assertions that survive renumbering and legal instruction selection.
+   [Observed VM counts](../benchmarks/src/profile.rs) can disable fast paths.
+   Verify the ordinary route separately with non-stepping counters and
+   existing `jit-entry-counts` diagnostics. Never gate shared CI on elapsed
+   time, asynchronous completion order or an exact machine-code listing.
+3. **Cost.** Compare variants within one revision and each workload against
+   its matched prior revision. Alternate process order, run unobserved,
+   report paired ratios and variation per case, and separate preparation,
+   time to native coverage, warm time, code bytes and peak memory. Apply
+   the [scorecard](#scorecard) and [reload budgets](#hot-reload-acceptance).
+   Use the existing [paired VM gates](../benchmarks/README.md#gates-and-uncertainty)
+   only for supported same-workload comparisons. Predeclare separate
+   variant and JIT limits. Report noisy or incomplete results as inconclusive
+   and investigate them with identical-input controls.
+
+**Explain the first divergence.** Extend the opt-in [MIR trace](../crates/kagari-mir/src/passes/diagnostics.rs)
+and owner diagnostics with structured decisions, following
+[LLVM optimization remarks](https://llvm.org/docs/Remarks.html). Record
+stage, rule, function, operation or call site, applied or missed outcome,
+specific reason, relevant evidence and any budget used and allowed.
+Correlate by fixture role and operation origin, mapping each variant to
+its own body and PC. A stripped case must work without debug source.
+Distinguish an unknown target from an exact target denied expansion.
+Compare the first differing decision with surviving work and report the
+pair, seed, build settings, route and reproducer. Tests assert behavior
+and work independently of the remarks. Keep diagnostics out of KBC and
+off the production hot path when disabled.
+
+**Exit.** Each repaired failure has a repeatable positive assertion and
+an applicable counterexample. Verify that losing the intended optimization
+fails the check even when both answers remain correct. Record measured
+costs and unresolved cases under the owning step before closing E.
+
+#### NA05 P0 Tiered JIT publication
+
+**Open, 2026-12-16.** Repair [optional background compilation](spec/jit.md#optional-background-compilation)
+and the [retained specialization](../crates/kagari-runtime/src/code/retained.rs)
+that uses the same worker machinery. Eager preparation, including required
+entry, must still complete without waiting on the background queue.
+Interpreter-only and offline AOT configurations start no JIT worker.
+
+**Reproduction.** Build one checked KBC with 17 independent public functions
+`tick0` through `tick16`. Each sums `i % 97` for i32 indices from zero
+to `n` exclusive. Call each 12 times with `n = 10`, waiting for publication
+after each of the first 16 roots. Reverse that order in a fresh process.
+Then call `tick16(50003)` another 100 times and check 2398968. On
+`777a453cf` both orders report 16 batches, 16 entries, 2880 bytes of code
+and `tiered image budget reached`. When first, the target runs natively
+in 33.79 µs. When last, it remains interpreted at 194.88 µs (5.77×).
+The 2880 bytes count emitted text only. They exclude entry tables,
+executable page rounding and compiler memory.
+This limit counts successful publications. One publication can include
+many callees. See [measurement conditions](#na05-e-workload-and-regression-acceptance).
+
+[JV06's worker](../crates/kagari-runtime/src/compact/jit/tier.rs) retains
+one dense [entry table](../crates/kagari-exec/src/jit.rs) per batch and
+[clones prior leaf bindings](../crates/kagari-runtime/src/compact/jit.rs)
+when present. At 16 batches, 8 MiB of text or the estimated 8 MiB table
+limit, it retires all remaining candidates. Small independent roots can
+exhaust the first limit while most storage is unused. A larger cap keeps
+the repeated tables. Combining queued jobs alone cannot fix serial arrivals.
+
+**Target architecture.** Keep one logical entry index per exact code lease.
+Separate publication from code ownership and keep each compiled unit immutable.
+
+1. **Build privately.** Keep one bounded worker per opted-in engine, weak
+   destinations and per-body sampling. Separate countdown and queue state
+   from the installed entry reference. Remove the byte-sized batch selector
+   and fixed array of 16 publications. Validate the complete compiler result
+   against its input indices, origins, stack bounds and exact destination.
+   Dense compiler scratch may live for one job. Retain only produced entries,
+   required metadata and their executable owners. Preserve original wire
+   IDs for recovery, including dependencies outside the job.
+2. **Share unchanged entries.** Publish an immutable snapshot containing
+   the wire-body index, a separate stable-slot index for private leaves,
+   the maximum stack demand of visible leaves and the generation. Use
+   shared fixed-size pages and copy only changed pages and their directory
+   paths. Leave holes for VM calls.
+   Pin code owners through the entries and their dependencies. Avoid a
+   chain that keeps every superseded snapshot alive. Retained variants
+   stay keyed by defining lease and body under the exact adopted bindings.
+   Their copied helpers cannot overwrite ordinary entries.
+3. **Publish once.** Stage every entry, leaf, origin and charge before
+   making the group visible. Commit the complete snapshot and worker
+   generation together from the reader's perspective. On a race, acquire
+   a consistent snapshot or retry before admission. Hold it across stack
+   checks, entry, callbacks and synchronous reentry. Use the activation's
+   visibility cutoff for older leases too. Within each lease, tag each
+   newly installed entry with its first visible generation and keep it
+   immutable. A late lookup in an older lease ignores entries newer than
+   the cutoff. New bindings belong to the successor image. An old closure
+   keeps its defining body and captures while ordinary inner calls use the
+   adopted image. Release replaced snapshots after their last reader.
+   Never patch running code or replay a committed prefix.
+   A cancelled job, stale lease or failed reservation publishes nothing.
+4. **Migrate both consumers.** [VM entry](../crates/kagari-runtime/src/vm/jit.rs)
+   and [Cranelift leaf calls](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+   must see the same admitted bindings and capacity. Today's `JitVmCtx.bindings`
+   points at a contiguous array. Change its producer and generated lookup
+   together for paged access. Never cast a directory to that pointer or
+   rebuild a dense table on every activation. Verify direct and interface
+   calls across batches, missing slots and stack exhaustion. Leave the
+   current ordinary call available on a miss.
+5. **Budget real work.** Keep queue, per-job work and body limits. Initially
+   keep the 8 MiB text and 8 MiB table budgets, charge actual installed
+   text and incremental metadata, and count shared pages once. Report
+   pinned old pages, executable allocation overhead and peak compiler
+   memory separately. Bound pending projections. An oversized root may
+   fall back without disqualifying a smaller one. Back off on transient
+   pressure and reclaim retired storage. Under sustained pressure, test
+   reserving room for later roots and prioritizing recent activity against
+   FIFO. Keep useful code eligible when no requests compete.
+   [HotSpot 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/compiler/compilationPolicy.cpp#L693-L737)
+   ranks pending work by rate. Kagari can use existing entry samples
+   without instrumenting every loop iteration. If the queue fills, retry
+   eligible roots on later samples. Keep batch count as a diagnostic.
+
+**Cutover and exit.** First instrument coverage, waiting time and live
+bytes. Compare the current worker, coalescing alone and incremental
+publication with identical inputs. Migrate ordinary and retained users,
+then remove the dense per-batch retention and count-based retirement.
+Update [runtime ownership](architecture/runtime.md) at cutover. Adapt the
+[limit test](../crates/kagari-runtime/src/compact/jit/tier/tests.rs) to
+force real resource exhaustion and preserve the checks for existing entries,
+bounded diagnostics and release of unclaimed inputs. Under available budgets,
+require all 17 roots to reach native entry in both orders. Wait for the
+last asynchronous publication with a bounded timeout. Repeat beyond the
+old selector's range. Check cancellation, simultaneous actors, publication
+during reentry, old closures after adoption, current inner calls and final
+owner release with [tiered integration tests](../crates/kagari/tests/compact_jit/tiered.rs).
+Show retained space scales with indexed bodies, installed code and live
+changes. Report cold start, foreground latency, native coverage and
+cross-batch throughput. A faster already-compiled function cannot close P0.
+
+**Mixed execution, separate control.** [VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
+can suppress verified substitutions in an interpreted caller after any
+unrelated publication. This is a code finding with no isolated timing yet.
+Hold B's compilation and compare B calling a small helper before A publishes,
+after only A publishes and after the helper publishes. Select the actual
+target in the pinned snapshot before choosing a VM shortcut. Preserve
+sampling, observer, exclusions, Host and required-entry rules. Check
+interface and closure transfers as well as direct calls. Measure unobserved
+substitutions and time separately from frame probes. [HotSpot 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/method.cpp#L1251-L1288)
+switches method entries individually. Kagari must keep activation visibility
+fixed even when a new native entry appears.
+
+#### NA05-A Nonallocating enum construction
+
+First isolate [Host eligibility](#na05-fast-path-review) on the existing
+instruction set. Measure that change separately from enum construction.
+
+At link time use [AggregateSite](../crates/kagari-runtime/src/code/aggregate.rs)
+for the actual root width. Select one operation for immediate tags and
+supported scalar payloads, and one for a direct reference. Cover user enums,
+`Option` and `Result` by representation. Keep boxed, unsupported and uncertain
+cases on the [original effect](../crates/kagari-runtime/src/vm/dispatch/effects.rs).
+[PEP 659](https://peps.python.org/pep-0659/) groups equivalent operations
+with a generic fallback. Kagari can choose from verified layouts at link
+time without introducing adaptive counters.
+
+Start in portable [VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs).
+Use the same selection in the [ARM64 segment](../crates/kagari-runtime/src/vm/dispatch/arm64.rs)
+where its register loan permits it. Keep the original PC and staged operands
+on a miss. Prove Host admission or run the existing check. Read inputs before
+an aliasing result store, then retire the entire outgoing root window as
+[publication](../crates/kagari-runtime/src/vm/aggregate.rs) requires, even
+for a zero-input variant. If the segment cannot prove cleanup, stop before
+commit. Preserve debug stepping and the distinction between `None` and a
+vacant GC slot. Do not add a KBC opcode.
+
+**Exit.** Show fewer general effects on both reference and immediate cases.
+Verify destination aliasing, surplus staged roots, forced GC after publication,
+Host rejection, nested `Some(None)` and boxed payloads. Check portable and
+segment execution separately. A lower Compact instruction count is unnecessary
+when only the execution handler changes.
+
+#### NA05-B MIR value and loop simplification
+
+**P0. Preserve promotion after constant folding.** Start with i32
+`total = 0` and `i = 0`. Insert `if 1 + 1 == 3 { total = 9; }` before
+a loop over `i < n` that constructs `Item { a: i, b: 2 }`, adds both
+fields to `total` and increments `i`. Call `sum(50003)`. Both return 1250225009. In the
+[current pass order](../crates/kagari-mir/src/passes.rs), folding leaves
+an unreachable block. [Promotion](../crates/kagari-mir/src/passes/promotion.rs)
+skips the entire function and [private field rewriting](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
+rolls back. Compact grows from 10 to 16 instructions. The loop regains
+one `MakeStruct` and two field reads per trip. VM time went from 246.48
+to 1566.74 µs (6.36×), JIT from 23.92 to 168.88 µs (7.06×).
+
+Use reachability after folding to compact eligible dead blocks before
+promotion. Recompute affected predecessors and edge arguments. [Rust 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/simplify.rs#L301-L347)
+uses a reachable-block set. Kagari must preserve [closure, Future and native
+import evidence](../crates/kagari-mir/src/passes/dead.rs). Skip an unsafe
+rewrite if retained edges lack legal inputs. Never invent values. Compare
+MIR and Compact with and without the branch, require removal of the private
+object in both, and keep a genuinely escaping object and retained closure
+as controls. A scalar-only loop skipped promotion too but still emitted
+six instructions. Check actual work as well as pass selection.
+
+**Checked scalar reuse.** For `q = x / y`, `t = add(q)` and `t + x / y`,
+Compact executes two divisions. Computing both quotients before the call
+leaves one. With `add(q) = q + 1`, both return 11 for (16, 3).
+[Memory forwarding](../crates/kagari-mir/src/passes/memory.rs) invalidates
+checked expressions with mutable reads. Let [dominator CSE](../crates/kagari-mir/src/passes/cse.rs)
+reuse a successful operation on identical immutable SSA operands with
+the same type and arithmetic policy. [LLVM 22.1 EarlyCSE](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Transforms/Scalar/EarlyCSE.cpp#L1418-L1467)
+separates available values from memory-dependent loads. Require one
+division and the original call. Check zero, signed minimum divided by
+−1, a failing call, a bypass edge and a fresh field read after mutation.
+Preserve the first fault PC. Machine-level savings remain unmeasured.
+
+Use the [integer comparison controls](#na05-fast-path-review) to check
+MIR normalization separately from C's verified input handling. For i32,
+normalize `n <= 1` to `n < 2`. Check the maximum signed operand without
+forming an overflowing successor. Preserve evaluation order and origins.
+
+Extend [constructor simplification](../crates/kagari-mir/src/passes/memory/constructors.rs).
+It already folds some projections from private scalar constructors. Add the
+reverse direction where justified. Track the exact instantiated enum, variant
+and reaching payload definitions. Fold a dominated test, forward a known
+payload, or reuse the original enum when all fields are reconstructed unchanged.
+At joins keep only facts proved on every incoming path. Rust 1.90
+[MIR value numbering](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/gvn.rs#L598-L620)
+illustrates projection from known aggregate values. Kagari must separately
+justify managed storage, Host admission and failure behavior.
+
+For `Some(player)`, a change to `player.hp` can preserve the original reference.
+A fresh load of a replaced player cannot inherit that proof. Preserve all
+writes, checked arithmetic, residual conversions and trap origins. Never infer
+a portable no-allocation guarantee from the build machine's pointer width.
+If eliminating a constructor depends on the linked carrier, leave it to A
+or a verified target-specific consumer. Keep the original operation when
+allocation failure, retention, escape or aliasing remains unresolved.
+
+**Exit.** Compare MIR and Compact for both directions and run with JIT off. Include
+a changed payload, a mixed-variant join, an effectful `?` conversion and
+a nested option. Show which operations disappeared and which checks remain.
+Use independent examples for enum folding and loop placement.
+
+**Existing loop-read requirement.** Start with
 `total += player.cfg.damage * levels[i]`. The current [MIR LICM](../crates/kagari-mir/src/passes/licm.rs)
 moves scalar literals. Reuse the rotated loop's guarded entry for an
 invariant, initialized receiver and [stable fields](#d03-field-stability).
@@ -6344,8 +6812,79 @@ reads for 64 trips, 13 → 15 instructions for one trip and 5 → 5 for zero.
 This is a source-level control. The extra test costs work on short loops.
 Reproduce against the current compiler before accepting an automatic pass.
 
-**2. Share selected call effects.** Start with direct scalar helpers using
-the existing [verified summaries](../crates/kagari-bytecode/src/verify/inline.rs).
+#### NA05-C Shared call effects and binding
+
+**P0. Resolve forwarded closures before charging dynamic candidates.**
+Run [vec_each](../benchmarks/suites/matched/micro_ops/abstraction.kgr) with
+50,003 as its loop limit. Add eight unused public factories returning
+one-argument unit closures. Change only the last closure's parameter from
+i64 to i32. Both return 225036. The nine Compact instructions of `for_each`
+are unchanged. [Image indexing](../crates/kagari-bytecode/src/native/jit.rs)
+counts eight then nine matching closures. [Projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+drops the whole dispatch group at nine. [Expansion](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+then loses the chance to select the known argument. The generic closure
+route goes through Runtime. Both JIT probes recorded zero VM entries.
+
+| Same-signature closures, 8 → 9 | VM µs | JIT µs | JIT ratio |
+| --- | ---: | ---: | ---: |
+| Vec iterator callback | 10912 → 10947 | 57.67 → 6747.13 | 117.00× |
+| Alternate two callback arguments adding 1 and 2 | 1774 → 1772 | 70.00 → 6637.40 | 94.82× |
+| Callback computing `(x * 7 + 19) % 65521` | 2221 → 2213 | 216.35 → 7005.97 | 32.38× |
+| Increment callback passed to a loop | 1402 → 1395 | 15.64 → 6183.60 | 395.40× |
+| Same increment closure created inside the loop's function | 1200 → 1202 | 31.18 → 31.19 | 1.00× |
+
+Preserve the verified call site, reaching constructor, capture layout and
+defining lease through argument forwarding. Resolve an exact target in
+the caller's context before applying expansion cost. Keep the ordinary
+call in the unspecialized callee. [Go 1.25](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/inline/inl.go#L790-L823)
+separates closure resolution from inline cost. For genuinely dynamic
+sites evaluate a small guarded target set with an ordinary miss, following
+[HotSpot 25 C2](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/doCall.cpp#L210-L293).
+A truncated set never proves exhaustiveness. Require stable exact binding
+at 1, 8 and 9 candidates and after an earlier cold site spends the budget.
+Measure surviving Runtime transfers and code growth. Test a different
+live tag, mutable captures and pre-reload closures with current inner calls.
+
+**Shared range proofs.** [Guards::derive](../crates/kagari-codegen/src/compact/guards.rs)
+currently starts the solver for array or selected enum operations only.
+For `if i < 4u64 { i + 1u64 } else { 0u64 }` the projected add has
+`Fits = false`. Replace the untaken alternative with `a[0u64]` and it
+becomes true. Guard the addition with a nested `if enabled` and it is
+false again. These are measured proof results. Final machine checks and
+timings remain open.
+
+Trigger analysis by demand, including checked u64 addition. Carry scoped
+facts through nested branches using bounded dominance traversal as in
+[Go 1.25 prove](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/ssa/prove.go#L1409-L1459).
+At joins require agreement after edge renaming. Bind lengths to the actual
+receiver and installed dependency. Require the same successful proof in
+all three controls. Keep checks for changing arrays, disagreeing incoming
+values, real overflow and exhausted analysis budgets. Compare [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/numeric.rs)
+and [LLVM](../crates/kagari-codegen-llvm/src/numeric.rs) before and after
+backend optimization. Verify fault origin and completed effects.
+
+Derive [recursive bounds](#na05-fast-path-review) from reaching NativeSsa
+constants and branch polarity. Keep the worker and its budget local to
+Cranelift. Exercise both encodings on stripped input independently of B,
+so MIR normalization cannot hide a projection miss. Require the same
+cutoff and admission for equivalent predicates. Across 127/128, require
+the correct distinct cutoffs and equal eligibility at equal recursion
+depth. A conflicting definition at a join or a skipped effect must still
+force ordinary execution.
+
+The existing [field reuse analysis](../crates/kagari-bytecode/src/verify/inline.rs)
+recognizes a narrow read/call/read sequence. First establish what the
+interpreter already skips on a hit. Extend that analysis only for demonstrated
+misses. Follow [calls and effects](#calls-and-effects) for alias regions,
+retention, allocation, collection, traps, reentry and suspension. Unknown
+targets stay conservative. Keep a reusable proof separate from the decision
+to expand a body. The installed image owns assumptions about actual callees,
+including transitive dependencies. Discard or revalidate them when adopting
+a new binding. [OpenJDK 25 method dependencies](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/code/dependencies.hpp#L103-L107)
+track replacement of methods used by compiled code. Kagari must also retain
+old executable bodies while their ordinary inner calls select current code.
+
+Start with verified summaries of direct scalar helpers.
 Keep [MIR's call barrier](../crates/kagari-mir/src/passes/memory.rs) when
 purity depends on the current body. Separate [semantic effects](#calls-and-effects)
 from [native transfer requirements](../crates/kagari-codegen/src/compact/effects.rs).
@@ -6357,25 +6896,117 @@ for other incoming paths, observation and unproved or stale bindings.
 Read `p.hp` before and after `d = calculate(enemy, x)` and return
 `before + after + d`. With `hp = 7`, `x = 2` and a checked `x + 1` helper,
 require 17 and one field read on the optimized path. Overflow must still
-fail inside the helper. After
-publishing a helper that first stores 19 to `enemy.hp`, require 29 on an
+fail inside the helper. After publishing a helper that first stores 19
+to `enemy.hp`, require 29 on an
 alias and 17 for distinct players. Exercise a reentrant Host write and a
 collecting successor. Check fresh calls, a retained closure and real
 park/resume with current inner calls. Revalidate transitive dependencies
 or execute the original read without replaying the call. Resume testing
 here uses the scheduler. Native resume coverage remains in NA08.
 
-**3. Before NA06 integration**, compare canonical and inline projections
-from the same verified product. Preserve ordinary targets, range and
+**Exit before integrating shared proofs into NA06.** Compare canonical
+and inline projections from the same verified product. Preserve ordinary targets, range and
 variant proofs independently of expansion budgets. Keep installation-only
 assumptions explicit. Check both surviving and expanded calls. Remove a
 duplicate analysis only after all its consumers have migrated and negative
 cases still reach the intended checked path.
 
-**Acceptance.** Hold KBC format fixed. Compare before/after MIR, Compact,
+#### NA05-D Guarded VM inlining
+
+After A–C, measure surviving calls against the current [VM substitutions](../crates/kagari-runtime/src/code/inline.rs)
+and [direct handoff](../crates/kagari-runtime/src/vm/call.rs). First isolate
+one small, nonrecursive direct helper with branches. Compare ordinary calls,
+existing summary hits and a bounded expansion in VM execution preparation.
+Use the same verified target and effects as native planning. Keep code size,
+link time, live roots and recovery costs in the decision. Exhausting the
+budget at one site must leave other calls eligible.
+
+Keep ordinary calls in portable KBC. Guard the selected body and dependencies
+before executing the expansion. On a miss use the original call with already
+evaluated arguments. After a committed store or callback, continue at the
+exact operation or report the original fault. Never restart the function.
+Preserve cancellation, cleanup, source PCs and [actual storage limits](#call-depth-and-storage).
+Skip candidates without a proven continuation or root map. Use ordinary
+execution for observation when required.
+
+**Exit.** Check replacement by a writing or collecting body, retained
+closures, suspended tasks, failures following a write and storage exhaustion.
+Compare unobserved call counts and time against the existing route. Adopt
+only if E supports the added complexity. Otherwise remove the prototype
+and record the limiting cost. General VM inlining is not an LLVM prerequisite.
+
+#### NA05-E Workload and regression acceptance
+
+Run the [automated stability checks](#na05-optimization-stability) for
+each repair. The results below are diagnostic baselines. They do not
+establish automated coverage.
+
+**Second review baseline, 2026-12-16.** The new tiered, MIR and closure
+controls above used `777a453cf` on M1 Max arm64, macOS 26.6.2, rustc
+1.100.0 and Cranelift 0.137.1. Release libraries, default Cargo parallelism,
+source, jit and stdlib, checked stripped KBC, normal GC, cancellation off.
+Time warm execution in fresh serial processes with balanced order. Exclude
+source compilation, verification, linking and first call. Probe tier
+selection separately from timing. For MIR and closures, use four processes
+per variant, one warm batch and five batches of six entries. Take the
+median of process medians. Vec JIT ranges were 56.56–58.81 and
+6738.81–6869.47 µs. The standalone callback loops start at zero and
+run 50,003 iterations. Tiered used two processes per order and five
+batches of 20 calls after warmup. These diagnostics isolate sensitivity
+to the inputs. They do not predict whole-application gains. LLVM execution
+and other platforms were outside this review.
+
+**Hash table hits.** Inserting 17 into [HashSet](../library/std/std/collections/hash/set.kgr)
+1,000 times returns length one. Compact still constructs a replacement
+`HashRow` and calls Buffer write on a hit. [HashMap lookup](../library/std/std/collections/hash.kgr)
+also converts a bucket to a dense index and back to reload the row.
+Measure probes, row reads, writes, allocations, GC and steady time.
+Share one guarded search in the table. Distinguish insert-if-absent from
+value replacement and let reads consume a hit directly. [OpenJDK 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/java.base/share/classes/java/util/HashMap.java#L626-L633)
+reuses the matched node. Preserve the original key, value admission,
+probe cleanup, revision rules and reentrant equality. Require no replacement
+on a Set hit and no extra hash or equality call on a miss. Check collisions,
+map replacement, reload and growth failure. Savings remain unmeasured.
+
+**String interpolation.** [StrConcatN](../crates/kagari-bytecode/src/word.rs)
+fuses dispatch but [still constructs the temporary array](../crates/kagari-runtime/src/vm/strings.rs).
+Measure fragment count, allocation, copied bytes and GC for short and long
+inputs. [Go 1.24](https://github.com/golang/go/blob/go1.24.0/src/runtime/string.go#L24-L56)
+sizes and copies from a fragment slice. Kagari's current opcode promises
+an initialized array local. Keep it under fixed KBC. If measurements
+justify a different contract, record a coordinated compiler, verifier,
+root map, VM and native design here before changing that promise. Cover
+once-only Display order, observable array reads, allocation failure, GC
+between phases, cancellation and [interpolation tests](../crates/kagari-runtime/src/vm/tests/interpolation.rs).
+Close this review with a measured decision. No format change is implied.
+
+For every candidate select an independent workload and a counterexample
+before tuning. Select operations by verified semantics and cost. Reject
+rules keyed to benchmark names, source paths or constants and instruction
+sequences unique to a workload. Keep diagnostic rewrites outside the scored
+programs.
+
+| Workload | Positive evidence and control |
+| --- | --- |
+| Game logic | Trace a player lookup and damage update through aliases, missing players and changed bindings. Use [ray sampling](../examples/numeric-sampling.kgr) for hit/miss paths with a boxed `f64` payload. |
+| Collections and enums | Exercise [Vec and iterator operations](../benchmarks/suites/matched/micro_ops/abstraction.kgr), [enum and result chains](../benchmarks/suites/matched/micro_ops/data.kgr) and [HashMap lookup](../library/std/std/collections/hash.kgr). Check empty, populated and reentrant cases, including user-defined equality. |
+| Runtime boundaries | Force collection, Host reentry and cancellation around a committed prefix. Verify original failure locations, root release and actor reuse across adoption and resume. |
+| Regression screen | Diagnose Towers and DeltaBlue independently. Keep unrelated arithmetic and allocation controls. Review all 14 checked AWFY cases at integrated acceptance under the [scorecard](#scorecard). |
+
+**Decision.** Require a measured reduction in the intended work and a
+repeatable benefit outside the motivating benchmark. Record regressions,
+variation and costs at unaffected sites. Investigate unexpected slowdowns
+with a matched control. Narrow or remove a path if gains stay isolated
+or recovery and maintenance costs outweigh them. Record adopted, revised
+or rejected status with the evidence under the owning step. Keep full
+backend and platform matrices in CI.
+
+Hold KBC format fixed. Compare before/after MIR, Compact,
 prepared VM operations and generated code on source and stripped inputs.
-With JIT disabled, demonstrate fewer executed reads on both positive cases.
-Count actual fast-path work separately when observation disables substitution.
+With JIT disabled, demonstrate fewer executed field reads in B's loop
+and across C's call. Measure changes in dispatches, calls, checks, allocations
+and charged bytes where relevant. Count actual fast-path work separately
+when observation disables substitution.
 Time unobserved VM execution and report short-loop and collection regressions
 alongside steady-state gains. Separate build, bytes, verification, VM link,
 peak memory and JIT preparation. Keep [input experiments](#compact-and-ssa-reconstruction)
