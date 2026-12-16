@@ -510,6 +510,45 @@ distinct nonzero sentinels in RCX, RDX, R8 and R9. All returned intact.
 This checks the register contract only. Windows guard page growth,
 production object integration, complete stack evidence and CI remain open.
 
+### LA00 linked machine evidence
+
+**Decision.** From scratch, keep machine correspondence in the
+[Windows producer](../crates/kagari-codegen-llvm/src/win64.rs). LLVM
+22.1.8 reports fixed stack bytes after register allocation. Use
+llvm-remarkutil count grouped by function and numeric argument on
+the prologepilog StackSize analysis. Give each function its own COFF
+section and disable ICF. Read final exports, executable bytes and
+[AMD64 exception records](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170)
+with object 0.40.0. Compare the section to the linked extent and
+follow a stack probe relocation to the separately assembled leaf.
+Match every selected wire, rejecting missing, extra or inconsistent
+outputs. No pattern matching on disassembly in the producer.
+
+The [unwind reader](../crates/kagari-codegen-llvm/src/win64/unwind.rs)
+counts pushes and allocations, skipping saves into already charged
+storage. Frameless leaves may lack an unwind record. Report the fixed
+frame plus two return addresses for entry and a potential call into
+Runtime. The probe's transient return address fits this bound. This
+argument relies on the scalar emitter having only fixed storage, no
+native callees beyond the probe and no callback except Runtime poll.
+[Runtime admission](../crates/kagari-runtime/src/vm/jit.rs) separately
+reserves helper headroom. Revisit the call graph before LA03. This
+checks the trusted producer's outputs, without certifying arbitrary code.
+
+**Evidence.** Set KAGARI_LLVM_BIN and, if installed separately,
+KAGARI_LLD_LINK to the pinned tool paths. Run
+`cargo test --locked -p kagari-bench --example llvm_ir -- --include-ignored`
+and repeat stripped_scalar_execution with cancellation as above.
+The [machine controls](../benchmarks/examples/llvm_ir/tests/windows.rs)
+passed for stripped KBC under both arithmetic policies. Omitting a
+stack report and altering a leaf's size failed at the intended checks.
+A separate 8192-byte escaping local exercised a sparse export,
+ALLOC_LARGE and the relocated probe. Changing just the returned
+constant kept the stack report but failed the linked text comparison.
+Scoped backend and SDK graphs and all local gates passed. The existing
+sema graph failure remains. SDK orchestration, Windows execution and CI
+remain open. No bundle is published by this prototype.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

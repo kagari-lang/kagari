@@ -1,5 +1,7 @@
 //! Execute only this repository's fixed fixture, never a user-supplied module.
-use super::{CallPolicy, emit_ir, module, project_image};
+mod windows;
+
+use super::{CallPolicy, emit_ir, project_image};
 use kagari::engine::{
     core_engine,
     source::{self, ArtifactOptions, SourceSession},
@@ -9,90 +11,14 @@ use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_exec::{
     abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_CANCELLED, JIT_STATUS_OK},
     ids::FunctionRef,
-    jit::{JitEntryFn, JitTrap, JitVmCtx, PollSite},
+    jit::{JitBody, JitEntryFn, JitTrap, JitVmCtx, PollSite},
     native_bundle::symbol,
 };
 use kagari_runtime::error::RuntimeErrorKind;
 use kagari_source::source::SourceFile;
 use kagari_types::arithmetic::OverflowPolicy;
 use libloading::Library;
-use std::{env, ffi::c_void, fs, path::Path, process::Command, ptr};
-
-fn compile(dir: &Path, ir: String) -> Library {
-    let bin = env::var_os("KAGARI_LLVM_BIN").expect("path to LLVM 22.1.8 bin");
-    let tool = |name: &str, args: &[&str]| {
-        assert!(
-            Command::new(Path::new(&bin).join(name))
-                .current_dir(dir)
-                .args(args)
-                .status()
-                .unwrap()
-                .success(),
-            "{name}"
-        );
-    };
-    fs::write(dir.join("scalar.ll"), ir).unwrap();
-    tool(
-        "opt",
-        &[
-            "-verify-each",
-            "-passes=default<O2>",
-            "-S",
-            "scalar.ll",
-            "-o",
-            "checked.ll",
-        ],
-    );
-    if cfg!(all(
-        target_os = "windows",
-        target_arch = "x86_64",
-        target_env = "msvc"
-    )) {
-        tool(
-            "llc",
-            &[
-                "-mcpu=x86-64",
-                "-mattr=+sse2",
-                "-O2",
-                "-filetype=obj",
-                "checked.ll",
-                "-o",
-                "scalar.obj",
-            ],
-        );
-        tool(
-            "lld-link",
-            &[
-                "/dll",
-                "/noentry",
-                "/nodefaultlib",
-                "/machine:x64",
-                "/noimplib",
-                "/out:scalar.dll",
-                "/export:kagari_compact_0",
-                "/export:kagari_compact_1",
-                "/export:kagari_compact_2",
-                "scalar.obj",
-            ],
-        );
-    } else {
-        // Retarget only the test module to the local 64-bit C ABI.
-        tool(
-            "clang",
-            &[
-                "-O2",
-                "-shared",
-                "-Wno-override-module",
-                "checked.ll",
-                "-o",
-                "scalar.dll",
-            ],
-        );
-    }
-    // SAFETY: the library is built locally from the fixed scalar fixture
-    // inside a fresh private directory and has no user-defined constructors.
-    unsafe { Library::new(dir.join("scalar.dll")).unwrap() }
-}
+use std::{ffi::c_void, ptr};
 
 #[derive(Default)]
 struct Probe {
@@ -150,15 +76,19 @@ fn invoke(
 
 const SCALAR: &str = include_str!("../../tests/fixtures/llvm/scalar.kgr");
 
-#[test]
-fn sparse_selection_preserves_wire_ids_and_cancellation_is_fatal() {
-    let cancel = CancellationToken::default();
-    let session = SourceSession::core(None, &cancel).unwrap();
+fn scalar_bodies(cancel: &CancellationToken) -> Vec<Option<JitBody>> {
+    let session = SourceSession::core(None, cancel).unwrap();
     let checked = session
         .compile_source(SourceFile::new("memory:///scalar.kgr", SCALAR))
         .unwrap();
     let verified = source::prepare(&checked, &Default::default()).unwrap();
-    let mut bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    project_image(&verified, CallPolicy::Canonical, cancel).unwrap()
+}
+
+#[test]
+fn sparse_selection_preserves_wire_ids_and_cancellation_is_fatal() {
+    let cancel = CancellationToken::default();
+    let mut bodies = scalar_bodies(&cancel);
     bodies[1] = None;
     let ir = emit_ir(&bodies, &cancel).unwrap();
     let exports: Vec<_> = ir
@@ -188,7 +118,8 @@ fn stripped_scalar_execution() {
             .unwrap();
         let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
-        let library = compile(dir.path(), module(&artifact, &cancel).unwrap());
+        let selected = project_image(artifact.program(), CallPolicy::Canonical, &cancel).unwrap();
+        let library = windows::compile(dir.path(), &selected, &cancel);
         let (verified, text) = artifact.into_parts();
         assert!(text.is_none());
         let oracles = ["compute", "ratio", "remain"].map(|name| {
