@@ -653,16 +653,24 @@ impl BodyLowering<'_> {
                 let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
                 let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
                 self.require(enabled, miss);
-                self.spill_window(args.scalars)?;
+                let scalars = self.spill_window(args.scalars)?;
+                let base = self.roots();
+                let refs = self.builder.ins().iadd_imm_s(base, i64::from(receiver) * 8);
+                let pending = self.pending_depth();
                 let sig = abi::import_callback(
                     self.module,
                     &mut self.builder,
-                    [self.pointer, types::I32, types::I32, types::I32],
+                    [
+                        self.pointer,
+                        types::I32,
+                        self.pointer,
+                        self.pointer,
+                        self.pointer,
+                    ],
                     self.pointer,
                 );
-                let [target, refs, scalars] = [slot, receiver, u32::from(args.scalars.base)]
-                    .map(|n| self.builder.ins().iconst(types::I32, i64::from(n)));
-                let slot = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars]);
+                let target = self.builder.ins().iconst(types::I32, i64::from(slot));
+                let slot = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars, pending]);
                 let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
                 self.require(valid, miss);
                 if let Some(dst) = dst {

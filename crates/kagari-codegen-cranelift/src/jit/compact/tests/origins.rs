@@ -313,7 +313,9 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
 #[test]
 fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roots() {
     unsafe extern "C" fn back(_: *mut c_void, site: usize) -> i32 {
-        if site == PollSite::ForLoopBackEdge(1).encode() {
+        if site == PollSite::ForLoopBackEdge(1).encode()
+            || site == PollSite::Instruction(12).encode()
+        {
             JIT_STATUS_OK
         } else {
             JIT_STATUS_ENGINE_FAULT
@@ -476,6 +478,18 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     dirty.extend((1..40).map(|dst| CopyRoot { src: 0, dst }));
     let mut dirty = body(40, 0, dirty, done()).unwrap();
     dirty.ssa.homes = (0..40).map(Root).collect();
+    // Exercise a successful poll while borrowing the renewed window.
+    // The public adapter must still retire roots from its own base.
+    dirty.blocks[0].terminator = Jump {
+        target: 1,
+        poll: Some(12),
+    };
+    dirty.blocks.push(JitBlock {
+        parameters: Default::default(),
+        staged_entry: 0,
+        instructions: vec![],
+        terminator: done(),
+    });
     let mut outer = body(33, 1, vec![call(3, 1, [33, 2], 1, 2)], done()).unwrap();
     outer.slots = vec![I32; 2];
     // The second iteration must copy the new root through the same header
@@ -627,6 +641,17 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     struct Renewal {
         banks: JitBanks,
         fresh: *mut *mut c_void,
+        observed: Option<(usize, *mut *mut c_void)>,
+    }
+
+    unsafe extern "C" fn observe(runtime: *mut c_void, site: usize) -> i32 {
+        // SAFETY: entry four borrows this renewal through its child.
+        let state = unsafe { &mut *runtime.cast::<Renewal>() };
+        if site != PollSite::Instruction(12).encode() || state.observed.is_some() {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        state.observed = Some((state.banks.pending, state.banks.roots));
+        JIT_STATUS_OK
     }
 
     unsafe extern "C" fn renew(runtime: *mut c_void, pc: usize) -> i32 {
@@ -650,8 +675,9 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
 
     let mut previous = [ptr::null_mut(); 41];
     previous[0] = held;
-    let mut fresh = [ptr::null_mut(); 41];
+    let mut fresh = [ptr::null_mut(); 42];
     fresh[0] = held;
+    fresh[41] = other;
     let mut site = u32::MAX;
     let mut renewal = Renewal {
         banks: JitBanks {
@@ -661,10 +687,11 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             ..JitBanks::default()
         },
         fresh: fresh.as_mut_ptr(),
+        observed: None,
     };
     let mut ctx = JitVmCtx::new(
         ptr::from_mut(&mut renewal).cast(),
-        unexpected_poll,
+        observe,
         unexpected_call,
         renew,
     );
@@ -681,10 +708,16 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     };
     assert_eq!((status, site), (JIT_STATUS_OK, 4));
     assert_eq!(ctx.direct_entries, counted_private(1));
+    assert_eq!(
+        renewal.observed,
+        EXECUTION_CANCELLATION.then_some((1, fresh.as_mut_ptr().wrapping_add(1)))
+    );
     assert_eq!(renewal.banks.pending, 0);
+    assert_eq!(renewal.banks.roots, fresh.as_mut_ptr());
     assert_eq!(previous, [other; 41]);
     assert_eq!(fresh[0], held);
-    assert_eq!(fresh[1..], [ptr::null_mut(); 40]);
+    assert_eq!(fresh[1..41], [ptr::null_mut(); 40]);
+    assert_eq!(fresh[41], other);
 }
 
 #[test]

@@ -510,8 +510,9 @@ use the high end of spare Scratch frame storage. Each pending edge
 reserves a whole slot. Reading the next PC before writing the next
 caller from the low end preserves the unread suffix because a frame
 holds at least one PC. The [private return protocol](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
-checks failure and publication independently. Only a successful
-unpublished return can pop a pending PC and reuse its old roots.
+distinguishes unpublished success from published completion and
+failure. Only unpublished success can reuse the caller's previous
+root base and depth without a Runtime transition.
 
 ### Entry and private calls
 
@@ -4576,6 +4577,120 @@ actual division fault. No new backend matching or write access.
 The existing mixed getter, alias, retained trap, single-use admission
 and ordered store cases passed locally with ordinary, counted and
 cancellation JITs, along with the implementation gates. CI pending.
+
+### NA05 private frame arguments
+
+On `382f8b6da`, [Storage](../benchmarks/suites/awfy/micro/storage.kgr)
+passed a typed depth but wrote its new root pointer and pending count
+into shared memory before each recursive call at word 138. The return
+reloaded the count, tested status and depth separately and wrote both
+words back. An unpublished child cannot have moved either bank.
+The caller already owns the correct addresses. Only 162,496 of
+5,462,001 private entries materialize a frame.
+
+**Control.** M1 Max, 32 GiB, macOS 26.6.2, Rust 1.100.0, default
+parallelism. Hand CLIF 0.137.1 SpeedAndSize, native C convention,
+locked Release dependencies linked with `rustc -O`. Compile once,
+two warmups and six alternating samples of 1,000 depth-seven trees.
+Check count increments, depth decrement, RNG multiply and add, ten
+leaf lengths and ordered four-child construction. Use preallocated
+16/32/48/64/128 byte classes, active bitmap words with 64-slot
+refill and checked stride charge. Reset the pools and seed 74755
+per tree. Check all 5,461 distinct objects, headers, links, 4,096
+leaf lengths by histogram, last seed and 346,416 charged bytes.
+Reject a 47-byte ceiling, one level too little credit and initial
+MAX count at the expected prefix. No collection, reentry, publication
+or error attribution in this diagnostic.
+
+Direct recursion took 64.93 ms. Recording each PC, transferring two
+references, protecting the parent array and switching shared bases
+took 85.34 ms. Adding six nulls took 86.17 ms. In the separate
+two-result control with all six clears, switching through memory
+took 88.52 ms and passing base and depth directly took 74.45 ms
+(2,508 / 2,652 bytes). Keep initialization intact.
+
+**From scratch** keep the continuation in its owner. Go 1.27.3
+[starts from saved state](https://github.com/golang/go/blob/go1.27.3/src/runtime/traceback.go#L133-L175)
+and [recovers callers](https://github.com/golang/go/blob/go1.27.3/src/runtime/traceback.go#L445-L505)
+from return PCs and frame metadata on a stopped stack. Kagari can
+move Scratch on reentry and does not walk native frames. Keep the
+ordered PC words and live shadow slots. Pass the actual root base and
+unpublished depth alongside credit on [framed edges](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs).
+An unpublished success returns zero control. Increment the Runtime
+control on other framed exits so word zero remains representable.
+Leave unframed exports, C entries, verified PCs and faults intact.
+
+A [handoff](../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
+exposes the youngest private frame. A child fault owns that state
+through completion. Successful callbacks renew addresses and reset
+depth, including scalar tail restarts. Successful polls restore the
+published prefix. [Native leaves](../crates/kagari-runtime/src/vm/jit.rs)
+borrow the actual argument addresses and depth without changing the
+prefix. Rebuild same-process JIT users for the callback signature.
+Standalone AOT still uses its ordinary platform entry.
+
+**Design checks.** Rechecked the [earlier pressure result](jit-v2-architecture-design.md#what-the-isolated-trials-rule-out).
+Using all ones for private success made Permute spill the sentinel
+across its loop. Zero produces a single `cbnz` after the recursive
+call. This alone did not shrink the frame. Conditional projection at
+every exit also grew Storage from 152 to 190 input CLIF blocks and
+Bounce from 1,683 to 2,093. Four alternating seven-link pairs gave
+5.7–9.8% higher median preparation across Bounce, Storage, CD and
+Havlak. A banked frame already proves the prefix exists. Only scalar
+entries with opaque public callback state need a depth guard.
+The input block counts are back to 152 and 1,683. The extra depth
+is still live across loops. Permute spills a constant one across
+the loop after register allocation even with the direct return branch.
+
+**Execution.** Against `382f8b6da`, same locked toolchain and host,
+ordinary workspace Release benchmark SDK with checked arithmetic,
+eager JIT, normal GC and single-thread execution. The intervening
+interface fix has no suppliers in these four programs. Run
+`benchmarks/tools/awfy_pair.py` with full JIT, four alternating pairs,
+three warmups and nine samples, cached baseline and cold candidate
+with identical checked artifacts. All route probes fully native.
+Inspect plain backend dumps separately. Recursive text and stack
+are for the private function alone, Bounce for the benchmark body.
+
+| Input | Median ms | Paired ratio and range | Bytes | Frame |
+| --- | ---: | ---: | ---: | ---: |
+| Permute | 28.69 / 25.77 | 0.899 (0.896–0.907) | 1,520 / 1,644 | 128 / 144 |
+| Towers | 45.94 / 44.09 | 0.966 (0.958–0.980) | 2,260 / 2,232 | 112 / 128 |
+| Bounce | 23.90 / 23.39 | 0.996 (0.948–1.016) | 35,416 / 32,552 | 112 / 112 |
+| Storage | 140.81 / 128.05 | 0.915 (0.896–0.923) | 4,256 / 4,440 | 112 / 112 |
+
+All deterministic JIT metrics matched in separate counted runs with
+two warmups and one sample, including allocations, publication, GC roots,
+edge counts and retained space. Storage still executes the word 138
+call, now followed by `cbnz` with no shared depth reload. Compare
+word 140 and the checked increment against the incoming SSA guards
+next. Keep the residual gap to the hand control open. Its preallocated
+pools cannot measure Runtime's necessary work.
+
+Repeat the [separate preparation protocol](#na04-consuming-the-linked-bitmap).
+Median verify and link times in ms, paired link ratio ranges and SDK text.
+
+| Input | Verify | Link | Link ratio range | Native bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Bounce | 5.70 / 5.75 | 39.82 / 40.39 | 0.999–1.067 | 61,416 / 58,776 |
+| Storage | 0.44 / 0.47 | 4.57 / 4.99 | 1.042–1.106 | 9,672 / 9,996 |
+| CD | 24.27 / 24.55 | 110.52 / 116.74 | 1.035–1.070 | 175,672 / 180,920 |
+| Havlak | 12.99 / 13.04 | 88.23 / 93.44 | 1.041–1.067 | 149,712 / 155,436 |
+
+Keep the link regressions and extra stack pressure open. Repeated
+cold handoff stores are still visible in final code. Reassess
+their placement with shared exits before increasing expansion.
+
+**Local checks.** Strengthened the [wide child](../crates/kagari-codegen-cranelift/src/jit/compact/tests/origins.rs)
+after relocation. A polled child must expose the new base plus one
+and depth one, then restore the new parent base and leave the word
+past the admitted window untouched. Both backend configurations
+passed calls, origins and substitution. Runtime stack, overlap and
+trap checks and 39 SDK cases each under ordinary, counted and
+cancellation builds passed, including renewal, Guard ownership,
+Host reentry, Buffer and String leaves, retained interfaces and
+tiered publication. Local implementation gates passed. Platform,
+full CI and final performance acceptance remain open.
 
 ### Evidence at each checkpoint
 

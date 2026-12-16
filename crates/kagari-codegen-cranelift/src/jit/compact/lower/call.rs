@@ -468,6 +468,7 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(restart);
         let yes = self.builder.ins().iconst(types::I8, 1);
         self.builder.def_var(self.calls.restarted, yes);
+        self.reset_depth();
         // Only the scalar SSA homes are live on restart. Each later
         // effect stages its own inputs before exposing them to Runtime.
         for index in 0..self.calls.param_count {

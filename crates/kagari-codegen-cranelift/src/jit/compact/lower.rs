@@ -142,7 +142,16 @@ pub(super) fn define_linked(
     let calls = CallLowering::new(&mut builder, credit, body)?;
 
     let root_base = credit.map(|_| builder.declare_var(pointer));
+    let pending = declared.filter(|core| core.framed()).map(|_| {
+        let depth = builder.declare_var(pointer);
+        let params = builder.block_params(prologue);
+        let (base, count) = (params[2], params[3]);
+        builder.def_var(root_base.expect("framed entry"), base);
+        builder.def_var(depth, count);
+        depth
+    });
     let mut lower = BodyLowering {
+        pending,
         maps: output.maps(),
         plan,
         cancel,
@@ -312,6 +321,7 @@ struct BodyLowering<'a> {
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     root_base: Option<Variable>,
+    pending: Option<Variable>,
     root_bindings: Vec<Root>,
     sync_masks: Vec<u64>,
     outgoing_refs: Range<u32>,
@@ -410,6 +420,11 @@ impl<'a> BodyLowering<'a> {
         } else {
             let word = self.builder.ins().uextend(types::I64, status);
             let failure = self.builder.ins().ishl_imm_u(word, 32);
+            let failure = if self.pending.is_some() {
+                abi::framed_control(&mut self.builder, failure)
+            } else {
+                failure
+            };
             self.builder.ins().return_(&[origin, failure]);
         }
     }
@@ -738,6 +753,7 @@ impl<'a> BodyLowering<'a> {
         } else {
             self.publish_roots(pc)?;
             self.prepare_outgoing()?;
+            self.expose_frame();
             self.builder.ins().jump(self.error, &[status.into()]);
         }
         self.builder.set_srcloc(SourceLoc::default());
@@ -794,6 +810,11 @@ impl<'a> BodyLowering<'a> {
         target: ir::Value,
         args: &[ir::Value],
     ) -> ir::Value {
+        // Finish observes the child, even on failure. Never overwrite
+        // its publication with the suspended caller's old addresses.
+        if matches!(site, Transition::Call(_) | Transition::Effect(_)) {
+            self.expose_frame();
+        }
         let call = self.builder.ins().call_indirect(signature, target, args);
         self.mark_call(call, site);
         self.builder.inst_results(call)[0]
@@ -835,8 +856,10 @@ impl<'a> BodyLowering<'a> {
             .builder
             .ins()
             .iconst(self.pointer, site.encode() as i64);
+        let saved = self.expose_poll();
         let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
         self.check_status(status);
+        self.restore_poll(saved);
         Ok(())
     }
 
@@ -896,6 +919,14 @@ impl<'a> BodyLowering<'a> {
                 }
             };
             let code = self.builder.ins().iconst(types::I64, control);
+            let code = if let Some(depth) = self.pending {
+                let pending = self.builder.use_var(depth);
+                let code = abi::framed_control(&mut self.builder, code);
+                let private = self.builder.ins().iconst(types::I64, 0);
+                self.builder.ins().select(pending, private, code)
+            } else {
+                code
+            };
             self.builder.ins().return_(&[bits, code]);
         }
         Ok(())
