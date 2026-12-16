@@ -1,34 +1,30 @@
-use super::{AotBuild, AotError, BUILD_CONTRACT};
+use super::{AotBuild, AotError, Export, Product};
 use crate::aot::TestDirectory;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::native_bundle::{IMAGE_FILE, NativeBody, NativeBundleManifest, UpdateMode};
+use kagari_codegen::object::{NativeObjectProduct, ObjectBody};
+use kagari_exec::native_bundle::IMAGE_FILE;
 use std::fs;
 
 fn build() -> AotBuild {
+    let body = |code_bytes| {
+        Some(ObjectBody {
+            stack_bytes: 128,
+            code_bytes,
+        })
+    };
     AotBuild {
-        object: vec![1, 2],
+        product: Product::Cranelift(NativeObjectProduct {
+            bytes: vec![1, 2],
+            bodies: vec![body(2), None, body(3)],
+        }),
         bytecode: vec![3, 4],
-        manifest: NativeBundleManifest::new(
-            BUILD_CONTRACT,
-            UpdateMode::Reloadable,
-            [0; 32],
-            vec![
-                NativeBody {
-                    function: 0,
-                    module: 0,
-                    entry_pc: 0,
-                    stack_bytes: 128,
-                    code_bytes: 2,
-                },
-                NativeBody {
-                    function: 2,
-                    module: 0,
-                    entry_pc: 0,
-                    stack_bytes: 128,
-                    code_bytes: 3,
-                },
-            ],
-        ),
+        exports: [0, 2]
+            .map(|function| Export {
+                function,
+                module: 0,
+                entry_pc: 0,
+            })
+            .into(),
         has_normal_entry: true,
     }
 }
@@ -53,10 +49,11 @@ fn failed_link_and_cancellation_leave_no_partial_deployment() {
     assert!(cancelled.is_err());
     assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
     build()
-        .publish_with(&output, &cancel, |object, exports, image| {
-            assert_eq!(fs::read(object)?, [1, 2]);
+        .publish_with(&output, &cancel, |work, probe, image| {
+            assert!(!probe);
+            assert_eq!(fs::read(work.join("program.obj"))?, [1, 2]);
             assert_eq!(
-                fs::read_to_string(exports)?,
+                fs::read_to_string(work.join("program.def"))?,
                 "EXPORTS\n  kagari_compact_0\n  kagari_compact_2\n"
             );
             fs::write(image, b"original")?;

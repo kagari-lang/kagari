@@ -16,7 +16,10 @@ fn collect(path: &Path, paths: &mut Vec<PathBuf>) {
         let path = entry.expect("source entry").path();
         if path.is_dir() {
             collect(&path, paths);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
+        } else if path
+            .extension()
+            .is_some_and(|ext| ext == "rs" || ext == "s")
+        {
             paths.push(path);
         }
     }
@@ -64,6 +67,7 @@ fn fingerprint() {
         "kagari-compiler",
         "kagari-codegen",
         "kagari-codegen-cranelift",
+        "kagari-codegen-llvm",
         "kagari",
     ] {
         let dir = root.join("crates").join(name);

@@ -8,7 +8,7 @@ use crate::{
     report::{Color, MessageFormat, terminal::Progress},
 };
 use clap::{
-    ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand,
+    ArgMatches, Args, CommandFactory, Error, FromArgMatches, Parser, Subcommand, ValueEnum,
     builder::{NonEmptyStringValueParser, PathBufValueParser, TypedValueParser},
     error::{ContextKind, ContextValue, ErrorKind},
 };
@@ -103,6 +103,7 @@ pub(crate) enum Command {
         options: FormatArgs,
     },
     BuildAot {
+        backend: AotProducer,
         source: PathBuf,
         script: ScriptBuild,
         output: PathBuf,
@@ -400,6 +401,14 @@ struct RunArgs {
     diagnostics: OutputOptions,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, ValueEnum)]
+pub(crate) enum AotProducer {
+    /// Reloadable Windows x64 installation.
+    Cranelift,
+    /// Static Windows x64 installation with LLVM 22.1.8.
+    Llvm,
+}
+
 #[derive(Args)]
 #[command(
     after_help = "A standalone build defaults to <stem>.kbc next to the source or <stem>.kapp with --app. Project outputs default to <workspace>/target/kagari/<profile>. Use the immutable paths reported together for each root. Pass each dependency to run or inspect with --dep PATH. Use -p NAME to select one application root."
@@ -414,8 +423,8 @@ struct BuildArgs {
     app: bool,
 
     /// Build a native bundle (Cargo feature: aot). KAGARI_AOT_LINKER selects the linker.
-    #[arg(long, requires_all = ["target", "output"])]
-    aot: bool,
+    #[arg(long, value_enum, num_args = 0..=1, require_equals = true, default_missing_value = "cranelift", requires_all = ["target", "output"])]
+    aot: Option<AotProducer>,
 
     /// Set the standalone output path or export a copy of one project root. With --aot, supply a directory.
     #[arg(short, long, value_name = "PATH")]
@@ -665,7 +674,7 @@ impl BuildArgs {
         } else {
             ArtifactKind::Package
         };
-        if !self.aot
+        if self.aot.is_none()
             && let Some(path) = &self.output
             && path.extension() != Some(OsStr::new(kind.extension()))
         {
@@ -690,8 +699,9 @@ impl BuildArgs {
             });
         };
         require_source(&source, "build")?;
-        if self.aot {
+        if let Some(backend) = self.aot {
             Ok(Command::BuildAot {
+                backend,
                 script: self.script,
                 source,
                 output: self.output.expect("--aot requires an output directory"),

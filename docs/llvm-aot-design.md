@@ -1,8 +1,9 @@
 # LLVM AOT for Kagari
 
 **Deployment track, LA00–LA09.** The [unified migration](native-execution-architecture-design.md#migration-and-acceptance)
-owns shared execution contracts and timing of integration. The LLVM scalar prototype
-emits diagnostic IR. SDK options and publication remain open. [AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
+owns shared execution contracts and timing of integration. The scalar producer
+can publish Static Windows bundles. Windows execution remains to be validated.
+[AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
 [execution](spec/execution.md) and [module activation](spec/module-activation.md)
 remain authoritative. This proposal covers offline production builds.
 
@@ -108,8 +109,8 @@ portable IR, a second verifier or a backend dependency on MIR.
 | `kagari` and `kg` | Choose producer and target, apply coverage policy, link, validate and publish. Keep file and process orchestration out of Runtime. |
 | `kagari-runtime` | Link providers, select implementations, admit frames, enforce limits, own roots, traps, leases and publication. |
 
-The current [builder](../crates/kagari/src/program/aot.rs) instantiates a
-specific producer and requires every projected body to have output.
+The [builder](../crates/kagari/src/program/aot.rs) selects a producer.
+Cranelift requires every projected body to have output.
 The [loader's eligibility check](../crates/kagari-bytecode/src/native/bundle.rs)
 already accepts sparse verified records. Compute an explicit emission set
 before invoking LLVM. Check the output against that set. An unsupported
@@ -373,7 +374,7 @@ alongside deployment results. Both are required for final acceptance.
 
 ## Implementation and evidence
 
-LA00 is active. LA00–LA02 establish a deployable scalar slice.
+LA02 is active. LA00–LA02 establish a deployable scalar slice.
 These can proceed independently of the JIT redesign. Keep source-free
 verification, the interpreter and existing deployment operational throughout.
 
@@ -692,6 +693,31 @@ and check actual coverage against the independent expected omissions.
 All seven LLVM cases, the cancellation scalar execution, scoped backend
 and loader graphs and local gates passed. Windows execution, end-to-end
 publication, the sema graph issue and CI remain open.
+
+### LA02 SDK publication
+
+**Decision.** From scratch, keep a single publisher for both producers.
+Cranelift supplies body evidence with its object. LLVM needs the linked
+DLL to determine the same facts. Prepare the exact exports once, keep
+the verified KBC and release projected SSA. Form the manifest only after
+the producer has accounted for all selected machine bodies. The SDK
+owns the private work directory, definition file, linker, bounded image
+read and final rename. The build fingerprint includes LLVM source and
+the stack probe. Keep the serving graph free of either backend.
+
+**Evidence.** On the Apple Silicon build host, set KAGARI_LLVM_BIN and
+KAGARI_AOT_LINKER to the pinned bin directory and lld-link. Run
+`cargo test --locked -p kagari --features aot-build --lib aot:: -- --include-ignored`.
+The [stripped two-module package](../crates/kagari/src/aot/compact/tests.rs)
+kept the exact KBC and selected only answer. Its calling main needs
+interpretation. All three SDK tests passed. Building scalar-main and
+scalar-overflow with `kg build --aot=llvm` produced Windows x64 bundles.
+The first exported kagari_compact_0. A wrong linker version and a test
+linker reporting success with an invalid DOS header both failed without
+leaving a destination or staging directory. Nine CLI parsing cases,
+loader-only and builder-only SDK checks, scoped graphs, structure,
+format, workspace all-target Clippy and diff checks passed. Real Windows
+execution and CI remain required. The sema graph issue is unchanged.
 
 ### Performance objectives
 
