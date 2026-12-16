@@ -47,7 +47,7 @@ def capture(pattern: str, text: str) -> str:
 
 
 def machine_code(text: str) -> bytes:
-    # Each control is a single straight-line function with one final ret.
+    # Each inspected extent has exactly one final return.
     chunks = re.findall(r"^\s*[0-9a-f]+: ((?:[0-9a-f]{2} )+).*", text, re.MULTILINE)
     code = bytes.fromhex("".join(chunks))
     assert code.endswith(b"\xc3") and text.count("retq") == 1
@@ -115,27 +115,47 @@ define i32 @{name}(ptr %c, ptr %in, ptr %out) nounwind uwtable {{
         assert stack >= 48
     exports = source.with_suffix(".def")
     exports.write_text(f"EXPORTS\n{name}\n", encoding="ascii")
-    link = subprocess.run([tools["lld-link"], "/dll", "/noentry", "/nodefaultlib", "/machine:x64",
-                           "/noimplib", f"/out:{dll}", f"/def:{exports}", obj],
-                          capture_output=True, text=True)
+    link = [tools["lld-link"], "/dll", "/noentry", "/nodefaultlib", "/machine:x64",
+            "/noimplib", f"/out:{dll}", f"/def:{exports}", obj]
     print(f"O{level} {name} frame={stack} text={len(code)} opt+llc={elapsed * 1000:.1f} ms", end=" ")
     if large:
-        assert re.search(r"IMAGE_REL_AMD64_REL32\s+__chkstk", asm)
-        assert link.returncode and "undefined symbol: __chkstk" in link.stderr + link.stdout
+        assert asm.count("IMAGE_REL_") == 1
+        relocation = int(capture(r"([0-9a-f]+):\s+IMAGE_REL_AMD64_REL32\s+__chkstk", asm), 16)
+        assert code[relocation - 1:relocation + 4] == b"\xe8\0\0\0\0"
+        missing = subprocess.run(link, capture_output=True, text=True)
+        assert missing.returncode and "undefined symbol: __chkstk" in missing.stderr + missing.stdout
         assert not dll.exists()
-        print("unresolved probe rejected")
-        return
-    assert "IMAGE_REL_" not in asm
-    if link.returncode:
-        raise RuntimeError(link.stdout + link.stderr)
+        probe = folder / "chkstk.obj"
+        run(tools["llvm-mc"], f"-triple={TRIPLE}", "-filetype=obj",
+            ROOT / "crates/kagari-codegen-llvm/src/win64/chkstk.s", "-o", probe)
+        helper = run(tools["llvm-objdump"], "-dr", probe)
+        assert "IMAGE_REL_" not in helper
+        helper_code = machine_code(helper)
+        link.append(probe)
+    else:
+        assert "IMAGE_REL_" not in asm
+    run(*link)
     image = run(tools["llvm-readobj"], "--file-headers", "--unwind", "--coff-exports", dll)
     assert int(capture(r"AddressOfEntryPoint: (0x\w+)", image), 16) == 0
     assert int(capture(r"\bImportTableRVA: (0x\w+)", image), 16) == 0
     assert capture(r"^  Name: (\w+)$", image) == name
     address = int(capture(r"ImageBase: (0x\w+)", image), 16) + int(capture(r"^  RVA: (0x\w+)$", image), 16)
-    linked = run(tools["llvm-objdump"], "-d", dll)
+
+    def disassemble(start: int, size: int) -> str:
+        return run(tools["llvm-objdump"], "-d", f"--start-address={start}",
+                   f"--stop-address={start + size}", dll)
+
+    linked = disassemble(address, len(code))
     assert int(capture(rf"^([0-9a-f]+) <{name}>:", linked), 16) == address
-    assert machine_code(linked) == code and frame(linked, image, False) == stack
+    if large:
+        # Check every byte except the one REL32 field. Follow that field
+        # to the actual helper, independently of section order and padding.
+        displacement = machine_code(linked)[relocation:relocation + 4]
+        target = address + relocation + 4 + int.from_bytes(displacement, "little", signed=True)
+        assert target + len(helper_code) <= address or address + len(code) <= target
+        assert machine_code(disassemble(target, len(helper_code))) == helper_code
+        code = code[:relocation] + displacement + code[relocation + 4:]
+    assert machine_code(linked) == code and frame(linked, image, large) == stack
     if stack:
         assert int(capture(r"StartAddress: \((0x\w+)\)", image), 16) == address
         assert int(capture(r"EndAddress: \((0x\w+)\)", image), 16) == address + len(code)
@@ -149,7 +169,7 @@ def main() -> None:
     parser.add_argument("--llvm-bin", type=Path, required=True)
     parser.add_argument("--lld-link", type=Path, required=True)
     args = parser.parse_args()
-    names = ["opt", "llc", "llvm-readobj", "llvm-objdump"]
+    names = ["opt", "llc", "llvm-mc", "llvm-readobj", "llvm-objdump"]
     tools = {name: args.llvm_bin / name for name in names}
     tools["lld-link"] = args.lld_link
     for path in tools.values():
