@@ -458,7 +458,7 @@ impl Execution<'_> {
                             InterfaceDispatch::CompletedNative(_) => {
                                 registers = self.scratch.registers(frame);
                             }
-                            InterfaceDispatch::Script if mode == InterfaceMode::Batch => {
+                            InterfaceDispatch::Script if matches!(mode, InterfaceMode::Batch) => {
                                 let entered = current!();
                                 resume!(entered, entered.pc);
                             }

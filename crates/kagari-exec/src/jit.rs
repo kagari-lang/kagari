@@ -75,7 +75,7 @@ pub enum Home {
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NativeSsa {
-    /// Local liveness at original operations and pending calls.
+    /// Local liveness at original operations and suspended calls.
     pub local_roots: Option<Arc<roots::LocalRoots>>,
     /// A local declaration supplies a definition's type and recovery
     /// offset. For a window join only the type is relevant.
@@ -1232,7 +1232,7 @@ impl JitEntry {
     /// stack bound, no frame publication, literals or stateful transitions.
     /// An attached map must match the exact local prefix and cover every
     /// root readable before replacement, including active operands until
-    /// the operation has transferred control to a pending child.
+    /// the callee owns the arguments and any receiver prefix.
     pub unsafe fn with_linkage(
         mut self,
         local_roots: Option<Arc<roots::LocalRoots>>,

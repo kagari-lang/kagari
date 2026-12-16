@@ -58,7 +58,8 @@ use crate::{
 };
 
 use super::{
-    Execution, Fault, FaultOrigin, Location, Returned, Vm, text::compare_utf8, valid_scalar,
+    CallFrame, Execution, Fault, FaultOrigin, Location, Returned, Scratch, Vm, text::compare_utf8,
+    valid_scalar,
 };
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
@@ -559,10 +560,39 @@ fn clear_dead(locals: &mut [GcSlot], roots: &LocalRoots, point: Point) {
     }
 }
 
+/// A map for an already published frame. It carries no bank pointer
+/// because admitting a child can move either bank.
+#[derive(Clone, Copy)]
+pub(super) struct ShadowRoots<'a> {
+    roots: Option<&'a LocalRoots>,
+    start: u32,
+    point: Point,
+}
+
+impl<'a> ShadowRoots<'a> {
+    fn new(image: Option<&'a JitImage>, frame: CallFrame, point: Point) -> Self {
+        Self {
+            roots: local_roots(image, frame.body),
+            start: frame.ref_base,
+            point,
+        }
+    }
+
+    pub(super) fn apply(self, scratch: &mut Scratch) {
+        if let Some(roots) = self.roots {
+            let start = self.start as usize;
+            clear_dead(
+                &mut scratch.refs[start..start + roots.locals],
+                roots,
+                self.point,
+            );
+        }
+    }
+}
+
 impl Invocation<'_, '_> {
     fn helper(
         &mut self,
-        operation: Option<usize>,
         run: impl FnOnce(&mut Execution<'_>, &mut FaultOrigin) -> Result<i32, Fault>,
     ) -> i32 {
         if self.stopped.is_some() {
@@ -593,18 +623,6 @@ impl Invocation<'_, '_> {
                             self.image,
                             self.execution,
                         )?;
-                    }
-                }
-                // Apply the input map once, before the helper can write
-                // new roots of its own (e.g. the parts of a concatenation).
-                // Finishes and failed polls do not start an operation.
-                if let Some(pc) = operation {
-                    let scratch = &mut self.execution.scratch;
-                    let frame = scratch.frames.last().expect("active native frame");
-                    if let Some(roots) = local_roots(self.image, frame.body) {
-                        let start = frame.ref_base as usize;
-                        let locals = &mut scratch.refs[start..start + roots.locals];
-                        clear_dead(locals, roots, Point::before(pc as u32));
                     }
                 }
                 let status = run(self.execution, &mut origin)?;
@@ -757,7 +775,7 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     let Err(fault) = state.execution.check_cancel() else {
         return JIT_STATUS_OK;
     };
-    state.helper(None, |execution, origin| {
+    state.helper(|execution, origin| {
         let (pc, poll_origin) = match site {
             PollSite::Instruction(pc) => (pc, FaultOrigin::Instruction),
             PollSite::ForLoopBackEdge(pc) => (pc, FaultOrigin::ForLoopBackEdge),
@@ -777,9 +795,10 @@ unsafe extern "C" fn native_call(
     // SAFETY: as for `native_poll`. The caller retains its own native stack
     // window and out pointer without exposing either to a nested call.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    state.helper(Some(pc), |execution, origin| {
+    let image = state.image;
+    state.helper(|execution, origin| {
         // SAFETY: this PC identifies the verified caller's live scalar window.
-        match unsafe { execution.call_from_jit(pc, args, origin) }? {
+        match unsafe { execution.call_from_jit(image, pc, args, origin) }? {
             None => Ok(JIT_STATUS_TAIL),
             Some(Returned::Unit | Returned::Ref(_)) => Ok(JIT_STATUS_OK),
             Some(Returned::Scalar(bits)) => {

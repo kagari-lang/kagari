@@ -366,3 +366,14 @@ pub fn choose(items: [i32], bias: i32, value: i32, mutate: bool) -> i32 {
         through(|n| bias - n, value)
     }
 }
+
+pub fn replace_capture(seed: i32, count: u64) -> i32 {
+    val first = [seed; count];
+    through(
+        |offset| {
+            val replacement = [first[0] + offset; count];
+            replacement[0]
+        },
+        5
+    )
+}

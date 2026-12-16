@@ -3257,6 +3257,36 @@ stateful transfer. Measure wide frames before changing root storage.
 Dynamic Runtime calls can still retain a last-use box until return.
 Check that handoff separately. No timing or AOT claim.
 
+### NA03 dynamic receiver ownership
+
+On 1ed883910, `replace_capture(17, 1440)` reached word 5 of its
+closure and failed to allocate on an 8 KiB heap. The first array's
+5,760-byte payload was dead in the closure. The caller still held
+the closure box and therefore every captured reference. The entry
+mask alone could not release that edge during a Runtime call.
+
+From scratch give every call one handoff, irrespective of the route.
+Use the same continuation position as a published machine child,
+after transferring Script arguments and captures or preparing the
+Native window. A [suspended caller](../crates/kagari-runtime/src/vm/jit.rs)
+keeps a map and base index across possible Scratch growth. Admission
+and target selection cannot collect. A failure before the transfer
+leaves the original roots intact. Effects continue to use the input
+position. Reuse their validated instruction index for dispatch.
+
+The [existing dynamic test](../crates/kagari/tests/compact_jit/reference_calls.rs)
+now returns 22 through Runtime and 34 unobserved. The older SDK
+array still reads 32 after both collections. On Arm64 the caller
+at word 8 calls the wrapper, whose word 1 selects the closure.
+The same dump and metrics procedure as above records two direct
+entries, two published parents and two finishes for one JIT entry
+from Runtime. Confirmed the polled route with three Runtime entries.
+Checked ten ordinary JIT cases, four with cancellation and seven
+artifact cases including Host interface reentry, reload, loans and
+trap cleanup. Structure, format, fixture format, workspace Clippy
+and diff passed. No performance claim. Mixed-stack diagnostics and
+platform CI remain open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

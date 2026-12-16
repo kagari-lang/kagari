@@ -1190,4 +1190,16 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
             .unwrap(),
         37
     );
+
+    // The closure is the only path back to the large original after
+    // its capture slot is consumed. Two such arrays cannot coexist.
+    let replace = program.bind::<(i32, u64), i32>("replace_capture").unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(replace, (17, 1440)).unwrap(), 22);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted), (3, 0));
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(replace, (29, 1440)).unwrap(), 34);
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
+    assert_eq!(actor.call(read, (&items,)).unwrap(), 32);
 }
