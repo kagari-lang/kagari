@@ -1,0 +1,152 @@
+//! Direct access to exact, initialized object tails. The verified operation
+//! owns storage eligibility. No interior address survives a callback.
+use super::{Function, width};
+use crate::{invalid, numeric::cast};
+use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_exec::{
+    heap::{self, ArrayKind},
+    jit::{ArrayBounds, FieldLayout, FieldShape, JitTrap, Transfer},
+};
+use std::fmt::Write;
+
+impl Function<'_> {
+    pub(super) fn field(
+        &mut self,
+        pc: usize,
+        receiver: u32,
+        layout: FieldLayout,
+        transfer: Transfer,
+    ) -> Result<(), BackendCompileError> {
+        let word = layout
+            .word(transfer)
+            .ok_or_else(|| invalid("invalid managed field transfer"))?;
+        if matches!(layout.shape, FieldShape::Variant(_)) {
+            return Err(BackendCompileError::unsupported("LLVM variant field guard"));
+        }
+        let base = self.load_root(receiver)?;
+        let offset = heap::HEADER + word * 8;
+        writeln!(
+            self.ir,
+            "  %address{pc} = getelementptr i8, ptr {base}, i64 {offset}"
+        )
+        .unwrap();
+        self.transfer(pc, transfer, None)
+    }
+
+    pub(super) fn array(
+        &mut self,
+        pc: usize,
+        receiver: u32,
+        index: u32,
+        kind: ArrayKind,
+        transfer: Transfer,
+        bounds: ArrayBounds,
+    ) -> Result<(), BackendCompileError> {
+        if !transfer.matches_array(kind) {
+            return Err(invalid("invalid managed array transfer"));
+        }
+        let base = self.load_root(receiver)?;
+        let position = self.pack(index, &format!("%position{pc}"))?;
+        if bounds != ArrayBounds::InRange && !self.guards.in_range(pc) {
+            let limit = if let ArrayBounds::Exact(count) = bounds {
+                count.to_string()
+            } else {
+                writeln!(
+                    self.ir,
+                    "  %aux{pc} = getelementptr i8, ptr {base}, i64 {}
+  %length{pc} = load i32, ptr %aux{pc}, !tbaa !11
+  %limit{pc} = zext i32 %length{pc} to i64",
+                    heap::AUX
+                )
+                .unwrap();
+                format!("%limit{pc}")
+            };
+            writeln!(self.ir, "  %outside{pc} = icmp uge i64 {position}, {limit}").unwrap();
+            self.guard("outside", pc, JitTrap::ArrayIndexOutOfBounds, pc)?;
+        }
+        // Even a zero-sized element has to pass the full-width check.
+        if kind == ArrayKind::Unit {
+            if let Transfer::ReadScalar(dst) = transfer {
+                writeln!(self.ir, "  %v{dst} = add i1 0, 0").unwrap();
+            }
+            return Ok(());
+        }
+        writeln!(
+            self.ir,
+            "  %data{pc} = getelementptr i8, ptr {base}, i64 {}
+  %address{pc} = getelementptr i{}, ptr %data{pc}, i64 {position}",
+            heap::HEADER,
+            kind.width() * 8
+        )
+        .unwrap();
+        self.transfer(pc, transfer, Some(kind))
+    }
+
+    /// Fields use canonical words. Arrays use their packed element type.
+    fn transfer(
+        &mut self,
+        pc: usize,
+        transfer: Transfer,
+        element: Option<ArrayKind>,
+    ) -> Result<(), BackendCompileError> {
+        // One heap allocation has one physical tail kind. Its length
+        // never overlaps payload. Aliases of a field or element keep the
+        // same tag, independently of the receiver's identity or access.
+        let tag = match element {
+            None => 12,
+            Some(ArrayKind::Ref) => 13,
+            Some(_) => 14,
+        };
+        let bits = element.map_or(64, |kind| kind.width() as u32 * 8);
+        match transfer {
+            Transfer::ReadRoot(dst) => {
+                writeln!(
+                    self.ir,
+                    "  %child{pc} = load ptr, ptr %address{pc}, !tbaa !{tag}"
+                )
+                .unwrap();
+                self.define_root(dst, &format!("%child{pc}"))?;
+            }
+            Transfer::WriteRoot(src) => {
+                let value = self.load_root(src)?;
+                writeln!(
+                    self.ir,
+                    "  store ptr {value}, ptr %address{pc}, !tbaa !{tag}"
+                )
+                .unwrap();
+            }
+            Transfer::ReadScalar(dst) => {
+                let carrier = width(self.carrier(dst)?)?;
+                writeln!(
+                    self.ir,
+                    "  %raw{pc} = load i{bits}, ptr %address{pc}, !tbaa !{tag}"
+                )
+                .unwrap();
+                cast(
+                    self.ir,
+                    &format!("%v{dst}"),
+                    &format!("%raw{pc}"),
+                    bits,
+                    carrier,
+                    element.is_some_and(ArrayKind::signed),
+                );
+            }
+            Transfer::WriteScalar(src) => {
+                let value = if element.is_some() {
+                    let carrier = width(self.carrier(src)?)?;
+                    let value = format!("%raw{pc}");
+                    cast(self.ir, &value, &format!("%v{src}"), carrier, bits, false);
+                    value
+                } else {
+                    self.pack(src, &format!("%raw{pc}"))?
+                };
+                writeln!(
+                    self.ir,
+                    "  store i{bits} {value}, ptr %address{pc}, !tbaa !{tag}"
+                )
+                .unwrap();
+            }
+        }
+        Ok(())
+    }
+}

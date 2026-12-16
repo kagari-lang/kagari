@@ -1,12 +1,16 @@
 //! Block parameters and the public Compact entry ABI.
 mod abi;
+mod access;
 mod banks;
 mod dispatch;
 mod runtime;
 
 use crate::{invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
+use kagari_codegen::{
+    compact::{check_cancel, guards::Guards},
+    diagnostic::BackendCompileError,
+};
 use kagari_exec::{
     abi::{
         native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
@@ -31,6 +35,7 @@ pub(crate) struct Function<'a> {
     pub(crate) floats: bool,
     data: String,
     convention: Convention,
+    guards: &'a Guards,
     scalar_result: bool,
     frame: Frame<'a>,
     bank_uses: usize,
@@ -42,6 +47,7 @@ impl<'a> Function<'a> {
         index: u32,
         body: &'a JitBody,
         convention: Convention,
+        guards: &'a Guards,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
         let start = ir.len();
@@ -51,6 +57,7 @@ impl<'a> Function<'a> {
             floats: false,
             data: String::new(),
             convention,
+            guards,
             scalar_result: false,
             frame: Frame::default(),
             bank_uses: 0,
@@ -67,15 +74,18 @@ impl<'a> Function<'a> {
             if let Some(join) = block.parameters.get(&body.ssa.joins) {
                 for (dst, inputs) in join.columns() {
                     check_cancel(cancel)?;
-                    // Each incoming path already wrote the common root home.
-                    if matches!(
-                        body.ssa.homes.get(dst as usize),
-                        Some(Home::Root(_) | Home::RootWindow(_))
-                    ) {
-                        continue;
+                    match body.ssa.homes.get(dst as usize) {
+                        Some(Home::Root(_)) if convention == Convention::Entry => {
+                            write!(f.ir, "  %v{dst} = phi ptr ").unwrap();
+                        }
+                        // A published path wrote the common home. Outgoing
+                        // window joins always refer to staged arguments.
+                        Some(Home::Root(_) | Home::RootWindow(_)) => continue,
+                        _ => {
+                            let ty = width(f.carrier(dst)?)?;
+                            write!(f.ir, "  %v{dst} = phi i{ty} ").unwrap();
+                        }
                     }
-                    let ty = width(f.carrier(dst)?)?;
-                    write!(f.ir, "  %v{dst} = phi i{ty} ").unwrap();
                     for (i, (&from, value)) in join.predecessors().iter().zip(inputs).enumerate() {
                         check_cancel(cancel)?;
                         if i != 0 {
@@ -145,7 +155,25 @@ impl<'a> Function<'a> {
             } => {
                 self.numeric(pc, op, dst, lhs, rhs)?;
             }
-            JitInstruction::CopyRoot { dst, src } => self.copy_root(self.root_home(dst)?, src)?,
+            JitInstruction::Field {
+                pc,
+                receiver,
+                layout,
+                transfer,
+                ..
+            } => self.field(pc, receiver, layout, transfer)?,
+            JitInstruction::Array {
+                pc,
+                bounds,
+                receiver,
+                index,
+                kind,
+                transfer,
+            } => self.array(pc, receiver, index, kind, transfer, bounds)?,
+            JitInstruction::CopyRoot { dst, src } => {
+                let value = self.load_root(src)?;
+                self.define_root(dst, &value)?;
+            }
             JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::Direct(ref site) if self.convention != Convention::Unbound => {
                 self.direct(site, cancel)?
@@ -291,6 +319,24 @@ stop{n}:
 resume{n}:"
         )
         .unwrap();
+    }
+
+    pub(crate) fn guard(
+        &mut self,
+        name: &str,
+        dst: impl Display,
+        trap: JitTrap,
+        pc: usize,
+    ) -> Result<(), BackendCompileError> {
+        writeln!(
+            self.ir,
+            "  br i1 %{name}{dst}, label %fail_{name}{dst}, label %continue_{name}{dst}
+fail_{name}{dst}:"
+        )
+        .unwrap();
+        self.trap(trap, pc)?;
+        writeln!(self.ir, "continue_{name}{dst}:").unwrap();
+        Ok(())
     }
 
     pub(crate) fn trap(&mut self, trap: JitTrap, pc: usize) -> Result<(), BackendCompileError> {

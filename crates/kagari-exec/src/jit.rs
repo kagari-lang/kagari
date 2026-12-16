@@ -643,6 +643,24 @@ pub struct FieldLayout {
     pub shape: FieldShape,
 }
 
+impl FieldLayout {
+    /// Physical word after the header. References precede scalars.
+    /// Variant receivers still need the active discriminator check.
+    pub fn word(self, transfer: Transfer) -> Option<i32> {
+        let reference = transfer.is_root();
+        let (start, count) = if reference {
+            (0, self.refs)
+        } else {
+            (self.refs, self.scalars)
+        };
+        let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
+        let writable = matches!(self.shape, FieldShape::Struct { mutable: true })
+            || (self.shape == FieldShape::Cell && !reference);
+        (self.ordinal < count && (!write || writable))
+            .then(|| i32::from(start) + i32::from(self.ordinal))
+    }
+}
+
 /// Struct, Tuple and Cell project exact non-null tails. Runtime preserves
 /// the checked counts through typed ingress and across allocation epochs.
 /// Only a mutable Struct field or scalar Cell has a writable path here. A variant still
@@ -725,6 +743,17 @@ pub enum Transfer {
     /// An initialized reference value, including tagged immediates.
     /// Projection excludes Host proxies and transparent tuples.
     WriteRoot(u32),
+}
+
+impl Transfer {
+    fn is_root(self) -> bool {
+        matches!(self, Self::ReadRoot(_) | Self::WriteRoot(_))
+    }
+
+    /// The verified element layout fixes the bank and excludes Never.
+    pub fn matches_array(self, kind: ArrayKind) -> bool {
+        kind != ArrayKind::Never && (kind == ArrayKind::Ref) == self.is_root()
+    }
 }
 
 /// Already evaluated inputs. Complete adjacent staging runs in either

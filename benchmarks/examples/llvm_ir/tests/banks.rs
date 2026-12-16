@@ -5,13 +5,15 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     artifact::CompactArtifact,
     native::jit::{CallPolicy, project_image},
+    verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot},
 };
 use kagari_codegen_llvm::{Unsupported, emit_ir};
 use kagari_exec::{
     abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
+    heap::{self, ArrayKind},
     ids::FunctionRef,
-    jit::{JitBanks, JitEntryFn, JitVmCtx},
+    jit::{JitBanks, JitBody, JitEntryFn, JitTrap, JitVmCtx},
     native_bundle::symbol,
 };
 use kagari_source::source::SourceFile;
@@ -21,6 +23,34 @@ use std::{ffi::c_void, mem, ptr};
 struct Storage {
     roots: Vec<*mut c_void>,
     scalars: Vec<u64>,
+}
+
+impl Storage {
+    fn new(body: &JitBody) -> Self {
+        Self {
+            roots: vec![ptr::null_mut(); body.refs.len() + body.outgoing_refs],
+            scalars: vec![UNTOUCHED; body.slots.len() + body.outgoing_scalars],
+        }
+    }
+
+    // The caller supplies the verified entry and all live objects.
+    unsafe fn run_leaf(&mut self, entry: JitEntryFn) -> (i32, u64, usize) {
+        let mut banks = JitBanks {
+            roots: self.roots.as_mut_ptr(),
+            scalars: self.scalars.as_mut_ptr(),
+            ..Default::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_effect,
+            unexpected_call,
+            unexpected_effect,
+        );
+        let mut out = UNTOUCHED;
+        // SAFETY: both banks live through this synchronous leaf call.
+        let status = unsafe { entry(&mut ctx, banks.scalars, &mut out) };
+        (status, out, ctx.return_pc)
+    }
 }
 
 #[repr(C)]
@@ -66,25 +96,30 @@ unsafe extern "C" fn child(runtime: *mut c_void, pc: usize, args: *const u64, _:
     JIT_STATUS_OK
 }
 
+fn stripped(text: &'static str, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let session = SourceSession::core(None, cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new("memory:///banks.kgr", text))
+        .unwrap();
+    let bytes = source::export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap();
+    let (verified, text) = CompactArtifact::from_bytes(&bytes, cancel)
+        .unwrap()
+        .into_parts();
+    assert!(text.is_none());
+    verified
+}
+
 #[test]
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
 fn rooted_calls_refresh_both_banks() {
     let cancel = CancellationToken::default();
-    let session = SourceSession::core(None, &cancel).unwrap();
-    let checked = session
-        .compile_source(SourceFile::new(
-            "memory:///math.kgr",
-            include_str!("../../../../crates/kagari/tests/fixtures/aot/math.kgr"),
-        ))
-        .unwrap();
-    let bytes = source::export(&checked, Default::default())
-        .unwrap()
-        .to_bytes(&cancel)
-        .unwrap();
-    let (verified, text) = CompactArtifact::from_bytes(&bytes, &cancel)
-        .unwrap()
-        .into_parts();
-    assert!(text.is_none());
+    let verified = stripped(
+        include_str!("../../../../crates/kagari/tests/fixtures/aot/math.kgr"),
+        &cancel,
+    );
     let wire = verified
         .program()
         .functions
@@ -138,10 +173,7 @@ fn rooted_calls_refresh_both_banks() {
     for fail in [true, false] {
         let mut state = Invocation {
             banks: JitBanks::default(),
-            current: Storage {
-                roots: vec![ptr::null_mut(); body.refs.len() + body.outgoing_refs],
-                scalars: vec![UNTOUCHED; body.slots.len() + body.outgoing_scalars],
-            },
+            current: Storage::new(body),
             retired: Vec::new(),
             replies: vec![(first.0, first.3, middle), (second.0, second.3, output)],
             calls: Vec::new(),
@@ -182,4 +214,132 @@ fn rooted_calls_refresh_both_banks() {
             assert_eq!(state.current.roots[result as usize], output);
         }
     }
+}
+
+// Exact little-endian compact tails. These never escape to the collector.
+#[repr(C)]
+struct Array<T, const N: usize> {
+    header: u64,
+    elements: [T; N],
+}
+
+impl<T, const N: usize> Array<T, N> {
+    fn new(kind: ArrayKind, elements: [T; N]) -> Self {
+        let header = (N as u64) << 32 | (kind as u64) << 16 | u64::from(heap::ARRAY) << 8;
+        Self { header, elements }
+    }
+}
+
+#[repr(C)]
+struct Row {
+    header: u64,
+    samples: *mut Array<i16, 2>,
+    count: i64,
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn checked_heap_access() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../tests/fixtures/llvm/access.kgr"),
+        &cancel,
+    );
+    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    let lookup = |name| {
+        let wire = verified
+            .program()
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(name))
+            .unwrap();
+        let ops = verified.instructions(FunctionRef::new(wire)).unwrap();
+        let body = bodies[wire].as_ref().unwrap();
+        // SAFETY: the fixture exports each verified entry with the Compact ABI.
+        let entry = unsafe {
+            *library
+                .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+                .unwrap()
+        };
+        (body, ops, entry)
+    };
+    let (body, ops, entry) = lookup("update");
+    let pc = |opcode| ops.iter().find(|op| op.opcode == opcode).unwrap().start_pc;
+    for (alias, index) in [(false, 1u64), (true, 1), (false, 1 + (1 << 32))] {
+        let mut a = Array::new(ArrayKind::I16, [8i16, 9]);
+        let mut b = Array::new(ArrayKind::I16, [11i16, 12]);
+        let header = (1u64 << 48) | (1u64 << 32) | u64::from(heap::STRUCT);
+        let mut old = Row {
+            header,
+            samples: &raw mut a,
+            count: -7,
+        };
+        let mut other = Row {
+            header,
+            samples: &raw mut b,
+            count: 20,
+        };
+        let replacement = if alias { &raw mut old } else { &raw mut other };
+        let expected_samples = if alias { &raw mut a } else { &raw mut b };
+        let mut rows = Array::new(ArrayKind::Ref, [&raw mut old]);
+        let mut storage = Storage::new(body);
+        storage.roots[0] = ptr::from_mut(&mut rows).cast();
+        storage.roots[1] = replacement.cast();
+        storage.scalars[0] = index;
+        storage.scalars[1] = (-300i16) as u64;
+        // SAFETY: update uses only the initialized objects above.
+        let (status, out, return_pc) = unsafe { storage.run_leaf(entry) };
+        assert_eq!(old.count, -6);
+        assert_eq!(other.count, 20);
+        assert_eq!(rows.elements[0], replacement);
+        assert_eq!(old.samples, expected_samples);
+        if index == 1 {
+            let expected = if alias { -306i32 } else { -280 };
+            assert_eq!(
+                (status, out, return_pc),
+                (JIT_STATUS_OK, expected as u64, pc(Opcode::ReturnScalar))
+            );
+        } else {
+            assert_eq!(
+                JitTrap::from_status(status),
+                Some((JitTrap::ArrayIndexOutOfBounds, pc(Opcode::ArraySetScalar)))
+            );
+            assert_eq!((out, return_pc), (UNTOUCHED, usize::MAX));
+        }
+        assert_eq!(a.elements, [8, if alias { -300 } else { 9 }]);
+        assert_eq!(
+            b.elements,
+            [11, if !alias && index == 1 { -300 } else { 12 }]
+        );
+    }
+    let (body, ops, entry) = lookup("choose");
+    let ret = ops
+        .iter()
+        .find(|op| op.opcode == Opcode::ReturnRef)
+        .unwrap();
+    let Operands::A { a: result } = ret.operands else {
+        panic!("reference result")
+    };
+    let mut markers = [0u64; 2];
+    let [first, other] = markers
+        .each_mut()
+        .map(|word| ptr::from_mut(word).cast::<c_void>());
+    let mut rows = Array::new(ArrayKind::Ref, [first]);
+    for (flag, expected) in [(true, first), (false, other)] {
+        let mut storage = Storage::new(body);
+        storage.roots[0] = ptr::from_mut(&mut rows).cast();
+        storage.roots[1] = other;
+        storage.scalars[0] = flag as u64;
+        // SAFETY: choose only reads the array and moves opaque references.
+        let reply = unsafe { storage.run_leaf(entry) };
+        assert_eq!(reply, (JIT_STATUS_OK, UNTOUCHED, ret.start_pc));
+        assert_eq!(storage.roots[result as usize], expected);
+    }
+}
+
+unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _: *mut u64) -> i32 {
+    JIT_STATUS_ENGINE_FAULT
 }

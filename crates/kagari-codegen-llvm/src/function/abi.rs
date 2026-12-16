@@ -72,11 +72,14 @@ impl<'a> Function<'a> {
         let restarts = self.frame.has_restarts();
         let label = if restarts { "prologue" } else { "entry" };
         writeln!(self.ir, "{label}:").unwrap();
-        if self.convention == Convention::Unbound {
+        if self.convention == Convention::Unbound || self.body.banked() {
             // The invocation outlives every callback. Only its borrowed
             // bank projections change across a collecting transfer.
             self.ir.push_str("  %runtime = load ptr, ptr %ctx\n");
             self.frame.allocate(self.ir);
+        }
+        if self.convention == Convention::Entry && self.body.banked() {
+            self.load_roots(cancel)?;
         }
         if restarts {
             self.load_parameters("initial", cancel)?;
@@ -160,7 +163,13 @@ success:
         let value = match value {
             // ReturnRef leaves ownership in its verified bank slot until
             // Runtime validates the Return word and transfers the result.
-            JitSlot::Empty | JitSlot::Root(_) => "0".to_owned(),
+            JitSlot::Empty => "0".to_owned(),
+            JitSlot::Root(id) => {
+                if self.convention == Convention::Entry {
+                    self.store_root(self.root_home(id)?, &format!("%v{id}"));
+                }
+                "0".to_owned()
+            }
             JitSlot::Scalar(id) => {
                 self.scalar_result = true;
                 self.pack(id, &format!("%result{n}"))?

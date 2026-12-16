@@ -1,7 +1,7 @@
 //! Schedule only complete, fixed, unframed scalar subgraphs for private calls.
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::{check_cancel, effects},
+    compact::{check_cancel, effects, guards::Guards},
     diagnostic::BackendCompileError,
 };
 use kagari_exec::jit::{JitBody, NativeEffect};
@@ -11,7 +11,7 @@ use std::{collections::VecDeque, ops::Range};
 pub(super) enum Convention {
     /// Preserve ordinary transfer requirements, including cancellation.
     Unbound,
-    /// Local public entry with no private ingress.
+    /// Public entry with no stateful transfers. Keep references in SSA.
     Entry,
     /// A typed local implementation and its public adapter.
     Core,
@@ -21,7 +21,8 @@ pub(super) struct Plan {
     callers: Vec<Vec<usize>>,
     remaining: Vec<usize>,
     ready: VecDeque<usize>,
-    local: Vec<bool>,
+    conventions: Vec<Convention>,
+    guards: Vec<Guards>,
     pending: Range<usize>,
 }
 
@@ -31,19 +32,34 @@ impl Plan {
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let effects = effects::summarize(bodies, cancel)?;
-        let local: Vec<_> = bodies
-            .iter()
-            .zip(effects.bodies)
-            .map(|(body, summary)| {
-                summary.effect() == NativeEffect::Local
-                    && body.as_ref().is_some_and(|body| !body.banked())
+        let (mut conventions, guards): (Vec<_>, Vec<_>) = effects
+            .bodies
+            .into_iter()
+            .map(|summary| {
+                let convention = if summary.effect() == NativeEffect::Runtime {
+                    Convention::Unbound
+                } else {
+                    Convention::Entry
+                };
+                (convention, summary.guards)
             })
-            .collect();
+            .unzip();
         let mut callers = effects.callers;
         let mut remaining = vec![0; bodies.len()];
-        for sites in &mut callers {
+        let banked = |i: usize| bodies[i].as_ref().is_some_and(JitBody::banked);
+        for (target, sites) in callers.iter_mut().enumerate() {
             check_cancel(cancel)?;
-            sites.retain(|&caller| local[caller]);
+            // Even a semantically local callee requires Runtime when the
+            // caller stages references. No private root ABI is in use.
+            sites.retain(|&caller| {
+                if banked(caller) {
+                    conventions[caller] = Convention::Unbound;
+                }
+                conventions[caller] != Convention::Unbound
+            });
+            if !sites.is_empty() && !banked(target) && conventions[target] == Convention::Entry {
+                conventions[target] = Convention::Core;
+            }
             for &caller in sites.iter() {
                 check_cancel(cancel)?;
                 remaining[caller] += 1;
@@ -54,26 +70,20 @@ impl Plan {
             callers,
             remaining,
             ready,
-            local,
+            conventions,
+            guards,
             pending: 0..bodies.len(),
         })
     }
 
-    pub(super) fn next(&mut self) -> Option<(usize, Convention)> {
+    pub(super) fn next(&mut self) -> Option<(usize, Convention, &Guards)> {
         let Some(index) = self.ready.pop_front() else {
             // Cycles and callers of unavailable bodies require admission.
             // Only private definitions can discharge a dependency.
             let index = self.pending.find(|&i| self.remaining[i] != 0)?;
-            return Some((index, Convention::Unbound));
+            return Some((index, Convention::Unbound, &self.guards[index]));
         };
-        let convention = if !self.local[index] {
-            Convention::Unbound
-        } else if self.callers[index].is_empty() {
-            Convention::Entry
-        } else {
-            Convention::Core
-        };
-        Some((index, convention))
+        Some((index, self.conventions[index], &self.guards[index]))
     }
 
     pub(super) fn emitted_core(

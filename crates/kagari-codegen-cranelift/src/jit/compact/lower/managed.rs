@@ -478,19 +478,9 @@ fn displacement(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendC
 }
 
 fn field_index(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendCompileError> {
-    let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
-    let reference = matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_));
-    let (start, count) = if reference {
-        (0, layout.refs)
-    } else {
-        (layout.refs, layout.scalars)
-    };
-    let writable = matches!(layout.shape, FieldShape::Struct { mutable: true })
-        || (layout.shape == FieldShape::Cell && !reference);
-    if layout.ordinal >= count || (write && !writable) {
-        return Err(internal_error("invalid managed field transfer"));
-    }
-    Ok(i32::from(start) + i32::from(layout.ordinal))
+    layout
+        .word(transfer)
+        .ok_or_else(|| internal_error("invalid managed field transfer"))
 }
 
 impl BodyLowering<'_> {
@@ -503,10 +493,7 @@ impl BodyLowering<'_> {
         transfer: Transfer,
         bounds: ArrayBounds,
     ) -> Result<(), BackendCompileError> {
-        if kind == ArrayKind::Never
-            || (kind == ArrayKind::Ref)
-                != matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_))
-        {
+        if !transfer.matches_array(kind) {
             return Err(internal_error("invalid managed array transfer"));
         }
         if !self.plan.direct_heap {

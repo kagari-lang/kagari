@@ -920,6 +920,48 @@ local gates passed. Windows CI must check the installed map on adjust
 and the mixed route through interpreted constructors. Real collection,
 reentry, fields, arrays and linked Windows execution remain open.
 
+### LA04 direct field and array access
+
+**Decision.** From scratch, publish roots where a VM transfer or a
+reference return needs them. Keeping every temporary in a shadow slot
+in a transfer-free body introduced observable stores for LLVM without
+giving the collector a point to observe them. Use the projected reference
+definitions and pointer joins in those bodies. Keep physical homes for
+admitted calls and cancellation transfers. Exec owns the exact tail
+layout and transfer checks for both producers. Consume the shared array
+range proof at the original word. A remaining index check uses all 64
+bits before addressing even a zero-sized element.
+
+In [update](../benchmarks/tests/fixtures/llvm/access.kgr), replacing
+rows[0] can affect the following read and two rows can share samples.
+No payload write can overlap an array length. Express these physical
+classes with [LLVM 22 TBAA](https://llvm.org/docs/LangRef.html#tbaa-metadata)
+under one root for lengths, fields, reference elements and scalar elements.
+The [lowering](../crates/kagari-codegen-llvm/src/function/access.rs)
+gives aliases the same tag regardless of access mode. No disjoint
+receiver assumption or search for repeated index expressions is needed.
+
+**Evidence.** M1 Max, Rust 1.100.0, default Cargo parallelism, warm dev
+tools, one offline image, cancellation off. Build access.kgr with kg
+build --release --overflow-checks on, then llvm_ir, opt O2, llc SSE2 and
+llvm-objdump as above. A handwritten Cranelift 0.137.1 speed Windows
+fastcall control held both inputs in registers, checked rows once, kept
+the checked increment at word 4, then checked the dynamic index and
+constant sample separately at 12 and 19 before the sum at 22. The LLVM
+22.1.8 update body went from 274 bytes with temporary root traffic to
+179 with SSA, still checking rows three times, then 139 with storage
+classes. One rows guard and both sample checks remain. These are code
+shapes only. No timing or cross-platform speed claim.
+
+The stripped llvm_ir test executes the optimized module on the build
+host and checks aliased and distinct updates, packed signed neighbors,
+a high-bit index fault after committed writes and both reference join
+results in the verified slot. Windows cross-link, four JIT alias and
+fault regressions, SDK publication, scalar and cancellation controls,
+scoped graphs and local gates passed. Windows execution remains in CI.
+Construction, variant guards and real collection through the DLL remain
+open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

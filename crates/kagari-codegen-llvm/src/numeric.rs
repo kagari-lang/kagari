@@ -246,24 +246,6 @@ impl Function<'_> {
         ty.pack(self.ir);
         Ok(())
     }
-
-    fn guard(
-        &mut self,
-        name: &str,
-        dst: u32,
-        trap: JitTrap,
-        pc: usize,
-    ) -> Result<(), BackendCompileError> {
-        writeln!(
-            self.ir,
-            "  br i1 %{name}{dst}, label %fail_{name}{dst}, label %continue_{name}{dst}
-fail_{name}{dst}:"
-        )
-        .unwrap();
-        self.trap(trap, pc)?;
-        writeln!(self.ir, "continue_{name}{dst}:").unwrap();
-        Ok(())
-    }
 }
 
 struct Integer {
@@ -318,7 +300,7 @@ impl Integer {
     }
 }
 
-fn cast(ir: &mut String, result: &str, input: &str, from: u32, to: u32, signed: bool) {
+pub(crate) fn cast(ir: &mut String, result: &str, input: &str, from: u32, to: u32, signed: bool) {
     let op = match from.cmp(&to) {
         Ordering::Greater => "trunc",
         Ordering::Less if signed => "sext",

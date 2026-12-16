@@ -1,7 +1,7 @@
-//! Keep all managed values in the physical frame's initialized shadow
-//! slots. A callback can replace both banks, including on ordinary success.
+//! Entries without transfers use reference SSA until return. Stateful
+//! entries use physical homes and renew both bases across callbacks.
 use super::Function;
-use crate::invalid;
+use crate::{invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::jit::{CallArgs, Home, JitBanks};
@@ -29,18 +29,62 @@ impl Function<'_> {
         }
     }
 
+    pub(super) fn load_roots(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let bank = self.bank(offset_of!(JitBanks, roots));
+        for slot in 0..self.body.ref_count {
+            check_cancel(cancel)?;
+            let id = self.body.param_count + slot;
+            writeln!(
+                self.ir,
+                "  %input{slot} = getelementptr ptr, ptr %bank{bank}, i64 {slot}
+  %v{id} = load ptr, ptr %input{slot}"
+            )
+            .unwrap();
+        }
+        Ok(())
+    }
+
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
-        let src = self.root_home(src)?;
+        let value = self.load_root(src)?;
+        self.store_root(dst, &value);
+        Ok(())
+    }
+
+    pub(super) fn load_root(&mut self, id: u32) -> Result<String, BackendCompileError> {
+        if self.convention == Convention::Entry {
+            return Ok(format!("%v{id}"));
+        }
+        let src = self.root_home(id)?;
         let n = self.bank(offset_of!(JitBanks, roots));
         writeln!(
             self.ir,
             "  %from{n} = getelementptr ptr, ptr %bank{n}, i64 {src}
-  %root{n} = load ptr, ptr %from{n}
-  %to{n} = getelementptr ptr, ptr %bank{n}, i64 {dst}
-  store ptr %root{n}, ptr %to{n}"
+  %root{n} = load ptr, ptr %from{n}"
         )
         .unwrap();
+        Ok(format!("%root{n}"))
+    }
+
+    pub(super) fn define_root(&mut self, id: u32, value: &str) -> Result<(), BackendCompileError> {
+        if self.convention == Convention::Entry {
+            writeln!(self.ir, "  %v{id} = getelementptr i8, ptr {value}, i64 0").unwrap();
+        } else {
+            self.store_root(self.root_home(id)?, value);
+        }
         Ok(())
+    }
+
+    pub(super) fn store_root(&mut self, dst: u32, value: &str) {
+        let n = self.bank(offset_of!(JitBanks, roots));
+        writeln!(
+            self.ir,
+            "  %to{n} = getelementptr ptr, ptr %bank{n}, i64 {dst}
+  store ptr {value}, ptr %to{n}"
+        )
+        .unwrap();
     }
 
     pub(super) fn stage_window(

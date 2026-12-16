@@ -1,0 +1,22 @@
+pub struct Row {
+    pub var count: i32,
+    pub var samples: [i16],
+}
+
+pub fn update(rows: [Row], replacement: Row, index: u64, value: i16) -> i32 {
+    val old = rows[0];
+    old.count += 1;
+    rows[0] = replacement;
+    old.samples = replacement.samples;
+    old.samples[index] = value;
+    rows[0].count + (replacement.samples[1] as i32)
+}
+
+pub fn choose(rows: [Row], other: Row, flag: bool) -> Row {
+    val selected = if flag {
+        rows[0]
+    } else {
+        other
+    };
+    selected
+}

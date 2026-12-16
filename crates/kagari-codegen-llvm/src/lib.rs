@@ -44,17 +44,27 @@ pub fn emit_ir(
     let mut ir = format!(
         r#"target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "{TARGET}"
+
+!0 = !{{!"Kagari heap"}}
+!1 = !{{!"array length", !0}}
+!2 = !{{!"field", !0}}
+!3 = !{{!"reference element", !0}}
+!4 = !{{!"scalar element", !0}}
+!11 = !{{!1, !1, i64 0}}
+!12 = !{{!2, !2, i64 0}}
+!13 = !{{!3, !3, i64 0}}
+!14 = !{{!4, !4, i64 0}}
 "#
     );
     let mut selected = vec![false; bodies.len()];
     let mut floats = false;
     let mut plan = Plan::new(bodies, cancel)?;
-    while let Some((index, convention)) = plan.next() {
+    while let Some((index, convention, guards)) = plan.next() {
         check_cancel(cancel)?;
         if let Some(body) = &bodies[index] {
             let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             let start = ir.len();
-            match Function::emit(&mut ir, wire, body, convention, cancel) {
+            match Function::emit(&mut ir, wire, body, convention, guards, cancel) {
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;
