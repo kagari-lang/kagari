@@ -9,12 +9,12 @@ use std::array;
 
 #[test]
 fn placement_requires_both_an_admitted_address_and_an_unchanged_field() {
-    for writes in [false, true] {
+    for (writes, cold_exit) in [(false, true), (true, true), (false, false)] {
         let mut context = Context::new();
         let func = &mut context.func;
         func.signature.params = vec![AbiParam::new(I64); 3];
         func.signature.returns.push(AbiParam::new(I64));
-        let [entry, head, body, done] = array::from_fn(|_| func.dfg.make_block());
+        let [entry, head, bypass, body, done] = array::from_fn(|_| func.dfg.make_block());
         let record = func.dfg.append_block_param(entry, I64);
         let choice = func.dfg.append_block_param(entry, I64);
         let alias = func.dfg.append_block_param(entry, I64);
@@ -26,7 +26,12 @@ fn placement_requires_both_an_admitted_address_and_an_unchanged_field() {
         cursor.ins().jump(head, &[start.into()]);
         cursor.insert_block(head);
         let empty = cursor.ins().band_imm_u(choice, 1);
-        cursor.ins().brif(empty, done, &[count.into()], body, &[]);
+        cursor.ins().brif(empty, bypass, &[], body, &[]);
+        cursor.insert_block(bypass);
+        if cold_exit {
+            cursor.func.layout.set_cold(bypass);
+        }
+        cursor.ins().jump(done, &[count.into()]);
         cursor.insert_block(body);
         // Only the nonempty variant has a payload address. All inputs
         // dominate entry, and the loads share exactly the same flags.
@@ -71,10 +76,12 @@ fn placement_requires_both_an_admitted_address_and_an_unchanged_field() {
                 },
             ],
         );
-        assert_eq!(context.func.layout.inst_block(safe), Some(entry));
+        // A regular early exit should not pay for any of the loads.
+        let placement = if cold_exit { entry } else { body };
+        assert_eq!(context.func.layout.inst_block(safe), Some(placement));
         assert_eq!(
             context.func.layout.inst_block(mutable),
-            Some(if writes { body } else { entry })
+            Some(if writes { body } else { placement })
         );
         assert_eq!(context.func.layout.inst_block(guarded), Some(body));
         verify_function(&context.func, &settings::Flags::new(settings::builder())).unwrap();
