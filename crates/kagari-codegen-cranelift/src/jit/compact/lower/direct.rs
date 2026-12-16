@@ -17,7 +17,7 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{
-        COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitScalarBinding, JitSlot,
+        COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitLeafBinding, JitSlot,
         JitTrapOrigin, JitVmCtx, origins::Transition,
     },
 };
@@ -106,17 +106,18 @@ impl BodyLowering<'_> {
             offset_of!(JitVmCtx, bindings) as i32,
         );
         self.require(table, miss);
-        let offset = (index * size_of::<JitScalarBinding>()) as i64;
+        let offset = (index * size_of::<JitLeafBinding>()) as i64;
         let binding = self.builder.ins().iadd_imm_u(table, offset);
         let function = self.builder.ins().load(
             self.pointer,
             flags,
             binding,
-            offset_of!(JitScalarBinding, function) as i32,
+            offset_of!(JitLeafBinding, function) as i32,
         );
         self.require(function, miss);
-        let mut signature = abi::core_signature(self.module, false);
+        let mut signature = abi::core_signature(self.module, false, usize::from(site.args.roots));
         let mut inputs = vec![self.vmctx];
+        self.root_arguments(site, &mut inputs)?;
         for operand in self.arguments(site.args.scalars)? {
             check_cancel(self.cancel)?;
             let (ty, value) = self.argument(operand)?;
@@ -137,7 +138,7 @@ impl BodyLowering<'_> {
         if COUNT_PRIVATE_ENTRIES {
             self.count_child();
         }
-        self.complete_scalar(site, bits, terminal, Some(binding))
+        self.complete_terminal(site, bits, terminal, Some(binding))
     }
 
     pub(super) fn dispatch(
@@ -232,8 +233,8 @@ impl BodyLowering<'_> {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };
-        if matches!(route, Call::Scalar) {
-            return self.expand_scalar(site, cancel);
+        if matches!(route, Call::Terminal) {
+            return self.expand_terminal(site, cancel);
         }
         let miss = self.miss_block();
         let call = |this: &mut Self| {
@@ -266,7 +267,7 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
         let (target, demand) = match *route {
-            Call::Scalar => return Err(internal_error("scalar expansion in dispatch")),
+            Call::Terminal => return Err(internal_error("terminal expansion in dispatch")),
             Call::Expand { defer_entry } => {
                 self.expand(site, Failure::Replay(miss), None, defer_entry, cancel)?;
                 return Ok(None);
@@ -320,11 +321,11 @@ impl BodyLowering<'_> {
             return Ok(Some([bits, terminal, roots]));
         }
 
-        self.complete_scalar(site, bits, terminal, None)?;
+        self.complete_terminal(site, bits, terminal, None)?;
         Ok(None)
     }
 
-    fn complete_scalar(
+    fn complete_terminal(
         &mut self,
         site: &DirectCall,
         bits: ir::Value,
@@ -350,7 +351,7 @@ impl BodyLowering<'_> {
                 types::I32,
                 MemFlagsData::trusted().with_readonly(),
                 binding,
-                offset_of!(JitScalarBinding, body) as i32,
+                offset_of!(JitLeafBinding, body) as i32,
             );
             let body = self.builder.ins().uextend(types::I64, body);
             let body = self.builder.ins().ishl_imm_u(body, 32);
@@ -358,7 +359,7 @@ impl BodyLowering<'_> {
         } else {
             self.builder.ins().iconst(types::I64, origin as i64)
         };
-        // A nested scalar expansion names its own failing body. The
+        // A nested terminal expansion names its own failing body. The
         // nearest physical caller is still at this machine call.
         let nested = self
             .builder
@@ -458,6 +459,10 @@ impl BodyLowering<'_> {
             .get(site.target)
             .and_then(Option::as_ref)
             .ok_or_else(|| internal_error("unknown direct target"))?;
+        if captured_refs.len() + usize::from(site.args.roots) != body.ref_count {
+            return Err(internal_error("inconsistent direct root arity"));
+        }
+        let mut inputs = abi::inputs(body, self.vmctx, credit);
         let parent_roots = if credit.is_some() {
             self.publish_copies()?;
             let roots = self.roots();
@@ -474,12 +479,10 @@ impl BodyLowering<'_> {
             self.push_child(site, top);
             Some(roots)
         } else {
-            if site.args.roots != 0 || !captured_refs.is_empty() {
-                return Err(internal_error("roots passed to unframed leaf"));
-            }
+            inputs.extend(captured_refs);
+            self.root_arguments(site, &mut inputs)?;
             None
         };
-        let mut inputs = abi::inputs(body, self.vmctx, credit);
         self.bind_scalars(site, body, &captured_scalars, |_, _, value| {
             inputs.push(value);
             Ok(())
@@ -488,6 +491,21 @@ impl BodyLowering<'_> {
             parent_roots,
             inputs,
         })
+    }
+
+    // Deferred operands name their original definitions. Other arguments
+    // may have been staged before a later expression mutated their source.
+    fn root_arguments(
+        &mut self,
+        site: &DirectCall,
+        inputs: &mut Vec<ir::Value>,
+    ) -> Result<(), BackendCompileError> {
+        let sources = site.deferred_roots(&self.flow.body.ssa.operands);
+        for index in 0..site.args.roots {
+            check_cancel(self.cancel)?;
+            inputs.push(self.root_input(sources, site.args.ref_base.into(), index)?);
+        }
+        Ok(())
     }
 
     fn push_child(&mut self, site: &DirectCall, top: ir::Value) {

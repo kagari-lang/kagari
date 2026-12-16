@@ -38,7 +38,7 @@ pub(super) enum Admission {
 
 pub(super) enum Call {
     /// The entire region can only return or deliver a scalar trap.
-    Scalar,
+    Terminal,
     Expand {
         defer_entry: bool,
     },
@@ -168,7 +168,7 @@ impl Plan {
         tables: &mut Tables,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        self.local = FrameExposure::for_layout(body);
+        self.local = FrameExposure::Never;
         // Qualification can visit the same callee through many callers
         // and nested paths. Reference definitions reuse their root homes.
         if self.direct_heap && !EXECUTION_CANCELLATION && body.ssa.homes.len() > REGION_VARIABLES {
@@ -353,7 +353,6 @@ fn select_expansions<'a>(
         for site in sites {
             if !EXECUTION_CANCELLATION
                 && let Some(slot) = site.slot
-                && site.args.roots == 0
                 && !matches!(site.result, JitSlot::Root(_))
             {
                 plans[i].imports.push(slot);
@@ -384,8 +383,8 @@ fn select_expansions<'a>(
                 } else if plan.expansion == Expansion::None {
                     plan.expansion = Expansion::Acyclic;
                 }
-                let route = if effects.scalar && !dynamic {
-                    Call::Scalar
+                let route = if effects.terminal && !dynamic {
+                    Call::Terminal
                 } else {
                     plan.exposure = FrameExposure::DuringCall;
                     Call::Expand {
@@ -682,7 +681,7 @@ pub(super) fn block_order(
 }
 
 struct RegionEffects {
-    scalar: bool,
+    terminal: bool,
     has_loop: bool,
     // Conservative cost. A Unit store checks its index but emits no store.
     prefix: usize,
@@ -710,7 +709,7 @@ fn qualify(
         return None;
     }
     let mut effects = RegionEffects {
-        scalar: plans[site.target].local == FrameExposure::Never
+        terminal: plans[site.target].local == FrameExposure::Never
             && path.is_none()
             && site.captures.is_none(),
         has_loop: false,
@@ -760,9 +759,9 @@ fn qualify(
                 returns = true;
                 can_commit
             }
-            // A complete scalar expansion must preserve an earlier
+            // A complete terminal expansion must preserve an earlier
             // numeric failure even in a block ending with an explicit trap.
-            ScalarTerminator::Trap { .. } if effects.scalar => false,
+            ScalarTerminator::Trap { .. } if effects.terminal => false,
             ScalarTerminator::Trap { .. } => continue,
             _ => return None,
         };
@@ -846,7 +845,7 @@ fn qualify(
                 JitInstruction::Direct(child) if order.is_none() => {
                     let nested = qualify(bodies, plans, child, levels - 1, terminal, budget, path)?;
                     effects.has_loop |= nested.has_loop;
-                    effects.scalar &= nested.scalar;
+                    effects.terminal &= nested.terminal;
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>

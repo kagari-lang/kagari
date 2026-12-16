@@ -57,7 +57,7 @@ sticky reentry failure prevents these same-image calls. A Host scope does not by
 change script call admission. Host operations still publish pending
 callers and use the original field or Native adapter. A target requiring its own literal table
 or outside this compilation uses Runtime selection unless eligible for
-the retained scalar route below.
+the retained leaf route below.
 
 Before committing a reserved call, require room for at least one
 eligible [entry and its stack bound](../../../crates/kagari-exec/src/jit.rs).
@@ -79,7 +79,7 @@ implementations to the largest private stack bound.
 
 [Linking](../../../crates/kagari-runtime/src/code/compiled.rs) attaches
 the ordinary stable slot alongside the dense target. General code
-lists its distinct scalar imports in slot order. Each retained
+lists its distinct leaf imports in slot order. Each retained
 [invocation](../../../crates/kagari-runtime/src/vm/jit.rs) borrows
 an immutable table for that entry only. Resolve slots against the
 adopted image and frozen JIT publication. Each non-null entry names a
@@ -87,7 +87,7 @@ typed unframed core with enough headroom above the general caller,
 and the current body index for fault reporting. The two leases stay
 live through synchronous reentry. No historical image pair is cached.
 A null table or entry leaves the original call intact. See
-[retained scalar calls](../../spec/jit.md#code-lifetime-and-reload).
+[retained leaf calls](../../spec/jit.md#code-lifetime-and-reload).
 
 For example, a call from module A to a literal-free B wrapper and
 then to B's `label()` still carries A's table. The leaf checks the
@@ -185,7 +185,7 @@ Expansion follows verified successors. Charge a multiway switch for
 its keys as well as the dispatch. A fused counted step has the same
 loop and arithmetic obligations as separate add, comparison and jump.
 A speculative region returns to the original call on overflow with its
-inputs intact. A complete scalar region has the original arithmetic
+inputs intact. A complete read-only region has the original arithmetic
 word and no observable effects to recover. It reports the fault directly.
 Keep back edges requiring cancellation polls out of expansion.
 
@@ -227,7 +227,7 @@ flowchart LR
 Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
 The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
 adds a private signature and a C adapter for surviving machine targets
-and callers expanding a loop. Inherited unframed scalar implementations
+and callers expanding a loop. Inherited unframed implementations
 also need a callable core for retained callers. This keeps the external result pointer
 out of the expanded loop. Other bodies need only a C entry.
 For a scalar leaf `inc(5)` this lets a generated caller pass context
@@ -241,7 +241,22 @@ caller. A C adapter publishes its own PC only on success and can
 write only a scalar to the output pointer.
 Each scalar parameter uses its Compact register type, including for
 looping bodies. The platform assigns registers and outgoing stack
-locations. No private signature crosses an image or AOT boundary.
+locations. Only a compatible JIT leaf signature may cross images.
+AOT calls retain their own checked boundary.
+
+For example, an adopted `read(card)` can require only a field load.
+Whether a frame can become visible depends on all selected operations
+and cold exits. A managed input alone says nothing about visibility.
+An [unframed leaf](../../../crates/kagari-codegen/src/compact.rs)
+receives the context, reference words, then typed scalar arguments.
+Within each bank, captures precede user arguments. The public adapter
+loads initialized references from the caller's Scratch frame. Private
+callers use the evaluated arguments, reading already staged references
+from their window even if their original locals changed. Local root
+homes stay in SSA through the last read. No operation in the core can
+collect or reenter. The caller owns the next observable transition.
+Variant checks, general array bounds, stateful helpers and reference
+results still require a recoverable frame.
 
 Before entering code, check the final frame size including the adapter
 and reserve helper headroom on the embedding thread's stack. The
@@ -258,7 +273,7 @@ pending PC and eventual publication as a complete frame. On these
 edges [generated code](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
 checks both full bank ends before subtracting the displacement to the
 child's outgoing starts. A shortfall follows the original call, which
-can grow Scratch, report a fault or enter another backend. A scalar
+can grow Scratch, report a fault or enter another backend. A
 leaf that cannot publish needs only permission and machine headroom.
 
 Without cancellation, the current caller reserves its largest such
@@ -545,8 +560,7 @@ At a dynamic call, candidates share the original PC, user argument
 window and result destination. Each arm loads its own captures and
 checks its target's capacity and constant table. All pre-call misses
 share the same ordinary call. Machine arms that entered with a pending
-frame share a completion block. Expanded arms and unframed scalar
-arms handle their own results. No return or failure
+frame share a completion block. Expanded arms and unframed arms handle their own results. No return or failure
 of an actual child can retry the call.
 
 When that shared block sees nonzero pending depth on success, no collecting

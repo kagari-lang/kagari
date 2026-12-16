@@ -9,7 +9,8 @@ use core::option::{None, Option, Some};
 use core::result::{Err, Ok, Result};
 
 struct Key {
-    val value: i32
+    val value: i32,
+    val offset: i32
 }
 
 impl PartialEq for Key {
@@ -31,8 +32,12 @@ static var TRACE: Result<i32, i32> = Ok(0);
 
 static var SAVED: Option<fn(i32) -> String> = None;
 
+fn adjustment(key: Key) -> i32 {
+    key.offset
+}
+
 pub fn save(salt: i32) {
-    val key = Some(Key { value: salt });
+    val key = Some(Key { value: salt, offset: 0 });
     SAVED = Some(
         |divisor: i32| {
             val Some(value) = key else {
@@ -40,7 +45,7 @@ pub fn save(salt: i32) {
             };
             val text = "fresh-v2";
             value.hash();
-            current(divisor);
+            current(divisor + adjustment(value));
             text
         }
     );

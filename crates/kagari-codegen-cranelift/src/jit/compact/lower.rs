@@ -114,7 +114,7 @@ pub(super) fn define_linked(
     let vmctx = builder.block_params(prologue)[0];
     let (ingress, out, credit) = if let Some(core) = declared {
         (
-            Ingress::Scalars(prologue),
+            Ingress::Core(prologue),
             None,
             core.framed().then(|| builder.block_params(prologue)[1]),
         )
@@ -138,7 +138,7 @@ pub(super) fn define_linked(
 
     let calls = CallLowering::new(&mut builder, credit, body)?;
 
-    let root_base = builder.declare_var(pointer);
+    let root_base = credit.map(|_| builder.declare_var(pointer));
     let mut lower = BodyLowering {
         maps: output.maps(),
         direct_heap: plan.direct_heap,
@@ -147,7 +147,9 @@ pub(super) fn define_linked(
         root_base,
         root_vars: BTreeMap::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
-        private_outgoing: declared.is_some() && !EXECUTION_CANCELLATION && body.outgoing_refs != 0,
+        private_outgoing: declared.is_some_and(|core| core.framed())
+            && !EXECUTION_CANCELLATION
+            && body.outgoing_refs != 0,
         staged_end: 0,
         builder,
         overflow: body.overflow,
@@ -264,7 +266,7 @@ fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<(
 #[derive(Clone, Copy)]
 enum Ingress {
     Bank(ir::Value),
-    Scalars(ir::Block),
+    Core(ir::Block),
 }
 
 struct BodyLowering<'a> {
@@ -274,7 +276,7 @@ struct BodyLowering<'a> {
     flow: Flow<'a>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
-    root_base: Variable,
+    root_base: Option<Variable>,
     root_vars: BTreeMap<u32, Variable>,
     outgoing_refs: Range<u32>,
     private_outgoing: bool,
@@ -304,16 +306,31 @@ impl<'a> BodyLowering<'a> {
         plan: &'a Plan,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        plan.mirror_roots(body, |slot| {
-            self.root_vars
-                .insert(slot, self.builder.declare_var(self.pointer));
-        });
-        self.refresh_roots()?;
+        if self.root_base.is_some() {
+            plan.mirror_roots(body, |slot| {
+                self.root_vars
+                    .insert(slot, self.builder.declare_var(self.pointer));
+            });
+            self.refresh_roots()?;
+        } else if let Ingress::Core(block) = ingress {
+            // No operation in this core can expose a shadow frame. Only
+            // initialized inputs arrive at entry. Other uses are dominated
+            // by verified writes, including after control-flow joins.
+            for slot in 0..body.refs.len() {
+                check_cancel(cancel)?;
+                let var = self.builder.declare_var(self.pointer);
+                if slot < body.ref_count {
+                    let input = self.builder.block_params(block)[1 + slot];
+                    self.builder.def_var(var, input);
+                }
+                self.root_vars.insert(slot as u32, var);
+            }
+        }
         for index in 0..body.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
             let value = match ingress {
-                Ingress::Scalars(block) => {
+                Ingress::Core(block) => {
                     let params = self.builder.block_params(block);
                     params[params.len() - body.param_count + index]
                 }
@@ -330,7 +347,9 @@ impl<'a> BodyLowering<'a> {
         let mut recovery_budget = plan::REGION_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
-            self.copies = plan.delayed_copies(index);
+            if self.root_base.is_some() {
+                self.copies = plan.delayed_copies(index);
+            }
             self.flow
                 .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             self.staged_end = self.staged_limit(block.staged_entry)?;

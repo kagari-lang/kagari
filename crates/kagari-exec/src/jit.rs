@@ -25,7 +25,8 @@ use crate::{
 
 /// One projected synchronous body. Every root read requires initialized storage.
 /// In each bank ingress contains captures followed by parameters.
-/// Runtime owns all physical roots, including uninitialized locals.
+/// Runtime owns physical roots. Unframed private leaves may keep
+/// reference values solely in SSA until their last use.
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBody {
     /// A prior image can call this named implementation by stable slot.
@@ -1076,8 +1077,8 @@ pub struct JitVmCtx {
     /// Only on a scalar trap escaping the public entry. Zero names the
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
     pub trap_origin: u64,
-    /// Null or the immutable scalar imports of this retained invocation.
-    pub bindings: *const JitScalarBinding,
+    /// Null or the immutable leaf imports of this retained invocation.
+    pub bindings: *const JitLeafBinding,
 }
 
 impl JitVmCtx {
@@ -1145,18 +1146,19 @@ pub struct JitCode {
 }
 
 /// Opaque private entry address. Generated code alone may call it.
-/// The host platform register convention takes the context followed by
+/// The host platform register convention takes the context, reference
+/// parameters as opaque i64 carriers in bank order, then
 /// scalar parameters in bank order (Unit and Bool i8, Char i32, other
 /// numerics at slot width). Results are two i64s, payload and control,
 /// as for an unframed same-image call.
-pub type JitScalarFn = unsafe extern "C" fn();
+pub type JitLeafFn = unsafe extern "C" fn();
 
 /// One selected ordinary target. A missing entry preserves the original
 /// call. The dense body index names the adopted image for trap reporting.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
-pub struct JitScalarBinding {
-    pub function: Option<JitScalarFn>,
+pub struct JitLeafBinding {
+    pub function: Option<JitLeafFn>,
     pub body: u32,
 }
 
@@ -1168,7 +1170,7 @@ pub struct JitEntry {
     current: JitCode,
     local_roots: Option<Arc<roots::LocalRoots>>,
     imports: Box<[FunctionRef]>,
-    scalar: Option<(JitScalarFn, usize)>,
+    leaf: Option<(JitLeafFn, usize)>,
     code_bytes: usize,
 }
 
@@ -1177,7 +1179,7 @@ impl JitEntry {
     /// The function must implement the JIT ABI for its exact projected body,
     /// report its word PCs and bound its own machine frame by `stack_bytes`.
     /// Direct calls must reserve machine and publication storage before entry,
-    /// keep the exact target alive in this image and initialize all root
+    /// keep the selected target alive and initialize all physical root
     /// locals before entry. Initialize arguments before use and the youngest
     /// outgoing roots before publication. The publisher must initialize
     /// skipped parent slots before extending the root bank. Stage scalar
@@ -1197,7 +1199,7 @@ impl JitEntry {
             current: general,
             local_roots: None,
             imports: Box::default(),
-            scalar: None,
+            leaf: None,
             code_bytes,
         }
     }
@@ -1223,12 +1225,12 @@ impl JitEntry {
     }
 
     /// Bind the general implementation's ordinary imports and optional
-    /// current scalar export to this image's code owner.
+    /// current leaf export to this image's code owner.
     ///
     /// # Safety
-    /// Import indices must agree with the linked slots and their scalar
+    /// Import indices must agree with the linked slots and their exact
     /// signatures. Null bindings preserve the original call. The export
-    /// must implement [JitScalarFn] for this exact body with the supplied
+    /// must implement [JitLeafFn] for this exact body with the supplied
     /// stack bound, no frame publication, literals or stateful transitions.
     /// An attached map must match the exact local prefix and cover every
     /// root readable before replacement, including active operands until
@@ -1237,11 +1239,11 @@ impl JitEntry {
         mut self,
         local_roots: Option<Arc<roots::LocalRoots>>,
         imports: Box<[FunctionRef]>,
-        scalar: Option<(JitScalarFn, usize)>,
+        leaf: Option<(JitLeafFn, usize)>,
     ) -> Self {
         self.local_roots = local_roots;
         self.imports = imports;
-        self.scalar = scalar;
+        self.leaf = leaf;
         self
     }
 
@@ -1254,8 +1256,8 @@ impl JitEntry {
         &self.imports
     }
 
-    pub fn scalar(&self) -> Option<(JitScalarFn, usize)> {
-        self.scalar
+    pub fn leaf(&self) -> Option<(JitLeafFn, usize)> {
+        self.leaf
     }
 
     /// Select once for the invocation, before checking machine headroom.

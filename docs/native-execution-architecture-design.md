@@ -517,8 +517,8 @@ unpublished return can pop a pending PC and reuse its old roots.
 
 Keep the checked platform C adapter for Rust, interpreter transitions,
 cross-backend and ABI-incompatible cross-image calls. Two JIT images
-using the same platform scalar ABI may bind a typed unframed entry
-directly under the [retained contract](#na03-retained-scalar-imports).
+using the same platform leaf ABI may bind a typed unframed entry
+directly under the [retained contract](#na03-managed-leaf-inputs).
 Bind each entry to an exact signature,
 target, artifact, helper contract, code owner and compatible context layout.
 Keep the existing result channel and status at the external boundary until
@@ -3370,6 +3370,59 @@ with parked work also passed in the ordinary JIT configuration.
 Its resumed async body still runs in the interpreter pending NA08.
 Structure, format, workspace Clippy and diff passed. Full coverage
 remains in CI.
+
+### NA03 managed leaf inputs
+
+From scratch retain the evaluated call and decide publication from
+the selected implementation. As in the [HotSpot 17.0.7+7 study](jit-v2-architecture-design.md#hotspot),
+a leaf cannot safepoint. Kagari has no concurrent relocation or
+implicit deoptimization. Read-only field loads, identity comparisons,
+copies and proved in-range reads can consume references directly.
+Include cold edges. A variant check, general bound, write or poll
+can still need the full protocol. Replace scalar-only exports with
+[leaf signatures](architecture/runtime/calls.md#same-image-machine-calls).
+Rebuild generated code together. The C ABI and artifact IDs stay fixed.
+
+Reproduction on M1 Max, 10 CPUs, 32 GiB, macOS 26.6.2, Rust 1.100,
+release defaults, one actor at a time, no cancellation. Use the
+[reload driver](../benchmarks/examples/runtime_storage/reload_driver.kgr)
+pattern with a saved closure over a two-field object (3, 7). Add
+`read(card)` 5,000 times with checked i32 arithmetic. Replace the
+getter's first field by the second and compare old and fresh closures.
+Both returned 35,000. Against `0165b70ef`, four warm process pairs
+alternating build order, old then fresh per process, doubling to
+15 ms, three warmups, eleven samples, no instrumentation. Median
+execution per old invocation 561.73 → 6.63 µs. Fresh 2.57 → 2.57 µs.
+Old/fresh **2.57× (2.52–2.60)**. This extra probe does not replace
+the official reload cases. Build and adoption excluded.
+
+Hand Cranelift 0.137.1 `speed_and_size` with a prebound address,
+the same two-word return, status check and checked sum took 4.72 µs
+in one warm run (4,096 calls per sample, same warmups and samples).
+It returns a sentinel on error and omits SDK setup. Its Arm64 loop
+passed the object in x1. The old [projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+substituted a getter before linking. The cold CLIF edge stored the
+object in Scratch and called Runtime at word 6 on every retained
+iteration (blr at 0xd8). Keep producer forwarding when it contributes
+additional facts. Otherwise carry the ordinary getter through linking.
+The adopted core now loads x1+16, sign extends, sets the return PC
+and returns. The general caller at 0x54 still loads and tests two
+pointers, reloads the receiver and calls at 0x6c. Separate diagnostics
+confirmed two Runtime entries plus 5,000 private calls and no pending
+publications or finishes, previously 5,002 Runtime entries. This repeats
+the [scalar gap](#na03-retained-scalar-imports). NA05 must recover
+the bound implementation for the whole hot region. Do not add another
+getter bypass. Reference returns and broader retained dispatch remain open.
+
+Extended the mixed stack test with two tagged arguments, replacing
+the first local between moves. Both direct and imported calls must
+see the staged values. The [captured key](../crates/kagari/tests/compact_jit/effect_calls.rs)
+survives GC and a new getter selects zero instead of 17 before the
+current division traps. Checked ordinary, counted and polled routes.
+Passed three projection tests, 14 backend tests, three polled backend
+cases and 22 SDK cases including replay, GC and Host interaction.
+Fixture format, structure, Rust format, workspace Clippy and diff
+passed. Full platform and integration coverage stays in CI.
 
 ### Evidence at each checkpoint
 

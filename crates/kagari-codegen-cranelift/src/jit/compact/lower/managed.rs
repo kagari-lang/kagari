@@ -117,7 +117,8 @@ impl BodyLowering<'_> {
         debug_assert!(self.region.is_none());
         if self.outgoing_refs.start != 0 {
             let roots = self.physical_roots();
-            self.builder.def_var(self.root_base, roots);
+            self.builder
+                .def_var(self.root_base.expect("physical frame"), roots);
             for (&i, &var) in &self.root_vars {
                 let value = bank_word(&mut self.builder, roots, i)?;
                 self.builder.def_var(var, value);
@@ -131,7 +132,8 @@ impl BodyLowering<'_> {
         if self.outgoing_refs.start == 0 {
             self.physical_roots()
         } else {
-            self.builder.use_var(self.root_base)
+            self.builder
+                .use_var(self.root_base.expect("physical frame"))
         }
     }
 
@@ -156,11 +158,15 @@ impl BodyLowering<'_> {
         self.load_root(id)
     }
 
+    fn private_roots(&self) -> bool {
+        self.region.is_some() || self.root_base.is_none()
+    }
+
     pub(super) fn load_root_at(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
         if let Some(&var) = self.root_vars.get(&src) {
             return Ok(self.builder.use_var(var));
         }
-        if self.region.is_some() {
+        if self.private_roots() {
             return Err(internal_error("unknown private root"));
         }
         let roots = self.roots();
@@ -188,7 +194,7 @@ impl BodyLowering<'_> {
     fn store_root_at(&mut self, dst: u32, value: ir::Value) -> Result<(), BackendCompileError> {
         if let Some(&var) = self.root_vars.get(&dst) {
             self.builder.def_var(var, value);
-            if self.region.is_some() {
+            if self.private_roots() {
                 // The same typed parameter may now name a different fixed array.
                 if let Some(&count) = self.array_lengths.get(&dst) {
                     let length = self.physical_length(value);
@@ -196,7 +202,7 @@ impl BodyLowering<'_> {
                 }
                 return Ok(());
             }
-        } else if self.region.is_some() {
+        } else if self.private_roots() {
             return Err(internal_error("unknown private root"));
         }
         // Allocation and result publication always write through. Only a

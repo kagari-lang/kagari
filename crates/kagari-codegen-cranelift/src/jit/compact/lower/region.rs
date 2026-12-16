@@ -83,7 +83,7 @@ impl<'a> BodyLowering<'a> {
     pub(super) fn miss_block(&mut self) -> ir::Block {
         if let Some(region) = &self.region {
             let Failure::Replay(miss) = region.failure else {
-                unreachable!("a scalar region cannot miss")
+                unreachable!("a terminal region cannot miss")
             };
             return miss;
         }
@@ -114,7 +114,7 @@ impl<'a> BodyLowering<'a> {
 
     /// Publish only once, from the restored physical caller. A nested
     /// failure carries the innermost body but the outermost call PC.
-    pub(super) fn expand_scalar(
+    pub(super) fn expand_terminal(
         &mut self,
         site: &DirectCall,
         cancel: &CancellationToken,

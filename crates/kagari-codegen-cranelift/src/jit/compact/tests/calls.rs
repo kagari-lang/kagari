@@ -10,8 +10,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallSite, Constructor, ConstructorKind, DirectCall,
-        JitInstruction::{Call, Construct, Direct},
-        JitScalarBinding,
+        JitInstruction::{Call, Construct, Direct, Equal},
+        JitLeafBinding,
         ScalarTerminator::Select,
         ScalarWindow, Selection,
         origins::{Part, Transition},
@@ -69,7 +69,7 @@ fn terminal_calls_share_the_largest_private_stack_reservation() {
 }
 
 #[test]
-fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
+fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_staging() {
     // More than 4 KiB on the stack even with eight integer argument registers.
     // The final float follows sub-word arguments and exceeds the FP registers.
     const FIRST_FLOAT: usize = 528;
@@ -78,6 +78,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
     slots.extend([Unit, Bool, I32, F64]);
     let count = slots.len() as u16;
     let last = u32::from(count - 1);
+    let first_root = u32::from(count);
     let block = |terminator| JitBlock {
         parameters: Default::default(),
         staged_entry: 0,
@@ -87,14 +88,14 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
     let body = |blocks| JitBody {
         inherited: false,
         ssa: NativeSsa {
-            homes: (0..count).map(Scalar).collect(),
+            homes: (0..count).map(Scalar).chain([Root(0), Root(1)]).collect(),
             ..NativeSsa::default()
         },
         overflow: Default::default(),
         slots: slots.clone(),
         param_count: slots.len(),
-        ref_count: 0,
-        refs: Box::new([]),
+        ref_count: 2,
+        refs: tag_slots(2),
         outgoing_refs: 0,
         outgoing_scalars: 0,
         blocks,
@@ -113,23 +114,59 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
             yes: 2,
             no: 3,
         }),
+        block(Branch {
+            condition: Truthy(first_root + 2),
+            yes: 4,
+            no: 3,
+        }),
+        block(Trap { pc: 9 }),
         block(Return {
             pc: 7,
             value: JitSlot::Scalar(last),
         }),
-        block(Trap { pc: 9 }),
     ]);
+    let mut homes = leaf.ssa.homes.to_vec();
+    homes.push(Scalar(count - 3));
+    leaf.ssa.homes = homes.into();
+    leaf.blocks[2].instructions.push(Equal {
+        pc: 6,
+        dst: first_root + 2,
+        left: first_root,
+        right: first_root + 1,
+        text: false,
+        invert: true,
+    });
     leaf.inherited = true;
     // The caller exchanges the first and last floating-point arguments.
-    let result = JitSlot::Scalar(u32::from(count));
+    let result = JitSlot::Scalar(first_root + 3);
     let mut caller = body(vec![block(Return {
         pc: 2051,
         value: result,
     })]);
     caller.outgoing_scalars = slots.len();
-    caller.ssa.operands = (0..u32::from(count)).collect();
+    caller.ssa.operands = (0..first_root + 2).collect();
     caller.ssa.operands.swap(FIRST_FLOAT, last as usize);
-    caller.ssa.homes = (0..count).map(Scalar).chain([Scalar(count - 1)]).collect();
+    caller.outgoing_refs = 2;
+    caller.ssa.homes = (0..count)
+        .map(Scalar)
+        .chain([Root(0), Root(1), Root(0), Scalar(count - 1)])
+        .collect();
+    // Materialize the first root before its local is replaced. Loading
+    // both actuals from locals at the call would pass two equal tags.
+    caller.blocks[0].instructions.extend([
+        StageRoot {
+            dst: 2,
+            src: first_root,
+        },
+        CopyRoot {
+            dst: first_root + 2,
+            src: first_root + 1,
+        },
+        StageRoot {
+            dst: 3,
+            src: first_root + 1,
+        },
+    ]);
     caller.blocks[0]
         .instructions
         .push(Direct(Box::new(DirectCall {
@@ -144,12 +181,13 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
                     base: count,
                     count,
                 },
-                ..CallArgs::default()
+                ref_base: 2,
+                roots: 2,
             },
             deferred: false,
-            ends: [0, count.into()],
-            consumed: [0, count.into()],
-            extents: [0, count],
+            ends: [4, count.into()],
+            consumed: [4, count.into()],
+            extents: [2, count],
         })));
     let image = CraneliftBackend::for_host()
         .unwrap()
@@ -166,7 +204,11 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         let mut sites = [u32::MAX];
         let mut storage = input.clone();
         storage.resize(2 * slots.len(), UNWRITTEN);
+        let first = ptr::without_provenance_mut(5);
+        let second = ptr::without_provenance_mut(9);
+        let mut roots = [first, second, ptr::null_mut(), ptr::null_mut()];
         let mut banks = JitBanks {
+            roots: roots.as_mut_ptr(),
             sites: sites.as_mut_ptr(),
             scalars: storage.as_mut_ptr(),
             staged: storage.as_mut_ptr().wrapping_add(slots.len()),
@@ -182,7 +224,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         ctx.finish = Some(finish);
         let mut out = UNWRITTEN;
         // SAFETY: both entries share this readable prefix. The leaf has
-        // machine space only. Neither body accesses any root or spare slot.
+        // machine space only. The caller has its own two-slot root window.
         let status = unsafe {
             entry
                 .select(true)
@@ -190,6 +232,8 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         };
         assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, expected));
         assert_eq!(ctx.direct_entries, counted_private(children));
+        assert_eq!(roots[0], if index == 1 { second } else { first });
+        assert_eq!(&roots[2..], &[ptr::null_mut(); 2]);
         assert_eq!(&storage[..slots.len()], &input);
         assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
         assert!(entry.select(true).stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
@@ -198,8 +242,8 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         // the same mixed register and stack boundary through a stable slot.
         if index == 1 && !EXECUTION_CANCELLATION {
             assert_eq!(entry.imports(), &[FunctionRef::new(42)]);
-            let (function, _) = image.entry(0).unwrap().scalar().unwrap();
-            let binding = JitScalarBinding {
+            let (function, _) = image.entry(0).unwrap().leaf().unwrap();
+            let binding = JitLeafBinding {
                 function: Some(function),
                 body: 0,
             };
@@ -208,7 +252,8 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
             ctx.direct_entries = 0;
             ctx.return_pc = 0;
             out = UNWRITTEN;
-            // SAFETY: the same pinned scalar core and input prefix remain
+            roots[0] = first;
+            // SAFETY: the same pinned leaf core and input prefix remain
             // live for the general entry's only import.
             let status = unsafe {
                 entry
@@ -217,6 +262,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
             };
             assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, nan));
             assert_eq!(ctx.direct_entries, counted_private(1));
+            assert_eq!(roots, [second, second, ptr::null_mut(), ptr::null_mut()]);
             assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
             assert!(entry.select(false).stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
         }

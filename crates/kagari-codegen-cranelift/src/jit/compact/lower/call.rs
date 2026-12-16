@@ -41,7 +41,7 @@ pub(super) struct CallLowering {
 impl CallLowering {
     pub(super) fn credit(&self) -> Result<ir::Value, BackendCompileError> {
         self.credit
-            .ok_or_else(|| internal_error("call in an unframed scalar leaf"))
+            .ok_or_else(|| internal_error("call in an unframed leaf"))
     }
 
     pub(super) fn new(
