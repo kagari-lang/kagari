@@ -3973,6 +3973,43 @@ branch. Local ranges, substitution, mixed fields, late stores, packed
 indices, enums, pending collection, reference and abstraction workloads,
 sampled cancellation and implementation gates passed. Full CI pending.
 
+### NA04 canonical packed stores
+
+Store the input i8 -7 into a one-element array and sum a potentially
+aliased read 5,000 times. After verification the scalar register is
+i32. Lowering truncated, sign-extended and compared it with the
+original for each store. The impossible recovery edge also kept
+both length loads in the loop. Hand CLIF uses a single byte store.
+
+From scratch use the exact element type at the operation. Go 1.27.3
+[attaches the type](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssagen/ssa.go#L5663-L5688)
+and [lowers by width](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/_gen/ARM64.rules#L326-L332).
+Kagari's wider registers require a separate domain invariant.
+[Verification](../crates/kagari-bytecode/src/verify/structure/arrays.rs)
+checks exact operand equality. Constants and ingress are checked,
+arithmetic produces its declared domain and the installed
+[Buffer binding](../crates/kagari-runtime/src/native/array.rs) fixes T.
+Use the same low bits for both stores, with a bitcast for floats.
+Unit still checks the index. Dynamic heap and Native edits retain
+[carrier validation](../crates/kagari-runtime/src/heap/arrays.rs).
+
+Same [field protocol](#na04-stable-fields-and-private-inputs) against
+`cb10fad30`, with one static array passed twice, i8 and i32 inputs,
+zero trips then -35,000 required. Warm median 4.815 to 3.494 us
+(3.485–3.514), one private edge and no warm helper. Total text
+1,240 to 1,036 bytes. Both lengths now precede the loop. Hand CLIF
+3.112 us tests write bounds once and read bounds after each store.
+Moving the write guard inside hand CLIF costs 3.311 us. The full
+gap is 1.12 times, partly the repeated invariant branch. Investigate
+header exits before changing store lowering further.
+
+Strengthened the installed Buffer case with a typed i16 input,
+failure at the exact write word and recovery with i16::MIN. Local
+packed and zero-width, staged alias, installed and nested Buffer,
+reference vacancy, bounds, raw invalid storage, substitution and
+sampled cancellation tests passed. Fixture and local implementation
+checks passed. Broader matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

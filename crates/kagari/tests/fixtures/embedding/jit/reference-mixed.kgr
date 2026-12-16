@@ -250,9 +250,9 @@ pub fn guard_call(mode: i32) -> i32 {
     value
 }
 
-pub fn from_buffer(count: u64, index: u64) -> i32 {
+pub fn from_buffer(count: u64, index: u64, value: i16) -> i32 {
     val buffer: Buffer<i16> = Buffer::new(count);
-    buffer.write(1u64, -128i16);
+    buffer.write(1u64, value);
     buffer.read(index) as i32
 }
 
