@@ -209,7 +209,7 @@ impl Execution<'_> {
         if !matches!(mode, InterfaceMode::Batch)
             || self
                 .call_handoff(caller, bases)
-                .try_enter_active(self.scratch, self.heap, script(), result, self.limits)
+                .try_enter_active(self.scratch, self.heap, script(), result)
                 .is_none()
         {
             self.admit_script_call(

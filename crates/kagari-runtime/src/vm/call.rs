@@ -389,11 +389,10 @@ impl CallHandoff {
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
-        limits: RuntimeLimits,
     ) -> Option<(CallFrame, [usize; 2], Range<usize>)> {
         let ([refs, scalars], _) = self.placement(body, &CallPrefix::None);
         let ends = [refs + body.bank_extents[0], scalars + body.bank_extents[1]];
-        if !scratch.admits(ends, limits) {
+        if !scratch.fits_active(ends, 1) {
             return None;
         }
         // Admission bounds the ends, and hence both bases, by u32::MAX.
@@ -416,9 +415,8 @@ impl CallHandoff {
         index: BodyIndex,
         body: &PreparedFunc,
         result: ResultSlot,
-        limits: RuntimeLimits,
     ) -> Option<CallFrame> {
-        let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result, limits)?;
+        let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result)?;
         scratch.enter_refs(skipped.start, skipped.end, body.ref_param_count, ends[0]);
         scratch.scalars.expose(ends[1]);
         scratch.frames.push(frame);
@@ -433,7 +431,6 @@ impl CallHandoff {
         heap: &GcHeap,
         target: ScriptCall<'_, '_>,
         result: ResultSlot,
-        limits: RuntimeLimits,
     ) -> Option<()> {
         if target.retained.is_some() {
             return None;
@@ -456,7 +453,7 @@ impl CallHandoff {
             destination: CallFrame::to_caller(result),
         };
         let ends = frame.checked_bank_ends(target.body)?;
-        if !scratch.admits(ends, limits) {
+        if !scratch.fits_active(ends, 1) {
             return None;
         }
         ReservedCall {
