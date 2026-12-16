@@ -271,16 +271,6 @@ impl BodyLowering<'_> {
         self.require(object, miss);
     }
 
-    fn fallback(
-        &mut self,
-        miss: ir::Block,
-        pc: usize,
-        index: Option<u32>,
-        transfer: Transfer,
-    ) -> Result<(), BackendCompileError> {
-        self.recover(miss, |this| this.access_effect(pc, index, transfer))
-    }
-
     fn access_effect(
         &mut self,
         pc: usize,
@@ -312,19 +302,6 @@ impl BodyLowering<'_> {
     pub(super) fn read_bits(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
         let (ty, value) = self.read(src)?;
         Ok(self.pack_scalar(ty, value))
-    }
-
-    fn store_edge(
-        &mut self,
-        child: ir::Value,
-        object: ir::Value,
-        offset: i32,
-        miss: ir::Block,
-    ) -> Result<(), BackendCompileError> {
-        let present = self.builder.ins().icmp_imm_u(IntCC::NotEqual, child, 0);
-        self.require(present, miss);
-        self.payload_store(object, offset, child);
-        Ok(())
     }
 
     fn field_load(
@@ -379,11 +356,8 @@ impl BodyLowering<'_> {
         let miss = self.variant_guard(ptr, layout);
         match transfer {
             Transfer::WriteRoot(src) => {
-                // Displacement permits a root write only on an ordinary Struct.
-                let miss = self.miss_block();
                 let child = self.load_root(src)?;
-                self.store_edge(child, ptr, offset, miss)?;
-                return self.fallback(miss, pc, None, transfer);
+                self.payload_store(ptr, offset, child);
             }
             Transfer::ReadRoot(dst) => {
                 let value = self.field_load(layout.shape, ptr, offset, admitted);
@@ -402,7 +376,7 @@ impl BodyLowering<'_> {
             }
         }
         if let Some(miss) = miss {
-            self.fallback(miss, pc, None, transfer)?;
+            self.recover(miss, |this| this.access_effect(pc, None, transfer))?;
         }
         Ok(())
     }
@@ -514,10 +488,8 @@ impl BodyLowering<'_> {
         let base = self.element_address(ptr, position, kind);
         match transfer {
             Transfer::WriteRoot(src) => {
-                let miss = self.miss_block();
                 let child = self.load_root(src)?;
-                self.store_edge(child, base, 0, miss)?;
-                self.fallback(miss, pc, Some(index), transfer)?;
+                self.payload_store(base, 0, child);
             }
             Transfer::ReadRoot(dst) => {
                 // Fixed arrays are fully initialized. Only Buffer can have holes.
@@ -716,7 +688,7 @@ impl BodyLowering<'_> {
                             // Buffer. Preserve both storage and parking checks.
                             self.require_no_host_handles(miss);
                             let child = self.root_input(args, 1)?;
-                            self.store_edge(child, base, 0, miss)?;
+                            self.payload_store(base, 0, child);
                         } else {
                             let value = self.argument(self.scalar_input(args.scalars, 1)?)?;
                             self.store_element(element, base, value)?;

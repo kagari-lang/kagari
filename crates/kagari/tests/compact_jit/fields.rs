@@ -233,6 +233,7 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let store_pc = record_pc(&product, "exchange", Opcode::ArraySetScalar);
+    record_pc(&product, "exchange", Opcode::SetStructFieldRef);
     let late_pc = record_pc(&product, "update_then_store", Opcode::ArraySetScalar);
     let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
@@ -250,7 +251,8 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     assert_eq!(calls.interpreted, 0);
     assert!(calls.jit >= 2);
     // The same alias determines both the array value and the branch
-    // after staging the writes. Both successors are safe to commit.
+    // after staging the writes. Both successors publish the array
+    // through a reference field after the scalar commit.
     for (alias, saved, after) in [(true, 53, 41), (false, 9, 50)] {
         let before = actor.jit_entries();
         assert_eq!(

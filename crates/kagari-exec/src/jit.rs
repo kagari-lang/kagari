@@ -510,6 +510,9 @@ pub struct ScalarSnapshot {
 }
 
 /// Evaluated user inputs. Hidden captures and receivers are separate.
+/// Each consumed root is initialized and has its verified type. A tagged
+/// immediate is valid. Empty bank slots and vacant Buffer entries are
+/// never arguments, even when adjacent to the consumed range.
 /// The range starts at `scalars.first` even for root-only inputs.
 /// A private placement normalizes an unused base to the caller's outgoing start.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -668,7 +671,8 @@ pub enum Transfer {
     /// A canonical value of the exact verified member type. Its register
     /// representation alone need not identify the semantic width.
     WriteScalar(u32),
-    /// The verified source is incapable of carrying a Host proxy or tuple.
+    /// An initialized reference value, including tagged immediates.
+    /// Projection excludes Host proxies and transparent tuples.
     WriteRoot(u32),
 }
 

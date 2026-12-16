@@ -19,11 +19,6 @@ impl BodyLowering<'_> {
         if plan.requires_host_check {
             self.require_no_host_handles(miss);
         }
-        for i in 0..args.roots {
-            let word = self.root_input(args, i)?;
-            let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
-            self.require(valid, miss);
-        }
         let sig = abi::import_callback(
             self.module,
             &mut self.builder,
@@ -37,8 +32,8 @@ impl BodyLowering<'_> {
         let slot = self.invoke(sig, reserve, &[self.runtime, request]);
         let success = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
         self.require(success, miss);
-        // Reservation never moves either bank. No further failure edge
-        // until the initialized object is in its destination root.
+        // Reservation cannot collect or move either bank. Read the verified
+        // inputs once on success, with no failure edge until publication.
         let header = self.builder.ins().iconst(types::I64, plan.header as i64);
         self.builder.ins().store(flags, header, slot, 0);
         let mut offset = heap::HEADER;

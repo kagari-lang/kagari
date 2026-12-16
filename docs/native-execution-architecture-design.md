@@ -4122,6 +4122,64 @@ SDK publication, pending roots, ordered effects, Buffer, closures,
 cancellation sample, feature Clippy and local implementation checks.
 Full matrices remain in CI.
 
+### NA04 initialized references at stores
+
+The [escaping pair](#na04-shared-reservation-and-post-sweep-storage)
+read both inputs to test for zero, called the reservation leaf, then
+read both inputs again. CLIF correctly preserved the second loads
+across an opaque call. The store into the array also tested the
+merged constructor result. None of those tests could fail.
+
+From scratch separate typed inputs from the storage they occupy.
+Go 1.27.3 [lowers pointer fields](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssagen/ssa.go#L5733-L5761)
+and [determines barrier needs](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/writebarrier.go#L81-L110)
+separately. Go allows nil. Kagari has no concurrent marking and
+uses zero for absent storage. Its [verifier](../crates/kagari-bytecode/src/verify/flow.rs)
+requires initialized, exactly typed window inputs or local ranges.
+A valid [enum](../crates/kagari-exec/src/jit.rs) is an object or
+nonzero immediate, even for an empty variant. Keep the carrier
+opaque. Read it once after successful noncollecting reservation.
+A miss still materializes the original sources. Apply the same
+contract to field, fixed array and installed Buffer writes. Keep
+Host exclusions, variant checks, bounds, Buffer read vacancy,
+provider errors and dynamic heap validation. A projected struct
+reference store can now finish a previously committed branch.
+
+Hand CLIF at speed_and_size reproduced the loop through the array
+store with an opaque two-argument reservation, four successful
+slots then a miss. Checked zero trips, all four complete headers
+and tails and the last published pointer. Repeated validation and
+reload took 216 bytes. Keeping both checked inputs live across the
+call took 220, with two extra saved registers. Reading only after
+success took 200. No extra spills. This isolates code generation,
+without GC, recovery or a hand timing claim.
+
+Same escape protocol against `f47b09f97`. Warm median 274.26 to
+264.49 us (0.957–0.967). Same allocation, transfer and GC counts.
+The 628 to 528 byte private function now matches the hand success
+loop through the latch, modulo registers and branch destinations.
+
+Same four AWFY pairs and cache policy as the reservation change.
+Bounce 0.980, CD 0.994, Havlak 0.998. Storage regressed to 1.010
+(1.005–1.031). Reversing worker labels, warm caches, three warmups
+and nine samples gave 156.95 vs 152.70 ms, paired new/old 1.029.
+Two alternating pairs of `/usr/bin/time -l` runs, two warmups,
+eight minus one samples divided by seven, estimated 1,777 to 1,742
+million retired instructions. Cycle deltas were noisy. Recursive
+diagnostic frame still 96 bytes, body 4,076 to 3,688 bytes. The
+multiple zero tests of the same empty enum disappeared. No change
+to allocation, transfers, collections, traced edges or retained
+peaks in the four diagnostic controls. Keep the simpler lowering
+and carry the Storage regression into the shared leaf comparison.
+Code placement and branch behavior remain hypotheses.
+
+Strengthened the [alias case](../crates/kagari/tests/compact_jit/fields.rs)
+to publish its result array through a field after the checked write.
+Local window and projection, substitution and origin, Host retention,
+SDK identity, ordered faults, pending collection, Buffer, closure,
+publication and sampled cancellation tests passed. Fixture format
+and implementation gates passed. CI matrices pending.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
