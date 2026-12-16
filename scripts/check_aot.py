@@ -80,7 +80,7 @@ def main() -> None:
     args = ["--manifest-path", str(output / "Cargo.toml")]
     graph = run("cargo", "tree", "--offline", *args, "--edges", "normal,build", "--prefix", "none", capture_output=True, timeout=120).stdout
     names = {line.split()[0] for line in graph.splitlines() if line}
-    forbidden = {"kagari-format", "kagari-lint", "kagari-core-source", "kagari-package", "kagari-source", "kagari-syntax", "kagari-hir", "kagari-sema", "kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
+    forbidden = {"kagari-format", "kagari-lint", "kagari-core-source", "kagari-package", "kagari-source", "kagari-syntax", "kagari-hir", "kagari-sema", "kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift", "kagari-codegen-llvm"}
     assert not names & forbidden, names & forbidden
     assert not any(name.startswith("cranelift-") for name in names), names
     external = lambda path: {(p["name"], p["version"]) for p in tomllib.loads(path.read_text())["package"] if "source" in p}
@@ -103,32 +103,44 @@ def main() -> None:
         # Check CLI value rendering here; the standalone host proves native execution.
         assert cli.stdout.strip() == "Some(Native): 42", cli.stdout
 
+        scalar = work / "scalar.kgr"
+        fixtures = ROOT / "crates/kagari-cli/tests/fixtures"
+        scalar.write_bytes((fixtures / "scalar-main.kgr").read_bytes())
+        static_bundle = work / "static"
+        run(kg, "build", "--aot=llvm", str(scalar), "-o", str(static_bundle))
+        scalar.unlink()
+
         overflow = work / "overflow.kgr"
-        fixture = ROOT / "crates/kagari-cli/tests/fixtures/scalar-overflow.kgr"
-        overflow.write_bytes(fixture.read_bytes())
+        overflow.write_bytes((fixtures / "scalar-overflow.kgr").read_bytes())
         artifact = work / "overflow.kbc"
         native_overflow = work / "native-overflow"
         run(kg, "build", str(overflow), "-o", str(artifact))
+        static_overflow = work / "static-overflow"
         run(kg, "build", "--aot", str(overflow), "-o", str(native_overflow))
+        run(kg, "build", "--aot=llvm", str(overflow), "-o", str(static_overflow))
         overflow.unlink()
         interpreted = run(kg, "run", str(artifact), check=False, capture_output=True)
-        compiled = run(kg, "run", "--aot", str(native_overflow), check=False, capture_output=True)
-        for trapped in (interpreted, compiled):
-            assert trapped.returncode == 1 and not trapped.stdout, trapped
-        assert compiled.stderr == interpreted.stderr, (interpreted.stderr, compiled.stderr)
-        assert compiled.stderr.startswith("KG_RUNTIME_SCRIPT_TRAP: integer overflow\n"), compiled.stderr
-        assert "(word PC " in compiled.stderr and "overflow.kgr at bytes " in compiled.stderr, compiled.stderr
+        assert interpreted.returncode == 1 and not interpreted.stdout, interpreted
+        assert interpreted.stderr.startswith("KG_RUNTIME_SCRIPT_TRAP: integer overflow\n"), interpreted.stderr
+        assert "(word PC " in interpreted.stderr and "overflow.kgr at bytes " in interpreted.stderr, interpreted.stderr
+        for candidate in (native_overflow, static_overflow):
+            compiled = run(kg, "run", "--aot", str(candidate), check=False, capture_output=True)
+            assert compiled.returncode == 1 and not compiled.stdout, compiled
+            assert compiled.stderr == interpreted.stderr, (interpreted.stderr, compiled.stderr)
 
         # The launched host searches no build tool directory; its graph contains
         # neither compiler libraries nor the source frontend. Only OS tools remain.
         environment = os.environ.copy()
         environment["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
         environment.pop("KAGARI_AOT_LINKER", None)
-        result = run(str(ROOT / "target/debug/kagari-aot-consumer.exe"), str(bundle), env=environment, capture_output=True)
-        assert result.stdout.strip() == (
-            "answer: 42; frames: aot=2, interpreted=0, jit=0 (compiler-free host)"
-        ), result.stdout
-        print(result.stdout.strip())
+        environment.pop("KAGARI_LLVM_BIN", None)
+        host = str(ROOT / "target/debug/kagari-aot-consumer.exe")
+        for path, flags, frames in [(bundle, [], 2), (static_bundle, ["--static"], 1)]:
+            result = run(host, str(path), *flags, env=environment, capture_output=True)
+            assert result.stdout.strip() == (
+                f"answer: 42; frames: aot={frames}, interpreted=0, jit=0 (compiler-free host)"
+            ), result.stdout
+            print(result.stdout.strip())
     print("AOT producer/consumer separation and dependency boundaries passed")
 
 
