@@ -13,7 +13,10 @@ use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{EnumOp, JitBanks, JitBody, JitInstruction, ScalarTerminator, roots::Point};
+use kagari_exec::{
+    jit::{EnumOp, JitBanks, JitBody, JitInstruction, ScalarTerminator},
+    roots::Point,
+};
 use std::mem::offset_of;
 
 #[derive(Clone, Copy)]

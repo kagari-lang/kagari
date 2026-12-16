@@ -4,9 +4,11 @@
 //! at a transfer, even if it never escapes through an argument.
 use super::effects::Summary;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::jit::{
-    ConstructorKind, DirectCall, FieldLayout, FieldShape, Home, JitBody, JitInstruction, JitSlot,
-    NativeEffect, ScalarTerminator, Transfer,
+use kagari_exec::{
+    jit::{
+        ConstructorKind, DirectCall, FieldLayout, FieldShape, Home, JitBody, JitInstruction,
+        JitSlot, NativeEffect, ScalarTerminator, Transfer,
+    },
     roots::{LocalRoots, Point},
 };
 use std::collections::{BTreeMap, BTreeSet};

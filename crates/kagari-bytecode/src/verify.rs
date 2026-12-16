@@ -9,6 +9,7 @@ pub(crate) mod operands;
 mod origins;
 mod product;
 mod receiver;
+pub(crate) mod roots;
 mod structure;
 mod tail;
 

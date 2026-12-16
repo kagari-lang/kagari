@@ -33,6 +33,7 @@ use super::{
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
+    roots::ShadowRoots,
 };
 use crate::code::ExecPc;
 
@@ -443,6 +444,9 @@ impl Execution<'_> {
                             if let Some(entered) =
                                 handoff.try_enter_direct(self.scratch, target.index, callee, result)
                             {
+                                if debug.is_none() {
+                                    ShadowRoots::suspend(caller, body, self.scratch);
+                                }
                                 if observing {
                                     self.observe_interpreted();
                                 }
@@ -450,6 +454,9 @@ impl Execution<'_> {
                             }
                         }
                         let entered = self.admit_script_call(handoff, target, result, false)?;
+                        if debug.is_none() {
+                            ShadowRoots::suspend(caller, body, self.scratch);
+                        }
                         if !native_enabled && !observing {
                             resume!(entered, entered.pc, callee);
                         }

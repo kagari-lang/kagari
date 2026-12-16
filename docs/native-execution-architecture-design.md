@@ -3192,7 +3192,7 @@ arguments. Release the old array when publishing the parent.
 As in [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/liveness/plive.go#L667-L749),
 summarize reads and kills, solve block inputs, then walk backwards to
 record live masks. Go tracks stack variables at machine safe points.
-[Projection](../crates/kagari-bytecode/src/native/ssa/roots.rs) uses
+[Projection](../crates/kagari-bytecode/src/verify/roots.rs) uses
 the sealed graph, word PCs and single-slot roots at handoff. Keep the
 separate verification budget and Watch rules for parked Futures.
 Propagate changed words without replaying block instructions. Each
@@ -3229,7 +3229,7 @@ the second allocation failed at word 11, before any private call.
 From scratch keep a single timeline with two distinct positions at a
 call. At entry the current operation can still read its receiver. At
 handoff the receiver has supplied the child. Both positions share the
-[backward pass](../crates/kagari-bytecode/src/native/ssa/roots.rs) and
+[backward pass](../crates/kagari-bytecode/src/verify/roots.rs) and
 the unchanged runs. Use original operations even for a constructor
 reached only by a failed substitution. Recording only the machine
 calls seen by a single plan loses these recovery points.
@@ -6068,6 +6068,56 @@ returned 16. Seven native entries vs zero per product. Five counted
 JIT and three cancellation SDK cases, structure, formatting, workspace
 all-target Clippy and diff checks passed. Full suites, other targets
 and LLVM execution remain open.
+
+### NA06 local roots across mixed direct calls
+
+**Decision.** From scratch, derive the suspended caller's local references
+from verified operations. The choice of callee engine does not determine
+which caller slots remain live. Keep the physical handoff and correction
+of dead slots in Runtime. A prepared interpreter body can share the
+same immutable map as the projection or loaded entry. Missing native
+code no longer forces every caller local to survive a direct call.
+[Verification](../crates/kagari-bytecode/src/verify/roots.rs) uses the
+sealed flow without SSA or source. Native placement alone asks for
+per-slot usage counts.
+
+[Go 1.24.0](https://github.com/golang/go/blob/go1.24.0/src/runtime/mgcmark.go#L934-L990)
+scans local and argument bitmaps separately at collection. [HotSpot
+21u](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/runtime/frame.cpp#L823-L887)
+uses the interpreted frame's own method and bytecode position, accounting
+for who holds call arguments. Its reference type maps do not prove a
+Kagari local dead. Our collector accepts an initialized slice. Clear dead
+slots in the local prefix only after the admitted child owns its inputs.
+A debug observer can inspect additional values. Keep its locals intact.
+See [call ownership](architecture/runtime/calls.md#same-image-machine-calls).
+
+**Reproduction.** Build the stripped [SDK fixture](../crates/kagari/tests/fixtures/aot/root.kgr)
+at OptLevel None. With 14 KiB, pressure(2048) must fail at consume's
+array repeat, word 2. Keep the same actor and retry with 1024. Three
+4 KiB payloads and their headers fit, four do not. The caller must
+keep one array, transfer another and retire expired. A later allocation
+tests the returned root. Before this change the interpreted caller kept
+expired through the child and the retry failed. A native caller returned
+42 with either callee. The physical quota stays unchanged.
+
+Run the aot-build SDK tests including static_llvm_package with the
+pinned tools. Windows CI checks actual full and sparse DLL counts.
+For a local diagnostic on M1 Max, retarget only this fixed module to
+arm64 with clang 22.1.8 -O2 -fstack-usage, inspect the linked symbols,
+and attach the verified maps and host frame bounds to the same KBC.
+All six entries used static 32–64 byte frames and no private edges.
+Exercise all entries and omit each of pressure and consume independently
+before emission. All three routes and the interpreter now fail at the
+correct word and recover with 42. This diagnostic establishes neither
+Windows execution nor a new deployment target.
+
+**Scope.** This step covers committed synchronous interpreter CallDirect
+frames on both preallocated and growing paths. Inline results have no
+suspension. Extend the ownership rule to other physical transfers, check
+hot call and link costs and keep async watch and park masks independent.
+Local SDK, projected loop and staging, JIT handoff, Runtime collection,
+park and watch, loader-only build, scoped graphs and local gates passed.
+Windows execution and broader CI coverage remain open.
 
 ### Evidence at each checkpoint
 

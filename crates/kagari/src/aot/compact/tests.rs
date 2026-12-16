@@ -22,14 +22,18 @@ use kagari_compiler::{
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
-    jit::roots::Point,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest, UpdateMode,
     },
+    roots::Point,
 };
 use kagari_mir::passes::OptLevel;
 #[cfg(feature = "aot-build")]
-use kagari_runtime::compact::{Engine, LinkError, jit::BackendCounts};
+use kagari_runtime::compact::LinkError;
+use kagari_runtime::{
+    compact::{Engine, RuntimeLimits, SharedProgram, jit::BackendCounts},
+    error::RuntimeErrorKind,
+};
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::{fs, path::Path};
@@ -219,6 +223,42 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
     );
 }
 
+fn child_allocation(product: &VerifiedCompactProgram) -> usize {
+    let consume = product
+        .program()
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("consume"))
+        .unwrap();
+    product
+        .instructions(FunctionRef::new(consume))
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::ArrayRepeatScalar)
+        .unwrap()
+        .start_pc
+}
+
+#[test]
+fn interpreted_caller_retires_dead_locals_before_child_collection() {
+    let cancel = CancellationToken::default();
+    let artifact = compile(&cancel);
+    let allocation = child_allocation(artifact.program());
+    let vm = Engine::default()
+        .link(artifact.into_parts().0, &cancel)
+        .unwrap()
+        .into_shared();
+    check_handoff(
+        &vm,
+        allocation,
+        BackendCounts {
+            aot: 0,
+            interpreted: 2,
+            jit: 0,
+        },
+    );
+}
+
 #[cfg(feature = "aot-build")]
 #[test]
 #[ignore = "requires KAGARI_LLVM_BIN and lld-link 22.1.8"]
@@ -229,7 +269,8 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     let bytes = compile(&cancel).to_bytes(&cancel).unwrap();
     let stripped = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(stripped.source_package().is_none());
-    let build = AotBuild::partial_llvm(&stripped, &["main", "grow"], &cancel);
+    let allocation = child_allocation(stripped.program());
+    let build = AotBuild::partial_llvm(&stripped, &["main", "grow", "pressure"], &cancel);
     let full = AotBuild::prepare(stripped, AotBackend::Llvm, &cancel)
         .unwrap()
         .unwrap();
@@ -238,7 +279,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     full.publish(&complete, &cancel).unwrap();
     let all = verify_deployment(&complete, &cancel).unwrap();
     assert_eq!(all.updates, UpdateMode::Static);
-    assert_eq!(all.bodies.len(), 4);
+    assert_eq!(all.bodies.len(), 6);
     assert_eq!(fs::read(complete.join(BYTECODE_FILE)).unwrap(), bytes);
     assert!(!build.has_normal_entry());
     build.publish(&output, &cancel).unwrap();
@@ -261,7 +302,8 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
             })
             .unwrap()
     };
-    assert_eq!(deployment.bodies.len(), 2);
+    assert_eq!(deployment.bodies.len(), 3);
+    assert!(admitted("consume").local_roots.is_some());
     let body = &admitted("answer").metadata;
     assert!(body.stack_bytes >= 16 && body.code_bytes > 0);
     let managed = admitted("adjust");
@@ -319,9 +361,9 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
             .image
             .entry(managed.metadata.function as usize)
             .unwrap();
-        assert_eq!(entry.local_roots(), managed.local_roots.as_deref());
+        assert_eq!(entry.local_roots(), managed.local_roots.as_ref());
         // main -> adjust -> grow twice, then answer(40) -> answer(39).
-        run_package(
+        let mixed = run_package(
             bundle,
             AotPolicy::AllowFallback,
             BackendCounts {
@@ -331,9 +373,18 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
             },
             &cancel,
         );
+        check_handoff(
+            &mixed,
+            allocation,
+            BackendCounts {
+                aot: 1,
+                interpreted: 1,
+                jit: 0,
+            },
+        );
         // SAFETY: as above. This image includes both allocating bodies.
         let full = unsafe { super::AotBundle::load(&complete, &cancel) }.unwrap();
-        run_package(
+        let native = run_package(
             full,
             AotPolicy::RequireEntry,
             BackendCounts {
@@ -342,6 +393,15 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
                 jit: 0,
             },
             &cancel,
+        );
+        check_handoff(
+            &native,
+            allocation,
+            BackendCounts {
+                aot: 2,
+                interpreted: 0,
+                jit: 0,
+            },
         );
     }
 }
@@ -352,7 +412,7 @@ fn run_package(
     policy: AotPolicy,
     expected: BackendCounts,
     cancel: &CancellationToken,
-) {
+) -> SharedProgram {
     let program = bundle
         .link(&Engine::default(), policy, cancel)
         .unwrap()
@@ -364,5 +424,24 @@ fn run_package(
     let mut actor = program.runtime(Default::default());
     actor.start_backend_observation();
     assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(actor.take_backend_observation(), Some(expected));
+    program
+}
+
+fn check_handoff(program: &SharedProgram, allocation: usize, expected: BackendCounts) {
+    let pressure = program.bind::<(u64,), i32>("pressure").unwrap();
+    // Three 4 KiB payloads fit. The child requires the last-use argument
+    // and the suspended caller's kept array, but expired must be dead.
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 14 * 1024,
+        ..Default::default()
+    });
+    let err = actor.call(pressure, (2048,)).unwrap_err();
+    assert_eq!(err.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    let site = err.location().unwrap();
+    assert_eq!(site.function().declaration.name(), Some("consume"));
+    assert_eq!(site.word_pc(), allocation);
+    actor.start_backend_observation();
+    assert_eq!(actor.call(pressure, (1024,)).unwrap(), 42);
     assert_eq!(actor.take_backend_observation(), Some(expected));
 }

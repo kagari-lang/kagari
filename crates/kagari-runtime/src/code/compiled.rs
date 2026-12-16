@@ -1,9 +1,10 @@
-use std::mem;
+use std::{mem, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
     verify::VerifiedCompactProgram,
+    word::Opcode,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -14,6 +15,7 @@ use kagari_exec::{
         Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
         JitBody, JitEntry, JitImage, JitInstruction, JitSlot, ScalarTerminator,
     },
+    roots::LocalRoots,
 };
 
 use crate::{
@@ -138,6 +140,48 @@ impl CodePreparation<'_> {
         let bodies = project_image(product, CallPolicy::Inline, cancel);
         cancel.check().map_err(|_| LinkError::Cancelled)?;
         bodies.map_err(|error| LinkError::Jit(JitPreparationError::Compile(error.to_string())))
+    }
+
+    /// The suspended caller owns the map, regardless of the selected
+    /// child. Native preparation already derived it for the same body.
+    pub(super) fn call_roots(
+        &self,
+        product: &VerifiedCompactProgram,
+        projected: &[Option<JitBody>],
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Option<Arc<LocalRoots>>>, LinkError> {
+        let mut maps = Vec::with_capacity(product.program().functions.len());
+        for (i, body) in product.program().functions.iter().enumerate() {
+            poll(cancel)?;
+            let wire = FunctionRef::new(i);
+            if body.refs.is_empty()
+                || body.is_async
+                || !product
+                    .instructions(wire)
+                    .expect("verified body")
+                    .iter()
+                    .any(|op| op.opcode == Opcode::CallDirect)
+            {
+                maps.push(None);
+                continue;
+            }
+            let prepared = match self {
+                Self::Aot(Some(mount)) => mount.image.entry(i).and_then(JitEntry::local_roots),
+                _ => projected
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .and_then(|body| body.ssa.local_roots.as_ref())
+                    .map(|facts| &facts.map),
+            };
+            maps.push(if let Some(map) = prepared {
+                Some(Arc::clone(map))
+            } else {
+                product
+                    .local_roots(wire, cancel)
+                    .map_err(|_| LinkError::Cancelled)?
+            });
+        }
+        Ok(maps)
     }
 
     pub(super) fn prepare(

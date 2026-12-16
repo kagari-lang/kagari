@@ -7,3 +7,17 @@ fn main() -> i32 {
     val bonus = answer(input.value) - 40;
     input.value + bonus
 }
+
+fn consume(input: [i32], count: u64) -> [i32] {
+    val result = [5; count];
+    result[0] += input[0];
+    result
+}
+
+pub fn pressure(count: u64) -> i32 {
+    val kept = [7; 1024];
+    val expired = [30; 1024];
+    val next = consume([expired[0]; 1024], count);
+    val after = [kept[0]; 1024];
+    next[0] + after[0]
+}

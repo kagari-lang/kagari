@@ -12,7 +12,7 @@ use crate::{
 use super::{
     CallFrame, Execution, Fault, Scratch,
     call::{CallPrefix, ScriptCall},
-    jit::ShadowRoots,
+    roots::ShadowRoots,
 };
 
 pub(super) enum InterfaceDispatch {

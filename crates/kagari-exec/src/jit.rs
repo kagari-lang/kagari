@@ -1,6 +1,5 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
 pub mod origins;
-pub mod roots;
 
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
@@ -21,6 +20,7 @@ use crate::{
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
     protocol_exec::hashing::ScalarHash,
+    roots,
 };
 
 /// One projected synchronous body. Every root read requires initialized storage.
@@ -1433,8 +1433,8 @@ impl JitEntry {
     }
 
     /// Absent for entries without local root maps.
-    pub fn local_roots(&self) -> Option<&roots::LocalRoots> {
-        self.local_roots.as_deref()
+    pub fn local_roots(&self) -> Option<&Arc<roots::LocalRoots>> {
+        self.local_roots.as_ref()
     }
 
     pub fn leaf(&self) -> Option<(JitLeafFn, usize)> {

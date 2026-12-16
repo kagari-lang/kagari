@@ -5,15 +5,10 @@ use crate::jit_metrics;
 use std::ffi::c_void;
 
 use kagari_bytecode::word::Opcode;
-use kagari_exec::{
-    abi::native_call::JIT_STATUS_OK,
-    jit::{JitImage, roots::Point},
-};
+use kagari_exec::{abi::native_call::JIT_STATUS_OK, jit::JitImage, roots::Point};
 
 use crate::vm::{
-    Execution, Fault, FaultOrigin,
-    dispatch::FrameEffect,
-    jit::{Invocation, ShadowRoots},
+    Execution, Fault, FaultOrigin, dispatch::FrameEffect, jit::Invocation, roots::ShadowRoots,
 };
 
 pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -> i32 {
@@ -40,7 +35,7 @@ impl Execution<'_> {
         let frame = self.publish_pc(body.exec_pc(pc));
         // Only at entry. A multi-stage effect can publish new roots of
         // its own before collecting again, e.g. concatenation parts.
-        ShadowRoots::new(image, frame, Point::before(pc as u32)).apply(self.scratch);
+        ShadowRoots::native(image, frame, Point::before(pc as u32)).apply(self.scratch);
         let instruction = *body.record(frame.pc);
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(

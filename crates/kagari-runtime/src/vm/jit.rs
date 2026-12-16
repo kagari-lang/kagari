@@ -36,7 +36,6 @@ use kagari_exec::{
     jit::{
         COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitImage, JitTrap,
         JitTrapOrigin, JitVmCtx, PollSite,
-        roots::{LocalRoots, Point},
     },
 };
 use kagari_types::{
@@ -58,8 +57,7 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault, FaultOrigin, Location, Returned, Scratch, Vm, text::compare_utf8,
-    valid_scalar,
+    Execution, Fault, FaultOrigin, Location, Returned, Vm, text::compare_utf8, valid_scalar,
 };
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
@@ -600,50 +598,6 @@ struct Invocation<'run, 'vm> {
 enum Stopped {
     Fault(Fault, FaultOrigin),
     Panic(Box<dyn Any + Send>),
-}
-
-fn local_roots(image: Option<&JitImage>, body: BodyIndex) -> Option<&LocalRoots> {
-    image?.entry(body.index() as usize)?.local_roots()
-}
-
-fn clear_dead(locals: &mut [GcSlot], roots: &LocalRoots, point: Point) {
-    for (slots, live) in locals.chunks_mut(64).zip(roots.masks(point)) {
-        for (bit, slot) in slots.iter_mut().enumerate() {
-            if live & (1 << bit) == 0 {
-                *slot = GcSlot::NULL;
-            }
-        }
-    }
-}
-
-/// A map for an already published frame. It carries no bank pointer
-/// because admitting a child can move either bank.
-#[derive(Clone, Copy)]
-pub(super) struct ShadowRoots<'a> {
-    roots: Option<&'a LocalRoots>,
-    start: u32,
-    point: Point,
-}
-
-impl<'a> ShadowRoots<'a> {
-    fn new(image: Option<&'a JitImage>, frame: CallFrame, point: Point) -> Self {
-        Self {
-            roots: local_roots(image, frame.body),
-            start: frame.ref_base,
-            point,
-        }
-    }
-
-    pub(super) fn apply(self, scratch: &mut Scratch) {
-        if let Some(roots) = self.roots {
-            let start = self.start as usize;
-            clear_dead(
-                &mut scratch.refs[start..start + roots.locals],
-                roots,
-                self.point,
-            );
-        }
-    }
 }
 
 impl Invocation<'_, '_> {

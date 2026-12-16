@@ -4,18 +4,15 @@ use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
 use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
-use kagari_exec::{
-    ids::FunctionRef,
-    jit::{JitImage, roots::Point},
-};
+use kagari_exec::{ids::FunctionRef, jit::JitImage, roots::Point};
 
-use super::ShadowRoots;
 use crate::{
     code::{BodyIndex, PreparedFunc},
     vm::{
         CallFrame, Execution, Fault, FaultOrigin, Returned,
         call::{CallHandoff, CallPrefix, ScriptCall},
         interfaces::{InterfaceDispatch, InterfaceMode},
+        roots::ShadowRoots,
     },
 };
 
@@ -49,7 +46,7 @@ impl Execution<'_> {
             .expect("admitted native caller body");
         let caller = self.publish_pc(caller_body.exec_pc(pc));
         let instruction = *caller_body.record(caller.pc);
-        let roots = ShadowRoots::new(image, caller, Point::suspended(pc as u32));
+        let roots = ShadowRoots::native(image, caller, Point::suspended(pc as u32));
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(
             caller_lease.image_id(),

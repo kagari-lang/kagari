@@ -20,6 +20,7 @@ pub mod native_import;
 pub mod numeric_exec;
 pub mod operations;
 pub mod protocol_exec;
+pub mod roots;
 pub mod slots;
 pub mod source;
 pub mod statics;

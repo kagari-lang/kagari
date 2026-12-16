@@ -999,6 +999,17 @@ controls, scoped graphs and local gates passed. Executing both DLLs
 under their respective entry policies remains in Windows CI. Real
 collection, reentry and actor reuse through LLVM remain open.
 
+### LA04 collection across an interpreted caller
+
+The [mixed direct call case](native-execution-architecture-design.md#na06-local-roots-across-mixed-direct-calls)
+now preserves the caller's live array and retires its dead array
+independently of native selection. The partial package also omits
+pressure and retains consume. Its 14 KiB test expects one interpreted
+entry and one AOT entry on recovery. The full package expects two AOT
+entries. The diagnostic host run and cross-linked cases have separate
+evidence. Forced collection during nested reentry through a Windows DLL
+remains open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

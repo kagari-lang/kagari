@@ -20,6 +20,7 @@ mod parking;
 pub(super) mod publication;
 mod ranges;
 mod reentry;
+mod roots;
 mod scratch;
 mod statics;
 mod strings;

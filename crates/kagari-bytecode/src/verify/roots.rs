@@ -1,13 +1,16 @@
 //! Derive shadow slots at original word PCs, before substitutions.
 //! A suspended call has transferred the window and consumed its receiver.
 //! An active callback still needs the instruction's local operands.
-use super::{ProjectionError, VerifiedFlow, check};
+use super::{VerifiedCompactProgram, flow::VerifiedFlow};
 use crate::{
     verify::operands::{Operation, Outgoing, Slot},
     word::{DecodedInstruction, Opcode},
 };
-use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::roots::{LocalRoots, Point, RootFacts, Run, Usage};
+use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_exec::{
+    ids::FunctionRef,
+    roots::{LocalRoots, Point, RootFacts, Run, Usage},
+};
 use std::{collections::VecDeque, sync::Arc};
 
 fn root(slot: Slot) -> Option<usize> {
@@ -56,16 +59,16 @@ fn solve(
     flow: &VerifiedFlow,
     width: usize,
     cancel: &CancellationToken,
-) -> Result<Vec<Lane>, ProjectionError> {
+) -> Result<Vec<Lane>, Cancelled> {
     let mut states = vec![Lane::default(); width * flow.len()];
     let mut blocks: Vec<_> = (0..flow.len()).map(|_| Block::default()).collect();
     for (id, lanes) in states.chunks_exact_mut(width).enumerate() {
         for &next in flow.successors(id) {
-            check(cancel)?;
+            cancel.check()?;
             blocks[next as usize].predecessors.push(id);
         }
         for ordinal in flow.operations(id) {
-            check(cancel)?;
+            cancel.check()?;
             let op = &flow.operands.operations[ordinal];
             for slot in reads(op) {
                 let lane = &mut lanes[slot / 64];
@@ -79,18 +82,18 @@ fn solve(
     let mut pending = VecDeque::new();
     for word in 0..width {
         for id in (0..blocks.len()).rev() {
-            check(cancel)?;
+            cancel.check()?;
             if states[id * width + word].input != 0 {
                 blocks[id].queued = true;
                 pending.push_back(id);
             }
         }
         while let Some(id) = pending.pop_front() {
-            check(cancel)?;
+            cancel.check()?;
             blocks[id].queued = false;
             let input = states[id * width + word].input;
             for i in 0..blocks[id].predecessors.len() {
-                check(cancel)?;
+                cancel.check()?;
                 let from = blocks[id].predecessors[i];
                 let lane = &mut states[from * width + word];
                 let added = input & !lane.killed & !lane.input;
@@ -130,7 +133,7 @@ impl Recorder {
         successors: &[u32],
         states: &[Lane],
         cancel: &CancellationToken,
-    ) -> Result<(), ProjectionError> {
+    ) -> Result<(), Cancelled> {
         let width = self.lanes.len();
         self.dirty.clear();
         for (index, lane) in self.lanes.iter_mut().enumerate() {
@@ -139,7 +142,7 @@ impl Recorder {
             self.dirty.push(index);
         }
         for &next in successors {
-            check(cancel)?;
+            cancel.check()?;
             let start = next as usize * width;
             for (lane, state) in self.lanes.iter_mut().zip(&states[start..]) {
                 lane.live |= state.input;
@@ -167,7 +170,7 @@ impl Recorder {
             lane.dirty = false;
             let previous = lane.runs.last().map_or(0, |r| r.live);
             let mut changed = previous ^ lane.live;
-            while changed != 0 {
+            while changed != 0 && !self.usage.is_empty() {
                 let bit = changed.trailing_zeros() as usize;
                 let slot = index * 64 + bit;
                 changed &= changed - 1;
@@ -187,38 +190,65 @@ impl Recorder {
     }
 }
 
-pub(in crate::native) fn derive(
+impl VerifiedCompactProgram {
+    /// Liveness in the original local bank, independent of SSA construction.
+    /// The image linker can reuse a map from native preparation for this
+    /// same product. Returns None for an unknown body or an empty bank.
+    pub fn local_roots(
+        &self,
+        id: FunctionRef,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Arc<LocalRoots>>, Cancelled> {
+        let Some(body) = self.function(id) else {
+            return Ok(None);
+        };
+        let facts = derive(
+            self.flow(id),
+            &self.decoded[id.index()],
+            body.refs.len(),
+            None,
+            cancel,
+        )?;
+        Ok(facts.map(|facts| facts.map))
+    }
+}
+
+pub(crate) fn derive(
     flow: &VerifiedFlow,
     code: &[DecodedInstruction],
     locals: usize,
-    transfers: &[bool],
+    transfers: Option<&[bool]>,
     cancel: &CancellationToken,
-) -> Result<Option<RootFacts>, ProjectionError> {
+) -> Result<Option<RootFacts>, Cancelled> {
     if locals == 0 {
         return Ok(None);
     }
     let width = locals.div_ceil(64);
     let states = solve(flow, width, cancel)?;
+    // Only native placement needs per-slot access and exposure counts.
+    let tracked = if transfers.is_some() { locals } else { 0 };
     let mut recorder = Recorder {
         lanes: (0..width).map(|_| Snapshot::default()).collect(),
         dirty: Vec::with_capacity(width),
-        usage: vec![Usage::default(); locals],
-        opened: vec![0; locals],
+        usage: vec![Usage::default(); tracked],
+        opened: vec![0; tracked],
         observations: 0,
     };
     for id in (0..flow.len()).rev() {
-        check(cancel)?;
+        cancel.check()?;
         recorder.begin(flow.successors(id), &states, cancel)?;
         for ordinal in flow.operations(id).rev() {
-            check(cancel)?;
+            cancel.check()?;
             let op = &flow.operands.operations[ordinal];
             let instruction = &code[ordinal];
             let pc = instruction.start_pc as u32;
-            let transfer = u32::from(transfers[ordinal]);
+            let transfer = u32::from(transfers.is_some_and(|sites| sites[ordinal]));
             recorder.record(Point::after(pc));
             recorder.observations += transfer;
             for slot in writes(op) {
-                recorder.usage[slot].writes += 1;
+                if let Some(usage) = recorder.usage.get_mut(slot) {
+                    usage.writes += 1;
+                }
                 *recorder.touch(slot) &= !(1 << (slot % 64));
             }
             if matches!(
@@ -232,7 +262,9 @@ pub(in crate::native) fn derive(
                 recorder.record(Point::suspended(pc));
             }
             for slot in reads(op) {
-                recorder.usage[slot].reads += 1;
+                if let Some(usage) = recorder.usage.get_mut(slot) {
+                    usage.reads += 1;
+                }
                 *recorder.touch(slot) |= 1 << (slot % 64);
             }
             recorder.record(Point::before(pc));
@@ -240,7 +272,7 @@ pub(in crate::native) fn derive(
         }
     }
     for (slot, usage) in recorder.usage.iter_mut().enumerate() {
-        check(cancel)?;
+        cancel.check()?;
         if recorder.lanes[slot / 64].live & (1 << (slot % 64)) != 0 {
             usage.exposures += recorder.observations - recorder.opened[slot];
         }

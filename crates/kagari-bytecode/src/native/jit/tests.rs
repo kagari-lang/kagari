@@ -34,9 +34,10 @@ use kagari_exec::{
     jit::{
         BlockParams, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
         DirectCall, Home, InlineArgs, JitBody, JitInstruction, JitSlot, JumpKind, ScalarCondition,
-        ScalarOperand, ScalarSnapshot, ScalarTerminator, roots::Point,
+        ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     native_import::NativeImport,
+    roots::Point,
     updates::{BodyClassification, BodyRecord, BodyRequirement, SourceRecord, UpdateEvidence},
 };
 use kagari_types::{

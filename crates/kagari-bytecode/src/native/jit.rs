@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::{definitions::Definitions, extent, roots},
+    ssa::{definitions::Definitions, extent},
 };
 use crate::{
     program::{CompactFunction, SwitchTable, TypedConstant},
@@ -18,6 +18,7 @@ use crate::{
         ReferenceFact, SelfTailCall, Supplier, VerifiedCompactProgram,
         flow::VerifiedFlow,
         operands::{Operation, Outgoing, Slot},
+        roots,
     },
     word::{
         DecodedInstruction, Opcode, Operands,
@@ -379,7 +380,9 @@ impl Projection<'_> {
             });
         }
         let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
-        ssa.local_roots = roots::derive(self.flow, self.code, locals, &transfers, self.cancel)?;
+        ssa.local_roots =
+            roots::derive(self.flow, self.code, locals, Some(&transfers), self.cancel)
+                .map_err(|_| ProjectionError::Cancelled)?;
         if indexed && self.flow.creates_arrays {
             extent::derive(&mut blocks, &ssa, self.flow.work, self.cancel)?;
         }

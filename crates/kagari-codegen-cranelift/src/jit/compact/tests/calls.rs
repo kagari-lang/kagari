@@ -15,8 +15,8 @@ use kagari_exec::{
         ScalarTerminator::Select,
         ScalarWindow, Selection,
         origins::{Part, Transition},
-        roots::{LocalRoots, Point, RootFacts, Run, Usage},
     },
+    roots::{LocalRoots, Point, RootFacts, Run, Usage},
 };
 use std::sync::Arc;
 

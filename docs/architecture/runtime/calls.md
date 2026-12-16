@@ -405,15 +405,23 @@ windows start at that same base even with captures. Read captures before
 filling the prefix. Initialize every child local, including unused ones,
 even beyond the current vector length in admitted spare capacity.
 
-The [native projection](../../../crates/kagari-bytecode/src/native/ssa/roots.rs)
+The [bytecode analysis](../../../crates/kagari-bytecode/src/verify/roots.rs)
 solves local reference liveness over the sealed reachable graph.
 Start with the live continuation, including any used result. At a
 pending call, remove the old destination before recording live locals.
 Then add local reads, including the receiver and any local array run,
 to obtain the input mask for the original operation.
-The [map](../../../crates/kagari-exec/src/jit/roots.rs) belongs to the
-selected compilation batch. A return may use the result slot immediately
-without keeping its previous value alive through the child.
+The [map](../../../crates/kagari-exec/src/roots.rs) describes one exact
+body. Prepared interpreter frames and native entries can share it. A
+return may use the result slot immediately without keeping its previous
+value alive through the child.
+
+On an unobserved synchronous interpreter direct call, [retire dead
+locals](../../../crates/kagari-runtime/src/vm/roots.rs) once the callee
+owns the arguments. Resolve the original word from the suspended caller's
+own body, including on a retained lease. Clear only the local prefix.
+A debugger can still inspect additional locals. Inlined calls do not
+install a child frame.
 
 [Publication](../../../crates/kagari-runtime/src/vm/jit/direct.rs) resolves
 the receiver and admits the child before clearing dead parent locals.

@@ -14,11 +14,11 @@ use kagari_exec::{
     abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES},
     ids::FunctionRef,
-    jit::roots::LocalRoots,
     native_bundle::{
         FORMAT, MAGIC, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, MAX_STACK_BYTES, NativeBody,
         NativeBundleManifest, TARGET,
     },
+    roots::LocalRoots,
 };
 use std::sync::Arc;
 use thiserror::Error;
