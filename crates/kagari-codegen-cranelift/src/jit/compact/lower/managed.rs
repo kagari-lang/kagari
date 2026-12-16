@@ -13,6 +13,7 @@ use kagari_exec::{
     jit::{
         ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, JitBanks,
         JitSlot, JitVmCtx, ScalarOperand, ScalarPrimitive, ScalarSnapshot, Transfer,
+        origins::Transition,
     },
     numeric_exec::payload::operation::FloatType,
 };
@@ -88,9 +89,10 @@ impl BodyLowering<'_> {
         debug_assert!(self.region.is_none());
         self.effect_inputs(inputs)?;
         let signature = self.site_callback();
+        let origin = Transition::Effect(pc as u32);
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, effect));
-        let status = self.invoke(signature, callback, &[self.runtime, pc]);
+        let status = self.transfer(origin, signature, callback, &[self.runtime, pc]);
         self.resume(status)?;
         if let Some(dst) = output {
             // A successful stateful helper has published every pending frame.

@@ -1,4 +1,6 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
+pub mod origins;
+
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
     ffi::{c_int, c_void},
@@ -1295,6 +1297,7 @@ impl JitCode {
 pub struct JitImage {
     largest_frame: usize,
     entries: Box<[Option<JitEntry>]>,
+    functions: Box<[origins::Function]>,
     _owner: Arc<dyn NativeCodeOwner>,
 }
 
@@ -1311,6 +1314,7 @@ impl JitImage {
                 .max()
                 .unwrap_or_default(),
             entries: entries.into_boxed_slice(),
+            functions: Box::default(),
             _owner: owner,
         }
     }

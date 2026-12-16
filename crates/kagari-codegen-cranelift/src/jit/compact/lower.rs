@@ -22,6 +22,7 @@ use self::{
 use super::{
     abi, banks, check_cancel,
     column::Tables,
+    origins::{Maps, Output},
     plan::{self, Expansion, InlineLoop, Plan},
 };
 use crate::internal_error;
@@ -44,6 +45,7 @@ use kagari_exec::{
     jit::{
         JitBody, JitInstruction, JitSlot, JitTrapOrigin, JitVmCtx, PollSite, ScalarCondition,
         ScalarOperand, ScalarTerminator, ScalarTrap,
+        origins::{Part, Transition},
     },
     operations::LoopPredicate,
 };
@@ -57,7 +59,15 @@ pub(crate) fn define(
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     let plan = Plan::new(Plan::direct_heap(module));
-    let code = define_linked(module, symbol, body, cancel, &plan, &[], &Tables::default())?;
+    let code = define_linked(
+        module,
+        Output::Standalone(symbol),
+        body,
+        cancel,
+        &plan,
+        &[],
+        &Tables::default(),
+    )?;
     Ok((code.id, code.bounds))
 }
 
@@ -70,7 +80,7 @@ pub(super) struct Definition {
 
 pub(super) fn define_linked(
     module: &mut impl Module,
-    symbol: Option<&str>,
+    mut output: Output<'_>,
     body: &JitBody,
     cancel: &CancellationToken,
     plan: &Plan,
@@ -80,6 +90,7 @@ pub(super) fn define_linked(
     if body.param_count > body.slots.len() || body.ref_count > body.refs.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
     }
+    let symbol = output.symbol();
     let expansion = plan.expansion;
     let declared = plan.core;
     let target = module.target_config();
@@ -93,7 +104,7 @@ pub(super) fn define_linked(
             .clone(),
         None => abi::signature(module),
     };
-    let kernel = Kernel::prepare(module, &mut context.func, body, plan, cancel)?;
+    let kernel = Kernel::prepare(module, &mut context.func, body, plan, &mut output, cancel)?;
     let direct_calls = DirectCalls::new(plan, module, &mut context.func, cancel)?;
     let mut frontend = FunctionBuilderContext::new();
     let mut builder = FunctionBuilder::new(&mut context.func, &mut frontend);
@@ -129,6 +140,7 @@ pub(super) fn define_linked(
 
     let root_base = builder.declare_var(pointer);
     let mut lower = BodyLowering {
+        maps: output.maps(),
         direct_heap: plan.direct_heap,
         cancel,
         flow: Flow::new(&mut builder, body, cancel)?,
@@ -173,14 +185,19 @@ pub(super) fn define_linked(
         }
         .map_err(|e| internal_error(format!("declare Compact native body: {e}")))?
     };
-    let mut bounds = abi::emit(module, context, id, symbol.is_some())?;
+    let part = if declared.is_some() {
+        Part::Core
+    } else {
+        Part::Entry
+    };
+    let mut bounds = abi::emit(module, context, id, &mut output, part)?;
     if let Some(kernel) = kernel {
         kernel.include(&mut bounds)?;
     }
     let core_stack = declared.map(|_| bounds.stack_bytes);
     let (id, bounds) = if let Some(core) = declared {
         check_cancel(cancel)?;
-        abi::adapter(module, body, core, bounds, cancel)?
+        abi::adapter(module, body, core, bounds, &mut output, cancel)?
     } else {
         (id, bounds)
     };
@@ -251,6 +268,7 @@ enum Ingress {
 }
 
 struct BodyLowering<'a> {
+    maps: Option<&'a mut Maps>,
     direct_heap: bool,
     cancel: &'a CancellationToken,
     flow: Flow<'a>,
@@ -714,6 +732,24 @@ impl<'a> BodyLowering<'a> {
             .load(self.pointer, MemFlagsData::trusted(), base, offset as i32)
     }
 
+    fn mark_call(&mut self, call: ir::Inst, site: Transition) {
+        if let Some(maps) = &mut self.maps {
+            maps.tag(self.builder.func, call, site);
+        }
+    }
+
+    fn transfer(
+        &mut self,
+        site: Transition,
+        signature: ir::SigRef,
+        target: ir::Value,
+        args: &[ir::Value],
+    ) -> ir::Value {
+        let call = self.builder.ins().call_indirect(signature, target, args);
+        self.mark_call(call, site);
+        self.builder.inst_results(call)[0]
+    }
+
     fn invoke(
         &mut self,
         signature: ir::SigRef,
@@ -740,11 +776,15 @@ impl<'a> BodyLowering<'a> {
     fn poll(&mut self, site: PollSite) {
         let signature = self.site_callback();
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, poll));
-        let site = self
+        let origin = match site {
+            PollSite::Instruction(pc) => Transition::Poll(pc as u32),
+            PollSite::ForLoopBackEdge(pc) => Transition::ForLoopBackEdge(pc as u32),
+        };
+        let encoded = self
             .builder
             .ins()
             .iconst(self.pointer, site.encode() as i64);
-        let status = self.invoke(signature, callback, &[self.runtime, site]);
+        let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
         self.check_status(status);
     }
 

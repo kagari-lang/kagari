@@ -20,7 +20,7 @@ use kagari_exec::{
     inline::{Input, MAX_STEPS, Right, Step},
     jit::{
         CallArgs, InlineArgs, InlineBody, InlineCall, JIT_STATUS_TAIL, JitBody, JitCapacity,
-        JitVmCtx, PollSite, ScalarSnapshot, ScalarTerminator,
+        JitVmCtx, PollSite, ScalarSnapshot, ScalarTerminator, origins::Transition,
     },
 };
 use std::mem::{offset_of, size_of};
@@ -427,6 +427,7 @@ impl BodyLowering<'_> {
         // Materialize the callback only on the route that invokes it.
         // Otherwise an indirect target stays live across successful loops.
         let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, call));
+        let origin = Transition::Call(pc as u32);
         let pc = self.builder.ins().iconst(self.pointer, pc as i64);
         // The callback owns call safepoints and can grow Scratch. Non-null
         // scalar pointers address this native frame, not the ABI ingress window.
@@ -439,7 +440,7 @@ impl BodyLowering<'_> {
                 types::I32,
             )
         });
-        self.invoke(signature, function, &[self.runtime, pc, args, out])
+        self.transfer(origin, signature, function, &[self.runtime, pc, args, out])
     }
 
     // The first restart selects the current body, publishes pending callers

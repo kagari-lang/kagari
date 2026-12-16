@@ -18,7 +18,7 @@ use kagari_exec::{
     heap,
     jit::{
         COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitScalarBinding, JitSlot,
-        JitTrapOrigin, JitVmCtx,
+        JitTrapOrigin, JitVmCtx, origins::Transition,
     },
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -128,6 +128,7 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .call_indirect(signature, function, &inputs);
+        self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self
             .builder
             .inst_results(call)
@@ -306,6 +307,7 @@ impl BodyLowering<'_> {
         };
         let frame = self.child_inputs(site, credit, cancel)?;
         let call = self.builder.ins().call(function, &frame.inputs);
+        self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self
             .builder
             .inst_results(call)
@@ -368,7 +370,7 @@ impl BodyLowering<'_> {
             // A retained invocation has no pending ancestors.
             self.return_failure(failed, origin);
         } else {
-            self.finish_child(terminal, origin)?;
+            self.finish_child(site.pc, terminal, origin)?;
             self.builder.ins().jump(done, &[]);
         }
         self.builder.switch_to_block(done);
@@ -406,7 +408,7 @@ impl BodyLowering<'_> {
             let zero = self.builder.ins().iconst(types::I64, 0);
             self.builder.ins().select(failed, bits, zero)
         };
-        self.finish_child(terminal, scalar)?;
+        self.finish_child(site.pc, terminal, scalar)?;
         let completed = self.builder.create_block();
         self.builder.ins().jump(completed, &[]);
 
@@ -553,6 +555,7 @@ impl BodyLowering<'_> {
 
     fn finish_child(
         &mut self,
+        pc: usize,
         terminal: ir::Value,
         payload: ir::Value,
     ) -> Result<(), BackendCompileError> {
@@ -565,7 +568,12 @@ impl BodyLowering<'_> {
             )
         });
         let function = self.header_word(self.vmctx, offset_of!(JitVmCtx, finish));
-        let status = self.invoke(signature, function, &[self.runtime, terminal, payload]);
+        let status = self.transfer(
+            Transition::Finish(pc as u32),
+            signature,
+            function,
+            &[self.runtime, terminal, payload],
+        );
         self.resume(status)
     }
 }
