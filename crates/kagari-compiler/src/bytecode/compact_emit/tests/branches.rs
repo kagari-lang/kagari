@@ -373,12 +373,30 @@ fn guarded_field_chain_runs_once_and_keeps_each_checked_iteration() {
     }
     let [index, multiply, add] = [Opcode::ArrayGetScalar, Opcode::MulI32, Opcode::AddI32]
         .map(|op| instruction(code, op).start_pc);
+    // The first array read defines an i32 while its loop parameter is
+    // still needed for the hit. It must not displace the incoming row.
+    let find = verified
+        .instructions(function(verified.program(), "find"))
+        .unwrap();
+    let first_read = find
+        .iter()
+        .position(|op| op.opcode == Opcode::ArrayGetScalar)
+        .unwrap();
+    assert!(
+        !find[..first_read]
+            .iter()
+            .any(|op| op.opcode == Opcode::MoveScalar)
+    );
     let program = CompactProviders::core(&cancel)
         .unwrap()
         .into_engine()
         .link(verified, &cancel)
         .unwrap();
     let mut actor = program.runtime(Default::default());
+    let lookup = program.bind::<(i32, i32), i32>("lookup").unwrap();
+    for (key, row) in [(9, 1), (7, 0), (8, -1)] {
+        assert_eq!(actor.call(lookup, (2, key)).unwrap(), row);
+    }
     let observe = program.bind_async::<(u64,), i32>("observe").unwrap();
     for (n, answer, fields) in [(0, 0, 0), (1, 7, 2), (2, 21, 2)] {
         let task = actor.submit_with_cancel(observe, (n,), &cancel).unwrap();
