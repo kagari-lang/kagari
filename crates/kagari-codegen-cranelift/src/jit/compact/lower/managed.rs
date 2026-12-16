@@ -117,19 +117,23 @@ impl BodyLowering<'_> {
 
     // Elided moves retain their source definitions. Materialized inputs
     // live in the user window, which may also be a verified local range.
-    pub(super) fn root_input(
-        &mut self,
-        args: CallArgs,
-        index: u16,
-    ) -> Result<ir::Value, BackendCompileError> {
+    fn root_input_home(&self, args: CallArgs, index: u16) -> Result<u32, BackendCompileError> {
         if !args.deferred {
-            return self.load_root_at(u32::from(args.ref_base) + u32::from(index));
+            return Ok(u32::from(args.ref_base) + u32::from(index));
         }
         let &id = args
             .root_values(&self.flow.body.ssa.operands)
             .get(usize::from(index))
             .ok_or_else(|| internal_error("unknown root operand"))?;
-        self.load_root(id)
+        self.flow.root(id)
+    }
+
+    pub(super) fn root_input(
+        &mut self,
+        args: CallArgs,
+        index: u16,
+    ) -> Result<ir::Value, BackendCompileError> {
+        self.load_root_at(self.root_input_home(args, index)?)
     }
 
     fn private_roots(&self) -> bool {
@@ -473,7 +477,12 @@ impl BodyLowering<'_> {
         let position = self.read_bits(index)?;
         let home = self.flow.root(receiver)?;
         let ptr = self.load_root_at(home)?;
-        if bounds != ArrayBounds::InRange {
+        // Each expansion uses its own checked graph and original word PCs.
+        let owner = self
+            .region
+            .as_ref()
+            .map_or(self.plan, |region| &self.compilation.plans[region.target]);
+        if bounds != ArrayBounds::InRange && !owner.bounds.contains(pc) {
             let length = if let ArrayBounds::Exact(n) = bounds {
                 self.builder.ins().iconst(types::I64, i64::from(n))
             } else if let Some(&count) = self.array_lengths.get(&home) {
@@ -608,8 +617,13 @@ impl BodyLowering<'_> {
                     self.write(dst, ty, result)?;
                 }
                 Intrinsic::Length => {
-                    let ptr = self.root_input(args, 0)?;
-                    let value = self.physical_length(ptr, None);
+                    let home = self.root_input_home(args, 0)?;
+                    let value = if let Some(&count) = self.array_lengths.get(&home) {
+                        self.builder.use_var(count)
+                    } else {
+                        let ptr = self.load_root_at(home)?;
+                        self.physical_length(ptr, None)
+                    };
                     self.write_bits(dst, value)?;
                 }
             }

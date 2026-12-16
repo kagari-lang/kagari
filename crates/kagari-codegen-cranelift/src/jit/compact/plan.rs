@@ -11,14 +11,14 @@ use cranelift_codegen::ir::Endianness;
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::{FrameExposure, effects},
+    compact::{FrameExposure, bounds::Bounds, effects},
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, NativeEffect, ScalarTerminator, Transfer,
+        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, Intrinsic,
+        JitBody, JitCapacity, JitInstruction, NativeEffect, ScalarTerminator, Transfer,
     },
 };
 use std::slice;
@@ -59,6 +59,7 @@ pub(super) struct Plan {
     /// Only a linked current entry can receive a reservation callback.
     pub(super) may_reserve: bool,
     pub(super) expansion: Expansion,
+    pub(super) bounds: Bounds,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
     scalar_limit_exceeded: bool,
@@ -143,6 +144,7 @@ impl Plan {
     }
 }
 
+#[derive(Default)]
 pub(super) struct Compilation {
     pub(super) plans: Vec<Plan>,
     pub(super) tables: Tables,
@@ -222,16 +224,23 @@ fn select_expansions<'a>(
 ) -> Result<Pending<'a>, BackendCompileError> {
     let mut remaining = REGION_BUDGET;
     let mut surviving = Vec::new();
+    let mut has_length = false;
+    let mut indexed = false;
     for op in body.blocks.iter().flat_map(|b| &b.instructions) {
         check_cancel(cancel)?;
         let (sites, dynamic) = match op {
             JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
             JitInstruction::Dispatch(group) => (group.as_ref(), true),
+            JitInstruction::Array { .. } => {
+                indexed = true;
+                continue;
+            }
             // Only the current entry may assume the installed adapter.
             JitInstruction::Primitive {
-                kind: InstalledOp::Intrinsic(..),
+                kind: InstalledOp::Intrinsic(op, _),
                 ..
             } => {
+                has_length |= *op == Intrinsic::Length;
                 if plans[i].expansion == Expansion::None {
                     plans[i].expansion = Expansion::Acyclic;
                 }
@@ -295,6 +304,10 @@ fn select_expansions<'a>(
                 surviving.push((site, dynamic));
             }
         }
+    }
+    if indexed && has_length {
+        plans[i].bounds = Bounds::derive(body, cancel)
+            .map_err(|_| internal_error("Compact native compilation cancelled"))?;
     }
     Ok(Pending {
         remaining,

@@ -63,6 +63,14 @@ Concatenation defines an intermediate array with one element per
 part before defining its result. A late loop input may weaken a
 bound. Never use a partially solved interval as a proof.
 
+An installed length intrinsic can use the same captured count.
+A [guarded access](../../crates/kagari-codegen/src/compact/bounds.rs)
+can omit its comparison when every incoming edge establishes the
+full unsigned bound for the same receiver and index after parameter
+binding. The proof belongs to the defining body under that installation.
+General entries retain their original call and checked access. Always
+obtain the current base and preserve store and retention requirements.
+
 Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers
 are local to each graph. Fault and poll origins retain the original

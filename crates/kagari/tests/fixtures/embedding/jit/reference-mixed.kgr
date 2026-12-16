@@ -86,7 +86,7 @@ pub fn snapshots(limit: u64, index: u64) -> i32 {
         previous[0] += 10;
         current[0] += previous[0];
         if count > limit {
-            return current[0] + current[index];
+            return current[0] + current[index] + current.len() as i32;
         }
         previous = current;
     }

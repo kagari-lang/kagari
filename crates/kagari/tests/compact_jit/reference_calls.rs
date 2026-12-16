@@ -578,12 +578,13 @@ fn packed_access_checks_full_indices_and_recovers_signed_elements() {
         mixed_expression(error.location().unwrap().source().unwrap()),
         "current[index]"
     );
-    // The retained first slot grows by 10 plus the current array length.
+    // The first slot grows by 10 plus each length. Both the last
+    // element and len() retain 512 after the count slot advances.
     assert_eq!(
         actor
             .call_with_cancel(snapshots, (512, 511), &cancel)
             .unwrap(),
-        512 * 513 / 2 + 10 * 512 + 512
+        512 * 513 / 2 + 10 * 512 + 512 + 512
     );
     assert_eq!(actor.jit_entries(), 9);
 }
