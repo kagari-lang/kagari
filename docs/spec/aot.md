@@ -52,9 +52,9 @@ Host optimization flags and loader settings cannot override the policy.
 | `aot-load` | Load and mount trusted bundles with no compiler, MIR or code generator in the dependency graph when defaults are disabled |
 
 `program::aot::AotBuild::prepare(artifact, backend, cancel)` projects the verified artifact
-and prepares an object or LLVM IR for the selected bodies. It returns `None` if none are eligible. It does
-not require or synthesize `main`; use `has_normal_entry()` if the caller
-requires an AOT implementation for that entry. `AotBuild::publish` links in a
+and prepares an object or LLVM IR for the selected bodies. It returns `None`
+if none are eligible. Libraries can omit `main`. Use `has_normal_entry()`
+when the caller requires a compiled normal entry. `AotBuild::publish` links in a
 sibling staging directory and publishes only after all three bundle files are
 complete. The destination must not exist. Failure or observed cancellation
 cleans up staging without replacing an existing bundle.
@@ -155,17 +155,21 @@ $env:KAGARI_LLVM_BIN = Split-Path $env:KAGARI_AOT_LINKER
 .\target\debug\kg.exe run --aot static-answer
 ```
 
-Both CLI commands require a native normal entry. Plain `--aot` builds with Cranelift. `run --aot` is the only CLI
+Both CLI commands require a native normal entry. Plain `--aot` builds with
+Cranelift. `run --aot` is the only CLI
 route that loads the trusted bundle; `kg run <BUNDLE_DIR>` returns a usage
 error (exit 2) without probing it. `Some(Native): VALUE` describes the entry
 route, not the execution mode of every callee.
 
-`uv run --locked python scripts/check_aot.py` builds a separate compiler-free
-[host](../../crates/kagari/examples/aot_host.rs), inspects its normal/build
-feature graph, produces a bundle in another process and removes the original
-script file. The host loads the bundle without build tools on `PATH` and
-asserts two actual DLL frames, zero interpreter/JIT frames and a return value
-of `42`. The wide-call fixture exercises stack growth and floating remainder;
-the overflow fixture checks interpreter/native diagnostic parity. A loader
-test corrupts a callee record with both digests intact and checks rejection
-before attempting to open the image.
+With the pinned tool paths set, `uv run --locked python scripts/check_aot.py`
+builds a separate compiler-free [host](../../crates/kagari/examples/aot_host.rs),
+inspects its normal/build graph and removes the original scripts after
+publication. With build tools removed from its environment, the host checks
+two actual Cranelift frames for the wide call and one LLVM frame for the
+Static entry. Both return 42 with zero interpreter or JIT frames. The Static
+installation must reject an update using the original bytecode. The script
+also compares overflow diagnostics from both producers with the interpreter.
+
+The [loader tests](../../crates/kagari/src/aot/compact/tests.rs) check
+callee metadata before opening the image, resolution of a missing export
+and an interpreted caller entering an LLVM leaf under `AllowFallback`.

@@ -719,6 +719,30 @@ loader-only and builder-only SDK checks, scoped graphs, structure,
 format, workspace all-target Clippy and diff checks passed. Real Windows
 execution and CI remain required. The sema graph issue is unchanged.
 
+### LA02 deployment checks on Windows
+
+**Decision.** From scratch, run the deployment proof through a separate
+loader-only executable. Counting a correct result in a compiler process
+would miss accidental fallback. Use the same host for the existing
+Cranelift wide call and a Static LLVM arithmetic entry. Before running
+the Static entry, stage its own valid KBC and require StaticAotUpdate.
+In the two-module mixed case add a manifest record for the omitted caller.
+Preload verification succeeds, so Windows must reject the missing symbol
+during resolution. Restore the valid private fixture before loading and
+count one actual entry in each tier.
+
+**Evidence.** The [Windows job](../.github/workflows/ci.yml) now extracts
+the five producer tools from the [official LLVM 22.1.8 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8).
+On macOS the pinned archive SHA-256 and extracted PE imports checked out.
+The separate consumer built offline using the workspace profile and its
+normal/build dependency graph excluded both producers and source compilation.
+The three SDK tests including cross-link and missing-symbol metadata passed.
+The workflow's original unquoted host check failed YAML parsing. Making
+its unchanged command a block allowed the complete workflow to parse.
+Structure, formatting, workspace all-target Clippy and diff checks passed.
+Windows symbol lookup, mixed execution, overflow diagnostics and independent
+host execution await CI. The existing sema graph failure is separate.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

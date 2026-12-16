@@ -1,10 +1,5 @@
 use super::verify_deployment;
-#[cfg(all(
-    feature = "aot-build",
-    target_arch = "x86_64",
-    target_os = "windows",
-    target_env = "msvc"
-))]
+#[cfg(feature = "aot-build")]
 use crate::aot::AotPolicy;
 use crate::aot::{BUILD_CONTRACT, TestDirectory, image_digest};
 #[cfg(feature = "aot-build")]
@@ -27,12 +22,7 @@ use kagari_exec::{
     },
 };
 use kagari_mir::passes::OptLevel;
-#[cfg(all(
-    feature = "aot-build",
-    target_arch = "x86_64",
-    target_os = "windows",
-    target_env = "msvc"
-))]
+#[cfg(feature = "aot-build")]
 use kagari_runtime::compact::{Engine, LinkError, jit::BackendCounts};
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
@@ -213,8 +203,47 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     let function = &artifact.program().program().functions[body.function as usize];
     assert_eq!(function.identity.declaration.name(), Some("answer"));
     assert!(body.stack_bytes >= 16 && body.code_bytes > 0);
-    #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
-    {
+    let functions = &artifact.program().program().functions;
+    let main = functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("main"))
+        .unwrap();
+    let mut extra = manifest.clone();
+    extra.bodies.push(NativeBody {
+        function: main as u32,
+        module: artifact
+            .program()
+            .owner_module(FunctionRef::new(main))
+            .unwrap()
+            .index() as u32,
+        ..*body
+    });
+    extra.bodies.sort_by_key(|b| b.function);
+    write_manifest(&output, &extra);
+    // The omitted caller has a valid canonical projection. Only the symbol
+    // lookup can distinguish this claim from a real machine entry.
+    verify_deployment(&output, &cancel).unwrap();
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    )) {
+        // SAFETY: all executable bytes are unchanged. The only new record
+        // names an absent symbol, and no entry is invoked.
+        let error = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap_err();
+        assert!(
+            error
+                .0
+                .starts_with(&format!("resolve Compact body {main}:")),
+            "{error}"
+        );
+    }
+    write_manifest(&output, &manifest);
+    if cfg!(all(
+        target_arch = "x86_64",
+        target_os = "windows",
+        target_env = "msvc"
+    )) {
         // SAFETY: this private, immutable directory was produced above using
         // the trusted pinned tools and this test's exact verified fixture.
         let bundle = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap();

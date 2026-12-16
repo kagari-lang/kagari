@@ -250,7 +250,8 @@ jobs:
 
       - name: Verify native Rust toolchain
         shell: bash
-        run: rustc -vV | grep -Fx 'host: ${{ matrix.target }}'
+        run: |
+          rustc -vV | grep -Fx 'host: ${{ matrix.target }}'
 
       - name: Install uv for the source-free consumer
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -293,12 +294,22 @@ jobs:
           version: "0.12.9"
           python-version: "3.12"
 
-      - name: Locate platform linker
+      - name: Install LLVM and LLD 22.1.8 for offline production
         shell: pwsh
         run: |
-          $aotLinker = 'C:\Program Files\LLVM\bin\lld-link.exe'
-          if (-not (Test-Path -LiteralPath $aotLinker)) { throw 'lld-link is required for AOT acceptance' }
-          "KAGARI_AOT_LINKER=$aotLinker" >> $env:GITHUB_ENV
+          $root = 'clang+llvm-22.1.8-x86_64-pc-windows-msvc'
+          $archive = Join-Path $env:RUNNER_TEMP 'llvm-win64.tar.xz'
+          $url = 'https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/clang%2Bllvm-22.1.8-x86_64-pc-windows-msvc.tar.xz'
+          curl.exe --fail --location --retry 3 --output $archive $url
+          if ($LASTEXITCODE -ne 0) { throw 'LLVM download failed' }
+          $hash = 'd96c2cc1736f4eb7fa43cb9bbdf56d93551a9ae0a9aadb9c99c3c3b2b712a234'
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $hash) { throw 'LLVM archive mismatch' }
+          $tools = 'opt','llc','llvm-mc','llvm-remarkutil','lld-link' | ForEach-Object { "$root/bin/$_.exe" }
+          tar.exe -xf $archive -C $env:RUNNER_TEMP @tools
+          if ($LASTEXITCODE -ne 0) { throw 'LLVM extraction failed' }
+          $bin = Join-Path $env:RUNNER_TEMP "$root/bin"
+          "KAGARI_LLVM_BIN=$bin" >> $env:GITHUB_ENV
+          "KAGARI_AOT_LINKER=$bin/lld-link.exe" >> $env:GITHUB_ENV
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
@@ -308,6 +319,12 @@ jobs:
 
       - name: Test native deployment contracts
         run: cargo test --locked -p kagari --features aot-build --lib aot --no-fail-fast
+
+      - name: Execute linked LLVM entries and mixed fallback on Windows
+        run: |
+          cargo test --locked -p kagari --features aot-build --lib -- --ignored static_llvm_package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p kagari-bench --example llvm_ir -- --include-ignored
 
       - name: Test AOT reload and retained execution
         run: cargo test --locked -p kagari-runtime --lib vm::tests::jit::aot --no-fail-fast
