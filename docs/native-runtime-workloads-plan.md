@@ -287,6 +287,125 @@ remaining costs to the [existing allocation review](native-execution-architectur
 A contiguous per-class cursor is conditional on residual cost and must
 satisfy the [reservation contract](native-execution-architecture-design.md#allocation-on-the-existing-heap).
 
+**W3 controls at the W1 revision.** Reuse the identical official KBC for
+each runtime-only pair. Use one isolated Release worker, same features and
+machine as W1, two warmups and five unobserved samples per fresh process
+ordered AB, BA, BA, AB. Time `awfy jit full 2 5 0 false CASE 0 FILE`.
+All warm timings exclude verification, linking, native preparation and
+the observed actor. Worker SHA-256
+`18faa00f73b6ae21845aaea8f2ee6f8207cf90c7808358b8766f35420e9bb623`.
+Run a separate instrumented worker with `jit-dump`, two warmups, one
+unbatched invocation and the W2 metric settings. Compare three policies.
+
+- A keeps the seven-page Engine pool and the ordinary 256 KiB floor.
+- Pool changes only the shared cap to 128 pages (512 KiB per Engine).
+- Credit starts the existing sweep with 128 KiB of extra credit only on
+  unlimited actors whose pre-sweep charge reached half the floor. A class
+  still needs a live page of demand and a previously full page. An unused
+  spare drops on the next sweep. The extra credit can multiply by the
+  number of idle actors. This is a reservation cost outside live charge.
+
+Count fresh blocks at pool misses between the last two invocation-final
+collections. The interval may straddle an invocation boundary. Peak backing
+covers attached pages and individual objects sampled after collections,
+excluding the Engine pool and unsampled between-collection peaks.
+GC times below are single diagnostic observations in ms, sensitive to
+instrumentation and scheduling.
+
+| Case | Fresh blocks A / Pool / Credit | Peak KiB A / Pool / Credit | GC ms A / Pool / Credit |
+| --- | ---: | ---: | ---: |
+| Storage | 35,999 / 0 / 3,999 | 372 / 372 / 500 | 31.8 / 29.9 / 28.4 |
+| CD | 7,854 / 0 / 5,971 | 377 / 377 / 457 | 10.8 / 12.2 / 10.8 |
+| DeltaBlue | 3,928 / 3,288 / 3,815 | 6,888 / 6,888 / 6,896 | 9.3 / 7.9 / 9.3 |
+| Havlak | 15,153 / 10,214 / 12,845 | 11,544 / 11,544 / 11,708 | 49.6 / 52.2 / 85.2 |
+
+**Paired times.** Median within-pair elapsed B/A with range. Each
+column has its own interleaved A. Values below one favor the change.
+
+| Full workload | Pool / A | Credit / A |
+| --- | ---: | ---: |
+| Storage | 1.005 (0.994–1.042) | 1.100 (0.913–1.247) |
+| CD | 1.006 (0.915–1.240) | 0.867 (0.734–1.271) |
+| DeltaBlue | 0.972 (0.871–1.284) | 1.351 (1.144–1.456) |
+| Havlak | 0.893 (0.728–0.976) | 1.049 (0.854–1.371) |
+
+At seven pages the 8 MiB floor changed Storage
+from 113.53 to 270.00 ms, 2.302 (2.011–2.621).
+At that floor, raising the cap from 7 to 2,304 pages changed it
+from 257.81 to 112.21 ms, 0.441 (0.379–0.604).
+The larger floor cut the final diagnostic invocation to 41 collections
+but raised fresh requests to 84,952 with seven pages. The large pool
+reached 2,079 pages (8.12 MiB) during the process.
+
+**Sharing one Engine.** Use Storage dev (30 trees), one runtime per
+thread, ten warmups per actor and a barrier before 150 ticks per actor.
+Use elapsed wall time of the slowest thread divided by total ticks for
+inverse throughput. Use nearest-rank p99 across individual ticks within
+each process, then the median across processes. A finite 512 KiB heap
+excludes Credit. These short runs sample tail risk only.
+
+| Actors and change | Ticks/s A → B | Inverse throughput B/A | Tick p99 ms A → B |
+| --- | ---: | ---: | ---: |
+| 1 Pool | 274 → 275 | 1.011 (0.860–1.138) | 7.14 → 9.45 |
+| 1 Credit | 269 → 285 | 0.943 (0.918–0.974) | 9.40 → 7.37 |
+| 8 Pool | 1,456 → 1,447 | 1.009 (0.941–1.097) | 6.83 → 6.95 |
+| 8 Credit | 1,491 → 1,651 | 0.908 (0.865–0.936) | 6.91 → 6.10 |
+| 1 Pool, finite quota | 215 → 235 | 0.902 (0.885–0.942) | 9.32 → 9.53 |
+
+A separate diagnostic used six warmups and one tick per actor. A
+nonblocking lock probe before each real acquire or release saw a busy
+pool on 16,469 / 147,009 attempts for eight actors under A, 22,077 /
+147,009 with Pool and 793 / 38,559 with Credit. This perturbs contention
+and cannot measure blocked time. All three single-actor runs saw zero.
+
+**Where the work survives.** Storage still allocates 5,462,001 objects
+and charges 346,432,016 bytes. Count 4,096,000 dynamic repeat attempts
+at the noncollecting leaf, 36,999 `ArrayRepeatRef` helper sites and 8,000
+`MakeArrayRef` helper sites executed in the measured invocation. There
+are 47,000 reserve calls, 8,000 misses and 1,000 collections. These counters
+overlap. Credit leaves the repeat count unchanged, reduces reserve misses
+to zero and still collects 1,000 times. Bounce separately has 7,010
+reserve calls and 1,826 misses with no repeats. Keep the existing shared
+constructor helper. Code placement and the comparison with inline reservation
+at identical source remain with the shared allocation review.
+
+**Private backing experiment.** Count successful noncollecting Buffer
+creation and ordinary Buffer constructor calls separately from enclosing
+objects. With 100,000 fresh `Vec<i32>` objects and one push via an alias
+on every tenth vector, VM and JIT agreed on the total length. The JIT
+sample counted 310,000 objects including 110,000 Buffers (100,000 empty).
+Vec also allocates its write guard. The official Havlak port uses SomVector
+and reached 2,009,480 Buffer creations, including 1,272,329 empty ones.
+
+In a separate source control only, represent SomVector storage as
+`Option<Buffer<T>>`, use `None` in `new`, preserve explicit capacity and
+allocate at first growth. VM and JIT smoke checks covered aliases, growth
+past capacity, clear and reuse. The full JIT oracle passed. Empty Buffer
+creations disappeared but total objects fell only from 6,515,947 to
+5,975,657. Direct children rose from 8,928,529 to 11,596,989 and reserve
+calls from 1,709,221 to 2,975,492. Warm time rose from 191.11 to 220.70 ms,
+paired B/A 1.117 (0.989–1.216). This measures the whole optional-storage
+rewrite, including its new calls and wrappers. It does not establish the
+cost of eliminating an unobservable allocation in the compiler.
+
+**Decision.** Retain the existing floor, pool, actor credit and eager
+storage. Pool helped Havlak but did not reduce transfers between actors
+and the pool. Credit improved concurrent short ticks but regressed all
+four DeltaBlue pairs and increased retained backing. Extra pages can
+remain attached to idle actors until another sweep or teardown. Avoid a
+new lock design or per-actor budget on this evidence. Revisit private
+temporary elimination with escape and identity proofs. Require unchanged
+failure behavior, cleanup, quota and reentry coverage before shipping
+any replacement. No production heap or benchmark changes were made.
+
+**Local verification.** The stripped language export test passed with the
+updated fixture. Eight focused Runtime tests passed on the shipping heap
+covering idle page return, quota and pacing, scoped edges, vacant slots,
+bounds and mutation. These tests do not certify the experimental policies.
+The feature tests, formatting, structure check, workspace Clippy and diff
+check passed. Full workspace and cross-platform acceptance remain with CI.
+Repeat after integration with the shared optimizer.
+
 ## W4. Separate cancellation from collection and dispatch
 
 An earlier workspace build enabled cancellation through feature unification
