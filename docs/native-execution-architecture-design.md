@@ -5632,6 +5632,77 @@ diff checks passed. Full suites remain CI. This removes duplicate analysis
 without predicting a runtime speedup. The packed return in vec_iter and
 the collection regressions remain open.
 
+### NA05 expanded variant returns
+
+**Diagnosis.** The [scalar cursor control](#na05-scalar-replacement-after-expansion)
+can send end-of-input straight to the outer loop. In vec_iter, next
+already knows its tag on both returns. The expansion joined their
+packed words. At 0x124 the M1 code ORed the shifted payload into 3,
+then masked, branched and shifted it back before adding. Splitting
+the word into tag and payload variables alone still created a join
+followed by the same branch. A four-pair diagnostic measured ratios
+of 1.004 for vec_iter and 1.000 for vec_each. Threading the exits alone
+gave 0.918 and 0.999 but left pack and unpack adjacent in machine code.
+
+**Decision.** From scratch keep the two continuations and the evaluated
+payload. Compare [LLVM 21.1 predecessor constants](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Transforms/Scalar/JumpThreading.cpp#L510-L528)
+and [Go 1.25 component phis](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/ssa/decompose.go#L136-L149).
+Kagari has the constructor and guard in the projected graph. Use the
+[caller proof](../crates/kagari-codegen/src/compact/guards.rs) only when
+the call result is immediately tested and branched on with empty outgoing
+windows. Require exact [normal exits](../crates/kagari-codegen/src/compact/effects.rs)
+in the selected callee. Only a complete expansion uses these facts.
+The original operations up to each return still execute, including stores
+and checks after construction. Each arm commits the canonical root,
+retires staged arguments and supplies its own edge inputs. The test can
+live beyond that branch. Only proven payload accesses may use the original
+scalar. A forwarded unknown result invalidates the whole exit proof.
+No layout policy, KBC change or extra native expansion budget.
+
+**Measurement.** Same [checked Release protocol](#na05-enum-carriers-and-cursor-control)
+on M1 Max, Rust 1.100.0, Cranelift 0.137.1, default build parallelism,
+one execution thread, polling off. Four alternating pairs against
+`120e7f2f3`, identical precompiled inputs. At 0x110 the loaded w8 now
+feeds checked addition at 0x11c with the checked index step in between.
+vec_iter 848 → 812 bytes, vec_each 1104 → 1072. Micro sums for preparation
+339.88 / 340.27 ms, code 588888 / 588260 bytes.
+
+| JIT | Median µs | Paired ratio and range |
+| --- | ---: | ---: |
+| vec_iter | 66.85 / 52.75 | 0.789 (0.750–0.834) |
+| vec_each | 118.50 / 118.65 | 1.004 (0.965–1.021) |
+| vec_get | 59.25 / 58.96 | 0.997 (0.992–1.028) |
+| vec_index | 47.38 / 47.58 | 1.008 (1.000–1.025) |
+| option_chain | 70.33 / 70.15 | 0.999 (0.995–1.002) |
+| result_chain | 70.29 / 70.35 | 1.000 (0.997–1.009) |
+| buffer_read | 31.56 / 31.48 | 0.996 (0.990–1.007) |
+| array_index | 24.29 / 23.65 | 0.974 (0.900–1.070) |
+
+Repeat the [diagnostic placement sweep](#na05-closure-arguments-in-complete-expansions)
+with identical 812 bytes and checksums. Four shuffled passes at each
+of 16 offsets gave medians of 53.38–54.73 µs except at offsets 20
+and 24 modulo 64 (66.71 and 67.21). Placement sensitivity persists.
+In vec_each the closure and cell loads at 0x1b8 and 0x1bc remain.
+
+**Collection controls.** Four pairs against `c25131af7`. All 157
+projections matched. Image 137928 → 137840 bytes, map_chain 4344 →
+4356 bytes with two packed joins gone. JIT ratios for replace, full
+and clustered were 1.033 (0.978–1.045), 0.969 (0.965–1.026) and
+0.973 (0.926–0.987). VM ratios 1.017, 1.006 and 0.998. Against
+`9b4e5a6b2`, VM replace and full remain slower at 1.045 and 1.027.
+Full map_std JIT/VM 0.999/1.010 and reserved vec_std 0.996/0.999
+against `c25131af7`. No collection finish claim.
+
+**Checks.** [Variant tests](../crates/kagari/tests/compact_jit/variants.rs)
+share the existing SDK binary. Both projections preserve the checked
+branch, two exact exits and the opaque negative. Observation enters two
+bodies. Expansion preserves signed and unsigned limits, a committed write
+before division by zero and the callee PC. Focused guard, ABI return and
+carrier cases and ten SDK cases each in plain, counted and cancellation
+builds passed. Split the oversized reference tests by contract and reran
+the moved cases in all three configurations. Fixture formatting and local
+gates passed. Full backend and platform matrices remain CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

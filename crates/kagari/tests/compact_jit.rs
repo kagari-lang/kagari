@@ -17,6 +17,8 @@ mod scalar_cfg;
 mod scratch;
 #[path = "compact_jit/tiered.rs"]
 mod tiered;
+#[path = "compact_jit/variants.rs"]
+mod variants;
 #[cfg(feature = "stdlib")]
 #[path = "compact_jit/workloads.rs"]
 mod workloads;

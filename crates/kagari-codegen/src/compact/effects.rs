@@ -3,7 +3,10 @@ use super::guards::Guards;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    jit::{ConstructorKind, DirectCall, JitBody, JitInstruction, NativeEffect},
+    jit::{
+        ConstructorKind, DirectCall, EnumOp, EnumPayload, JitBody, JitInstruction, JitSlot,
+        NativeEffect, ScalarTerminator,
+    },
 };
 use std::collections::BTreeMap;
 
@@ -15,6 +18,17 @@ pub struct Summary {
     /// Exact definitions supplied by generated closure constructors.
     pub closures: Closures,
     pub guards: Guards,
+    /// Immediate constructors keyed by returned SSA definition, only
+    /// when every normal exit has an exact ordinal.
+    pub returned_variants: BTreeMap<u32, Variant>,
+}
+
+/// A normal exit whose tag and optional scalar input are known by
+/// construction. The input identifies a definition in the callee.
+#[derive(Clone, Copy)]
+pub struct Variant {
+    pub tag: u16,
+    pub payload: Option<u32>,
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
@@ -136,6 +150,7 @@ fn local(
 ) -> Result<(), Cancelled> {
     let required = &mut summary.required;
     required.unconditional = NativeEffect::Local;
+    let mut constructors = BTreeMap::new();
     for block in &body.blocks {
         cancel.check()?;
         if EXECUTION_CANCELLATION && block.terminator.is_latch() {
@@ -144,6 +159,9 @@ fn local(
         }
         for op in &block.instructions {
             cancel.check()?;
+            if let Some((dst, variant)) = immediate(body, op) {
+                constructors.insert(dst, variant);
+            }
             // Installation admits only generated entries for this allocation.
             // Named function values keep their ordinary selection semantics.
             if let JitInstruction::Allocate(plan) = op
@@ -167,5 +185,38 @@ fn local(
             }
         }
     }
+    if !constructors.is_empty() {
+        for block in &body.blocks {
+            cancel.check()?;
+            if let ScalarTerminator::Return {
+                value: JitSlot::Root(src),
+                ..
+            } = block.terminator
+            {
+                let Some(&variant) = constructors.get(&src) else {
+                    summary.returned_variants.clear();
+                    break;
+                };
+                summary.returned_variants.insert(src, variant);
+            }
+        }
+    }
     Ok(())
+}
+
+fn immediate(body: &JitBody, op: &JitInstruction) -> Option<(u32, Variant)> {
+    let JitInstruction::Enum {
+        dst,
+        operation: EnumOp::Construct { tag, payload },
+        ..
+    } = *op
+    else {
+        return None;
+    };
+    let payload = match payload {
+        EnumPayload::Empty => None,
+        EnumPayload::Scalar(snapshot) => Some(*body.ssa.operands.get(snapshot.first as usize)?),
+        EnumPayload::Root(_) => return None,
+    };
+    Some((dst, Variant { tag, payload }))
 }

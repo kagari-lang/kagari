@@ -131,6 +131,37 @@ pub fn carry(items: [i32], signed: i32, unsigned: u32) -> i64 {
     widen(Number::Signed(signed)) + widen(Number::Unsigned(unsigned)) + (tags as i64)
 }
 
+fn picked(items: [i32], value: i32, unsigned: u32, divisor: i32) -> Number {
+    if divisor < 0 {
+        return Number::Unsigned(unsigned);
+    }
+    val result = Number::Signed(value);
+    items[0] += 1;
+    items[0] += 8 / divisor;
+    result
+}
+
+pub fn choose_number(items: [i32], value: i32, unsigned: u32, divisor: i32) -> i64 {
+    match picked(items, value, unsigned, divisor) {
+        Number::Signed(x) => x as i64,
+        Number::Unsigned(x) => x as i64
+    }
+}
+
+fn opaque(input: Number, forward: bool) -> Number {
+    if forward {
+        return input;
+    }
+    Number::Signed(-1)
+}
+
+pub fn forwarded_number(value: u32, forward: bool) -> i64 {
+    match opaque(Number::Unsigned(value), forward) {
+        Number::Signed(x) => x as i64,
+        Number::Unsigned(x) => x as i64
+    }
+}
+
 struct Saved {
     val values: [i32],
     val divisor: i32
