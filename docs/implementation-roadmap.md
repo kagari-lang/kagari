@@ -437,7 +437,8 @@ Pair behavior and work assertions in CI with opt-in optimization diagnostics
 and periodic timing on dedicated hardware. Reproduce each P0 miss before
 fixing it, beginning with [tiered JIT publication](native-execution-architecture-design.md#na05-p0-tiered-jit-publication).
 Incremental publication and the 17-root order control are in place.
-Evaluate queue pressure and memory overhead before closing tiered P0.
+Bounded waiting groups now prioritize resampled roots. Carry memory and
+representative pressure measurements into E.
 The other P0 items are MIR reachability before promotion (B) and forwarded
 closure identity independent of dispatch budgets (C). The
 [fast path review](native-execution-architecture-design.md#na05-fast-path-review)

@@ -701,6 +701,11 @@ including synchronous reentry, uses this snapshot. Older leases filter
 their own slots by the same cutoff. Old directories expire after their last
 reader. The defining lease still owns code and selects retained bodies.
 
+The worker ranks already queued jobs by additional entry samples, keeping
+arrival order for ties. It drains this group before considering new jobs.
+Every unstarted job counts toward the same eight-request limit. A full
+queue retries on later samples without blocking the actor.
+
 The worker charges emitted text and installed tables separately. A job
 that does not fit leaves smaller independent jobs eligible. At permanent
 budget exhaustion the worker drops unclaimed projections and disables

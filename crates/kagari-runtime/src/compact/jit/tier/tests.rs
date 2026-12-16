@@ -82,12 +82,8 @@ fn empty() -> JitBody {
 fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     // Manual consumer allows a deterministic full queue and precise
     // installation between two lookups from one activation.
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let published = Arc::new(AtomicU64::new(0));
-    let queue = Queue {
-        sender,
-        published: published.clone(),
-    };
+    let (queue, receiver) = Queue::channel(1);
+    let published = queue.published.clone();
     let tier = Tiered::new(queue, vec![Some(empty()), Some(empty()), Some(empty())]);
     let backend = UnitCompiler::default();
     let request = |index| {
@@ -211,12 +207,8 @@ fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
 #[test]
 fn text_exhaustion_retires_waiting_inputs_and_preserves_published_entries() {
     const BATCHES: usize = 257;
-    let (sender, receiver) = mpsc::sync_channel(2);
-    let published = Arc::new(AtomicU64::new(0));
-    let queue = Queue {
-        sender,
-        published: published.clone(),
-    };
+    let (queue, receiver) = Queue::channel(2);
+    let published = queue.published.clone();
     let bodies = (0..BATCHES + 2).map(|_| Some(empty())).collect();
     let mut tier = Tiered::new(queue, bodies);
     Arc::get_mut(&mut tier.state).unwrap().text_limit = 4 * BATCHES;
@@ -250,11 +242,7 @@ fn text_exhaustion_retires_waiting_inputs_and_preserves_published_entries() {
 
 #[test]
 fn missing_page_can_exceed_the_budget_without_disqualifying_a_smaller_job() {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let queue = Queue {
-        sender,
-        published: Arc::default(),
-    };
+    let (queue, receiver) = Queue::channel(1);
     let mut tier = Tiered::new(queue, (0..129).map(|_| Some(empty())).collect());
     let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
     let run = |tier: &Tiered, index| {
@@ -282,4 +270,36 @@ fn missing_page_can_exceed_the_budget_without_disqualifying_a_smaller_job() {
     assert_eq!(last.table_bytes, limit);
     assert_eq!(last.entries, 3);
     assert!(tier.image(2, tier.epoch()).is_some());
+}
+
+#[test]
+fn queued_activity_breaks_ties_without_starving_earlier_arrivals() {
+    let (queue, receiver) = Queue::channel(QUEUE);
+    let tier = Tiered::new(queue, (0..=QUEUE).map(|_| Some(empty())).collect());
+    let sample = |index, count| {
+        for _ in 0..count {
+            tier.sample(index);
+        }
+    };
+    for index in 0..QUEUE {
+        sample(index, COLD);
+    }
+    sample(QUEUE - 1, 96);
+    let mut ready = Vec::new();
+    rank_ready(receiver.try_recv().unwrap(), &receiver, &mut ready);
+    // Even drained jobs occupy the queue until they start.
+    sample(QUEUE, COLD);
+    assert!(receiver.try_recv().is_err());
+    let backend = UnitCompiler(AtomicUsize::new(1), Mutex::default());
+    let clock = &tier.queue.published;
+    let mut jobs = ready.into_iter().map(|(_, job)| job);
+    jobs.next().unwrap().run(&backend, clock);
+    assert!(tier.image(QUEUE - 1, 1).is_some());
+    sample(QUEUE, u8::MAX);
+    for (index, job) in jobs.enumerate() {
+        job.run(&backend, clock);
+        assert!(tier.image(index, tier.epoch()).is_some());
+    }
+    receiver.try_recv().unwrap().run(&backend, clock);
+    assert_eq!(tier.stats().entries, QUEUE + 1);
 }

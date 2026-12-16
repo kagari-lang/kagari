@@ -6590,7 +6590,7 @@ costs and unresolved cases under the owning step before closing E.
 
 #### NA05 P0 Tiered JIT publication
 
-**Incremental publication implemented, pressure evaluation open, 2026-12-16.**
+**Incremental publication and bounded scheduling implemented, 2026-12-16.**
 [Optional background compilation](spec/jit.md#optional-background-compilation)
 and the [retained specialization](../crates/kagari-runtime/src/code/retained.rs)
 use the same worker machinery. Eager preparation, including required
@@ -6656,8 +6656,38 @@ call cases, and three Cranelift cases for sparse origins and paged calls.
 The manual worker installed 257 units before exact text exhaustion.
 When a new page exceeded the table limit, a smaller later unit still fit.
 Structure, formatting, workspace Clippy and diff checks passed. CI owns
-the broader platform, feature and workspace matrices. Pending work covers
-queue pressure, live page costs and separate mixed execution below.
+the broader platform, feature and workspace matrices.
+
+**Scheduling checkpoint.** On the same machine and Release configuration,
+hold the first completed `tick0` compile, enqueue eight independent loops
+with eight calls each, then give the last 96 more calls. Record compiler
+completion from gate release. Four fresh processes per policy in alternating
+pairs (FIFO, ranked, ranked, FIFO, then reversed) showed the busy root
+eighth in FIFO and first with waiting-sample ranking. Median delay was
+1196.5 µs (1042–3303) and 164.5 µs (157–219) respectively. All eight
+finished in 1138 µs median with ranking. Compiling all eight captured
+inputs together after the trace took 821.5 µs median in the warm compiler.
+That excludes publication and the per-job test barriers. It would delay
+the first result and couple resource failures. Keep separate jobs.
+
+The worker ranks only the already waiting group, with FIFO ties and
+saturating entry samples. This is a count during the wait, not a rate
+estimate. No new request can displace that group. Drained jobs still
+count against the eight pending requests. A deterministic Runtime test
+checks hot-first service, FIFO ties, retry and bounded admission.
+Five tier tests, six SDK cases, structure, formatting, workspace Clippy
+and diff checks passed locally.
+
+A policy simulation with room for four equal units (720 text bytes)
+covered 32 of the sampled calls in FIFO and 128 with ranking. Reserving
+one unit for a later wave covered 120 with no later arrival, or 224 if
+another 104-call root arrived. Defer a fixed reserve without measured
+arrival evidence. Neither this simulation nor these local timings set
+a CI threshold. The immutable index holds only installed units and live
+binding directories. The COW control pins exactly one extra 64-slot page
+and a replaced directory across an update. The serial probe pins no old
+pages. Compiler-only peak memory, production queue distribution and the
+separate mixed-execution control remain open for E.
 
 **Target architecture.** Keep one logical entry index per exact code lease.
 Separate publication from code ownership and keep each compiled unit immutable.

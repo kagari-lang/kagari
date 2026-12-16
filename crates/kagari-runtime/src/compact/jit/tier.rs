@@ -2,12 +2,13 @@
 //! batches and the adopted image owns retained batches. Neither a queued
 //! nor a compiling job keeps its publication alive.
 use std::{
+    cmp::Reverse,
     fmt, mem,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, OnceLock, Weak,
-        atomic::{AtomicU8, AtomicU64, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
+        atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::Builder,
 };
@@ -35,37 +36,67 @@ const REQUESTED: u8 = 0;
 const COLD: u8 = 64;
 const LOOP: u8 = 8;
 const SKIP: u8 = COLD + 1;
+const QUEUED: u8 = SKIP + 1;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Queue {
     sender: SyncSender<Job>,
+    waiting: Arc<AtomicUsize>,
     published: Arc<AtomicU64>,
 }
 
 struct Job {
+    waiting: Arc<AtomicUsize>,
     target: Weak<State>,
     root: usize,
 }
 
 impl Queue {
+    fn channel(capacity: usize) -> (Self, Receiver<Job>) {
+        let (sender, receiver) = mpsc::sync_channel(capacity);
+        let queue = Self {
+            sender,
+            published: Arc::default(),
+            waiting: Arc::default(),
+        };
+        (queue, receiver)
+    }
+
     pub(crate) fn start(backend: Arc<dyn JitPreparation>) -> Result<Self, JitPreparationError> {
-        let (send, recv) = mpsc::sync_channel::<Job>(QUEUE);
-        let published = Arc::new(AtomicU64::new(0));
-        let clock = published.clone();
+        let (queue, recv) = Self::channel(QUEUE);
+        let clock = queue.published.clone();
         // Dropping the last sender disconnects the worker. Never wait for a
         // compiler while dropping a lease or holding a publication lock.
         Builder::new()
             .name("kagari-jit".into())
             .spawn(move || {
-                for job in recv {
-                    job.run(backend.as_ref(), &clock);
+                let mut ready = Vec::with_capacity(QUEUE);
+                while let Ok(first) = recv.recv() {
+                    rank_ready(first, &recv, &mut ready);
+                    for (_, job) in ready.drain(..) {
+                        job.run(backend.as_ref(), &clock);
+                    }
                 }
             })
             .map_err(|e| JitPreparationError::Compile(e.to_string()))?;
-        Ok(Self {
-            sender: send,
-            published,
-        })
+        Ok(queue)
+    }
+}
+
+// Never wait to form a group. Freeze each priority once and preserve FIFO
+// ties. Later arrivals cannot overtake any request in this bounded group.
+fn rank_ready(first: Job, receiver: &Receiver<Job>, ready: &mut Vec<(u8, Job)>) {
+    ready.push((0, first));
+    ready.extend(receiver.try_iter().map(|job| (0, job)));
+    if ready.len() > 1 {
+        for (score, job) in &mut *ready {
+            if let Some(state) = job.target.upgrade() {
+                *score = state.slots[job.root]
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(QUEUED);
+            }
+        }
+        ready.sort_by_key(|(score, _)| Reverse(*score));
     }
 }
 
@@ -210,6 +241,10 @@ impl Tiered {
     pub(crate) fn sample(&self, root: usize) {
         let slot = &self.state.slots[root];
         let n = slot.load(Ordering::Relaxed);
+        if (QUEUED..u8::MAX).contains(&n) {
+            let _ = slot.compare_exchange(n, n + 1, Ordering::Relaxed, Ordering::Relaxed);
+            return;
+        }
         if !(1..=COLD).contains(&n)
             || slot
                 .compare_exchange(n, n - 1, Ordering::Relaxed, Ordering::Relaxed)
@@ -218,21 +253,30 @@ impl Tiered {
         {
             return;
         }
-        let job = Job {
-            root,
-            target: Arc::downgrade(&self.state),
-        };
-        if let Err(e) = self.queue.sender.try_send(job) {
-            let next = match e {
-                TrySendError::Full(_) => LOOP,
-                TrySendError::Disconnected(_) => {
+        // Count drained but unstarted jobs against the same queue budget.
+        // A failed reservation retries after another short sample window.
+        let next = if self.queue.waiting.fetch_add(1, Ordering::Relaxed) >= QUEUE {
+            LOOP
+        } else {
+            let job = Job {
+                root,
+                target: Arc::downgrade(&self.state),
+                waiting: self.queue.waiting.clone(),
+            };
+            match self.queue.sender.try_send(job) {
+                Ok(()) => QUEUED,
+                Err(TrySendError::Full(_)) => LOOP,
+                Err(TrySendError::Disconnected(_)) => {
                     self.state.fail("compiler disconnected");
                     SKIP
                 }
-            };
-            // A previous job may already have published this dependency.
-            let _ = slot.compare_exchange(REQUESTED, next, Ordering::Relaxed, Ordering::Relaxed);
+            }
+        };
+        if next != QUEUED {
+            self.queue.waiting.fetch_sub(1, Ordering::Relaxed);
         }
+        // A worker may already have selected this body as a dependency.
+        let _ = slot.compare_exchange(REQUESTED, next, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     pub(crate) fn worker(&self) -> Queue {
@@ -328,6 +372,7 @@ impl State {
                 self.slots[root].store(SKIP, Ordering::Relaxed);
                 return None;
             };
+            self.slots[root].store(SKIP, Ordering::Relaxed);
             bodies[root] = Some(caller);
             selected.push(root);
             request.targets
@@ -367,7 +412,7 @@ impl State {
             }
             selected.push(i);
             bodies[i] = input[i].take();
-            self.slots[i].store(REQUESTED, Ordering::Relaxed);
+            self.slots[i].store(SKIP, Ordering::Relaxed);
         }
         if self.shared != 0 && inputs.retained.iter().all(Option::is_none) {
             inputs.remaining.clear();
@@ -421,6 +466,7 @@ struct Batch {
 
 impl Job {
     fn run(self, backend: &dyn JitPreparation, clock: &AtomicU64) {
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
         let Some(batch) = self
             .target
             .upgrade()
@@ -466,9 +512,6 @@ impl Job {
             Err(_) => "tiered compiler panicked".to_owned(),
         };
         state.fail(&failure);
-        for i in batch.selected {
-            state.slots[i].store(SKIP, Ordering::Relaxed);
-        }
     }
 }
 
@@ -491,14 +534,11 @@ impl State {
         if text > self.text_limit {
             return Err("tiered text budget reached");
         }
-        let mut wires = Vec::new();
-        for &wire in selected {
-            if image.entry(wire).is_some() {
-                wires.push(wire);
-            } else {
-                self.slots[wire].store(SKIP, Ordering::Relaxed);
-            }
-        }
+        let mut wires: Vec<_> = selected
+            .iter()
+            .copied()
+            .filter(|&wire| image.entry(wire).is_some())
+            .collect();
         wires.sort_unstable();
         let next = Snapshot {
             batches: previous.batches + 1,
