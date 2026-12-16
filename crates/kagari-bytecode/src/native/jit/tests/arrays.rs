@@ -188,6 +188,7 @@ fn jit_projection_tracks_array_values_across_back_edges_and_temporary_writes() {
         assert_eq!(
             inputs,
             CallArgs {
+                deferred: false,
                 ref_base: 1,
                 roots: 1,
                 scalars: ScalarSnapshot {

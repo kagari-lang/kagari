@@ -132,13 +132,14 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
                 JitInstruction::Direct(site) => {
                     assert_eq!(site.target, if i == 256 { 2 } else { 1 });
                     assert_eq!(site.pc, i * 4 + 2);
-                    assert!(!site.deferred);
-                    assert!(site.deferred_roots(&args.operands).is_empty());
+                    assert!(!site.args.deferred);
+                    assert!(site.args.deferred_roots(&args.operands).is_empty());
                     assert_eq!(site.ends, [0, if i == 256 { 32770 } else { 2 }]);
                     assert_eq!(site.result, JitSlot::Scalar(i as u32 + 2));
                     assert_eq!(
                         site.args,
                         CallArgs {
+                            deferred: false,
                             ref_base: 0,
                             roots: 0,
                             scalars: inputs
@@ -217,6 +218,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
                 pc: 1,
                 target: CallTarget::Native(0),
                 args: CallArgs {
+                    deferred: false,
                     ref_base: 0,
                     roots: 0,
                     scalars: ScalarSnapshot {
@@ -232,6 +234,7 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
                 pc: 4,
                 target: CallTarget::Current(0),
                 args: CallArgs {
+                    deferred: false,
                     ref_base: 0,
                     roots: 0,
                     scalars: ScalarSnapshot {
@@ -455,7 +458,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         .unwrap()
         .unwrap();
     assert_eq!((creator.param_count, creator.ref_count), (2, 1));
-    // The text capture has transferred to the window before construction.
+    // The capture belongs to the input snapshot by construction time.
     // The closure receiver stays live until its target owns the call.
     let code = sealed.instructions(FunctionRef::new(0)).unwrap();
     let roots = &creator.ssa.local_roots.as_ref().unwrap().map;
@@ -472,7 +475,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         dst: callable,
         args,
         ..
-    }) = creator.blocks[0].instructions[2]
+    }) = creator.blocks[0].instructions[1]
     else {
         panic!("expected a closure producer");
     };
@@ -503,6 +506,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 pc: 1,
                 target: CallTarget::Native(0),
                 args: CallArgs {
+                    deferred: false,
                     ref_base: 0,
                     roots: 0,
                     scalars: ScalarSnapshot {
@@ -514,7 +518,6 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 self_tail: false,
                 result: JitSlot::Scalar(updated)
             }),
-            JitInstruction::StageRoot { dst: 2, src: text },
             // String storage is opaque, but a closure needs a transitive
             // retention check for any capture graph.
             JitInstruction::Construct(Constructor {
@@ -523,6 +526,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                 dst: callable,
                 kind: ConstructorKind::Closure(FunctionRef::new(1)),
                 args: CallArgs {
+                    deferred: true,
                     ref_base: 2,
                     roots: 1,
                     scalars: ScalarSnapshot {
@@ -544,6 +548,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                     dispatch_tag: 0,
                 }),
                 args: CallArgs {
+                    deferred: false,
                     ref_base: 2,
                     roots: 0,
                     scalars: ScalarSnapshot {
@@ -552,7 +557,6 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                         count: 1
                     }
                 },
-                deferred: false,
                 ends: [1, 2],
                 consumed: [1, 2],
                 extents: [1, 2],
@@ -904,6 +908,7 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
     assert_eq!(
         sink.args,
         CallArgs {
+            deferred: false,
             ref_base: 1,
             roots: 1,
             scalars: ScalarSnapshot {

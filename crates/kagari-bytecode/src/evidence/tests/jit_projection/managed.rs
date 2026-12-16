@@ -171,6 +171,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
                 dst: array,
                 kind: ConstructorKind::ScalarArray,
                 args: CallArgs {
+                    deferred: false,
                     ref_base: 0,
                     roots: 0,
                     scalars: ScalarSnapshot {
@@ -249,6 +250,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     assert_eq!(
         site.args,
         CallArgs {
+            deferred: true,
             ref_base: 6,
             roots: 2,
             scalars: ScalarSnapshot {
@@ -259,9 +261,8 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         }
     );
     // Interleaved and reversed moves retain declaration order in each bank.
-    assert!(site.deferred);
     assert_eq!(site.args.root_values(&body.ssa.operands), [item, other]);
-    assert_eq!(site.deferred_roots(&body.ssa.operands), [item, other]);
+    assert_eq!(site.args.deferred_roots(&body.ssa.operands), [item, other]);
     assert_eq!(
         recursive.terminator,
         ScalarTerminator::Return {
@@ -269,7 +270,10 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             value: JitSlot::Root(result)
         }
     );
-    let JitInstruction::Construct(Constructor { dst: tuple, .. }) = base.instructions[1] else {
+    let JitInstruction::Construct(Constructor {
+        dst: tuple, args, ..
+    }) = base.instructions[0]
+    else {
         panic!("expected tuple");
     };
     // r2 and r4 are overwritten. The recursive arguments are captured
@@ -293,26 +297,25 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
     assert_ne!(copied, item);
     assert_ne!(item, result);
     assert_ne!(copied, result);
+    assert_eq!(args.deferred_roots(&body.ssa.operands), [text]);
     assert_eq!(
         base.instructions,
-        [
-            JitInstruction::StageRoot { dst: 6, src: text },
-            JitInstruction::Construct(Constructor {
-                pc: 23,
-                requires_host_check: true,
-                dst: tuple,
-                kind: ConstructorKind::Tuple,
-                args: CallArgs {
-                    ref_base: 6,
-                    roots: 1,
-                    scalars: ScalarSnapshot {
-                        first: 1,
-                        base: 4,
-                        count: 2
-                    }
-                },
-            }),
-        ]
+        [JitInstruction::Construct(Constructor {
+            pc: 23,
+            requires_host_check: true,
+            dst: tuple,
+            kind: ConstructorKind::Tuple,
+            args: CallArgs {
+                deferred: true,
+                ref_base: 6,
+                roots: 1,
+                scalars: ScalarSnapshot {
+                    first: 1,
+                    base: 4,
+                    count: 2
+                }
+            },
+        }),]
     );
     assert_eq!(
         base.terminator,

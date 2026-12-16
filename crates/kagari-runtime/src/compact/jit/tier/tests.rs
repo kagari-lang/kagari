@@ -185,6 +185,7 @@ fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
             self_tail: false,
             target: CallTarget::Native(0),
             args: CallArgs {
+                deferred: false,
                 ref_base: 1,
                 scalars: ScalarSnapshot {
                     first: 0,

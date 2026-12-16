@@ -2596,10 +2596,9 @@ the [relocation rule](#na01-local-reference-definitions) and use the
 actual published slot across intervening writes or collection.
 
 Direct, dispatched and expanded calls no longer allocate separate
-source lists. The [installed operation](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
-also borrows the caller's range. Only the consumer choosing to suppress
-publication checks for a complete, uninterrupted run of distinct
-destinations. Keep the existing expansion bounds. The linker selects
+source lists. The [installed operation](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed.rs)
+also borrows the caller's range. [NA03](#na03-one-staging-decision)
+moves the complete suffix proof to the operand producer. The linker selects
 installed primitives after projection. Canonical effects still require
 physical roots. NA03 owns replacing this adapter with precise handoff.
 
@@ -3621,6 +3620,43 @@ same-image and retained routes. Passed two projection, fifteen backend,
 three polled backend, seven Runtime and five SDK cases (ordinary,
 counting and cancellation). Fixture format, structure, workspace format,
 Clippy and diff passed. CI owns full suites and other platforms.
+
+### NA03 one staging decision
+
+In the [mixed call](#na03-one-method-signature) the caller stored
+`input` to Scratch, passed its existing register to the method and
+cleared the duplicate word. Substitutions and direct calls could
+delay the copy. Residual calls lost the proof and the backend
+performed a separate bounded search for installed consumers.
+
+From scratch give the [SSA operand producer](../crates/kagari-bytecode/src/native/ssa/definitions.rs)
+this decision. It already knows the consumed window, current block
+and every reaching definition. Use the newly reserved, zeroed root
+operand range to mark distinct destinations before filling it.
+Remove the complete adjacent suffix without a separate temporary
+allocation or an arity threshold. Preserve physical staging on
+intervening writes, partial paths and joins. A borrowed Native bank
+still requires actual staging. Removed the backend lookahead and
+per-route copies of the proof, including inside expanded regions.
+
+Same mixed control, machine and protocol, four alternating process
+pairs against fd0047e8b. Both AArch64 stores left the private loop.
+Retained 17.692 to 17.682 us (17.665–17.895), fresh 17.550 to
+17.550 us, hand 17.062 us. No measurable speedup. Private counts
+and fault exits are unchanged. Passing 27 roots including distinct
+first and last values also gave the expected 1,250 and 5,000 private
+methods after adoption. The FP spill/reload and indirect call also
+occur in the control. Revisit stable targets at NA05.
+
+Passed the tier work-budget case, 18 projection, 15 backend and three polled backend cases,
+plus 21 ordinary SDK cases and seven in both diagnostic and polled
+builds. The wider sample found a stale count from the adopted
+method change. Independent stripped runs of `routed` returned 72
+and 77 with one outer entry and four private methods. Assert one
+public, five counted and seven polled entries separately. Workspace
+structure, format, Clippy and diff passed. The object test is gated
+to Windows x64 MSVC and selected zero locally. CI owns that route
+and full suites.
 
 ### Evidence at each checkpoint
 

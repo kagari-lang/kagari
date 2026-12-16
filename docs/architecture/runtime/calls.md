@@ -427,8 +427,17 @@ facts. Only nonempty incoming reference prefixes need a record in the
 verified product. Projection addresses them by function and instruction
 ordinal. No external product supplies these proofs.
 
+[Projection](../../../crates/kagari-bytecode/src/native/ssa/definitions.rs)
+marks the exact root destinations of an uninterrupted suffix in the
+new operand range, then fills that range with the evaluated definitions
+in declaration order. Remove only a complete run of distinct moves.
+The argument record carries that decision through substitution,
+linking and ordinary dispatch. A Native leaf borrowing real roots
+materializes the window on both routes. Other private operations
+can use the definitions and reconstruct the window on a miss.
+
 [Physical lowering](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
-tracks that prefix after omitting recoverable adjacent argument moves.
+tracks the remaining prefix.
 The prefix contains initialized words, including nulls in gaps. The
 remaining suffix is null on entry from Runtime. A child can borrow
 those words while the parent is executing native code. Only a pending
@@ -489,7 +498,7 @@ evaluated value at a join. Materialize the selected inputs for Runtime,
 including on a private capacity miss. The C adapter reads canonical
 words before entering the core. A private edge and an expansion
 [bind the same typed definitions](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/operands.rs).
-Only the capture prefix needs unpacking at that edge.
+Unpack captures and any scalar method receiver at their ABI boundary.
 Each [consuming operation](../../../crates/kagari-bytecode/src/verify/flow.rs)
 retires the whole outgoing window, including arguments outside the call's
 actual range. A non-consuming effect can intervene. For example, a

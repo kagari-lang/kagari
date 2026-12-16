@@ -240,6 +240,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         target: 0,
         result: JitSlot::Empty,
         args: CallArgs {
+            deferred: false,
             ref_base: 0,
             roots: 0,
             scalars: ScalarSnapshot {
@@ -248,7 +249,6 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 count: 1,
             },
         },
-        deferred: false,
         ends: [1, 1],
         consumed: [1, 1],
         extents: [1, 1],
@@ -426,11 +426,11 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                     // actual argument to test full retirement.
                     CopyRoot { src: 1, dst: 2 },
                     StageRoot { src: 2, dst: 65 },
-                    StageRoot { src: 2, dst: 33 },
                     Primitive {
                         pc: 3,
                         kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 3),
                         args: CallArgs {
+                            deferred: true,
                             ref_base: 33,
                             roots: 1,
                             scalars: ScalarSnapshot {
@@ -516,23 +516,20 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             blocks: vec![JitBlock {
                 parameters: Default::default(),
                 staged_entry: 0,
-                instructions: vec![
-                    StageRoot { src: 1, dst: 2 },
-                    StageRoot { src: 2, dst: 3 },
-                    Primitive {
-                        pc: 3,
-                        kind: InstalledOp::Write(ArrayKind::Ref),
-                        args: CallArgs {
-                            ref_base: 2,
-                            roots: 2,
-                            scalars: ScalarSnapshot {
-                                base: 1,
-                                first: 0,
-                                count: 1,
-                            },
+                instructions: vec![Primitive {
+                    pc: 3,
+                    kind: InstalledOp::Write(ArrayKind::Ref),
+                    args: CallArgs {
+                        deferred: true,
+                        ref_base: 2,
+                        roots: 2,
+                        scalars: ScalarSnapshot {
+                            base: 1,
+                            first: 0,
+                            count: 1,
                         },
                     },
-                ],
+                }],
                 terminator: Return {
                     pc: 5,
                     value: JitSlot::Scalar(0),

@@ -140,7 +140,6 @@ impl BodyLowering<'_> {
         &mut self,
         pc: usize,
         args: CallArgs,
-        sources: &[u32],
         result: Option<u32>,
         self_tail: bool,
         cancel: &CancellationToken,
@@ -151,7 +150,7 @@ impl BodyLowering<'_> {
             return Err(internal_error("invalid Compact JIT self-tail frame"));
         }
         if self.calls.banked {
-            self.stage_sources(sources, args.ref_base.into())?;
+            self.stage_sources(args)?;
             self.consumer_inputs(args.scalars)?;
             return self.call_with_banks(pc, result);
         }
@@ -230,18 +229,12 @@ impl BodyLowering<'_> {
             self.consumer_inputs(scalars)?;
             self.effect(pc as usize, [None, None], None)?;
         }
-        let (inputs, roots) = match &site.args {
-            InlineArgs::Snapshot(scalars) => (
-                CallArgs {
-                    scalars: *scalars,
-                    ..CallArgs::default()
-                },
-                &[][..],
-            ),
-            InlineArgs::Banks(args) => (
-                args.inputs,
-                args.deferred_roots(&self.flow.body.ssa.operands),
-            ),
+        let inputs = match &site.args {
+            InlineArgs::Snapshot(scalars) => CallArgs {
+                scalars: *scalars,
+                ..CallArgs::default()
+            },
+            InlineArgs::Banks(args) => args.inputs,
         };
         self.ordinary_call(
             CallSite {
@@ -251,7 +244,6 @@ impl BodyLowering<'_> {
                 result: site.result().map_or(JitSlot::Empty, JitSlot::Scalar),
                 self_tail: false,
             },
-            roots,
             cancel,
         )
     }
@@ -317,11 +309,9 @@ impl BodyLowering<'_> {
         self.flow.enter(&mut self.builder, index, clone, cancel)
     }
 
-    pub(super) fn stage_sources(
-        &mut self,
-        sources: &[u32],
-        ref_base: u32,
-    ) -> Result<(), BackendCompileError> {
+    pub(super) fn stage_sources(&mut self, args: CallArgs) -> Result<(), BackendCompileError> {
+        let sources = args.deferred_roots(&self.flow.body.ssa.operands);
+        let ref_base = u32::from(args.ref_base);
         if sources.is_empty() {
             return Ok(());
         }
@@ -329,6 +319,7 @@ impl BodyLowering<'_> {
         // evaluated definitions, including a renewed constructor result.
         let base = self.roots();
         for (i, &src) in sources.iter().enumerate() {
+            check_cancel(self.cancel)?;
             let word = self.load_root(src)?;
             self.store_word(base, ref_base + i as u32, word)?;
         }

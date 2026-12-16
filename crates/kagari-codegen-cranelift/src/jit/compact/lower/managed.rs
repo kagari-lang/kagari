@@ -56,6 +56,7 @@ impl BodyLowering<'_> {
         args: CallArgs,
     ) -> Result<(), BackendCompileError> {
         self.prepare_outgoing()?;
+        self.stage_sources(args)?;
         self.consumer_inputs(args.scalars)?;
         self.effect(pc, [None; 2], None)
     }
@@ -118,14 +119,14 @@ impl BodyLowering<'_> {
     // live in the user window, which may also be a verified local range.
     pub(super) fn root_input(
         &mut self,
-        sources: &[u32],
-        base: u32,
+        args: CallArgs,
         index: u16,
     ) -> Result<ir::Value, BackendCompileError> {
-        if sources.is_empty() {
-            return self.load_root_at(base + u32::from(index));
+        if !args.deferred {
+            return self.load_root_at(u32::from(args.ref_base) + u32::from(index));
         }
-        let &id = sources
+        let &id = args
+            .root_values(&self.flow.body.ssa.operands)
             .get(usize::from(index))
             .ok_or_else(|| internal_error("unknown root operand"))?;
         self.load_root(id)
@@ -582,10 +583,21 @@ impl BodyLowering<'_> {
         &mut self,
         pc: usize,
         kind: InstalledOp,
-        args: CallArgs,
-        sources: &[u32],
+        mut args: CallArgs,
     ) -> Result<(), BackendCompileError> {
         let receiver = u32::from(args.ref_base);
+        // A Native leaf borrows the real bank on both hit and miss.
+        // Stage once and retire that prefix on a successful private return.
+        if matches!(kind, InstalledOp::NativeLeaf { .. }) && args.deferred {
+            for (i, &src) in args
+                .root_values(&self.flow.body.ssa.operands)
+                .iter()
+                .enumerate()
+            {
+                self.stage_copy(receiver + i as u32, src)?;
+            }
+            args.deferred = false;
+        }
         let miss = self.miss_block();
         let active = self.builder.ins().load(
             types::I8,
@@ -636,13 +648,13 @@ impl BodyLowering<'_> {
                 ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength,
                 dst,
             ) => {
-                let ptr = self.root_input(sources, receiver, 0)?;
+                let ptr = self.root_input(args, 0)?;
                 let value = self.physical_length(ptr);
                 self.write_bits(dst, value)?;
                 Some(dst)
             }
             kind => {
-                let ptr = self.root_input(sources, receiver, 0)?;
+                let ptr = self.root_input(args, 0)?;
                 let length = self.physical_length(ptr);
                 let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
                 match kind {
@@ -671,7 +683,7 @@ impl BodyLowering<'_> {
                             // This one operation imports a new edge into a
                             // Buffer. Preserve both storage and parking checks.
                             self.require_no_host_handles(miss);
-                            let child = self.root_input(sources, receiver, 1)?;
+                            let child = self.root_input(args, 1)?;
                             self.store_edge(child, base, 0, miss)?;
                         } else {
                             let bits = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
@@ -685,7 +697,7 @@ impl BodyLowering<'_> {
         };
         self.retire_staged()?;
         self.recover(miss, |this| {
-            this.stage_sources(sources, receiver)?;
+            this.stage_sources(args)?;
             this.consumer_inputs(args.scalars)?;
             this.call_with_banks(pc, scalar)
         })

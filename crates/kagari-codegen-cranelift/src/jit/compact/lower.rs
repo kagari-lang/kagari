@@ -387,9 +387,9 @@ impl<'a> BodyLowering<'a> {
         ops: &[JitInstruction],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        for (instruction, inputs) in plan::instructions(ops, self.flow.body, self.direct_heap) {
+        for instruction in ops {
             check_cancel(cancel)?;
-            self.instruction(instruction, inputs, cancel)?;
+            self.instruction(instruction, cancel)?;
             self.consumed(instruction);
         }
         Ok(())
@@ -398,7 +398,6 @@ impl<'a> BodyLowering<'a> {
     fn instruction(
         &mut self,
         instruction: &JitInstruction,
-        inputs: &[u32],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *instruction {
@@ -452,9 +451,7 @@ impl<'a> BodyLowering<'a> {
             } => self.equal(pc, dst, [left, right], text, invert)?,
             JitInstruction::Literal { pc, dst, index, .. } => self.literal(pc, dst, index)?,
             JitInstruction::StaticRoot { pc, slot, dst } => self.static_root(pc, slot, dst)?,
-            JitInstruction::Enum { pc, dst, operation } => {
-                self.enumeration(pc, dst, operation, inputs)?
-            }
+            JitInstruction::Enum { pc, dst, operation } => self.enumeration(pc, dst, operation)?,
             JitInstruction::Field {
                 pc,
                 receiver,
@@ -463,20 +460,16 @@ impl<'a> BodyLowering<'a> {
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::StageRoot { dst, src } => self.stage_copy(dst, src)?,
-            JitInstruction::Call(site) => {
-                self.prepare_outgoing()?;
-                self.ordinary_call(site, &[], cancel)?;
-            }
+            JitInstruction::Call(site) => self.ordinary_call(site, cancel)?,
+
             JitInstruction::Dispatch(ref group) => self.dispatch(group, cancel)?,
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Inline(ref site) => self.inline_call(site, cancel)?,
-            JitInstruction::Allocate(ref plan) => self.allocate(plan, inputs)?,
+            JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
             JitInstruction::BindArrayLength { root, length } => {
                 self.bind_array_length(root, length)?
             }
-            JitInstruction::Primitive { pc, kind, args } => {
-                self.primitive(pc, kind, args, inputs)?
-            }
+            JitInstruction::Primitive { pc, kind, args } => self.primitive(pc, kind, args)?,
             JitInstruction::Construct(site) => self.window_effect(site.pc as usize, site.args)?,
             JitInstruction::Concat { pc, args, .. } => self.window_effect(pc, args)?,
             JitInstruction::ArrayRepeat {

@@ -653,10 +653,14 @@ fn repeated_closure_construction_reads_new_captures_and_preserves_dynamic_dispat
         actor.call_with_cancel(routed, (true,), &cancel).unwrap(),
         77
     );
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 7 } else { 5 }
-    );
+    // Each iteration expands bump and calls two selected methods.
+    // With cancellation all six calls retain their Runtime polls.
+    let expected = if EXECUTION_CANCELLATION {
+        7
+    } else {
+        counted_entries(1, 5)
+    };
+    assert_eq!(actor.jit_entries() - before, expected);
 }
 
 #[test]

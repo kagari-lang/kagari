@@ -62,6 +62,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
                         pc: 9,
                         target: CallTarget::Native(0),
                         args: CallArgs {
+                            deferred: false,
                             ref_base: 0,
                             roots: 0,
                             scalars: ScalarSnapshot {

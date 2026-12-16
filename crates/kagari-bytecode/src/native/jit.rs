@@ -333,7 +333,8 @@ impl Projection<'_> {
                     }
                     Outgoing::Consume(id) => {
                         let (window, inputs) = self.flow.operands.window(*id);
-                        self.definitions.consume(window, inputs, self.cancel)?
+                        self.definitions
+                            .consume(&mut instructions, window, inputs, self.cancel)?
                     }
                     Outgoing::LocalRefs(range) => {
                         self.definitions.local_refs(range.clone(), self.cancel)?
@@ -350,9 +351,7 @@ impl Projection<'_> {
                     transfers[index] = projected.requires_frame();
                 }
                 if let JitInstruction::Call(call) = projected {
-                    let (op, deferred) = self.plan_call(index, call, &instructions, &mut budget);
-                    instructions.truncate(instructions.len() - deferred);
-                    projected = op;
+                    projected = self.plan_call(index, call, &mut instructions, &mut budget);
                 }
                 indexed |= matches!(projected, JitInstruction::Array { .. });
                 self.definitions.instruction(&mut projected);
