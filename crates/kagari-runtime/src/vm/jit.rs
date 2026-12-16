@@ -34,8 +34,8 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitScalarBinding,
-        JitTrapOrigin, JitVmCtx, PollSite, ScalarTrap,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitImage,
+        JitScalarBinding, JitTrapOrigin, JitVmCtx, PollSite, ScalarTrap,
     },
 };
 use kagari_types::{
@@ -49,7 +49,7 @@ use stacker::remaining_stack as probe_remaining_stack;
 use crate::{
     code::{
         BodyIndex, CodeLease, PreparedFunc,
-        compiled::{CompiledCode, NativeTier},
+        compiled::{CompiledCode, NativeEntry, NativeTier},
     },
     compact::jit::BackendCounts,
     heap::GcSlot,
@@ -151,13 +151,13 @@ impl Execution<'_> {
         &self,
         lease: &'code CodeLease,
         index: BodyIndex,
-    ) -> Option<(NativeTier, &'code JitEntry, bool)> {
+    ) -> Option<(NativeEntry<'code>, bool)> {
         let state = self.native_state()?;
         if state.publication == 0 {
             return None;
         }
         let entry = lease.compiled.entry(index, state.publication)?;
-        if entry.0 == NativeTier::Jit
+        if entry.tier == NativeTier::Jit
             && !state.exclusions.is_empty()
             && state
                 .exclusions
@@ -168,11 +168,11 @@ impl Execution<'_> {
         }
         // The adopted image cannot change during synchronous execution.
         // The same binding is eligible at reservation and actual entry.
-        let private = entry.0 == NativeTier::Jit
+        let private = entry.tier == NativeTier::Jit
             && state.exclusions.is_empty()
             && self.scratch.reentry_failure.is_none()
             && self.observation.is_none();
-        Some((entry.0, entry.1, private))
+        Some((entry, private))
     }
 
     /// Bind the general implementation's distinct imports once, before
@@ -191,8 +191,11 @@ impl Execution<'_> {
         }
         for &slot in imports {
             let binding = self.image.body_index(slot).and_then(|index| {
-                let (NativeTier::Jit, target) =
-                    self.image.code.compiled.entry(index, publication)?
+                let NativeEntry {
+                    tier: NativeTier::Jit,
+                    entry: target,
+                    ..
+                } = self.image.code.compiled.entry(index, publication)?
                 else {
                     return None;
                 };
@@ -225,7 +228,9 @@ impl Execution<'_> {
         // Keep the exact owner local so the selected code remains borrowed
         // across helpers without a second lookup in the publication table.
         let lease = Arc::clone(self.frame_lease(frame));
-        let Some((tier, entry, private)) = self.select_native_entry(&lease, frame.body) else {
+        let Some((NativeEntry { tier, image, entry }, private)) =
+            self.select_native_entry(&lease, frame.body)
+        else {
             return Ok(None);
         };
         let body = lease.body(frame.body).expect("admitted native body");
@@ -288,7 +293,9 @@ impl Execution<'_> {
         let cap = |n: usize| n.min(u32::MAX as usize);
         let slots = cap(self.scratch.scalars.capacity()) - outgoing_base;
         let refs = cap(self.scratch.refs.capacity()) - ref_out;
+        let image = (active && !EXECUTION_CANCELLATION).then_some(image);
         let mut state = Invocation {
+            image,
             banks: self.jit_banks(),
             execution: self,
             stopped: None,
@@ -313,13 +320,9 @@ impl Execution<'_> {
         context.finish = Some(direct::finish);
         // An explicitly polled scalar leaf can expand without machine credit.
         // All other calls retain Runtime's cancellation boundaries.
-        let stack_credit = if active && !EXECUTION_CANCELLATION {
+        let stack_credit = if let Some(image) = image {
             context.installed_primitives = 1;
-            let largest = lease
-                .compiled
-                .image(frame.body, publication)
-                .expect("native image")
-                .largest_frame();
+            let largest = image.largest_frame();
             headroom
                 .checked_div(largest)
                 .unwrap_or(0)
@@ -531,6 +534,8 @@ impl Execution<'_> {
 #[repr(C)]
 struct Invocation<'run, 'vm> {
     banks: JitBanks,
+    // The exact compilation owns every pending edge, even in a sparse batch.
+    image: Option<&'run JitImage>,
     execution: &'run mut Execution<'vm>,
     stopped: Option<Stopped>,
 }
@@ -570,6 +575,7 @@ impl Invocation<'_, '_> {
                             count,
                             self.banks.staged,
                             inputs,
+                            self.image,
                             self.execution,
                         )?;
                     }
@@ -761,6 +767,7 @@ unsafe extern "C" fn native_call(
 #[cfg(test)]
 pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite) -> i32 {
     let mut state = Invocation {
+        image: None,
         banks: execution.jit_banks(),
         execution,
         stopped: None,
@@ -805,6 +812,7 @@ pub(super) unsafe fn invoke_effect_for_test(
     // SAFETY: the test admits the scalar input in the active frame.
     unsafe { scalars.add(usize::from(slot)).write(value) };
     let mut state = Invocation {
+        image: None,
         banks,
         execution,
         stopped: None,

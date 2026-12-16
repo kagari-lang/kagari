@@ -217,6 +217,57 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
 }
 
 #[test]
+fn pending_caller_releases_dead_locals_before_child_collection() {
+    let cancel = CancellationToken::default();
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let pc = opcode_pc(&product, "replace_repeat", Opcode::ArrayRepeatScalar);
+    let program = link_jit(product, &cancel);
+    let replace = program
+        .bind::<(i32, u64), ArrayRoot<i32>>("replace_repeat")
+        .unwrap();
+    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        // Only one 8 KiB payload fits on the pending route. The polled
+        // route has no pending handoff and gets room for both arrays.
+        max_heap_bytes: if EXECUTION_CANCELLATION { 20 } else { 12 } * 1024,
+        ..RuntimeLimits::default()
+    });
+    actor.start_backend_observation();
+    let warm = actor.call(replace, (3, 1)).unwrap();
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
+    assert_eq!(actor.call(read, (&warm,)).unwrap(), 29);
+    drop(warm);
+
+    // The caller needs only_here and spare after return. Its old array
+    // has already supplied its last scalar argument at the handoff.
+    let before = actor.jit_entries();
+    let held = actor.call(replace, (7, 2048)).unwrap();
+    // repeat_then_call publishes at the allocation. Its leaf expands
+    // on the private route, while the polled route enters all three.
+    assert_eq!(
+        actor.jit_entries() - before,
+        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 2 })
+    );
+    assert_eq!(actor.call(read, (&held,)).unwrap(), 37);
+    if EXECUTION_CANCELLATION {
+        return;
+    }
+
+    let Err(error) = actor.call(replace, (9, 2048)) else {
+        panic!("externally rooted array must still occupy the heap")
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("replace_repeat"));
+    assert_eq!(at.word_pc(), pc);
+    assert_eq!(actor.call(read, (&held,)).unwrap(), 37);
+    drop(held);
+    let next = actor.call(replace, (9, 2048)).unwrap();
+    assert_eq!(actor.call(read, (&next,)).unwrap(), 41);
+}
+
+#[test]
 fn pending_guard_cleanup_distinguishes_return_trap_and_wrong_owner() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);

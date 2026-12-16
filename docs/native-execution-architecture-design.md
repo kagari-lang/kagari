@@ -3179,6 +3179,48 @@ Keep explicit trap statuses. Instruction origins inside expanded
 regions, physical roots and native segment transitions remain open.
 AOT needs addresses after final linking in NA06.
 
+### NA03 pending caller roots
+
+From scratch keep live shadow slots at publication. A machine return
+address alone cannot tell which Compact locals the continuation can
+still read. For example, `replace_repeat(7, 2048)` passes a scalar
+taken from an 8 KiB array and later uses two smaller arrays. Keeping
+every local caused the child's second 8 KiB allocation to fail on a
+12 KiB heap even after GC. Retain both smaller arrays and the child's
+arguments. Release the old array when publishing the parent.
+
+As in [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/liveness/plive.go#L667-L749),
+summarize reads and kills, solve block inputs, then walk backwards to
+record live masks. Go tracks stack variables at machine safe points.
+[Projection](../crates/kagari-bytecode/src/native/ssa/roots.rs) uses
+the sealed graph, word PCs and single-slot roots at handoff. Keep the
+separate verification budget and Watch rules for parked Futures.
+Propagate changed words without replaying block instructions. Each
+block mask table fits the verifier's existing forward-state bound.
+A dense map for 500,000 calls with 65,535 locals would take 4.096 GB.
+Store changes per 64 slots instead. The selected batch owns the map,
+including on a sparse tier. No lookup on unpublished returns.
+
+Reproduced on 784bff124 in ordinary and counted SDK builds. The
+[handoff test](../crates/kagari/tests/compact_jit/pending.rs) now
+returns 37. Holding that SDK root forces the next failure at the
+parent's allocation. Dropping it permits reuse and returns 41.
+The final Arm64 caller has a direct branch with link at the call
+from word 16. With both `jit-dump` features, `KAGARI_JIT_DUMP` and
+`KAGARI_JIT_METRICS=1`, the first large call entered JIT from Runtime once,
+made one private call, published one parent and collected once at
+the child allocation. Corrected the diagnostic expectation after
+confirming that the child expanded its leaf. Observed execution
+enters all three. The ordinary build independently transferred once.
+
+Checked three projection cases (including a two-word mask across
+a loop and a replaced result), two Runtime cases for banks and
+reentry, 29 counted SDK pending, reference and effect cases, the
+ordinary pending group and the polled route with space for both
+arrays. Fixture format, structure, format, workspace Clippy and
+diff passed. No performance claim. Active helper operands, mixed
+stack transitions and AOT recovery remain open. CI owns the full matrix.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

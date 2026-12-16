@@ -10,7 +10,7 @@ use self::{managed::Layouts, substitute::Budget};
 use super::{
     check,
     scalar::{ProjectionError, constant},
-    ssa::{definitions::Definitions, extent},
+    ssa::{definitions::Definitions, extent, roots},
 };
 use crate::{
     program::{CompactVTable, SwitchTable, TypedConstant},
@@ -180,10 +180,11 @@ fn project_with(
         id,
         cancel,
     };
-    let Some((blocks, ssa)) = projection.blocks()? else {
+    let Some((blocks, mut ssa)) = projection.blocks()? else {
         return Ok(None);
     };
     check(cancel)?;
+    ssa.suspended = roots::derive(flow, code, &blocks, function.refs.len(), cancel)?;
     Ok(Some(JitBody {
         inherited: false,
         ssa,

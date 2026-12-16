@@ -578,6 +578,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
             JitBody {
                 inherited: false,
                 ssa: NativeSsa {
+                    suspended: None,
                     joins: counted_joins,
                     ..scalars(&[0, 1, 0, 0])
                 },
@@ -618,6 +619,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
             JitBody {
                 inherited: false,
                 ssa: NativeSsa {
+                    suspended: None,
                     joins: aliased_joins,
                     ..scalars(&[0; 3])
                 },
@@ -706,6 +708,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
         [JitBody {
             inherited: false,
             ssa: NativeSsa {
+                suspended: None,
                 joins,
                 ..scalars(&[0, 1, 0, 0])
             },

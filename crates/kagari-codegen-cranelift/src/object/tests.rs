@@ -33,6 +33,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         Some(JitBody {
             inherited: false,
             ssa: NativeSsa {
+                suspended: None,
                 homes: Box::new([Scalar(0), Scalar(1), Scalar(0)]),
                 operands: Box::new([2]),
                 joins: Box::new([]),
