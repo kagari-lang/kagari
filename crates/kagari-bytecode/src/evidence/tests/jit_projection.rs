@@ -493,19 +493,19 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
     let hash = project(&program, FunctionRef::new(2), Canonical, &cancel)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        hash.blocks[0].instructions,
-        [JitInstruction::Effect {
-            pc: 0,
-            inputs: [JitSlot::Scalar(0), JitSlot::Empty, JitSlot::Empty],
-            output: JitSlot::Scalar(1)
-        }]
-    );
     let optimized = project(&program, FunctionRef::new(2), Inline, &cancel)
         .unwrap()
         .unwrap();
+    assert_eq!(optimized, hash);
     if EXECUTION_CANCELLATION {
-        assert_eq!(optimized, hash);
+        assert_eq!(
+            hash.blocks[0].instructions,
+            [JitInstruction::Effect {
+                pc: 0,
+                inputs: [JitSlot::Scalar(0), JitSlot::Empty, JitSlot::Empty],
+                output: JitSlot::Scalar(1)
+            }]
+        );
     } else {
         assert_eq!(
             optimized.blocks[0].instructions,

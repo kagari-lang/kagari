@@ -5577,6 +5577,39 @@ SDK cases passed for actual native paths, field stability, writes,
 variant checks, captured cells, bounds, roots and loop exits. Local
 gates passed. CI retains broader suites and other targets.
 
+### NA05 projection policy and proof lifetime
+
+**Decision.** From scratch, use one image projection for offline and live
+code. A call policy controls substitution. It has no bearing on the cost
+or effects of a scalar hash. Both producers now select the scalar leaf
+when polling is off and the checked adapter when polling is on.
+[Offline preparation](../crates/kagari/src/program/aot.rs) consumes the
+same verified image traversal as live preparation. Only live substitution
+may rely on the selected callee. KBC is unchanged.
+
+**Evidence.** [The budget case](../crates/kagari/tests/compact_jit/fields.rs)
+generates 129 pairs of a checked increment and a field store. Project the
+same product twice, compare all 258 ordinary targets and word PCs against
+decoded calls and check that some eligible calls survive substitution.
+Both effect summaries retain the range and selected payload proofs after
+the calls and reject the same unguarded access. Observed execution entered
+259 native bodies with no interpreter entries. Unobserved execution entered
+one after graph expansion, or 131 with polling. Both returned 140 and 2
+on the two arms and trapped at the original unchecked-by-range PC for 4.
+
+**Validation.** The existing source-free admission negative failed before
+this change because scalar hashing already projected successfully.
+Use a verified Display operation requiring an unsupported formatter.
+Including that closure fails with Unsupported at function 1 and omitting
+it succeeds. Focused bundle and scalar projection tests passed with and
+without polling, as did guard, Cranelift ABI, runtime AOT admission,
+fallback and successor cases, required JIT rejection and the budget case
+with plain JIT, entry counts and cancellation. Local aot-build check,
+structure, format, workspace Clippy and diff checks passed. No offline
+Windows emission or LLVM execution is claimed. Full matrices remain CI.
+This isolates call policy. It does not settle collection timings or remove
+the repeated terminal store classification at VM link and projection.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

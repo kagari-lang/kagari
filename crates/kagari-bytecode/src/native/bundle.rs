@@ -232,7 +232,7 @@ mod tests {
         evidence::project_evidence,
         program::{CompactFunction, CompactModule, CompactProgram, ModuleRef, Origin, PcOrigin},
         verify::VerifiedCompactProgram,
-        word::{Opcode, Operands, ResultSlot, encode, hashing::HashInput},
+        word::{Opcode, Operands, ResultSlot, encode, formatting::BuiltinFormat},
     };
     use bincode::Options;
     use kagari_base::{
@@ -241,7 +241,7 @@ mod tests {
     };
     use kagari_exec::{
         abi::representation::SlotType,
-        declarations::{FnDecl, TraitDef, callable::CallableImplementation},
+        declarations::{FnDecl, TraitDef, TypeDef, TypeDefKind, callable::CallableImplementation},
         exec_types::{
             ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, PublicItem,
             named::{NamedContract, NamedDeclaration},
@@ -255,7 +255,7 @@ mod tests {
     use kagari_types::{
         callable::Signature,
         declaration::{FnSignatureCore, Param},
-        language::Protocol,
+        language::{Protocol, constructors::NativeTypeConstructor},
         scalar::BuiltinType,
         ty::{Ty, TyKind},
         visibility::Visibility,
@@ -444,9 +444,20 @@ mod tests {
     }
 
     fn artifact(unsupported_callee: bool, cancel: &CancellationToken) -> CompactArtifact {
-        let protocol = Protocol::Hash;
+        let protocol = Protocol::Display;
         let mut root = module(ModuleIdentity::single_file("root"));
-        let mut hash = module(protocol.module());
+        let mut display = module(protocol.module());
+        let string = NativeTypeConstructor::String;
+        let mut text = module(string.declaration().module().clone());
+        text.contract.public_items.push(PublicItem::Type(TypeDef {
+            name: "String".into(),
+            kind: TypeDefKind::Native(string),
+            generic_params: vec![],
+            bounds: vec![],
+            fields: vec![],
+            variants: vec![],
+        }));
+        display.dependencies.push(ModuleRef::new(2));
         let owner = DefinitionId::root(root.identity.clone()).unwrap();
         let run = owner.child(DefinitionKind::Function, "run", 0).unwrap();
         let i64_ty = Ty::builtin(BuiltinType::I64);
@@ -472,27 +483,30 @@ mod tests {
             ambiguous_local_body: None,
         });
         root.dependencies.push(ModuleRef::new(1));
-        hash.contract.public_items.push(PublicItem::Trait(TraitDef {
-            name: protocol.name().into(),
-            methods: vec![FnDecl {
-                signature: FnSignatureCore {
-                    name: "hash".into(),
-                    params: vec![param("self", Ty::self_type(protocol.definition()))],
-                    return_type: i64_ty.clone(),
-                    generic_params: vec![],
-                    bounds: vec![],
-                },
-                implementation: CallableImplementation::Required,
-                host_policy: None,
-                method_policy: Default::default(),
-            }],
-            associated_consts: vec![],
-            associated_types: vec![],
-            supertraits: vec![],
-            generic_params: vec![],
-            bounds: vec![],
-            conversion_adapter: None,
-        }));
+        display
+            .contract
+            .public_items
+            .push(PublicItem::Trait(TraitDef {
+                name: protocol.name().into(),
+                methods: vec![FnDecl {
+                    signature: FnSignatureCore {
+                        name: "display".into(),
+                        params: vec![param("self", Ty::self_type(protocol.definition()))],
+                        return_type: Ty::builtin(BuiltinType::String),
+                        generic_params: vec![],
+                        bounds: vec![],
+                    },
+                    implementation: CallableImplementation::Required,
+                    host_policy: None,
+                    method_policy: Default::default(),
+                }],
+                associated_consts: vec![],
+                associated_types: vec![],
+                supertraits: vec![],
+                generic_params: vec![],
+                bounds: vec![],
+                conversion_adapter: None,
+            }));
 
         let caller_id = ConcreteFunctionIdentity {
             declaration: run.clone(),
@@ -546,14 +560,28 @@ mod tests {
         let mut closure = function(closure_id, vec![], i64_ty.clone());
         emit(&mut closure, Opcode::CaptureScalar, Operands::A { a: 0 });
         if unsupported_callee {
+            closure
+                .refs
+                .push(SlotType::Value(Ty::builtin(BuiltinType::String)));
             emit(
                 &mut closure,
-                Opcode::HashValue,
+                Opcode::FormatBuiltin,
                 Operands::Abc {
                     a: 0,
                     b: 0,
-                    c: HashInput::Scalar(BuiltinType::I64).encode().unwrap(),
+                    c: BuiltinFormat {
+                        ty: BuiltinType::I64,
+                        debug: false,
+                    }
+                    .encode()
+                    .unwrap(),
                 },
+            );
+        } else {
+            emit(
+                &mut closure,
+                Opcode::AddI64,
+                Operands::Abc { a: 0, b: 0, c: 0 },
             );
         }
         emit(&mut closure, Opcode::ReturnScalar, Operands::A { a: 0 });
@@ -576,7 +604,7 @@ mod tests {
         let mut program = CompactProgram {
             overflow: Default::default(),
             root: ModuleRef::new(0),
-            modules: vec![root, hash],
+            modules: vec![root, display, text],
             functions: vec![caller, closure],
             exports: Default::default(),
             source_manifest: None,
