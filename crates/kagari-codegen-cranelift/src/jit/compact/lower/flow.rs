@@ -174,7 +174,10 @@ impl<'a> Flow<'a> {
     }
 
     pub(super) fn inherit_admission(&mut self, dst: u32, src: u32) {
-        let source = self.admission(src);
+        self.set_admission(dst, self.admission(src));
+    }
+
+    pub(super) fn set_admission(&mut self, dst: u32, source: Option<ir::Block>) {
         if let Binding::Root { admitted, .. } = &mut self.values[dst as usize] {
             *admitted = source;
         }

@@ -319,20 +319,24 @@ impl BodyLowering<'_> {
         offset: i32,
         admitted: Option<ir::Block>,
     ) -> ir::Value {
-        if !shape.stable() {
+        if matches!(shape, FieldShape::Variant(_)) {
             return self.payload_load(types::I64, ptr, offset);
         }
-        // No pending write can target this field. It is stable only
-        // until the object dies, not necessarily for the whole function.
-        self.stable_load(types::I64, ptr, offset, admitted)
+        let value = self.managed_load(types::I64, ptr, offset, admitted, shape.stable());
+        if shape.stable() {
+            value
+        } else {
+            self.forward_payload(value, ptr, offset)
+        }
     }
 
-    fn stable_load(
+    fn managed_load(
         &mut self,
         ty: ir::Type,
         ptr: ir::Value,
         offset: i32,
         admitted: Option<ir::Block>,
+        stable: bool,
     ) -> ir::Value {
         let value = self
             .builder
@@ -341,6 +345,7 @@ impl BodyLowering<'_> {
         if let Some(loads) = &mut self.loop_loads {
             loads.push(Load {
                 inst: self.builder.func.dfg.value_def(value).unwrap_inst(),
+                stable,
                 admitted,
             });
         }
@@ -364,6 +369,7 @@ impl BodyLowering<'_> {
             return match transfer {
                 Transfer::ReadRoot(dst) => {
                     let value = self.builder.use_var(var);
+                    self.flow.inherit_admission(dst, receiver);
                     self.store_root(dst, value)
                 }
                 Transfer::ReadScalar(dst) => {
@@ -544,7 +550,7 @@ impl BodyLowering<'_> {
     // An admitted String owns exactly this many UTF-8 bytes. For
     // arrays and Buffer the same field counts physical elements.
     fn physical_length(&mut self, ptr: ir::Value, admitted: Option<ir::Block>) -> ir::Value {
-        let length = self.stable_load(types::I32, ptr, heap::AUX as i32, admitted);
+        let length = self.managed_load(types::I32, ptr, heap::AUX as i32, admitted, true);
         self.builder.ins().uextend(types::I64, length)
     }
 
