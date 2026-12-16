@@ -242,3 +242,64 @@ fn required_entry_is_already_installed_before_the_first_call() {
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
     assert!(actor.jit_entries() > 0);
 }
+
+#[test]
+fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
+    const FILE: &str = "memory:///retained-loop.kgr";
+    const OLD: &str = include_str!("../fixtures/embedding/jit/retained-loop-v1.kgr");
+    const NEW: &str = include_str!("../fixtures/embedding/jit/retained-loop-v2.kgr");
+
+    let cancel = CancellationToken::default();
+    let (backend, receive, release) = gated_backend();
+    release.send(true).unwrap();
+    let program = core_engine(&cancel)
+        .unwrap()
+        .with_jit(backend)
+        .link(compile(FILE, OLD, &cancel), &cancel)
+        .unwrap()
+        .into_shared();
+    receive.recv_timeout(WAIT).unwrap();
+    let save = program.bind::<(i32,), ()>("save").unwrap();
+    let invoke = program.bind::<(i32, i32), i32>("invoke").unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.call(save, (7,)).unwrap();
+
+    let install = |source| {
+        release.send(true).unwrap();
+        let next = compile(FILE, source, &cancel);
+        let update = program
+            .prepare_update(next.program().clone(), &cancel)
+            .unwrap();
+        receive.recv_timeout(WAIT).unwrap();
+        program.publish(update).unwrap();
+    };
+    install(NEW);
+    // The old body adds 10 and keeps 7. Each iteration now adds i + 2.
+    let mut run = || {
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 31);
+        actor.jit_entries() - before
+    };
+    assert_eq!(run(), counted_entries(2, 6));
+    if !EXECUTION_CANCELLATION {
+        until(|| {
+            assert_eq!(run(), counted_entries(2, 6));
+            receive.try_recv().is_ok()
+        });
+        release.send(true).unwrap();
+        // With physical accounting enabled, four surviving calls cannot
+        // look like the two public entries of the expanded loop.
+        until(|| run() == 2);
+    }
+    let failure = actor.call(invoke, (1, i32::MAX - 1)).unwrap_err();
+    assert_eq!(failure.kind(), RuntimeErrorKind::ScriptTrap);
+    let site = failure.location().unwrap();
+    assert_eq!(site.epoch(), 1);
+    assert_eq!(site.function().declaration.name(), Some("helper"));
+
+    // Returning to the first source gives the actor a new, effectful
+    // implementation. The published expansion must no longer be selected.
+    install(OLD);
+    assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 27);
+    assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
+}

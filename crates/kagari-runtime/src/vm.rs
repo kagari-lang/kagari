@@ -556,7 +556,7 @@ impl Vm {
             cancel,
             host: self.host.as_mut().map(HostStore::access),
             tasks: self.tasks.as_deref_mut(),
-            native: Some(self.native.begin(&self.active.code.compiled)),
+            native: Some(self.native.begin(&self.active)),
             observation: self.observation.as_mut(),
             #[cfg(test)]
             before_instruction: None,

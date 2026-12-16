@@ -513,6 +513,22 @@ native trap the caller's lease owns the call word and the adopted
 lease owns the failing body and word, including nested private and
 expanded children.
 
+Eager JIT installations can also compile a hot retained closure loop
+against the adopted ordinary callees. Keep the exact caller's captures,
+literals, root maps, return and fault PCs. Rebind only ordinary edges.
+Discard defining-image field reuse across those edges. A surviving
+substitution, installed operation or unproved dependency keeps the
+general route. The initial implementation admits independent unframed
+exports with execution cancellation off. No retained specialization
+can publish a pending adopted frame.
+
+The adopted image owns the optional batches. The worker uses weak
+references to defining inputs and receives no actor or capture values.
+Freeze visibility at activation, recheck stack space before entry and
+continue using the general entry if compilation fails, runs late or
+cannot start. A new adoption cannot select an older batch. Observation,
+exclusions and sticky reentry failure still suppress private execution.
+
 An interface call can select an adopted leaf in its own view or
 a verified ancestor. Keep the receiver's applied ancestry position
 at the call site and the method ordinal within the declaring view.

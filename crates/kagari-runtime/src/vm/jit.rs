@@ -49,7 +49,7 @@ use stacker::remaining_stack as probe_remaining_stack;
 
 use crate::{
     code::{
-        BodyIndex, CodeLease, PreparedFunc,
+        BodyIndex, CodeLease, PreparedFunc, ProgramImage,
         compiled::{CompiledCode, NativeEntry, NativeTier},
     },
     compact::jit::BackendCounts,
@@ -69,6 +69,7 @@ const POLL_STACK_MARGIN: usize = 128 * 1024;
 #[derive(Default)]
 pub(super) struct ActorNative {
     publication: u64,
+    retained_epoch: u64,
     batch: usize,
     jit_entries: u64,
     aot_entries: u64,
@@ -79,7 +80,9 @@ pub(super) struct ActorNative {
 impl ActorNative {
     /// Freeze visibility across all stack checks and entries in this
     /// activation. Retained leases use the same worker clock.
-    pub(super) fn begin(&mut self, code: &CompiledCode) -> &mut Self {
+    pub(super) fn begin(&mut self, image: &ProgramImage) -> &mut Self {
+        self.retained_epoch = image.retained.epoch();
+        let code = &image.code.compiled;
         (self.publication, self.batch) = match code {
             CompiledCode::Tiered(tiered) => tiered.snapshot(),
             _ => (u64::MAX, 0),
@@ -211,8 +214,23 @@ impl Execution<'_> {
         let active = private
             && frame.image == 0
             && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
-        let native = entry.select(active);
-        if !active {
+        // A retained specialization supplies code only. The exact lease
+        // continues to supply the caller's live roots, literals and PCs.
+        let rebound = if private && frame.image != 0 {
+            let epoch = self
+                .native_state()
+                .expect("selected activation")
+                .retained_epoch;
+            self.image
+                .retained
+                .entry(&lease, frame.body, epoch)
+                .map(|entry| entry.select(true))
+                .filter(|code| check_stack(code.stack_bytes(), remaining).is_ok())
+        } else {
+            None
+        };
+        let native = rebound.unwrap_or_else(|| entry.select(active));
+        if !active && rebound.is_none() {
             check_stack(native.stack_bytes(), remaining)?;
         }
         let headroom = remaining
@@ -318,6 +336,10 @@ impl Execution<'_> {
             if !active {
                 context.capacity = JitCapacity::RETAINED;
             }
+        }
+        if rebound.is_some() {
+            // Only unframed dependencies can run in this batch.
+            context.capacity = JitCapacity::available(0, 0, [0, 0]);
         }
         let mut result = 0;
         #[cfg(feature = "jit-dump")]

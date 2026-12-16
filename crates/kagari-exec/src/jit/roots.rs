@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 /// Only the liveness map survives compilation.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootFacts {
     pub map: Arc<LocalRoots>,
     pub usage: Box<[Usage]>,

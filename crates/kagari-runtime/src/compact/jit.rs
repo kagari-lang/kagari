@@ -20,7 +20,10 @@ pub struct BackendCounts {
 }
 
 /// Compile one immutable projection independently of actors and publication locks.
-/// Slots are indexed by wire function. Empty slots remain interpreted.
+/// Ordinary slots are indexed by wire function. A retained batch appends
+/// private callers after the adopted wire prefix. Their direct targets
+/// refer to that prefix. Empty slots have no entry in this batch.
+/// Eager installations may request these batches on a background worker.
 ///
 /// # Safety
 /// Each populated entry must implement the JIT ABI and semantics of the exact

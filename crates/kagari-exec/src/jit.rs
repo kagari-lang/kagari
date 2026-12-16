@@ -27,7 +27,7 @@ use crate::{
 /// In each bank ingress contains captures followed by parameters.
 /// Runtime owns physical roots. Unframed private leaves may keep
 /// reference values solely in SSA until their last use.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JitBody {
     /// Adopted binding index for a private export, if eligible. Named
     /// functions use their stable slot. Exact methods follow that prefix.
@@ -83,7 +83,7 @@ pub enum Home {
 /// Local operands in operations and terminators name definitions.
 /// The first `param_count` definitions are scalar ingress, followed by
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeSsa {
     /// Local liveness and usage at original operations, before substitutions.
     pub local_roots: Option<roots::RootFacts>,
@@ -140,7 +140,7 @@ impl BlockParams {
 /// The predecessor list followed by columns in declaration order.
 /// Each column holds its parameter and one input per predecessor.
 /// A repeated switch key contributes no extra row.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Join {
     width: usize,
     words: Vec<u32>,
@@ -179,7 +179,7 @@ impl Join {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JitBlock {
     pub parameters: BlockParams,
     /// One past the highest outgoing reference index any predecessor
@@ -293,7 +293,7 @@ pub enum JitInstruction {
     },
     /// An ordinary verified call, independent of private entry or expansion.
     Call(CallSite),
-    /// A same-image direct candidate with the original call on a miss.
+    /// A direct candidate in this compilation with the original call on a miss.
     Direct(Box<DirectCall>),
     /// A bounded group of exact-signature generated bodies. Dispatch
     /// requires a live closure in the current image on every execution.
@@ -623,7 +623,7 @@ impl CallSite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectCall {
     /// Linked ordinary call slot across adoptions. The dense target below
-    /// belongs to the defining image even after an adoption.
+    /// belongs to this compilation. Rebinding changes only that index.
     pub slot: Option<FunctionRef>,
     /// Keep the leaf calling convention even if a tier omits the target.
     pub scalar_receiver: bool,
@@ -829,7 +829,7 @@ pub enum ScalarCondition {
 /// Read the selector once. On a hit assign the same I32 to all original
 /// destinations, including the selector if reused. A repeated destination
 /// is valid. The default edge retains the original incoming state.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub slot: u32,
     pub low: i32,
@@ -854,7 +854,7 @@ pub enum JumpKind {
 }
 
 /// Targets index `JitBody::blocks`. PCs identify the original verified instruction.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScalarTerminator {
     Jump {
         target: usize,

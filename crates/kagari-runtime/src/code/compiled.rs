@@ -1,3 +1,5 @@
+use std::mem;
+
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
@@ -148,7 +150,7 @@ impl CodePreparation<'_> {
 
     pub(super) fn prepare(
         self,
-        bodies: Vec<Option<JitBody>>,
+        bodies: &mut Vec<Option<JitBody>>,
         entry: Option<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<(CompiledCode, JitPreparationConfig), LinkError> {
@@ -171,17 +173,16 @@ impl CodePreparation<'_> {
             Self::Jit(config) => {
                 if let Some(queue) = config.worker() {
                     return Ok((
-                        CompiledCode::Tiered(Tiered::new(queue.clone(), bodies)),
+                        CompiledCode::Tiered(Tiered::new(queue.clone(), mem::take(bodies))),
                         config.clone(),
                     ));
                 }
-                let image =
-                    config
-                        .prepare(&bodies, entry, cancel)
-                        .map_err(|error| match error {
-                            JitPreparationError::Cancelled => LinkError::Cancelled,
-                            error => LinkError::Jit(error),
-                        })?;
+                let image = config
+                    .prepare(bodies, entry, cancel)
+                    .map_err(|error| match error {
+                        JitPreparationError::Cancelled => LinkError::Cancelled,
+                        error => LinkError::Jit(error),
+                    })?;
                 Ok((
                     image.map_or(CompiledCode::Bytecode, CompiledCode::Jit),
                     config.clone(),

@@ -60,6 +60,7 @@ use self::{
     },
     native::{AdmittedNatives, NativeAdmission, NativeDispatch, NativeSlots, NativeTargets},
     reload::{ReloadFacts, ReloadPlan},
+    retained::{Retained, Template},
     statics::{StaticReloadEvidence, StaticSlots},
     symbols::{ImageSymbols, MethodSymbols, MethodVersion},
 };
@@ -87,6 +88,7 @@ mod native;
 pub(super) mod numeric;
 pub(crate) mod reflection;
 mod reload;
+mod retained;
 mod statics;
 pub(super) mod symbols;
 
@@ -299,6 +301,7 @@ pub(super) struct CodeLease {
     pub(super) collections: CollectionBindings,
     pub(super) compiled: CompiledCode,
     closure_tags: Option<ClosureTags>,
+    templates: Vec<Template>,
 }
 
 impl CodeLease {
@@ -341,6 +344,7 @@ type StaticBinding = StaticDescriptor<BodyIndex>;
 pub(super) struct ProgramImage {
     pub(super) overflow: OverflowPolicy,
     pub(super) code: Arc<CodeLease>,
+    pub(super) retained: Retained,
     literals: StringLiteralPool,
     // A successful link must fill every inherited named slot; only staging has holes.
     active_funcs: Box<[ActiveSlot]>,
@@ -750,7 +754,16 @@ impl StagedProgram {
             &mut projected,
             cancel,
         )?;
-        let (compiled, jit) = code.prepare(projected, wire_entry, cancel)?;
+        let (compiled, jit) = code.prepare(&mut projected, wire_entry, cancel)?;
+        let (templates, retained) = Retained::link(
+            previous,
+            &compiled,
+            &jit,
+            projected,
+            &bodies,
+            &active_funcs,
+            cancel,
+        )?;
         let interface_slots = interface_link.finish();
 
         poll(cancel)?;
@@ -786,7 +799,9 @@ impl StagedProgram {
                     collections,
                     compiled,
                     closure_tags,
+                    templates,
                 }),
+                retained,
                 literals,
                 active_funcs,
                 interfaces,
