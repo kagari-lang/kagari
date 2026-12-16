@@ -381,6 +381,13 @@ in Runtime. There, conversion to a valid index carrier precedes Host
 checks and the physical length comparison follows them. Installed
 Buffer operations retain their own provider error paths.
 
+A verified scalar store to a fixed array or an exact installed Buffer
+takes the canonical value of the element type. Use its storage width
+and preserve floating-point bits. For example, an i8 in an i32
+register stores its low byte. The input type and producer guarantee
+the signed range. An arbitrary Runtime word has no such guarantee.
+Check dynamic inputs before mutation, including for zero-width Unit.
+
 Enum values retain their exact application-specific encoding. Each
 variant test or ordinal read observes the current live value. An
 immediate can include a high scalar payload. A direct reference's

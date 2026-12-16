@@ -499,7 +499,6 @@ impl BodyLowering<'_> {
         let position = self.read_bits(index)?;
         let home = self.flow.root(receiver)?;
         let ptr = self.load_root_at(home)?;
-        let mut miss = None;
         if bounds != ArrayBounds::InRange {
             let length = if let ArrayBounds::Exact(n) = bounds {
                 self.builder.ins().iconst(types::I64, i64::from(n))
@@ -515,9 +514,10 @@ impl BodyLowering<'_> {
         let base = self.element_address(ptr, position, kind);
         match transfer {
             Transfer::WriteRoot(src) => {
-                let failure = *miss.get_or_insert_with(|| self.miss_block());
+                let miss = self.miss_block();
                 let child = self.load_root(src)?;
-                self.store_edge(child, base, 0, failure)?;
+                self.store_edge(child, base, 0, miss)?;
+                self.fallback(miss, pc, Some(index), transfer)?;
             }
             Transfer::ReadRoot(dst) => {
                 // Fixed arrays are fully initialized. Only Buffer can have holes.
@@ -528,13 +528,9 @@ impl BodyLowering<'_> {
                 self.load_element(base, kind, dst)?;
             }
             Transfer::WriteScalar(src) => {
-                let (ty, value) = self.read(src)?;
-                let bits = self.scalar_bits(ty, value);
-                self.store_element(kind, base, bits, &mut miss)?;
+                let value = self.read(src)?;
+                self.store_element(kind, base, value)?;
             }
-        }
-        if let Some(miss) = miss {
-            self.fallback(miss, pc, Some(index), transfer)?;
         }
         Ok(())
     }
@@ -722,8 +718,8 @@ impl BodyLowering<'_> {
                             let child = self.root_input(args, 1)?;
                             self.store_edge(child, base, 0, miss)?;
                         } else {
-                            let bits = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
-                            self.store_element(element, base, bits, &mut Some(miss))?;
+                            let value = self.argument(self.scalar_input(args.scalars, 1)?)?;
+                            self.store_element(element, base, value)?;
                         }
                         None
                     }
@@ -749,63 +745,24 @@ impl BodyLowering<'_> {
         }
     }
 
-    fn require_store(&mut self, valid: ir::Value, miss: &mut Option<ir::Block>) {
-        let failure = *miss.get_or_insert_with(|| self.miss_block());
-        self.require(valid, failure);
-    }
-
+    // Verification fixes the exact element type for both indexed stores
+    // and installed Buffer writes. The register can be wider than the
+    // value domain. Only a transfer to Runtime needs a full bank word.
     fn store_element(
         &mut self,
         kind: ArrayKind,
         base: ir::Value,
-        bits: ir::Value,
-        miss: &mut Option<ir::Block>,
+        (ty, value): (ValueType, ir::Value),
     ) -> Result<(), BackendCompileError> {
-        // Preserve the Runtime store contract after the index check.
-        match kind {
-            ArrayKind::Unit | ArrayKind::Bool => {
-                let valid = self.builder.ins().icmp_imm_u(
-                    IntCC::UnsignedLessThanOrEqual,
-                    bits,
-                    i64::from(kind == ArrayKind::Bool),
-                );
-                self.require_store(valid, miss);
-                if kind == ArrayKind::Unit {
-                    return Ok(());
-                }
-            }
-            ArrayKind::Char => {
-                let valid =
-                    self.builder
-                        .ins()
-                        .icmp_imm_u(IntCC::UnsignedLessThanOrEqual, bits, 0x10ffff);
-                let relative = self.builder.ins().iadd_imm_s(bits, -0xd800);
-                let scalar = self.builder.ins().icmp_imm_u(
-                    IntCC::UnsignedGreaterThanOrEqual,
-                    relative,
-                    0x800,
-                );
-                let valid = self.builder.ins().band(valid, scalar);
-                self.require_store(valid, miss);
-            }
-            _ => {}
+        if kind == ArrayKind::Unit {
+            return Ok(());
         }
-        let register = self.builder.func.dfg.value_type(bits);
+        let bits = self.scalar_bits(ty, value);
         let storage = element_type(kind)?;
-        let raw = if register == storage {
+        let raw = if self.builder.func.dfg.value_type(bits) == storage {
             bits
         } else {
-            // Primitive inputs may still arrive as canonical Runtime words.
-            let raw = self.builder.ins().ireduce(storage, bits);
-            if matches!(
-                kind,
-                ArrayKind::I8 | ArrayKind::I16 | ArrayKind::U8 | ArrayKind::U16 | ArrayKind::U32
-            ) {
-                let roundtrip = self.extend_element(kind, raw, register);
-                let valid = self.builder.ins().icmp(IntCC::Equal, bits, roundtrip);
-                self.require_store(valid, miss);
-            }
-            raw
+            self.builder.ins().ireduce(storage, bits)
         };
         self.payload_store(base, 0, raw);
         Ok(())

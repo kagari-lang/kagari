@@ -665,6 +665,8 @@ pub enum TagStorage {
 pub enum Transfer {
     ReadScalar(u32),
     ReadRoot(u32),
+    /// A canonical value of the exact verified member type. Its register
+    /// representation alone need not identify the semantic width.
     WriteScalar(u32),
     /// The verified source is incapable of carrying a Host proxy or tuple.
     WriteRoot(u32),
@@ -1316,8 +1318,10 @@ impl JitCode {
     /// # Safety
     /// The caller must retain the image owner, admit the exact body and stack,
     /// supply its readable parameter prefix and a disjoint writable answer,
-    /// and keep the invocation context valid until control returns. Any
-    /// local roots or managed operations require the JitBanks contract. No Rust
+    /// and keep the invocation context valid until control returns.
+    /// Scalar inputs and callback results must be canonical for their
+    /// exact semantic types, including narrow values in wider registers.
+    /// Any local roots or managed operations require the JitBanks contract. No Rust
     /// borrow may access those slots while generated code uses them. Live
     /// receivers must belong to this actor or its immutable literal leases
     /// and match the admitted layouts. A dynamic callable is a live object

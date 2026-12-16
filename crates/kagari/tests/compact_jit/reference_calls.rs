@@ -808,40 +808,46 @@ fn closure_reads_live_cell_and_array_before_its_terminal_commit() {
 }
 
 #[test]
-fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
+fn installed_buffer_preserves_packed_inputs_and_each_native_failure_pc() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
     let mut calls = instructions(&product, "from_buffer")
         .iter()
         .filter(|op| op.opcode == Opcode::CallNative);
     let new_pc = calls.next().unwrap().start_pc;
+    let write_pc = calls.next().unwrap().start_pc;
     let read_pc = calls.next_back().unwrap().start_pc;
     let limits = scratch_for(&product, &["from_buffer"]);
     let program = link_jit(product, &cancel);
-    let from_buffer = program.bind::<(u64, u64), i32>("from_buffer").unwrap();
+    let from_buffer = program.bind::<(u64, u64, i16), i32>("from_buffer").unwrap();
     let mut actor = program.runtime(limits);
     // The installed scalar Buffer adapter needs no child frame.
     // A failed fast bounds check must use the original Native call PC.
     assert_eq!(
         actor
-            .call_with_cancel(from_buffer, (2, 1), &cancel)
+            .call_with_cancel(from_buffer, (2, 1, -128), &cancel)
             .unwrap(),
         -128
     );
     // A populated page must not turn an oversized capacity into a small Buffer.
     let oversized = actor
-        .call_with_cancel(from_buffer, ((1u64 << 32) + 2, 1), &cancel)
+        .call_with_cancel(from_buffer, ((1u64 << 32) + 2, 1, -128), &cancel)
         .unwrap_err();
     assert_eq!(oversized.kind(), RuntimeErrorKind::ResourceLimitExceeded);
     assert_eq!(oversized.location().unwrap().word_pc(), new_pc);
     assert_eq!(
         actor
-            .call_with_cancel(from_buffer, (2, 0), &cancel)
+            .call_with_cancel(from_buffer, (2, 0, -128), &cancel)
             .unwrap(),
         0
     );
+    let write = actor
+        .call_with_cancel(from_buffer, (1, 0, i16::MIN), &cancel)
+        .unwrap_err();
+    assert_eq!(write.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    assert_eq!(write.location().unwrap().word_pc(), write_pc);
     let bounds = actor
-        .call_with_cancel(from_buffer, (2, (1u64 << 32) + 1), &cancel)
+        .call_with_cancel(from_buffer, (2, (1u64 << 32) + 1, -128), &cancel)
         .unwrap_err();
     assert_eq!(bounds.kind(), RuntimeErrorKind::IndexOutOfBounds);
     assert_eq!(bounds.location().unwrap().word_pc(), read_pc);
@@ -851,9 +857,9 @@ fn installed_buffer_read_preserves_the_native_failure_pc_and_recovers() {
     );
     assert_eq!(
         actor
-            .call_with_cancel(from_buffer, (2, 1), &cancel)
+            .call_with_cancel(from_buffer, (2, 1, i16::MIN), &cancel)
             .unwrap(),
-        -128
+        i32::from(i16::MIN)
     );
 }
 
