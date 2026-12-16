@@ -458,7 +458,12 @@ bodies. Compare `unrelated` with `repeated` for the same loop after changing
 only main. The raw worker checks the same arithmetic after binding, with
 an expanded helper, a direct call and an indirect call. Its normal
 calibration uses 20 ms, six warmups and eleven samples. Report public
-entry and managed work separately.
+entry and managed work separately. The reload driver logs
+`old,first_retained` before warming either closure. A separate
+`--features jit-dump` build of `embedding_jit --reload --check`
+with cancellation off waits for 5002 physical entries to fall to two.
+Its `old,first_expanded` interval includes sampling and diagnostic
+overhead. Use the ordinary build for timings.
 
 ## Fast interpreter micro runs
 

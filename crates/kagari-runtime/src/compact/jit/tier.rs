@@ -1,5 +1,6 @@
-//! One worker per opted-in engine. Each lease owns its counters and
-//! immutable batches. Neither a queued nor a compiling job owns the lease.
+//! A queue serializes background compilation. The lease owns ordinary
+//! batches and the adopted image owns retained batches. Neither a queued
+//! nor a compiling job keeps its publication alive.
 use std::{
     fmt, mem,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -75,13 +76,51 @@ pub(crate) struct Tiered {
 }
 
 struct State {
+    // An adopted leaf may be expanded in more than one retained root.
+    shared: usize,
     inputs: Mutex<Inputs>,
     slots: Box<[AtomicU8]>,
     images: [OnceLock<Installed>; BATCHES],
     error: OnceLock<String>,
 }
 
+/// Ordinary edges in instruction order. The worker copies a loop only
+/// on demand, and only while the defining code is still live.
+#[derive(Debug)]
+pub(crate) struct Rebinding {
+    source: Weak<JitBody>,
+    targets: Vec<usize>,
+}
+
+impl Rebinding {
+    pub(crate) fn new(source: &Arc<JitBody>, targets: Vec<usize>) -> Self {
+        Self {
+            source: Arc::downgrade(source),
+            targets,
+        }
+    }
+
+    fn materialize(&self, index: usize, work: &mut usize) -> Option<JitBody> {
+        let source = self.source.upgrade()?;
+        *work = charge(&source, *work)?;
+        let mut body = (*source).clone();
+        let mut targets = self.targets.iter().copied();
+        for block in &mut body.blocks {
+            if let ScalarTerminator::Select(table) = &mut block.terminator {
+                table.site.0 = index;
+            }
+            for op in &mut block.instructions {
+                if let JitInstruction::Direct(site) = op {
+                    site.target = targets.next().expect("linked ordinary edge");
+                }
+            }
+        }
+        Some(body)
+    }
+}
+
 struct Inputs {
+    retained: Vec<Option<Rebinding>>,
     remaining: Vec<Option<JitBody>>,
     active: Option<CancellationToken>,
 }
@@ -115,6 +154,15 @@ impl Drop for State {
 
 impl Tiered {
     pub(crate) fn new(queue: Queue, bodies: Vec<Option<JitBody>>) -> Self {
+        Self::with_retained(queue, bodies, Vec::new())
+    }
+
+    pub(crate) fn with_retained(
+        queue: Queue,
+        bodies: Vec<Option<JitBody>>,
+        roots: Vec<Rebinding>,
+    ) -> Self {
+        let shared = if roots.is_empty() { 0 } else { bodies.len() };
         let slots = bodies
             .iter()
             .map(|body| {
@@ -125,13 +173,16 @@ impl Tiered {
                 };
                 AtomicU8::new(count)
             })
+            .chain(roots.iter().map(|_| AtomicU8::new(LOOP)))
             .collect();
         Self {
             queue,
             state: Arc::new(State {
+                shared,
                 slots,
                 inputs: Mutex::new(Inputs {
                     remaining: bodies,
+                    retained: roots.into_iter().map(Some).collect(),
                     active: None,
                 }),
                 images: Default::default(),
@@ -140,7 +191,7 @@ impl Tiered {
         }
     }
 
-    /// Sample only fresh outer drives. Lost samples under contention are
+    /// Sample fresh drives and retained entries. Lost samples under contention are
     /// harmless. Exactly one successful decrement to zero enqueues a root.
     pub(crate) fn sample(&self, root: usize) {
         let slot = &self.state.slots[root];
@@ -170,10 +221,22 @@ impl Tiered {
         }
     }
 
+    pub(crate) fn worker(&self) -> Queue {
+        self.queue.clone()
+    }
+
+    pub(crate) fn shared(&self) -> usize {
+        self.state.shared
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.queue.published.load(Ordering::Acquire)
+    }
+
     /// Publication order is shared by all products using this worker.
     /// Use zero for a cold image to keep its interpreter fast paths.
     pub(crate) fn snapshot(&self) -> (u64, usize) {
-        let epoch = self.queue.published.load(Ordering::Acquire);
+        let epoch = self.epoch();
         let mut snapshot = (0, 0);
         for (index, slot) in self.state.images.iter().enumerate() {
             let Some(batch) = slot.get() else { break };
@@ -204,7 +267,7 @@ impl Tiered {
     }
 
     fn published(&self) -> impl Iterator<Item = &Installed> {
-        let epoch = self.queue.published.load(Ordering::Acquire);
+        let epoch = self.epoch();
         self.state
             .images
             .iter()
@@ -240,7 +303,21 @@ impl State {
     // find no projection. Published slots have already left this vector.
     fn retire(&self, inputs: &mut Inputs) {
         let mut skipped = false;
-        for (slot, body) in self.slots.iter().zip(mem::take(&mut inputs.remaining)) {
+        for (slot, root) in self.slots[self.shared..]
+            .iter()
+            .zip(mem::take(&mut inputs.retained))
+        {
+            if root.is_some() {
+                slot.store(SKIP, Ordering::Relaxed);
+                skipped = true;
+            }
+        }
+        for (slot, body) in self
+            .slots
+            .iter()
+            .zip(mem::take(&mut inputs.remaining))
+            .skip(self.shared)
+        {
             if body.is_some() {
                 slot.store(SKIP, Ordering::Relaxed);
                 skipped = true;
@@ -262,8 +339,7 @@ impl State {
 
     fn select(&self, root: usize) -> Option<Batch> {
         let mut inputs = self.inputs.lock().expect("private compilation inputs");
-        let input = &mut inputs.remaining;
-        input.get(root)?.as_ref()?;
+
         let mut text_left = TEXT_LIMIT;
         let mut index = 0;
         for batch in self.images.iter().filter_map(OnceLock::get) {
@@ -276,13 +352,30 @@ impl State {
         }
         // Preserve the wire indices used by direct imports. Missing edges
         // already have a complete, verified Runtime fallback.
-        let mut bodies: Vec<_> = (0..input.len()).map(|_| None).collect();
+        let mut bodies: Vec<_> = (0..self.slots.len()).map(|_| None).collect();
         let mut work = WORK_LIMIT;
         let mut selected = Vec::new();
-        let mut pending = vec![root];
+        let mut pending = if self.shared == 0 {
+            inputs.remaining.get(root)?.as_ref()?;
+            vec![root]
+        } else {
+            let request = inputs.retained.get_mut(root - self.shared)?.take()?;
+            let Some(caller) = request.materialize(root, &mut work) else {
+                self.slots[root].store(SKIP, Ordering::Relaxed);
+                return None;
+            };
+            bodies[root] = Some(caller);
+            selected.push(root);
+            request.targets
+        };
+        let input = &mut inputs.remaining;
+        let mut count = selected.len();
         while let Some(i) = pending.pop() {
-            if selected.len() == BODY_LIMIT {
+            if count == BODY_LIMIT {
                 break;
+            }
+            if bodies[i].is_some() {
+                continue;
             }
             let Some(body) = input[i].as_ref() else {
                 continue;
@@ -296,6 +389,11 @@ impl State {
                 continue;
             };
             work = left;
+            count += 1;
+            if i < self.shared {
+                bodies[i] = input[i].clone();
+                continue;
+            }
             // A matching signature alone is not a hotness signal. A
             // dynamic site does not request its possible targets.
             for op in body.blocks.iter().flat_map(|b| &b.instructions) {
@@ -306,6 +404,9 @@ impl State {
             selected.push(i);
             bodies[i] = input[i].take();
             self.slots[i].store(REQUESTED, Ordering::Relaxed);
+        }
+        if self.shared != 0 && inputs.retained.iter().all(Option::is_none) {
+            inputs.remaining.clear();
         }
         if selected.is_empty() {
             return None;

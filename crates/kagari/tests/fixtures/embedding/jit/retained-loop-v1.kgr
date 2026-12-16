@@ -1,0 +1,37 @@
+use core::cmp::PartialOrd;
+
+use core::option::Option;
+
+static var SAVED: Option<fn(i32, i32) -> i32> = Option::None;
+
+static var LAST: i32 = 0;
+
+pub fn save(bias: i32) {
+    SAVED = Option::Some(
+        |n, start| {
+            var i = 0;
+            var sum = bias;
+            while i < n {
+                sum += helper(start + i);
+                i += 1;
+            }
+            sum + 10
+        }
+    );
+}
+
+fn helper(x: i32) -> i32 {
+    LAST = x;
+    x + 1
+}
+
+pub fn invoke(n: i32, start: i32) -> i32 {
+    match SAVED {
+        Option::Some(f) => f(n, start),
+        Option::None => -1
+    }
+}
+
+fn main() -> i32 {
+    LAST
+}

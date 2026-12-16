@@ -5798,6 +5798,63 @@ helper. Wide roots and the 32770-word scalar span remain covered.
 Structure, formatting, workspace all-target Clippy and diff checks passed.
 Full suites and platform matrices remain in CI.
 
+### NA05 hot retained loop binding
+
+**Decision.** From scratch specialize the exact retained caller on actual
+execution demand. Reuse the ordinary compilation planner and bounded
+worker. Compiling all old bodies on every update or recognizing an
+unchanged fresh closure would couple the wrong lifetimes. OpenJDK 25
+[CompileTask](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/compiler/compileTask.cpp#L91-L158)
+queues a weak holder and strengthens it when selecting a live method.
+Kagari needs both the old caller and a particular adopted dependency
+set. Keep the original loop input on its code lease, record ordinary
+slots once, bind only live predecessors and keep weak references while
+waiting. Copy a bounded compilation unit on the worker. Store batches
+on the adopting ProgramImage, so retaining a closure from that image
+cannot pin the previous generations' specialized code. Reuse the loop
+sample count and freeze worker visibility at activation.
+
+For a closure returning `sum + 10`, replacing `helper(i)` with `i + 2`
+changes the ordinary edge only. The compiler receives an appended private
+caller and the selected dependencies at their adopted indices. Captures
+remain runtime inputs. The original frame still supplies roots, literals,
+the call PC and the final addition. Clear any old cross-call field reuse.
+Require independent unframed exports for this first batch shape. A helper
+that writes a static uses ordinary dispatch. A trap inside the new helper
+names the adopted body. Never publish a pending child from the mixed unit.
+
+**Evidence.** Repeat the [baseline](#na05-selected-frame-layout-and-retained-baseline)
+protocol with the same toolchain, default GC, one driver and the optional
+worker. With fresh processes and installations, calibrate to 10 ms, warm
+three batches and measure eleven. Update preparation took 10.95 ms
+(10.71–11.62), first retained use 11.75 µs (11.67–14.21). Warm retained
+and fresh loops took 2699 and 2632 ns, paired ratio **1.027**
+(1.010–1.042). Public entries cost 283 and 150 ns, still 1.90× paired.
+Current loops after one, repeated and unrelated updates took 2580,
+2581 and 2580 ns. These are handler measurements only.
+
+The separate `jit-dump` reload check waited 2.66 ms from cold sampling
+to a first expanded result, including concurrent calls, dump I/O and
+scheduling. It is not compiler CPU time. Physical entries fell from
+5002 to two. The 104-byte ARM64 entry has no call. Its six-instruction
+loop adds two, accumulates, checks overflow, advances, compares and
+branches. The general route remains available before selection.
+
+Four worker and stack tests, seven SDK entry-count cases and three SDK
+cancellation cases passed. A controlled Cranelift publication checks the
+old capture, changed addition, new fault owner and a later stateful
+replacement. Both reload checks, fixture formatting, structure,
+formatting, workspace all-target Clippy and diff checks passed. Full
+platform checks remain in CI.
+
+**Limits.** Eager JIT, synchronous generated closure loops and cancellation
+off. Bodies with installed substitutions still need a canonical input.
+Tiered initial installations and offline AOT retain their general routes.
+Measure the cost of retaining eligible loop inputs, worker memory and
+code release under many actors and generations before NA07 acceptance.
+A compiled batch lives through its adopting image even when the old
+closure dies earlier. The short public entry remains an open cost.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
