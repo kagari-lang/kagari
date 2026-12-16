@@ -1,12 +1,10 @@
 //! The application in a box survives adoption. The method addresses do
 //! not. Link the verified rows to this image's private leaf exports.
 use super::{InterfaceTables, InterfaceTarget};
-use crate::code::{
-    ActiveSlot, BodyIndex, ClosureTarget, LinkError, PreparedFunc, compiled::CompiledCode, poll,
-};
+use crate::code::{ActiveSlot, BodyIndex, ClosureTarget, LinkError, compiled::CompiledCode, poll};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::{native_call::EXECUTION_CANCELLATION, representation::SlotBank},
+    abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitBody, JitEntry, JitLeafBinding},
 };
 
@@ -27,7 +25,6 @@ impl MethodPlan {
     pub(in crate::code) fn link(
         tables: &InterfaceTables,
         slots: &[ActiveSlot],
-        bodies: &[PreparedFunc],
         projected: &mut [Option<JitBody>],
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
@@ -49,11 +46,6 @@ impl MethodPlan {
                 };
                 plan.bodies.push(body.filter(|index| {
                     let wire = index.index() as usize;
-                    // A concrete reference receiver is already the first
-                    // carrier of the private ABI. Scalars need adaptation.
-                    if SlotBank::for_value(&bodies[wire].signature.params[0]) != SlotBank::Ref {
-                        return false;
-                    }
                     if let Some(body) = &mut projected[wire] {
                         body.export_leaf = true;
                         return true;

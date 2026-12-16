@@ -35,7 +35,7 @@ use kagari_exec::{
 use kagari_runtime::{
     compact::{
         CompactProviders, DebugPoint, DriveStatus, ErrorSource, HostCtx, HostDeclaration, HostFn,
-        HostPackage, HostRoot, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter,
+        HostPackage, HostRoot, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter, Runtime,
         RuntimeLimits, StringRoot, TypedFunc, UniqueHost, typed,
     },
     error::RuntimeErrorKind,
@@ -778,6 +778,47 @@ fn jit_cold_static_store_preserves_its_pre_evaluated_root_and_poison_is_sticky()
     assert_eq!(actor.call_with_cancel(items, (), &cancel).unwrap(), 12);
 }
 
+fn check_mixed_receivers(
+    retained: &mut Runtime,
+    fresh: &mut Runtime,
+    mixed: TypedFunc<(bool, f64), f64>,
+    cancel: &CancellationToken,
+) {
+    // The same call site switches receiver banks. The Weight argument
+    // and floating-point scale keep their own positions on both routes.
+    retained.start_backend_observation();
+    assert_eq!(
+        retained
+            .call_with_cancel(mixed, (true, 0.5), cancel)
+            .unwrap(),
+        -0.75
+    );
+    let counts = retained.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
+    assert_eq!(
+        fresh.call_with_cancel(mixed, (true, 0.5), cancel).unwrap(),
+        999.25
+    );
+    let entries = |runtime: &mut Runtime, scalar, expected| {
+        let before = runtime.jit_entries();
+        assert_eq!(
+            runtime
+                .call_with_cancel(mixed, (scalar, 0.5), cancel)
+                .unwrap(),
+            expected
+        );
+        runtime.jit_entries() - before
+    };
+    assert_eq!(
+        [
+            entries(retained, false, -0.5),
+            entries(retained, true, -0.75),
+            entries(fresh, true, 999.25),
+        ],
+        [2, 2, 1].map(|public| counted_entries(public, 3))
+    );
+}
+
 #[test]
 fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     const URI: &str = "memory:///uniform-interface.kgr";
@@ -795,7 +836,12 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     let selected = program.bind::<(bool,), i32>("selected").unwrap();
     let reread = program.bind::<(bool,), i32>("reread").unwrap();
     let saved = program.bind::<(), i32>("saved").unwrap();
+    let mixed = program.bind::<(bool, f64), f64>("mixed").unwrap();
     let mut actor = program.runtime(Default::default());
+    assert_eq!(
+        actor.call_with_cancel(mixed, (true, 0.5), &cancel).unwrap(),
+        3.25
+    );
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 41);
     // The original closure and both equivalent getters can expand together.
     let entries = warm_inline_call(&mut actor, saved, &cancel, "saved", 41, 3);
@@ -858,7 +904,12 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     // Only closures created after publication add the new offset.
     let changed = SOURCE
         .replacen("self.left", "self.right", 1)
-        .replace("|| value.read()", "|| value.read() + 1000");
+        .replace("|| value.read()", "|| value.read() + 1000")
+        .replace("self + input", "self - input")
+        .replace(
+            "receiver.mix(input, scale)",
+            "receiver.mix(input, scale) + 1000.0f64",
+        );
     publish(&changed);
     for (first, expected) in [(false, 19), (true, 73)] {
         let before = actor.jit_entries();
@@ -884,6 +935,8 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         );
         assert_eq!(runtime.jit_entries() - before, counted_entries(public, 3));
     }
+
+    check_mixed_receivers(&mut actor, &mut fresh, mixed, &cancel);
 
     // The retained closure's interface call must report the adopted
     // method's fault, even when the method has no physical frame.

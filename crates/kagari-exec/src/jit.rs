@@ -31,6 +31,9 @@ use crate::{
 pub struct JitBody {
     /// An adopted slot or interface witness can call this implementation.
     pub export_leaf: bool,
+    /// A private leaf takes scalar parameter zero as a receiver word
+    /// before its managed inputs. The remaining scalar types are unchanged.
+    pub scalar_receiver: bool,
     /// The policy of the verified program, shared by every body in this image.
     pub overflow: OverflowPolicy,
     /// Physical scalar layout, including the types of SSA definition homes.
@@ -573,6 +576,8 @@ pub struct DirectCall {
     /// Linked ordinary call slot across adoptions. The dense target below
     /// belongs to the defining image even after an adoption.
     pub slot: Option<FunctionRef>,
+    /// Keep the leaf calling convention even if a tier omits the target.
+    pub scalar_receiver: bool,
     pub captures: Option<ClosureInputs>,
     pub pc: usize,
     pub target: usize,
@@ -1213,7 +1218,9 @@ pub struct JitCode {
 /// The host platform register convention takes the context, reference
 /// parameters as opaque i64 carriers in bank order, then
 /// scalar parameters in bank order (Unit and Bool i8, Char i32, other
-/// numerics at slot width). Results are two i64s, payload and control.
+/// numerics at slot width). With [JitBody::scalar_receiver], pass scalar
+/// zero as an i64 carrier before the references. A reference receiver
+/// already occupies that position. Results are two i64s, payload and control.
 /// Negative control carries a scalar trap status in its upper half.
 /// Success carries the word PC below and the u16 source slot above
 /// for a reference (zero otherwise). Protect a returned reference

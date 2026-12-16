@@ -412,6 +412,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let backend = RetainedCallShim {
             old: expected(&old, CALLER),
             current: JitBody {
+                scalar_receiver: false,
                 export_leaf: true,
                 ..expected(&replacement, CURRENT_CALLER)
             },

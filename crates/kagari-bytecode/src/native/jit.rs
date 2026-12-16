@@ -25,12 +25,13 @@ use crate::{
         numeric::{RightOperand, scalar_operation},
     },
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
     abi::{
         native_call::EXECUTION_CANCELLATION,
         representation::{SlotBank, SlotType, ValueType, builtin_representation},
     },
+    exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
@@ -125,6 +126,23 @@ pub fn project(
     project_with(program, id, calls, &Targets::default(), cancel)
 }
 
+// Stable across publication, including when a new application first
+// takes the address of an existing method. The verifier requires an
+// authored impl method or an intrinsic bridge at each script ordinal.
+fn scalar_receiver(function: &CompactFunction) -> bool {
+    let id = &function.identity;
+    let method = match id.generated.as_deref() {
+        None => id.declaration.kind() == Some(DefinitionKind::Method),
+        Some(entry) => matches!(entry, GeneratedEntry::BridgeWrapper(_)),
+    };
+    method
+        && function
+            .signature
+            .params
+            .first()
+            .is_some_and(|ty| !ty.is_never() && SlotBank::for_value(ty) == SlotBank::Scalar)
+}
+
 fn project_with(
     program: &VerifiedCompactProgram,
     id: FunctionRef,
@@ -186,6 +204,7 @@ fn project_with(
     check(cancel)?;
     Ok(Some(JitBody {
         export_leaf: false,
+        scalar_receiver: scalar_receiver(function),
         ssa,
         overflow: program.program().overflow,
         slots,

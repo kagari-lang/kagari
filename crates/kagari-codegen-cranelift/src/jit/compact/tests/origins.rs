@@ -46,6 +46,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         // Each operation defines a new value in the same physical local.
         let result = instructions.len() as u32;
         Some(JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -77,6 +78,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     };
     let call = |pc, target, words| {
         Direct(Box::new(DirectCall {
+            scalar_receiver: false,
             slot: None,
             captures: None,
             pc,
@@ -283,6 +285,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         let words = locals + outgoing;
         let scalars = u16::from(matches!(target, 3 | 6));
         Direct(Box::new(DirectCall {
+            scalar_receiver: false,
             slot: None,
             captures: None,
             pc,
@@ -305,6 +308,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
         Some(JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa::default(),
             overflow: Default::default(),
@@ -656,6 +660,7 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
         },
     };
     let body = JitBody {
+        scalar_receiver: false,
         export_leaf: true,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Root(0), Root(1), Root(3), Root(2)]),

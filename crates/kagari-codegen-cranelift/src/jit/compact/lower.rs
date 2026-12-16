@@ -114,7 +114,10 @@ pub(super) fn define_linked(
     let vmctx = builder.block_params(prologue)[0];
     let (ingress, out, credit) = if let Some(core) = declared {
         (
-            Ingress::Core(prologue),
+            Ingress::Core {
+                block: prologue,
+                receiver: !core.framed() && body.scalar_receiver,
+            },
             None,
             core.framed().then(|| builder.block_params(prologue)[1]),
         )
@@ -266,7 +269,7 @@ fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<(
 #[derive(Clone, Copy)]
 enum Ingress {
     Bank(ir::Value),
-    Core(ir::Block),
+    Core { block: ir::Block, receiver: bool },
 }
 
 struct BodyLowering<'a> {
@@ -310,7 +313,14 @@ impl<'a> BodyLowering<'a> {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
             let value = match ingress {
-                Ingress::Core(block) => {
+                Ingress::Core {
+                    block,
+                    receiver: true,
+                } if index == 0 => {
+                    let bits = self.builder.block_params(block)[1];
+                    abi::unpack_scalar(&mut self.builder, ty, bits)?
+                }
+                Ingress::Core { block, .. } => {
                     let params = self.builder.block_params(block);
                     params[params.len() - body.param_count + index]
                 }

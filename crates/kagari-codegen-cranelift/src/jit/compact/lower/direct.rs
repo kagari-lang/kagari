@@ -120,15 +120,27 @@ impl BodyLowering<'_> {
         self.require(table, miss);
         let offset = (index * size_of::<JitLeafBinding>()) as i64;
         let binding = self.builder.ins().iadd_imm_u(table, offset);
+        let mut args = site.args;
+        let receiver = if site.scalar_receiver {
+            let operand = self
+                .arguments(args.scalars)?
+                .next()
+                .ok_or_else(|| internal_error("missing imported scalar receiver"))?;
+            args.scalars.first += 1;
+            args.scalars.count -= 1;
+            Some(self.argument_bits(operand)?)
+        } else {
+            None
+        };
         self.bound_leaf(
             LeafCall {
                 pc: site.pc,
                 result: site.result,
-                args: site.args,
+                args,
                 sources: site.deferred_roots(&self.flow.body.ssa.operands),
             },
             binding,
-            None,
+            receiver,
             miss,
         )
     }
@@ -646,6 +658,11 @@ impl BodyLowering<'_> {
             inputs.push(value);
             Ok(())
         })?;
+        if credit.is_none() && body.scalar_receiver {
+            let first = 1 + body.ref_count;
+            inputs[first] = self.pack_scalar(body.slots[0], inputs[first]);
+            inputs[1..=first].rotate_right(1);
+        }
         Ok(Child {
             parent_roots,
             inputs,

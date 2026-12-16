@@ -1,6 +1,8 @@
 //! Map product-local summaries to the checked caller windows. The
 //! original call remains the only fallback, including for a getter miss.
-use super::{CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_type};
+use super::{
+    CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_receiver, scalar_type,
+};
 use crate::{
     program::{CompactTarget, CompactVTable},
     verify::{ReferenceFact, inline::terminal_store},
@@ -178,6 +180,7 @@ impl Projection<'_> {
             return None;
         }
         Some(DirectCall {
+            scalar_receiver: scalar_receiver(callee),
             slot: None,
             captures,
             args,

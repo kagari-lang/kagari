@@ -84,15 +84,24 @@ pub(super) fn load_parameter(
     index: usize,
     ty: ValueType,
 ) -> Result<ir::Value, BackendCompileError> {
+    let bits = parameter_word(builder, args, index, ty)?;
+    unpack_scalar(builder, ty, bits)
+}
+
+fn parameter_word(
+    builder: &mut FunctionBuilder<'_>,
+    args: ir::Value,
+    index: usize,
+    ty: ValueType,
+) -> Result<ir::Value, BackendCompileError> {
     if ty == ValueType::Unit {
-        return Ok(builder.ins().iconst(types::I8, 0));
+        return Ok(builder.ins().iconst(types::I64, 0));
     }
     let slot = u32::try_from(index).map_err(|_| internal_error("invalid scalar argument index"))?;
     let offset = banks::offset(slot, types::I64.bytes())?;
-    let bits = builder
+    Ok(builder
         .ins()
-        .load(types::I64, MemFlagsData::trusted(), args, offset);
-    unpack_scalar(builder, ty, bits)
+        .load(types::I64, MemFlagsData::trusted(), args, offset))
 }
 
 pub(super) fn is_latch(end: &ScalarTerminator) -> bool {
@@ -136,6 +145,14 @@ pub(super) fn declare_core(
         exposure == FrameExposure::DuringCall,
         child.ref_count,
     );
+    let params = if child.scalar_receiver && exposure == FrameExposure::Never {
+        sig.params.push(AbiParam::new(types::I64));
+        params
+            .get(1..)
+            .ok_or_else(|| internal_error("missing scalar receiver"))?
+    } else {
+        params
+    };
     for &ty in params {
         check_cancel(cancel)?;
         sig.params.push(AbiParam::new(scalar_type(ty)?));
@@ -238,6 +255,10 @@ pub(super) fn adapter(
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
     let available = core.framed().then(|| credit(&mut b, ctx));
     let mut inputs = inputs(body, ctx, available);
+    let receiver = !core.framed() && body.scalar_receiver;
+    if receiver {
+        inputs.push(parameter_word(&mut b, args, 0, body.slots[0])?);
+    }
     if !core.framed() && body.ref_count != 0 {
         let roots = root_bank(&mut b, ctx);
         for index in 0..body.ref_count {
@@ -245,7 +266,11 @@ pub(super) fn adapter(
             inputs.push(banks::bank_word(&mut b, roots, index as u32)?);
         }
     }
-    for (index, &ty) in body.slots[..body.param_count].iter().enumerate() {
+    for (index, &ty) in body.slots[..body.param_count]
+        .iter()
+        .enumerate()
+        .skip(usize::from(receiver))
+    {
         check_cancel(cancel)?;
         inputs.push(load_parameter(&mut b, args, index, ty)?);
     }

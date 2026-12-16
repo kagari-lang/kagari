@@ -31,6 +31,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
 
     let bodies = [
         Some(JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -81,6 +82,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
         None,
         Some(JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa::default(),
             overflow: Default::default(),

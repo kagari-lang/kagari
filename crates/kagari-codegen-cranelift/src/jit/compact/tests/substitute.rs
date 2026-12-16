@@ -49,6 +49,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             // The second branch overwrites slot one before its call.
             ssa: NativeSsa {
@@ -185,6 +186,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
+        scalar_receiver: false,
         export_leaf: false,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Root(0)]),
@@ -231,6 +233,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         ],
     };
     let site = DirectCall {
+        scalar_receiver: false,
         slot: None,
         captures: None,
         pc: 3,
@@ -269,6 +272,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 2 });
         }
         JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -398,6 +402,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -490,6 +495,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 local_roots: None,
@@ -585,6 +591,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             ("Scalar", TagStorage::Immediate),
         ]
         .map(|(name, storage)| JitBody {
+            scalar_receiver: false,
             export_leaf: false,
             ssa: NativeSsa {
                 homes: Box::new([Root(0), Scalar(0)]),

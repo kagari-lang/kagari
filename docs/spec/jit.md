@@ -475,7 +475,10 @@ lease owns the failing body and word, including an expanded child.
 An exact interface call can also select an adopted leaf. Projection
 keeps the ordinal only when the receiver's verified view is the
 declaring view. The box supplies a stable application and a concrete
-receiver. The adopted image supplies the method address and trap body
+receiver. Pass its word first, preserving scalar bits or the opaque
+reference, followed by user roots and typed scalars. Direct callers
+of that leaf must agree on the same signature even when a tier omits
+the target. The adopted image supplies the method address and trap body
 for that application and ordinal. Apply the same private entry, stack
 and failure rules as for a stable slot. This grants no permission to
 expand a method from a retained image. A required view adjustment or
