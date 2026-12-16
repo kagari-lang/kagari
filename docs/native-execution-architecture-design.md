@@ -3351,6 +3351,26 @@ source label import and reran the affected tests. Structure, format,
 workspace Clippy and diff passed. Platform checks and the full suite
 remain in CI.
 
+### NA03 selection across publication
+
+From scratch test pinned bodies and current targets with independent
+results. In the [queued case](../crates/kagari/tests/compact_jit/scalar_calls.rs)
+a v2 main admitted before v3 runs only after v4. It returns 3 from
+current division. Old subtraction would return 5 and a fresh entry
+returns 7280. The ordinary route entered Runtime once, the diagnostic
+build counted two native entries and the polled build entered Runtime
+twice. In the [stored interface case](../crates/kagari/tests/compact_jit/effect_calls.rs)
+only a fresh closure adds 1000. The old closure sees the new field
+at 73 and a fresh one returns 1073. Explicit observation counted
+three JIT entries and no interpretation. This verifies selection,
+leaving the private route through an erased receiver open.
+
+Both cases passed in all three configurations. The queued factory
+with parked work also passed in the ordinary JIT configuration.
+Its resumed async body still runs in the interpreter pending NA08.
+Structure, format, workspace Clippy and diff passed. Full coverage
+remains in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

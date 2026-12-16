@@ -837,9 +837,11 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         assert_eq!(shallow.jit_entries(), 2);
     }
 
-    // Identical headers and signatures, different field ordinals. The
-    // old closure must also select the new method on its old receiver.
-    let changed = SOURCE.replacen("self.left", "self.right", 1);
+    // Change the field ordinal and the closure body independently.
+    // Only closures created after publication add the new offset.
+    let changed = SOURCE
+        .replacen("self.left", "self.right", 1)
+        .replace("|| value.read()", "|| value.read() + 1000");
     let replacement = session
         .check_file_replacement(&checked, URI.into(), changed, &cancel)
         .unwrap();
@@ -859,7 +861,14 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         actor.call_with_cancel(reread, (false,), &cancel).unwrap(),
         0
     );
+    // The saved wrapper, retained closure and current method all enter JIT.
+    actor.start_backend_observation();
     assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 73);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 3, 0));
+    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 73);
+    let mut fresh = program.runtime(Default::default());
+    assert_eq!(fresh.call_with_cancel(saved, (), &cancel).unwrap(), 1073);
 }
 
 #[test]
