@@ -142,6 +142,101 @@ Both routes had identical inputs and artifacts. SHA-256 identifiers follow.
 | Concatenated lowercase KBC hashes sorted by case name, no separator | `4fb7dc10ab8eafd86534f4c1089de032a31ddb840e90efb2046f1918112cc15a` |
 | Storage KBC | `636326d9cc97ea5c2e6b2ce9f9a656ed54db5818d6fd228644f24cdadff12e94` |
 
+### Three-way Windows controls
+
+On 2026-12-17 at `4274b113b` with the [Go ports and local driver](../benchmarks/suites/awfy/go/README.md),
+repeat W1 on Windows 11 x64 (i9-12900K, 24 logical CPUs, 64 GiB).
+Use Rust 1.100.0, Cranelift 0.137.1, default Release build parallelism,
+source, jit and stdlib, fixed-image eager JIT, checked arithmetic,
+cancellation off and ordinary GC. Go 1.25.5 windows/amd64 v1 used
+`go build -trimpath`, default GC and scheduler. Zulu HotSpot 17.0.7+7
+used `-Xss16m` and default compilation. Go and Java allow signed integer
+overflow. These are local Go adaptations of the pinned Java sources.
+Keep this comparison separate from the official Lua-relative score,
+live publication tests and NA07 acceptance.
+
+```powershell
+cargo build --release --locked -p kagari-bench --bin kagari-bench
+uv run python benchmarks/tools/go_awfy.py --check --java target/release/kagari-bench.exe
+uv run python benchmarks/tools/go_awfy.py --java target/release/kagari-bench.exe
+```
+
+Three serial rounds rotated engine order by case and round without
+affinity or thermal control. Each fresh process ran 30 warmups then
+11 verified full-size samples. All 42 separate JIT probes saw only JIT
+frames. The incremental Release build took 13.57 s, the warm Go build
+0.51 s. Java classes and all 14 KBCs were cached for timing. The worker
+phase took 287.07 s including startup, probes and warmups. Times below
+exclude preparation and warmup. They are medians of process medians
+in ms. Ratios are medians of **within-round** elapsed ratios with their
+ranges, so dividing the displayed times can give a different value.
+
+| Case | Go | Java | JIT | JIT / Go | JIT / Java |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Sieve | 21.22 | 20.48 | 30.41 | 1.433 (1.429–1.441) | 1.485 (1.471–1.494) |
+| Mandelbrot | 28.53 | 38.69 | 32.15 | 1.127 (1.122–1.150) | 0.836 (0.827–0.841) |
+| NBody | 9.52 | 9.67 | 15.47 | 1.625 (1.608–1.647) | 1.599 (1.599–1.607) |
+| Queens | 9.52 | 12.09 | 20.61 | 2.168 (2.131–2.175) | 1.712 (1.680–1.763) |
+| Permute | 16.78 | 12.82 | 20.30 | 1.188 (1.177–1.219) | 1.541 (1.530–1.595) |
+| List | 19.83 | 15.29 | 26.42 | 1.332 (1.286–1.372) | 1.728 (1.691–1.735) |
+| Towers | 10.51 | 14.47 | 27.51 | 2.632 (2.617–2.732) | 1.901 (1.887–1.992) |
+| Bounce | 21.14 | 9.77 | 20.03 | 0.944 (0.905–0.952) | 2.050 (1.985–2.074) |
+| Storage | 272.89 | 31.99 | 108.66 | 0.392 (0.378–0.500) | 3.362 (3.341–3.397) |
+| Json | 18.51 | 45.81 | 119.38 | 6.549 (6.446–6.763) | 2.611 (2.606–2.710) |
+| Richards | 37.15 | 50.40 | 43.63 | 1.173 (1.143–1.184) | 0.866 (0.857–0.878) |
+| DeltaBlue | 8.17 | 9.92 | 42.22 | 5.207 (4.939–5.238) | 4.257 (3.984–4.290) |
+| CD | 55.03 | 22.57 | 73.09 | 1.315 (1.291–1.333) | 3.238 (3.025–3.326) |
+| Havlak | 72.90 | 26.16 | 164.46 | 2.269 (2.181–2.275) | 6.311 (5.710–6.339) |
+
+| Geometric mean | JIT / Go | JIT / Java |
+| --- | ---: | ---: |
+| 9 micro | 1.273× | 1.700× |
+| 5 macro | 2.602× | 2.876× |
+| All 14 | 1.643× | 2.051× |
+
+JSON and DeltaBlue show the largest gaps against Go. Both also trail
+Java in every round. Start with the one-character substring path and
+the existing W2 constraint propagation controls. Go can share string
+storage. Count copies and calls before attributing the JSON gap to
+code generation. Havlak has the largest Java gap. CD is closer to Go
+than Java even with pointer-based vectors. Neither comparison alone
+isolates allocation, inlining or collection costs.
+
+**Independent checks.** The Go RAP tree matched a separate
+`encoding/json` decode using `UseNumber` after mapping the tree to
+ordinary Go arrays and objects. The Go collision counts matched
+the Java simulator in all 200 individual frames. A separate Go build
+counted 1,500 small and 51 full Havlak recognitions. Each discarded
+graph contained 1,602 loops. These diagnostics stayed out of timing.
+
+**Storage layout sensitivity.** With the same Go binary, alternate
+`worker.exe storage 1000 2 5` and `worker.exe storage-refs 1000 2 5`
+in four AB/BA pairs. The pointer layout took 202.74 ms against 218.71 ms,
+a paired ratio of 0.930 (0.915–1.291). One pair reversed. Separate
+`0 0` checks measured about 364 vs 683 MB allocated and 10.92 vs
+5.46 million allocations. Smaller slots also add slice descriptors.
+These results do not establish a stable speedup or a collector ranking.
+Keep both this experiment and the following sensitivity check out of
+the 14-case score. Excluding Storage alone moves JIT / Go to 1.835.
+
+Local checks covered the complete three-way comparison, Go-only macro
+selection, both alternate Storage modes, Go vet, structure, workspace
+formatting and Clippy. Cross-platform replication and the full workspace
+test matrix remain outside this local run.
+
+The KBC digest aggregate matches W1 above. SHA-256 identifiers for
+this run follow. The Go input aggregate hashes the concatenation of
+lowercase source file digests sorted by filename, with no separator.
+The Java key covers the vendored sources, harness and tool settings.
+
+| Input | SHA-256 |
+| --- | --- |
+| Fixed worker | `596a0300e936e2f8bbc8aa22bcf687326ffc71208593f555e2dc616a19a7e901` |
+| Go worker | `0d5fdfad0978be3fbd51545da48c35d98d2b4a6804b90423de81ea25d6f46907` |
+| Go source aggregate | `24f716c680e8292f44439ef8430669849b3b3ca254b1d59154e43264bcfc862d` |
+| RAP document | `8f84f5fdc609a6d7179089249212a39588030852719d951db2d178820b70a7d8` |
+| Java cache key | `d67eef0ef38244373f59866609bcc2ad786656ffcbe422aaab33f2d5433b38eb` |
+
 ## W2. Remove integer iteration overhead at the source
 
 Keep the six existing Native range representations and [Script cursors](../library/core/core/ops.kgr).

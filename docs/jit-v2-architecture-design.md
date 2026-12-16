@@ -292,10 +292,10 @@ the AWFY Java or Lua score.
 ```sh
 cargo build --locked --release -p kagari-bench --bin kagari-bench
 W=target/release/kagari-bench
-uv run python benchmarks/tools/go_awfy.py --check "$W"
+uv run python benchmarks/tools/go_awfy.py --check --group micro "$W"
 uv run python benchmarks/tools/go_awfy.py --check --refs "$W"
 uv run python benchmarks/tools/go_awfy.py --check --windows
-uv run python benchmarks/tools/go_awfy.py "$W"
+uv run python benchmarks/tools/go_awfy.py --group micro "$W"
 uv run python benchmarks/tools/go_awfy.py --refs "$W"
 uv run python benchmarks/tools/go_awfy.py --windows
 ```
