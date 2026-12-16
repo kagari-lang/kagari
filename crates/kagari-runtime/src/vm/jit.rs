@@ -21,7 +21,7 @@ use std::{
     io::{self, Write},
 };
 
-use kagari_bytecode::word::Opcode;
+use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
 #[cfg(test)]
 use kagari_exec::jit::ScalarWindow;
 use kagari_exec::{
@@ -54,7 +54,7 @@ use crate::{
     },
     compact::jit::BackendCounts,
     heap::GcSlot,
-    native::binding::NativeInvoker,
+    native::binding::{NativeFault, NativeInvoker},
 };
 
 use super::{
@@ -371,12 +371,7 @@ impl Execution<'_> {
             };
         }
         if let Some((trap, pc)) = JitTrap::from_status(status) {
-            if let Some(site) = JitTrapOrigin::decode(context.trap_origin) {
-                *fault_origin = direct::private_trap(self, site, pc)?;
-            } else {
-                self.advance(pc);
-            }
-            return Err(native_trap(trap));
+            return Err(self.native_trap(trap, pc, context.trap_origin, fault_origin));
         }
         if status != JIT_STATUS_OK {
             return Err(Fault::InvalidEntry);
@@ -431,20 +426,73 @@ impl Execution<'_> {
             Returned::Scalar(result)
         })
     }
-}
 
-fn native_trap(trap: JitTrap) -> Fault {
-    match trap {
-        JitTrap::Overflow => Fault::Overflow,
-        JitTrap::DivideByZero => {
-            Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
+    /// The physical caller owns the call PC, even in a retained body.
+    /// An unframed child always executes in the adopted image.
+    fn trap_instruction(
+        &mut self,
+        word: usize,
+        raw: u64,
+        origin: &mut FaultOrigin,
+    ) -> Option<PreparedInstruction> {
+        let caller = *self.scratch.frames.last()?;
+        let parent = self.frame_lease(caller).body(caller.body)?;
+        let (pc, instruction) = if let Some(site) = JitTrapOrigin::decode(raw) {
+            let (pc, call) = parent.checked_instruction(site.caller_pc as usize)?;
+            let valid_call = matches!(call.opcode(), Opcode::CallDirect | Opcode::CallInterface)
+                || (caller.image == 0 && call.opcode() == Opcode::CallClosure);
+            if !valid_call {
+                return None;
+            }
+            let body = BodyIndex::new(site.body);
+            let (_, op) = self.image.code.body(body)?.checked_instruction(word)?;
+            *origin = FaultOrigin::PrivateScalar {
+                body,
+                word: word as u32,
+            };
+            (pc, *op)
+        } else {
+            let (pc, op) = parent.checked_instruction(word)?;
+            (pc, *op)
+        };
+        self.publish_pc(pc);
+        Some(instruction)
+    }
+
+    fn native_trap(
+        &mut self,
+        trap: JitTrap,
+        word: usize,
+        raw: u64,
+        origin: &mut FaultOrigin,
+    ) -> Fault {
+        let Some(op) = self.trap_instruction(word, raw, origin) else {
+            return Fault::InvalidEntry;
+        };
+        match trap {
+            JitTrap::Overflow => Fault::Overflow,
+            JitTrap::DivideByZero => {
+                Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
+            }
+            JitTrap::RemainderByZero => {
+                Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::RemainderByZero))
+            }
+            JitTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
+            JitTrap::Trap => Fault::Trap,
+            JitTrap::ArrayIndexOutOfBounds => Fault::ArrayIndexOutOfBounds,
+            JitTrap::NativeFailure => {
+                if op.opcode() == Opcode::CallNative
+                    && let NativeInvoker::Failure(message) = self
+                        .image
+                        .native_call(op.extension().function_target())
+                        .invoker
+                {
+                    NativeFault::Failed(message).into()
+                } else {
+                    Fault::InvalidEntry
+                }
+            }
         }
-        JitTrap::RemainderByZero => {
-            Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::RemainderByZero))
-        }
-        JitTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
-        JitTrap::Trap => Fault::Trap,
-        JitTrap::ArrayIndexOutOfBounds => Fault::ArrayIndexOutOfBounds,
     }
 }
 

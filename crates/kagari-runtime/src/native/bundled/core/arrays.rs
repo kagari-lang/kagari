@@ -1,16 +1,14 @@
 //! Sealed Core array access and Alloc buffer operations.
 
-use std::convert::Infallible;
-
 use kagari_exec::declarations::native::BufferMethod;
 
 use crate::{
     native::{
         array::ArrayOperation,
-        binding::{NativeFault, NativeFn, typed},
+        binding::Operation,
         bundled::{Binding, NativeModule, StorageBinding},
     },
-    vm::native::{NativeCtx, guard::GuardOperation},
+    vm::native::guard::GuardOperation,
 };
 
 pub(super) fn register(bindings: &mut NativeModule) {
@@ -39,26 +37,11 @@ pub(super) fn buffer(bindings: &mut NativeModule) {
     bindings.method("impl Guard", "probe", GuardOperation::Probe);
     bindings.method("impl Guard", "exclusive", GuardOperation::Exclusive);
     bindings.method("impl Guard", "leave", GuardOperation::Leave);
-    bindings.function("fail_access", typed::<Access>());
-    bindings.function("fail_bounds", typed::<Bounds>());
-    bindings.function("fail_revision", typed::<Revision>());
+    for (name, message) in [
+        ("fail_access", "collection access conflict"),
+        ("fail_bounds", "collection index out of bounds"),
+        ("fail_revision", "collection changed during iteration"),
+    ] {
+        bindings.function(name, Operation::failure(message));
+    }
 }
-
-macro_rules! trap {
-    ($name:ident, $message:literal) => {
-        struct $name;
-
-        impl NativeFn for $name {
-            type Args = ();
-            type Output = Infallible;
-
-            fn call(_: &mut NativeCtx<'_, '_>, (): ()) -> Result<Infallible, NativeFault> {
-                Err(NativeFault::Failed($message))
-            }
-        }
-    };
-}
-
-trap!(Access, "collection access conflict");
-trap!(Bounds, "collection index out of bounds");
-trap!(Revision, "collection changed during iteration");

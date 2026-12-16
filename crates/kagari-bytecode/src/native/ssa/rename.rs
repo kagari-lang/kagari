@@ -249,6 +249,8 @@ pub(super) fn terminator(op: &mut ScalarTerminator, names: &mut impl Rename) {
             names.write(next);
         }
         ScalarTerminator::Return { value, .. } => input(value, names),
-        ScalarTerminator::Jump { .. } | ScalarTerminator::Trap { .. } => {}
+        ScalarTerminator::Jump { .. }
+        | ScalarTerminator::Trap { .. }
+        | ScalarTerminator::NativeFailure { .. } => {}
     }
 }

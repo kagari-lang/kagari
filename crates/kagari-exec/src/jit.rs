@@ -877,9 +877,20 @@ pub enum ScalarTerminator {
     Trap {
         pc: usize,
     },
+    /// A sealed zero-argument failure in this installation. The general
+    /// entry invokes the original Native and retains its trailing trap.
+    NativeFailure {
+        pc: usize,
+        trap_pc: usize,
+    },
 }
 
 impl ScalarTerminator {
+    /// Whether the block ends without a successful continuation.
+    pub fn traps(&self) -> bool {
+        matches!(self, Self::Trap { .. } | Self::NativeFailure { .. })
+    }
+
     /// Projected block indices in edge order, including repeated targets.
     /// A switch visits the default first, then each case in stored order.
     pub fn successors(&self) -> impl Iterator<Item = usize> + '_ {
@@ -891,7 +902,9 @@ impl ScalarTerminator {
             Self::Switch {
                 default, ref cases, ..
             } => (Some(default), None, cases.as_slice()),
-            Self::Return { .. } | Self::Trap { .. } => (None, None, &[]),
+            Self::Return { .. } | Self::Trap { .. } | Self::NativeFailure { .. } => {
+                (None, None, &[])
+            }
         };
         first
             .into_iter()
@@ -940,6 +953,8 @@ pub enum JitTrap {
     ShiftOutOfRange,
     Trap,
     ArrayIndexOutOfBounds,
+    /// The installed adapter at this word owns the failure message.
+    NativeFailure,
 }
 
 impl JitTrap {
@@ -966,6 +981,7 @@ impl JitTrap {
             3 => Self::ShiftOutOfRange,
             4 => Self::Trap,
             5 => Self::ArrayIndexOutOfBounds,
+            6 => Self::NativeFailure,
             _ => return None,
         };
         let pc = (raw & Self::PC_MASK) as usize;

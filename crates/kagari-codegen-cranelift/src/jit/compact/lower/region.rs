@@ -243,7 +243,7 @@ impl<'a> BodyLowering<'a> {
             self.flow
                 .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             if let Failure::Replay(miss) = failure
-                && matches!(block.terminator, ScalarTerminator::Trap { .. })
+                && block.terminator.traps()
             {
                 self.builder.ins().jump(miss, &[]);
                 continue;

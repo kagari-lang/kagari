@@ -300,6 +300,15 @@ impl Operation {
         })
     }
 
+    /// A sealed, argument-free failure has no callback or successful result.
+    pub(super) fn failure(message: &'static str) -> Self {
+        Self::exact(
+            signature::<(), Infallible>(),
+            NativeInvoker::Failure(message),
+            ResultEncoding::Never,
+        )
+    }
+
     pub(super) fn sqrt(width: FloatType) -> Self {
         let signature = match width {
             FloatType::F32 => signature::<(f32,), f32>(),
@@ -360,6 +369,7 @@ pub(crate) enum ScalarPrimitive {
 #[derive(Clone)]
 pub(crate) enum NativeInvoker {
     Plain(NativeThunk),
+    Failure(&'static str),
     StringSlice(NativeThunk),
     StringCompare,
     Bound(Arc<BoundThunk>),
@@ -377,6 +387,7 @@ impl fmt::Debug for NativeInvoker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Plain(_) => "Plain",
+            Self::Failure(_) => "Failure",
             Self::StringSlice(_) => "StringSlice",
             Self::StringCompare => "StringCompare",
             Self::Bound(_) => "Bound",

@@ -82,6 +82,14 @@ and back-edge cancellation retain
 distinct source origins at the same logical word PC. Numeric traps retain the
 interpreter's fault kind and word PC.
 
+For an installed zero-argument Native that always reports a fixed
+failure, a current expansion can report that failure at the Native
+call word. Runtime resolves the message from the admitted adapter
+at the faulting instruction. The general entry still invokes the
+provider. An arbitrary Native returning `!` can have side effects
+and does not qualify on its signature alone. Execution cancellation
+keeps the Native call and its poll.
+
 Every invocation has a fixed-layout
 [`JitVmCtx`](../../crates/kagari-exec/src/jit.rs) with `return_pc: usize` initialized
 to `usize::MAX`. The entry writes its actual terminal word PC to

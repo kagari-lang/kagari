@@ -610,6 +610,7 @@ impl Execution<'_> {
                 .map(|value| NativeOutput::Value(NativeValue::Scalar(value)))
                 .ok_or(NativeFault::InvalidScalar)
             }
+            NativeInvoker::Failure(message) => Err(NativeFault::Failed(message)),
             NativeInvoker::Plain(invoke) | NativeInvoker::StringSlice(invoke) => invoke(cx, bases),
             NativeInvoker::StringCompare => cx.string_at(bases[0]).and_then(|left| {
                 let right = cx.string_at(bases[0] + 1)?;
