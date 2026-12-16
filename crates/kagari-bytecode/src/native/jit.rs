@@ -1,12 +1,13 @@
 //! Project sealed Compact bodies into the synchronous JIT contract.
 
+mod dispatch;
 mod managed;
 mod substitute;
 
 #[cfg(test)]
 mod tests;
 
-use self::{managed::Layouts, substitute::Budget};
+use self::{managed::Layouts, substitute::EXPANSION_LIMIT};
 use super::{
     check,
     scalar::{ProjectionError, constant},
@@ -100,9 +101,13 @@ pub fn project_image(
             }
         }
     }
-    (0..functions.len())
+    let mut image = (0..functions.len())
         .map(|index| project_with(program, FunctionRef::new(index), calls, &targets, cancel))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if !targets.closures.is_empty() {
+        dispatch::specialize(program, &mut image, &targets, cancel)?;
+    }
+    Ok(image)
 }
 
 /// Project a synchronous body. The scalar ingress prefix keeps Compact order:
@@ -299,7 +304,7 @@ impl Projection<'_> {
         } else {
             vec![false; self.code.len()]
         };
-        let mut budget = Budget::new();
+        let mut budget = EXPANSION_LIMIT;
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
             self.definitions.enter(blocks.len());

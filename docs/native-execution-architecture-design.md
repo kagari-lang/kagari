@@ -7103,6 +7103,42 @@ dynamic case into C/E for a bounded target set based on actual incoming
 values or measured receiver activity. Never treat selected arms as
 exhaustive.
 
+**Dynamic receiver checkpoint 2026-12-16.** The
+[alternating closure control](../crates/kagari/tests/compact_jit/fields.rs)
+takes two input closures. Twelve invocations originally entered Runtime
+once at eight compatible targets and 13 times at nine. Both now take one
+entry with normal JIT. The factory caller still works on a tag miss.
+Choose guarded groups once [after SSA projection](../crates/kagari-bytecode/src/native/jit/dispatch.rs).
+For an overfull signature, index constructors passed as SSA arguments
+to direct calls by receiving function and signature. Use this set only
+as a prediction for local choices. Skip overfull sets, never truncate to
+a declaration prefix, retain the existing per-body limit, and always
+check the live tag. An unrepresented input takes the original call.
+Canonical projection, polling and KBC are unchanged.
+
+Applying that prediction to incoming parameters too grew the nine-target
+Vec image by 68 bytes and changed 57.49 to 63.71 µs. The caller already
+specializes those inputs exactly. Restrict the new speculation to local
+definitions. Repeat the same stripped 50,003-iteration probes with the
+E baseline method, alternating before/after builds. Four processes per
+variant gave the following medians. Link includes compilation after
+verification. The first diagnostic build of D had its choice gate off.
+
+| Case | Before / after µs | After range µs | Link ms | Text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Alternating, 8 | 69.94 / 73.19 | 70.25–74.49 | 2.35 / 2.43 | 3100 / 3100 |
+| Alternating, 9 | 5362.03 / 62.15 | 62.12–64.09 | 1.77 / 2.13 | 2552 / 2864 |
+| Vec, 8 | 57.64 / 56.99 | 56.06–59.03 | 39.01 / 38.93 | 71248 / 71248 |
+| Vec, 9 | 58.07 / 58.35 | 57.88–58.38 | 38.91 / 38.98 | 71068 / 71068 |
+
+Keep the dynamic fix. It costs preparation and text for new arms.
+The eight-target delta varied across runs (previous pair 72.12/71.28).
+Monitor it in E. Sixteen projection controls and sampled ordinary,
+private-counting and cancellation SDK cases passed, including capture
+updates, original faults and observation. After narrowing, rerun the
+normal five and counted join control. Structure, formatting, workspace
+Clippy and diff checks passed.
+
 **Shared range proofs.** [Guards::derive](../crates/kagari-codegen/src/compact/guards.rs)
 currently starts the solver for array or selected enum operations only.
 For `if i < 4u64 { i + 1u64 } else { 0u64 }` the projected add has

@@ -165,18 +165,7 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             direct(site, names);
             output(&mut site.result, names);
         }
-        JitInstruction::Dispatch(group) => {
-            // Read every candidate's receiver before assigning a shared
-            // result, which may overwrite the receiver's local.
-            for site in &mut **group {
-                direct(site, names);
-            }
-            let (first, others) = group.split_first_mut().expect("nonempty dispatch");
-            output(&mut first.result, names);
-            for other in others {
-                other.result = first.result;
-            }
-        }
+        JitInstruction::Dispatch(_) => unreachable!("dispatch arms are selected after SSA"),
         JitInstruction::Inline(site) => {
             target(&mut site.target, names);
             inline(&mut site.body, &mut site.args, names);

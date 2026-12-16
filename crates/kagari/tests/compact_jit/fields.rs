@@ -932,6 +932,45 @@ fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
 }
 
 #[test]
+fn dynamic_join_uses_incoming_closures_without_excluding_other_callers() {
+    let cancel = CancellationToken::default();
+    for count in [8, 9] {
+        let source = format!(
+            "use core::cmp::PartialOrd;
+            fn walk(a: fn(i32) -> i32, b: fn(i32) -> i32) -> i32 {{
+                var i = 0; var s = 0;
+                while i < 12 {{
+                    val f = if (i & 1) == 0 {{ a }} else {{ b }};
+                    s = f(s);
+                    i += 1;
+                }}
+                s
+            }}
+            pub fn run(x: i32) -> i32 {{ walk(|n| n + x, |n| n + 2) }}
+            pub fn other() -> i32 {{ walk(make1(), make2()) }}
+            {}",
+            closure_factories(count - 2)
+        );
+        let product = compile("memory:///dynamic-join.kgr", &source, &cancel);
+        let program = link_jit(product, &cancel);
+        let run = program.bind::<(i32,), i32>("run").unwrap();
+        let other = program.bind::<(), i32>("other").unwrap();
+        let mut actor = program.runtime(Default::default());
+        assert_eq!(actor.call(run, (1,)).unwrap(), 18);
+        // A caller passing closures obtained through a factory still works
+        // when their tags are not represented in the guarded group.
+        assert_eq!(actor.call(other, ()).unwrap(), -18);
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(run, (5,)).unwrap(), 42);
+        assert_eq!(
+            actor.jit_entries() - before,
+            counted_entries(1, if EXECUTION_CANCELLATION { 14 } else { 2 }),
+            "candidates={count}"
+        );
+    }
+}
+
+#[test]
 fn forwarded_closure_across_the_expansion_budget() {
     let cancel = CancellationToken::default();
     // Each step grows a complete expansion by one operation. No dynamic

@@ -440,12 +440,13 @@ Incremental publication and the 17-root order control are in place.
 Bounded waiting groups now prioritize resampled roots. Carry memory and
 representative pressure measurements into E.
 MIR reachability before promotion (B) is in place. Exact forwarded
-closure identity now survives dispatch budgets (C). Dynamic receiver
-selection remains open. Host and mixed eligibility are implemented.
+closure identity now survives dispatch budgets (C). Guarded dynamic
+selection uses incoming arguments after SSA projection. Host and mixed eligibility are implemented.
 Linked unboxed enum construction (A) is implemented. Checked scalar
 reuse and comparison normalization (B) are implemented. Enum reconstruction now
 reuses unchanged returns, and guarded loop reads cover replacement on
-the backedge. Continue with shared range and recursive proofs (C). The
+the backedge. Shared range, recursive cutoff and field controls (C)
+are implemented. Continue with guarded VM choices (D). The
 [fast path review](native-execution-architecture-design.md#na05-fast-path-review)
 assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
 nonallocating enum execution, MIR simplification and loop reads. NA05-C

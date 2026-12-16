@@ -4,8 +4,8 @@ use super::{
     CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_receiver, scalar_type,
 };
 use crate::{
-    program::CompactTarget,
-    verify::{ReferenceFact, Supplier, inline::InlineTarget},
+    program::{CompactFunction, CompactTarget},
+    verify::{ReferenceFact, Supplier, VerifiedCompactProgram, inline::InlineTarget},
     word::Operands,
 };
 use kagari_exec::{
@@ -18,7 +18,6 @@ use kagari_exec::{
         Prefix, Transfer,
     },
 };
-use kagari_types::ty::TyKind;
 
 #[derive(Clone, Copy)]
 struct Target {
@@ -28,19 +27,7 @@ struct Target {
 
 /// Expansion copies work. A surviving machine edge shares the callee
 /// and spends neither expansion work nor dynamic dispatch alternatives.
-pub(super) struct Budget {
-    expansion: usize,
-    dispatch: usize,
-}
-
-impl Budget {
-    pub(super) fn new() -> Self {
-        Self {
-            expansion: 128,
-            dispatch: DISPATCH_LIMIT,
-        }
-    }
-}
+pub(super) const EXPANSION_LIMIT: usize = 128;
 
 /// Preserve both banks even if the caller exhausts its expansion budget.
 /// A dispatch group shares the evaluation and the publication decision.
@@ -57,104 +44,32 @@ impl Projection<'_> {
         index: usize,
         call: CallSite,
         block: &mut Vec<JitInstruction>,
-        budget: &mut Budget,
+        budget: &mut usize,
     ) -> JitInstruction {
         if call.self_tail || matches!(call.target, CallTarget::Native(_) | CallTarget::Helper(_)) {
             return JitInstruction::Call(call);
         }
         let site = Site { index, call, block };
         if self.calls == CallPolicy::Inline
-            && let Some(site) = self.inline_call(site, &mut budget.expansion)
+            && let Some(site) = self.inline_call(site, budget)
         {
             if matches!(site.body, InlineBody::Fresh { .. }) {
                 block.pop();
             }
             JitInstruction::Inline(Box::new(site))
-        } else if let Some(direct) = self.direct_call(site, None) {
-            JitInstruction::Direct(Box::new(direct))
-        } else if budget.dispatch > 0
-            && !self.targets.closures.is_empty()
-            && let Some(group) = self.dispatch(site, budget.dispatch)
-        {
-            budget.dispatch -= group.len();
-            JitInstruction::Dispatch(group)
         } else {
-            JitInstruction::Call(call)
-        }
-    }
-
-    fn dispatch(&self, site: Site<'_>, remaining: usize) -> Option<Box<[DirectCall]>> {
-        let CallTarget::Closure(receiver) = site.call.target else {
-            return None;
-        };
-        let ty = self.function.refs[receiver as usize].semantic_type();
-        let TyKind::Function { params, result } = ty.kind() else {
-            return None;
-        };
-        if params.len() > InlineCall::MAX_ARGS {
-            return None;
-        }
-        let ids = self
-            .targets
-            .closures
-            .get(&(params.as_slice(), result.as_ref()))?;
-        if ids.len() > remaining {
-            return None;
-        }
-        let group: Vec<_> = ids
-            .iter()
-            .filter_map(|&id| self.direct_call(site, Some(id)))
-            .collect();
-        (!group.is_empty()).then(|| group.into_boxed_slice())
-    }
-
-    fn direct_call(&self, site: Site<'_>, candidate: Option<u32>) -> Option<DirectCall> {
-        let Site { index, call, .. } = site;
-        let (target, captures) = match call.target {
-            CallTarget::Current(target) => (target, None),
-            CallTarget::Closure(receiver) => {
-                let target = if let Some(id) = candidate {
-                    id
-                } else {
-                    let Operands::MakeClosure { target, .. } = self.receiver_origin(index)? else {
-                        return None;
-                    };
-                    target
-                };
-                let entry = self
-                    .program
-                    .closure_entry(FunctionRef::new(target as usize))?;
-                let (refs, scalars) = entry.capture_counts();
-                let captures = ClosureInputs {
-                    receiver,
-                    refs: refs.try_into().ok()?,
-                    scalars: scalars.try_into().ok()?,
-                    dispatch_tag: 0,
-                };
-                (target, Some(captures))
+            let candidate = match call.target {
+                CallTarget::Closure(_) => match self.receiver_origin(index) {
+                    Some(Operands::MakeClosure { target, .. }) => Some(target),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match direct_call(self.program, self.function, call, candidate) {
+                Some(direct) => JitInstruction::Direct(Box::new(direct)),
+                None => JitInstruction::Call(call),
             }
-            _ => return None,
-        };
-        let id = FunctionRef::new(target as usize);
-        let callee = self.program.function(id)?;
-        if callee.is_async {
-            return None;
         }
-        let mut args = call.args;
-        args.ref_base = placement(args.roots, args.ref_base, self.function.refs.len())?;
-        args.scalars.base = placement(args.scalars.count, args.scalars.base, self.slots.len())?;
-        if captures.is_some() && args.roots != 0 && !args.deferred {
-            return None;
-        }
-        Some(DirectCall {
-            scalar_receiver: scalar_receiver(callee),
-            slot: None,
-            captures,
-            args,
-            pc: call.pc as usize,
-            target: target as usize,
-            result: call.result,
-        })
     }
 
     fn inline_call(&self, site: Site<'_>, budget: &mut usize) -> Option<InlineCall> {
@@ -471,6 +386,54 @@ fn getter_mutability(site: &mut InlineCall) -> Option<&mut bool> {
     } else {
         None
     }
+}
+
+pub(super) fn direct_call(
+    program: &VerifiedCompactProgram,
+    function: &CompactFunction,
+    call: CallSite,
+    candidate: Option<u32>,
+) -> Option<DirectCall> {
+    let (target, captures) = match call.target {
+        CallTarget::Current(target) => (target, None),
+        CallTarget::Closure(receiver) => {
+            let target = candidate?;
+            let entry = program.closure_entry(FunctionRef::new(target as usize))?;
+            let (refs, scalars) = entry.capture_counts();
+            let captures = ClosureInputs {
+                receiver,
+                refs: refs.try_into().ok()?,
+                scalars: scalars.try_into().ok()?,
+                dispatch_tag: 0,
+            };
+            (target, Some(captures))
+        }
+        _ => return None,
+    };
+    let id = FunctionRef::new(target as usize);
+    let callee = program.function(id)?;
+    if callee.is_async {
+        return None;
+    }
+    let mut args = call.args;
+    args.ref_base = placement(args.roots, args.ref_base, function.refs.len())?;
+    args.scalars.base = placement(
+        args.scalars.count,
+        args.scalars.base,
+        function.scalars.len(),
+    )?;
+    if captures.is_some() && args.roots != 0 && !args.deferred {
+        return None;
+    }
+    Some(DirectCall {
+        scalar_receiver: scalar_receiver(callee),
+        slot: None,
+        captures,
+        args,
+        pc: call.pc as usize,
+        target: target as usize,
+        result: call.result,
+    })
 }
 
 /// A user window with no arguments starts at the first outgoing word,
