@@ -19,9 +19,7 @@ use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError,
-        inline::{InlineTarget, terminal_store},
-        layout::ModuleLayout,
+        VerifyError, inline::InlineTarget, layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -1203,7 +1201,6 @@ impl PreparedFunc {
                 }
             }
         }
-        let store = terminal_store(facts.decoded);
         let projection = Projection::link(&body, facts, &mut numeric_sites, cancel)?;
         let (ref_param_count, scalar_param_count) = body.param_counts();
         let mut debug_local_types = Vec::with_capacity(body.debug.locals.len());
@@ -1220,11 +1217,9 @@ impl PreparedFunc {
         }
 
         Ok(Self {
-            inline_action: inline_target.and_then(InlineAction::scalar).or_else(|| {
+            inline_action: inline_target.and_then(InlineAction::prepare).or_else(|| {
                 if body.is_async || closure.is_some() {
                     None
-                } else if store {
-                    Some(InlineAction::Store)
                 } else {
                     projection.conditional_exit()
                 }

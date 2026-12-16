@@ -1,4 +1,5 @@
 use crate::vm::FaultOrigin;
+use kagari_bytecode::verify::inline::InlineTarget;
 use kagari_mir::passes::OptLevel;
 use kagari_types::{arithmetic::ArithmeticError, scalar::error::ScalarError};
 
@@ -294,7 +295,10 @@ fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf(
     let call_pc = pc(calculate.0, Opcode::CallDirect);
     let nested_pc = pc(next.0, Opcode::CallDirect);
     let add_pc = pc(increment.0, Opcode::AddI32Imm);
-    assert_eq!(product.inline_target(next.0).unwrap().depth, 2);
+    assert!(matches!(
+        product.inline_target(next.0),
+        Some(InlineTarget::Scalar { depth: 2, .. })
+    ));
     let divide_pc = pc(divide.0, Opcode::NumericBinary);
     let image = StagedProgram::link(product, &cancel).unwrap();
     let [item, count, calculate, divide, increment, next] =

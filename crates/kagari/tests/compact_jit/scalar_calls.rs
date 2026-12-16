@@ -9,7 +9,7 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
-    verify::VerifiedCompactProgram,
+    verify::{VerifiedCompactProgram, inline::InlineTarget},
     word::{Opcode, Operands},
 };
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
@@ -387,7 +387,7 @@ fn discarded_checked_step_precedes_remainder_and_preserves_the_leaf_pc() {
     let twice = product
         .inline_target(function_ref(&product, "twice"))
         .unwrap();
-    assert_eq!(twice.depth, 2);
+    assert!(matches!(twice, InlineTarget::Scalar { depth: 2, .. }));
     assert!(
         product
             .inline_target(function_ref(&product, "thrice"))

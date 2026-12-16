@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     program::CompactTarget,
-    verify::{ReferenceFact, Supplier, inline::terminal_store},
+    verify::{ReferenceFact, Supplier, inline::InlineTarget},
     word::Operands,
 };
 use kagari_exec::{
@@ -305,26 +305,24 @@ impl Projection<'_> {
 
     fn body_at(&self, target: Target, result: Option<u32>) -> Option<(InlineBody, u32)> {
         let function = target.function;
-        if let Some(result) = result {
-            let summary = self.program.inline_target(function)?;
-            let body = if let ScalarExpr::Field { ordinal } = summary.value {
-                self.field_body(function, ordinal, Some(result))?
-            } else {
-                InlineBody::Scalar {
-                    result,
-                    value: summary.value.clone(),
-                }
-            };
-            return Some((body, summary.depth));
+        match (self.program.inline_target(function)?, result) {
+            (InlineTarget::Scalar { value, depth }, Some(result)) => {
+                let body = match value {
+                    ScalarExpr::Field { ordinal } => {
+                        self.field_body(function, *ordinal, Some(result))?
+                    }
+                    value => InlineBody::Scalar {
+                        result,
+                        value: value.clone(),
+                    },
+                };
+                Some((body, *depth))
+            }
+            (InlineTarget::Store, None) if target.prefix == Prefix::None => {
+                Some((self.field_body(function, 0, None)?, 1))
+            }
+            _ => None,
         }
-        let callee = self.program.function(function)?;
-        if target.prefix != Prefix::None
-            || callee.is_async
-            || !terminal_store(self.program.instructions(function)?)
-        {
-            return None;
-        }
-        Some((self.field_body(function, 0, None)?, 1))
     }
 
     fn field_body(
