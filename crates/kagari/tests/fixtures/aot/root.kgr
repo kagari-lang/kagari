@@ -1,5 +1,10 @@
 pub use crate::math::answer;
 
+struct Input {
+    val value: i32,
+}
+
 fn main() -> i32 {
-    answer(40)
+    val input = Input { value: 40 };
+    answer(input.value)
 }

@@ -241,8 +241,7 @@ pub(super) fn prepare(
     // Resolve complete expansions first. A surviving call may have to
     // publish even if the child itself needs no frame. Its declaration
     // can depend on a later body, including across a recursive cycle.
-    let summaries = effects::summarize(bodies, cancel)
-        .map_err(|_| internal_error("Compact native compilation cancelled"))?;
+    let summaries = effects::summarize(bodies, cancel)?.bodies;
     for (plan, summary) in plans.iter_mut().zip(summaries) {
         plan.summary = summary;
     }

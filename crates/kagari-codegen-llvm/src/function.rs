@@ -1,7 +1,8 @@
 //! Block parameters and the public Compact entry ABI.
+mod abi;
 mod dispatch;
 
-use crate::invalid;
+use crate::{invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
@@ -10,10 +11,9 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        BlockParams, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx, JumpKind, PollSite,
+        BlockParams, Home, JitBody, JitInstruction, JitTrap, JitVmCtx, JumpKind, PollSite,
         ScalarCondition, ScalarOperand, ScalarTerminator,
     },
-    native_bundle::symbol,
     operations::LoopPredicate,
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
@@ -24,6 +24,8 @@ pub(crate) struct Function<'a> {
     pub(crate) body: &'a JitBody,
     pub(crate) floats: bool,
     data: String,
+    convention: Convention,
+    scalar_result: bool,
 }
 
 impl<'a> Function<'a> {
@@ -31,6 +33,7 @@ impl<'a> Function<'a> {
         ir: &'a mut String,
         index: u32,
         body: &'a JitBody,
+        convention: Convention,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
         if body.banked() {
@@ -41,26 +44,13 @@ impl<'a> Function<'a> {
             body,
             floats: false,
             data: String::new(),
+            convention,
+            scalar_result: false,
         };
-        writeln!(
-            f.ir,
-            "\ndefine i32 @{}(ptr %ctx, ptr %args, ptr %out) nounwind uwtable {{\nentry:",
-            symbol(index)
-        )
-        .unwrap();
-        for id in 0..body.param_count {
-            check_cancel(cancel)?;
-            let bits = width(f.carrier(id as u32)?)?;
-            let name = if bits == 64 { "v" } else { "bits" };
-            writeln!(
-                f.ir,
-                "  %arg{id} = getelementptr i64, ptr %args, i64 {id}
-  %{name}{id} = load i64, ptr %arg{id}"
-            )
-            .unwrap();
-            if bits != 64 {
-                writeln!(f.ir, "  %v{id} = trunc i64 %bits{id} to i{bits}").unwrap();
-            }
+        if convention == Convention::Core {
+            f.begin_core(index, cancel)?;
+        } else {
+            f.begin_entry(index, cancel)?;
         }
         writeln!(f.ir, "  br label %b0").unwrap();
         for (n, block) in body.blocks.iter().enumerate() {
@@ -86,12 +76,15 @@ impl<'a> Function<'a> {
             }
             for op in &block.instructions {
                 check_cancel(cancel)?;
-                f.operation(op)?;
+                f.operation(op, cancel)?;
             }
             f.terminate(n, &block.terminator, cancel)?;
         }
         writeln!(f.ir, "}}").unwrap();
         f.ir.push_str(&f.data);
+        if convention == Convention::Core {
+            f.adapter(index, cancel)?;
+        }
         Ok(f.floats)
     }
 
@@ -106,7 +99,11 @@ impl<'a> Function<'a> {
             .ok_or_else(|| invalid("missing scalar slot"))
     }
 
-    fn operation(&mut self, op: &JitInstruction) -> Result<(), BackendCompileError> {
+    fn operation(
+        &mut self,
+        op: &JitInstruction,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
         match *op {
             JitInstruction::Constant { dst, bits } => {
                 let ty = width(self.carrier(dst)?)?;
@@ -125,6 +122,9 @@ impl<'a> Function<'a> {
             } => {
                 self.numeric(pc, op, dst, lhs, rhs)?;
             }
+            JitInstruction::Direct(ref site) if self.convention != Convention::Unbound => {
+                self.direct(site, cancel)?
+            }
             _ => return Err(BackendCompileError::unsupported("LLVM scalar operation")),
         }
         Ok(())
@@ -137,37 +137,7 @@ impl<'a> Function<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *term {
-            ScalarTerminator::Return { pc, value } => {
-                match value {
-                    JitSlot::Empty => {}
-                    JitSlot::Root(_) => {
-                        return Err(BackendCompileError::unsupported("LLVM root result"));
-                    }
-                    JitSlot::Scalar(id) => {
-                        let ty = self.carrier(id)?;
-                        let bits = width(ty)?;
-                        if bits == 64 {
-                            writeln!(self.ir, "  store i64 %v{id}, ptr %out").unwrap();
-                        } else {
-                            let extend = if ty == ValueType::I32 { "sext" } else { "zext" };
-                            writeln!(
-                                self.ir,
-                                "  %result{n} = {extend} i{bits} %v{id} to i64
-  store i64 %result{n}, ptr %out"
-                            )
-                            .unwrap();
-                        }
-                    }
-                }
-                let offset = offset_of!(JitVmCtx, return_pc);
-                writeln!(
-                    self.ir,
-                    "  %pc{n} = getelementptr i8, ptr %ctx, i64 {offset}
-  store i64 {pc}, ptr %pc{n}
-  ret i32 {JIT_STATUS_OK}"
-                )
-                .unwrap();
-            }
+            ScalarTerminator::Return { pc, value } => self.return_value(n, pc, value)?,
             ScalarTerminator::Trap { pc } => self.trap(JitTrap::Trap, pc)?,
             ScalarTerminator::Jump { target, kind } => {
                 if EXECUTION_CANCELLATION && let JumpKind::BackEdge(pc) = kind {
@@ -293,7 +263,11 @@ resume{n}:"
         let status = trap
             .status(pc)
             .ok_or_else(|| invalid("unrepresentable fault PC"))?;
-        writeln!(self.ir, "  ret i32 {status}").unwrap();
+        if self.convention == Convention::Core {
+            writeln!(self.ir, "  ret {{i64, i32}} {{i64 0, i32 {status}}}").unwrap();
+        } else {
+            writeln!(self.ir, "  ret i32 {status}").unwrap();
+        }
         Ok(())
     }
 }

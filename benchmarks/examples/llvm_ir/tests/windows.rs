@@ -1,10 +1,10 @@
 //! Cross-target object and linked evidence. Only load the scalar fixture.
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen_llvm::{
-    Unsupported, emit_ir,
+    Module,
     win64::{MachineOutput, tools},
 };
-use kagari_exec::{jit::JitBody, native_bundle::symbol};
+use kagari_exec::native_bundle::symbol;
 use libloading::Library;
 use std::{env, fs, path::Path, process::Command};
 
@@ -53,10 +53,9 @@ fn build(dir: &Path, ir: &str, extra: &[&str], cancel: &CancellationToken) -> to
 
 pub(super) fn compile(
     dir: &Path,
-    selected: &[Option<JitBody>],
+    module: &Module,
     cancel: &CancellationToken,
-) -> (Library, Vec<Option<u32>>) {
-    let module = emit_ir(selected, Unsupported::Interpret, cancel).unwrap();
+) -> (Library, Vec<Option<u32>>, String) {
     let exports: Vec<_> = module
         .selected
         .iter()
@@ -108,7 +107,7 @@ pub(super) fn compile(
     // SAFETY: the library is built locally from the fixed scalar fixture
     // inside a fresh private directory and has no user-defined constructors.
     let library = unsafe { Library::new(dir.join(path)).unwrap() };
-    (library, bounds)
+    (library, bounds, emission.stack_sizes)
 }
 
 #[test]
