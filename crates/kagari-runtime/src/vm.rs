@@ -591,14 +591,11 @@ enum FaultOrigin {
 }
 
 const DESTINATION_BITS: u32 = 30;
-const DESTINATION_MASK: u32 = (1 << DESTINATION_BITS) - 1;
-// Caller result registers are wire u16. Static slots have their own tag and
-// use the full payload; they cannot be the destination of a reused frame.
+// The verifier bounds result registers and the linker assigns static
+// slots as u16. The flags above that common payload never index a bank.
+const SLOT_MASK: u32 = u16::MAX as u32;
 const TAIL_ELIDED_BIT: u32 = 1 << 29;
-// Only caller destinations have spare bits. Static returns always take the
-// general path, which also retires any outstanding synchronous scopes.
 const GUARDED_BIT: u32 = 1 << 28;
-const RESULT_SLOT_MASK: u32 = GUARDED_BIT - 1;
 
 #[derive(Clone, Copy)]
 enum ReturnTo {
@@ -617,7 +614,7 @@ impl CallFrame {
         let destination = match destination {
             ReturnTo::Caller(result) => Self::to_caller(result),
             ReturnTo::Static(slot) => {
-                assert!(slot <= DESTINATION_MASK, "linked return destination");
+                assert!(slot <= SLOT_MASK, "linked return destination");
                 (3 << DESTINATION_BITS) | slot
             }
         };
@@ -638,16 +635,16 @@ impl CallFrame {
             ResultSlot::Scalar(slot) => (1, slot),
             ResultSlot::Ref(slot) => (2, slot),
         };
-        assert!(slot <= RESULT_SLOT_MASK, "linked return destination");
+        assert!(slot <= SLOT_MASK, "linked return destination");
         (tag << DESTINATION_BITS) | slot
     }
 
     fn destination(self) -> ReturnTo {
-        let slot = self.destination & DESTINATION_MASK;
+        let slot = self.destination & SLOT_MASK;
         match self.destination >> DESTINATION_BITS {
             0 => ReturnTo::Caller(ResultSlot::Unit),
-            1 => ReturnTo::Caller(ResultSlot::Scalar(slot & RESULT_SLOT_MASK)),
-            2 => ReturnTo::Caller(ResultSlot::Ref(slot & RESULT_SLOT_MASK)),
+            1 => ReturnTo::Caller(ResultSlot::Scalar(slot)),
+            2 => ReturnTo::Caller(ResultSlot::Ref(slot)),
             3 => ReturnTo::Static(slot),
             _ => unreachable!("packed return destination"),
         }

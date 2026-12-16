@@ -15,7 +15,7 @@ pub fn produce(seed: i32) -> i32 {
             val garbage = [index];
             index = garbage[0] + 1;
         }
-        index + seed
+        index + seed + trace_tail(2)
     } else {
         seed * 2 + 1
     }
@@ -47,6 +47,13 @@ pub fn through_host(driver: Driver, seed: i32) -> i32 {
     val suspended = [seed + 1];
     val result = interpreted(driver, seed);
     suspended[0] + result
+}
+
+fn trace_tail(n: i32) -> i32 {
+    if n > 0 {
+        return trace_tail(n - 1);
+    }
+    caller_pc()
 }
 
 fn trace_child(value: i32) -> i32 {

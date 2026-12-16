@@ -109,6 +109,8 @@ pub(super) unsafe fn publish(
         // reserves count additional frames without any reallocation.
         unsafe { slots.add(i).write(caller) };
         caller = frame;
+        #[cfg(feature = "jit-dump")]
+        caller.mark_private();
         ends = next;
     }
     // Only this operation's inputs need physical storage. Any partial
