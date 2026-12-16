@@ -8,14 +8,12 @@
 ))]
 mod tests;
 
-use crate::{
-    CraneliftBackend, internal_error,
-    jit::compact::{check_cancel, lower},
-};
+use crate::{CraneliftBackend, internal_error, jit::compact::lower};
 use cranelift_module::default_libcall_names;
 use cranelift_object::{ObjectBuilder, ObjectModule, ObjectProduct};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
+    compact::check_cancel,
     diagnostic::BackendCompileError,
     object::{NativeObjectProduct, ObjectBody},
 };

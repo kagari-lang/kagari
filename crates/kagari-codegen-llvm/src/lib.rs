@@ -5,7 +5,10 @@ pub mod win64;
 
 use function::Function;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
+use kagari_codegen::{
+    compact::check_cancel,
+    diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
+};
 use kagari_exec::{jit::JitBody, native_bundle::TARGET};
 
 /// Emit one Windows x64 LLVM module for the selected scalar bodies.
@@ -17,7 +20,7 @@ pub fn emit_ir(
     bodies: &[Option<JitBody>],
     cancel: &CancellationToken,
 ) -> Result<String, BackendCompileError> {
-    check(cancel)?;
+    check_cancel(cancel)?;
     if usize::BITS != 64 {
         return Err(BackendCompileError::unsupported(
             "Windows x64 context layout required",
@@ -30,7 +33,7 @@ target triple = "{TARGET}"
     );
     let mut floats = false;
     for (index, body) in bodies.iter().enumerate() {
-        check(cancel)?;
+        check_cancel(cancel)?;
         if let Some(body) = body {
             let index = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             floats |= Function::emit(&mut ir, index, body, cancel)?;
@@ -51,13 +54,4 @@ fn invalid(message: &str) -> BackendCompileError {
             message: message.into(),
         }],
     }
-}
-
-fn check(cancel: &CancellationToken) -> Result<(), BackendCompileError> {
-    cancel.check().map_err(|_| BackendCompileError {
-        diagnostics: vec![BackendDiagnostic {
-            kind: BackendDiagnosticKind::InternalError,
-            message: "Compact native compilation cancelled".into(),
-        }],
-    })
 }

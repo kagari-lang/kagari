@@ -7,7 +7,10 @@ use cranelift_codegen::ir::{
 use cranelift_frontend::{FunctionBuilder, Switch};
 use cranelift_module::{DataDescription, DataId, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{
+    compact::column::{Encoding, Packed},
+    diagnostic::BackendCompileError,
+};
 use kagari_exec::jit::Selection;
 use std::collections::BTreeMap;
 
@@ -16,30 +19,8 @@ pub(super) struct Tables(BTreeMap<(usize, usize), Form>);
 
 #[derive(Clone, Copy)]
 enum Form {
-    Packed { width: u32, bits: u64, signed: bool },
+    Packed(Packed),
     Data { id: DataId, byte: bool },
-}
-
-fn pack(values: &[i32]) -> Option<Form> {
-    if !(2..=64).contains(&values.len()) {
-        return None;
-    }
-    let width = u64::BITS / values.len().next_power_of_two() as u32;
-    let signed = values.iter().any(|&v| v < 0);
-    let mask = (1_i64 << width) - 1;
-    let mut bits = 0;
-    for (i, &word) in values.iter().enumerate() {
-        let v = i64::from(word);
-        if v < -(1_i64 << (width - 1)) || v > (mask >> u32::from(signed)) {
-            return None;
-        }
-        bits |= ((v & mask) as u64) << (i as u32 * width);
-    }
-    Some(Form::Packed {
-        width,
-        bits,
-        signed,
-    })
 }
 
 impl Tables {
@@ -50,29 +31,29 @@ impl Tables {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let values = &select.values;
-        let form = if let Some(word) = pack(values) {
-            word
-        } else {
-            let byte = values.iter().all(|&v| u8::try_from(v).is_ok());
-            let mut bytes = Vec::with_capacity(values.len() * if byte { 1 } else { 4 });
-            for &value in values.iter() {
-                check_cancel(cancel)?;
-                if byte {
-                    bytes.push(value as u8);
-                } else {
-                    bytes.extend(value.to_ne_bytes());
+        let form = match Encoding::choose(values, cancel)? {
+            Encoding::Packed(word) => Form::Packed(word),
+            Encoding::Data { byte } => {
+                let mut bytes = Vec::with_capacity(values.len() * if byte { 1 } else { 4 });
+                for &value in values.iter() {
+                    check_cancel(cancel)?;
+                    if byte {
+                        bytes.push(value as u8);
+                    } else {
+                        bytes.extend(value.to_ne_bytes());
+                    }
                 }
+                let mut data = DataDescription::new();
+                data.set_align(4);
+                data.define(bytes.into_boxed_slice());
+                let id = module
+                    .declare_anonymous_data(false, false)
+                    .map_err(|e| internal_error(format!("declare column: {e}")))?;
+                module
+                    .define_data(id, &data)
+                    .map_err(|e| internal_error(format!("define column: {e}")))?;
+                Form::Data { id, byte }
             }
-            let mut data = DataDescription::new();
-            data.set_align(4);
-            data.define(bytes.into_boxed_slice());
-            let id = module
-                .declare_anonymous_data(false, false)
-                .map_err(|e| internal_error(format!("declare column: {e}")))?;
-            module
-                .define_data(id, &data)
-                .map_err(|e| internal_error(format!("define column: {e}")))?;
-            Form::Data { id, byte }
         };
         if self.0.insert(select.site, form).is_some() {
             return Err(internal_error("duplicate Compact JIT column site"));
@@ -99,7 +80,12 @@ impl Tables {
         let values = &select.values;
         // A linked body always has a preassigned form. Only standalone
         // lowering needs to choose between immediates and control flow.
-        let Some(form) = self.0.get(&select.site).copied().or_else(|| pack(values)) else {
+        let Some(form) = self
+            .0
+            .get(&select.site)
+            .copied()
+            .or_else(|| Packed::encode(values).map(Form::Packed))
+        else {
             // Unlinked AOT bodies cannot refer to module data. Reuse
             // the ordinary switch builder with one block per value.
             let mut arms = BTreeMap::new();
@@ -131,11 +117,11 @@ impl Tables {
         b.seal_block(hit);
         b.switch_to_block(hit);
         Ok(match form {
-            Form::Packed {
+            Form::Packed(Packed {
                 width,
                 bits,
                 signed,
-            } => {
+            }) => {
                 let table = b.ins().iconst(types::I64, bits as i64);
                 let shift = b.ins().ishl_imm_u(index, i64::from(width.ilog2()));
                 let lane = b.ins().ushr(table, shift);
