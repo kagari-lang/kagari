@@ -247,7 +247,13 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
             .unwrap();
         program.publish(update).unwrap();
     };
-    publish(RELOAD_V2.into());
+    // Only v2's entry calls through. Keep it queued across two more updates.
+    let second = RELOAD_V2.replace("caller(7, 2)", "through(7, 2)");
+    publish(second.clone());
+    let mut delayed = program.runtime(Default::default());
+    let queued = delayed.start_entry(&cancel).unwrap();
+    assert!(queued.outcome().is_none());
+    assert_eq!(delayed.jit_entries(), 0);
     assert_eq!(
         actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
         7280
@@ -289,7 +295,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(source.uri(), URI);
     let span = source.span();
     assert_eq!(
-        &RELOAD_V2[span.start as usize..span.end as usize],
+        &second[span.start as usize..span.end as usize],
         "left - right"
     );
     // The current through body expands combine. A polled arithmetic
@@ -356,6 +362,18 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 3);
     assert_eq!(pinned.jit_entries() - before, counted_entries(2, 3));
+
+    // The queued v2 entry calls v4 division. Keeping v2 subtraction gives 5,
+    // while admitting a new entry runs caller and gives 7280.
+    assert!(queued.outcome().is_none());
+    assert_eq!(delayed.drive_ready().unwrap(), DriveStatus::Idle);
+    let outcome = queued.outcome().unwrap();
+    assert_eq!(outcome.result().unwrap().scalar::<i32>(), Some(3));
+    assert_eq!(delayed.jit_entries(), counted_entries(1, 2));
+    assert_eq!(
+        delayed.run_entry(&cancel).unwrap().scalar::<i32>(),
+        Some(7280)
+    );
 }
 
 #[test]
