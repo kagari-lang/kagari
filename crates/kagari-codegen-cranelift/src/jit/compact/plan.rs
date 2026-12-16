@@ -265,12 +265,6 @@ impl Plan {
         Some(&self.calls[index].1)
     }
 
-    pub(super) fn can_suspend(&self) -> bool {
-        self.calls
-            .iter()
-            .any(|(_, call)| matches!(call, Call::Machine(target, ..) if target.framed()))
-    }
-
     pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {
         self.calls.iter().filter_map(|&((_, child), ref route)| {
             matches!(route, Call::Machine(_, Admission::Reserved, _)).then_some(child)

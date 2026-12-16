@@ -165,7 +165,7 @@ impl Definitions {
             joins.pool.into_boxed_slice()
         };
         Ok(NativeSsa {
-            suspended: None,
+            local_roots: None,
             homes: self.homes.into_boxed_slice(),
             operands: self.operands.into_boxed_slice(),
             joins,

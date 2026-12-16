@@ -3221,6 +3221,42 @@ arrays. Fixture format, structure, format, workspace Clippy and
 diff passed. No performance claim. Active helper operands, mixed
 stack transitions and AOT recovery remain open. CI owns the full matrix.
 
+### NA03 active transitions
+
+The preceding witness now allocates one more array in the parent,
+passing only the first element to the next allocation. On 9b28faab7
+the second allocation failed at word 11, before any private call.
+From scratch keep a single timeline with two distinct positions at a
+call. At entry the current operation can still read its receiver. At
+handoff the receiver has supplied the child. Both positions share the
+[backward pass](../crates/kagari-bytecode/src/native/ssa/roots.rs) and
+the unchanged runs. Use original operations even for a constructor
+reached only by a failed substitution. Recording only the machine
+calls seen by a single plan loses these recovery points.
+
+Use the selected image even for general, polled and retained JIT
+entries. Apply the active mask once, before running a helper. Applying
+it again inside the collector could drop the parts array that a
+[concatenation](../crates/kagari-runtime/src/vm/strings.rs) just
+installed. Preserve staged arguments and every read of a local array
+run. Watch and parked frame policies remain independent.
+
+The first large call now fits three successive 8 KiB allocations in
+12 KiB on private and polled routes. The diagnostic run above reports
+two collections, one direct child and one publication. The external
+root still blocks the next call at the first large allocation. Checked
+three projection cases including capture and receiver lifetimes, 39
+ordinary SDK cases covering effects, fields, reference calls, pending
+frames and tiering, six polled cases including Host cancellation and
+retained selection, and five Runtime bank and reentry tests. Structure,
+format, fixture format, workspace Clippy and diff passed. Full matrix
+and platforms remain CI work.
+
+Clearing local slots takes work proportional to the local prefix per
+stateful transfer. Measure wide frames before changing root storage.
+Dynamic Runtime calls can still retain a last-use box until return.
+Check that handoff separately. No timing or AOT claim.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

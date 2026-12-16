@@ -191,8 +191,11 @@ pending frame in order. Protect the receiver through target selection
 and inputs through handoff. Once the child owns its arguments, the
 caller need only retain local roots readable before replacement on
 any continuation. Preserve independently rooted aliases, including
-Host loans and SDK roots. On success the
-verified terminal determines the result slot. A private caller may
+Host loans and SDK roots. The executing operation retains its inputs
+through their last reads, including any receiver and local array run.
+Protect intermediate roots across further allocations by the same
+operation. On success the verified terminal determines the result slot.
+A private caller may
 take a copy of the selected reference only while the child is pending.
 Protect the result before clearing its source. An internal return must
 leave the outer entry's sentinel untouched. A materialized child returns

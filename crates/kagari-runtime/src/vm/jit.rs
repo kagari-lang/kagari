@@ -36,6 +36,7 @@ use kagari_exec::{
     jit::{
         COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitImage,
         JitScalarBinding, JitTrapOrigin, JitVmCtx, PollSite, ScalarTrap,
+        roots::{LocalRoots, Point},
     },
 };
 use kagari_types::{
@@ -293,9 +294,8 @@ impl Execution<'_> {
         let cap = |n: usize| n.min(u32::MAX as usize);
         let slots = cap(self.scratch.scalars.capacity()) - outgoing_base;
         let refs = cap(self.scratch.refs.capacity()) - ref_out;
-        let image = (active && !EXECUTION_CANCELLATION).then_some(image);
         let mut state = Invocation {
-            image,
+            image: Some(image),
             banks: self.jit_banks(),
             execution: self,
             stopped: None,
@@ -320,7 +320,7 @@ impl Execution<'_> {
         context.finish = Some(direct::finish);
         // An explicitly polled scalar leaf can expand without machine credit.
         // All other calls retain Runtime's cancellation boundaries.
-        let stack_credit = if let Some(image) = image {
+        let stack_credit = if active && !EXECUTION_CANCELLATION {
             context.installed_primitives = 1;
             let largest = image.largest_frame();
             headroom
@@ -534,7 +534,7 @@ impl Execution<'_> {
 #[repr(C)]
 struct Invocation<'run, 'vm> {
     banks: JitBanks,
-    // The exact compilation owns every pending edge, even in a sparse batch.
+    // All active and pending maps belong to this exact compilation batch.
     image: Option<&'run JitImage>,
     execution: &'run mut Execution<'vm>,
     stopped: Option<Stopped>,
@@ -545,9 +545,24 @@ enum Stopped {
     Panic(Box<dyn Any + Send>),
 }
 
+fn local_roots(image: Option<&JitImage>, body: BodyIndex) -> Option<&LocalRoots> {
+    image?.entry(body.index() as usize)?.local_roots()
+}
+
+fn clear_dead(locals: &mut [GcSlot], roots: &LocalRoots, point: Point) {
+    for (slots, live) in locals.chunks_mut(64).zip(roots.masks(point)) {
+        for (bit, slot) in slots.iter_mut().enumerate() {
+            if live & (1 << bit) == 0 {
+                *slot = GcSlot::NULL;
+            }
+        }
+    }
+}
+
 impl Invocation<'_, '_> {
     fn helper(
         &mut self,
+        operation: Option<usize>,
         run: impl FnOnce(&mut Execution<'_>, &mut FaultOrigin) -> Result<i32, Fault>,
     ) -> i32 {
         if self.stopped.is_some() {
@@ -578,6 +593,18 @@ impl Invocation<'_, '_> {
                             self.image,
                             self.execution,
                         )?;
+                    }
+                }
+                // Apply the input map once, before the helper can write
+                // new roots of its own (e.g. the parts of a concatenation).
+                // Finishes and failed polls do not start an operation.
+                if let Some(pc) = operation {
+                    let scratch = &mut self.execution.scratch;
+                    let frame = scratch.frames.last().expect("active native frame");
+                    if let Some(roots) = local_roots(self.image, frame.body) {
+                        let start = frame.ref_base as usize;
+                        let locals = &mut scratch.refs[start..start + roots.locals];
+                        clear_dead(locals, roots, Point::before(pc as u32));
                     }
                 }
                 let status = run(self.execution, &mut origin)?;
@@ -730,7 +757,7 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     let Err(fault) = state.execution.check_cancel() else {
         return JIT_STATUS_OK;
     };
-    state.helper(|execution, origin| {
+    state.helper(None, |execution, origin| {
         let (pc, poll_origin) = match site {
             PollSite::Instruction(pc) => (pc, FaultOrigin::Instruction),
             PollSite::ForLoopBackEdge(pc) => (pc, FaultOrigin::ForLoopBackEdge),
@@ -750,7 +777,7 @@ unsafe extern "C" fn native_call(
     // SAFETY: as for `native_poll`. The caller retains its own native stack
     // window and out pointer without exposing either to a nested call.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    state.helper(|execution, origin| {
+    state.helper(Some(pc), |execution, origin| {
         // SAFETY: this PC identifies the verified caller's live scalar window.
         match unsafe { execution.call_from_jit(pc, args, origin) }? {
             None => Ok(JIT_STATUS_TAIL),

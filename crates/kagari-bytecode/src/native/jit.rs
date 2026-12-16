@@ -184,7 +184,7 @@ fn project_with(
         return Ok(None);
     };
     check(cancel)?;
-    ssa.suspended = roots::derive(flow, code, &blocks, function.refs.len(), cancel)?;
+    ssa.local_roots = roots::derive(flow, code, function.refs.len(), cancel)?;
     Ok(Some(JitBody {
         inherited: false,
         ssa,

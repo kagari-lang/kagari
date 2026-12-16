@@ -13,7 +13,7 @@ pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -
     // SAFETY: this entry owns the activation. Generated code has published
     // all input slots and released borrowed addresses before the callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    state.helper(|execution, origin| {
+    state.helper(Some(pc), |execution, origin| {
         execution.run_jit_effect(pc, origin)?;
         Ok(JIT_STATUS_OK)
     })
