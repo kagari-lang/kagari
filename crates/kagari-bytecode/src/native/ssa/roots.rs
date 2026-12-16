@@ -7,7 +7,7 @@ use crate::{
     word::{DecodedInstruction, Opcode},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::roots::{LocalRoots, Point, Run};
+use kagari_exec::jit::roots::{LocalRoots, Point, RootFacts, Run, Usage};
 use std::{collections::VecDeque, sync::Arc};
 
 fn root(slot: Slot) -> Option<usize> {
@@ -119,6 +119,9 @@ struct Snapshot {
 struct Recorder {
     lanes: Vec<Snapshot>,
     dirty: Vec<usize>,
+    usage: Vec<Usage>,
+    opened: Vec<u32>,
+    observations: u32,
 }
 
 impl Recorder {
@@ -155,11 +158,26 @@ impl Recorder {
         &mut lane.live
     }
 
+    // Charge whole live intervals at their boundaries. Updating every
+    // live local at each transfer would be quadratic on a long run of
+    // constructors whose results are consumed together.
     fn record(&mut self, through: Point) {
         for index in self.dirty.drain(..) {
             let lane = &mut self.lanes[index];
             lane.dirty = false;
-            if lane.runs.last().map_or(0, |r| r.live) != lane.live {
+            let previous = lane.runs.last().map_or(0, |r| r.live);
+            let mut changed = previous ^ lane.live;
+            while changed != 0 {
+                let bit = changed.trailing_zeros() as usize;
+                let slot = index * 64 + bit;
+                changed &= changed - 1;
+                if previous & (1 << bit) == 0 {
+                    self.opened[slot] = self.observations;
+                } else {
+                    self.usage[slot].exposures += self.observations - self.opened[slot];
+                }
+            }
+            if previous != lane.live {
                 lane.runs.push(Run {
                     through,
                     live: lane.live,
@@ -173,8 +191,9 @@ pub(in crate::native) fn derive(
     flow: &VerifiedFlow,
     code: &[DecodedInstruction],
     locals: usize,
+    transfers: &[bool],
     cancel: &CancellationToken,
-) -> Result<Option<Arc<LocalRoots>>, ProjectionError> {
+) -> Result<Option<RootFacts>, ProjectionError> {
     if locals == 0 {
         return Ok(None);
     }
@@ -183,6 +202,9 @@ pub(in crate::native) fn derive(
     let mut recorder = Recorder {
         lanes: (0..width).map(|_| Snapshot::default()).collect(),
         dirty: Vec::with_capacity(width),
+        usage: vec![Usage::default(); locals],
+        opened: vec![0; locals],
+        observations: 0,
     };
     for id in (0..flow.len()).rev() {
         check(cancel)?;
@@ -192,7 +214,11 @@ pub(in crate::native) fn derive(
             let op = &flow.operands.operations[ordinal];
             let instruction = &code[ordinal];
             let pc = instruction.start_pc as u32;
+            let transfer = u32::from(transfers[ordinal]);
+            recorder.record(Point::after(pc));
+            recorder.observations += transfer;
             for slot in writes(op) {
+                recorder.usage[slot].writes += 1;
                 *recorder.touch(slot) &= !(1 << (slot % 64));
             }
             if matches!(
@@ -206,9 +232,17 @@ pub(in crate::native) fn derive(
                 recorder.record(Point::suspended(pc));
             }
             for slot in reads(op) {
+                recorder.usage[slot].reads += 1;
                 *recorder.touch(slot) |= 1 << (slot % 64);
             }
             recorder.record(Point::before(pc));
+            recorder.observations += transfer;
+        }
+    }
+    for (slot, usage) in recorder.usage.iter_mut().enumerate() {
+        check(cancel)?;
+        if recorder.lanes[slot / 64].live & (1 << (slot % 64)) != 0 {
+            usage.exposures += recorder.observations - recorder.opened[slot];
         }
     }
     let lanes = recorder
@@ -219,5 +253,8 @@ pub(in crate::native) fn derive(
             lane.runs.into_boxed_slice()
         })
         .collect();
-    Ok(Some(Arc::new(LocalRoots { locals, lanes })))
+    Ok(Some(RootFacts {
+        map: Arc::new(LocalRoots { locals, lanes }),
+        usage: recorder.usage.into_boxed_slice(),
+    }))
 }

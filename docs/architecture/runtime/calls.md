@@ -362,7 +362,8 @@ filling the prefix. Initialize every child local, including unused ones,
 even beyond the current vector length in admitted spare capacity.
 
 The [native projection](../../../crates/kagari-bytecode/src/native/ssa/roots.rs)
-solves local reference liveness over the sealed reachable graph. At a
+solves local reference liveness over the sealed reachable graph.
+Start with the live continuation, including any used result. At a
 pending call, remove the old destination before recording live locals.
 Then add local reads, including the receiver and any local array run,
 to obtain the input mask for the original operation.
@@ -428,35 +429,31 @@ child starts at 8, publication fills 6 and 7 without overwriting the
 descendant's arguments. A later sibling must initialize its own locals
 again. A returned child can leave live words in any part of this suffix.
 
-Mirror a complete local bank in SSA if it fits the 32-variable budget and
-either has a private machine entry or has no possible re-entry.
-Other bodies use the same bound, first for deferred loop copies,
-then for local arguments crossing call guards in the same interval.
-The bound counts distinct slots, independent of their physical index.
-The plan never defers an outgoing slot. For example, a loop
-rotating slots 42 and 43 can keep both in SSA without loading
-slots 0 through 41 on every return. Private expansions have their own
-complete local map. No dirty bit is stored in the activation.
+A local reference has one placement at every join. Private leaves
+and expanded regions use SSA throughout. In a physical frame the
+[lowering](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
+compares static counts per home. Keep the local in SSA when live
+appearances before and after potentially stateful instructions do
+not outnumber reads, writes and ingress. Otherwise use the initialized
+bank directly. A body without a map uses the bank for every local.
+For example a loop rotating two inputs can keep both in registers,
+while objects first read after dozens of later allocations can stay
+in their homes. Placement never changes a root's lifetime.
 
-Only a copy to a selected loop destination may defer a physical write.
-Blocks with no possible incoming deferred copy write through. A copy
-never delays a payload mutation.
+At a callback, poll, framed child entry, local fault or public return,
+publish live SSA locals that can have changed. A nested child can
+expose the entire chain. Payload writes and actual argument staging
+retain their original order. A terminal private call needs publication
+only on failure. On success its returned reference joins the miss
+result in the caller's chosen placement. A stateful callback can
+replace both the bank and its contents. Reload the base and live
+continuation values only on success. On failure never touch the
+old base. A successful poll preserves both.
 
-Before ordinary handoff or a local trap, publish loop destinations
-before preparing outgoing operands. Before a machine call, publish them
-without clearing arguments. A grandchild can expose the whole chain.
-A normal return publishes them for the receiving frame. A stateful
-callback may replace either the bank or its contents. Refresh the bank
-base and mirrored locals on success. On failure the old base may
-already be invalid, so never publish from a common error block.
-Polling builds and unplanned bodies stay eager. A noncollecting leaf
-consumes only explicit words or its already staged inputs.
-
-Prefilling child slot zero writes the child's window and
-leaves parent local zero unchanged. A private expansion has independent
-SSA slots and cannot collect. A miss reconstructs its arguments from the
-parent's physical locals. A successful expansion can omit outgoing root
-clears only when the window is known empty or private. Consuming calls
+Prefilling child slot zero leaves parent local zero unchanged.
+A miss reconstructs deferred arguments from the caller's evaluated
+definitions. A successful expansion can omit outgoing root clears
+only when the window is known empty or private. Consuming calls
 always retire the full window logically.
 
 Scalar locals are SSA values. In any body, a scalar argument can
@@ -501,8 +498,9 @@ the same bounded scan for installed primitives, fixed constructors and
 immediate variants. The hit consumes locals directly. Construction
 reads the final input before replacing even an aliased destination.
 Before an uncommitted miss, rebuild the original arguments in both
-banks. An intervening effect, an incomplete input or a local array
-range keeps the roots in their physical slots. After success clear the initialized
+banks. An intervening effect or incomplete input keeps the physical
+staging moves. A local array run uses its own live declarations.
+After success clear the initialized
 prefix, including arguments outside the selected range. Short clears
 use individual stores. Larger ones use a bounded loop with no transfer
 point. The expansion limit controls just the local machine sequence.

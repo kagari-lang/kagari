@@ -76,8 +76,8 @@ pub enum Home {
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NativeSsa {
-    /// Local liveness at original operations and suspended calls.
-    pub local_roots: Option<Arc<roots::LocalRoots>>,
+    /// Local liveness and usage at original operations, before substitutions.
+    pub local_roots: Option<roots::RootFacts>,
     /// A local declaration supplies a definition's type and recovery
     /// offset. For a window join only the type is relevant.
     pub homes: Box<[Home]>,
@@ -325,6 +325,54 @@ pub enum JitInstruction {
 }
 
 impl JitInstruction {
+    /// On a target with direct heap access, classify the selected operation.
+    /// A direct read of an initialized object needs no shadow slot.
+    /// Include every cold edge. A checked variant, text comparison or
+    /// unresolved array bound can transfer to Runtime. Keep writes out
+    /// of terminal expansions until their commit order is represented.
+    pub fn requires_frame(&self) -> bool {
+        match self {
+            Self::CopyRoot { .. }
+            | Self::Equal { text: false, .. }
+            | Self::Field {
+                layout:
+                    FieldLayout {
+                        shape: FieldShape::Struct | FieldShape::Tuple | FieldShape::Cell,
+                        ..
+                    },
+                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                ..
+            }
+            | Self::Array {
+                bounds: ArrayBounds::InRange,
+                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                ..
+            }
+            | Self::Constant { .. }
+            | Self::Copy { .. }
+            | Self::Numeric { .. }
+            | Self::Hash { .. } => false,
+            Self::Enum { .. }
+            | Self::Equal { .. }
+            | Self::Literal { .. }
+            | Self::StaticRoot { .. }
+            | Self::BindArrayLength { .. }
+            | Self::Array { .. }
+            | Self::Field { .. }
+            | Self::StageRoot { .. }
+            | Self::Call(_)
+            | Self::Direct(_)
+            | Self::Dispatch(_)
+            | Self::Inline(_)
+            | Self::Primitive { .. }
+            | Self::Construct(_)
+            | Self::Allocate(_)
+            | Self::ArrayRepeat { .. }
+            | Self::Concat { .. }
+            | Self::Effect { .. } => true,
+        }
+    }
+
     /// Can the consumer delay this whole suffix until it needs the
     /// physical window? Each destination must occur exactly once.
     /// The evaluated values already belong to the snapshot.

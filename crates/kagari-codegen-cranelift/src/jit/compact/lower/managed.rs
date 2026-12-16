@@ -87,13 +87,14 @@ impl BodyLowering<'_> {
         output: Option<u32>,
     ) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
+        self.publish_roots(pc)?;
         self.effect_inputs(inputs)?;
         let signature = self.site_callback();
         let origin = Transition::Effect(pc as u32);
-        let pc = self.builder.ins().iconst(self.pointer, pc as i64);
+        let word = self.builder.ins().iconst(self.pointer, pc as i64);
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, effect));
-        let status = self.transfer(origin, signature, callback, &[self.runtime, pc]);
-        self.resume(status)?;
+        let status = self.transfer(origin, signature, callback, &[self.runtime, word]);
+        self.resume(pc, status)?;
         if let Some(dst) = output {
             // A successful stateful helper has published every pending frame.
             let home = u32::from(self.flow.scalar_home(dst)?);
@@ -107,34 +108,6 @@ impl BodyLowering<'_> {
             self.write_bits(dst, bits)?;
         }
         Ok(())
-    }
-
-    fn physical_roots(&mut self) -> ir::Value {
-        self.header_word(self.runtime, offset_of!(JitBanks, roots))
-    }
-
-    pub(super) fn refresh_roots(&mut self) -> Result<(), BackendCompileError> {
-        debug_assert!(self.region.is_none());
-        if self.outgoing_refs.start != 0 {
-            let roots = self.physical_roots();
-            self.builder
-                .def_var(self.root_base.expect("physical frame"), roots);
-            for (&i, &var) in &self.root_vars {
-                let value = bank_word(&mut self.builder, roots, i)?;
-                self.builder.def_var(var, value);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn roots(&mut self) -> ir::Value {
-        debug_assert!(self.region.is_none());
-        if self.outgoing_refs.start == 0 {
-            self.physical_roots()
-        } else {
-            self.builder
-                .use_var(self.root_base.expect("physical frame"))
-        }
     }
 
     pub(super) fn load_root(&mut self, id: u32) -> Result<ir::Value, BackendCompileError> {
@@ -163,7 +136,7 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn load_root_at(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
-        if let Some(&var) = self.root_vars.get(&src) {
+        if let Some(&Some(var)) = self.root_vars.get(src as usize) {
             return Ok(self.builder.use_var(var));
         }
         if self.private_roots() {
@@ -192,21 +165,20 @@ impl BodyLowering<'_> {
     }
 
     fn store_root_at(&mut self, dst: u32, value: ir::Value) -> Result<(), BackendCompileError> {
-        if let Some(&var) = self.root_vars.get(&dst) {
+        if let Some(&Some(var)) = self.root_vars.get(dst as usize) {
             self.builder.def_var(var, value);
-            if self.private_roots() {
+            if self.region.is_some() {
                 // The same typed parameter may now name a different fixed array.
                 if let Some(&count) = self.array_lengths.get(&dst) {
                     let length = self.physical_length(value);
                     self.builder.def_var(count, length);
                 }
-                return Ok(());
             }
-        } else if self.private_roots() {
+            return Ok(());
+        }
+        if self.private_roots() {
             return Err(internal_error("unknown private root"));
         }
-        // Allocation and result publication always write through. Only a
-        // local copy may wait until the next observable transition.
         let roots = self.roots();
         self.store_word(roots, dst, value)
     }
@@ -269,33 +241,13 @@ impl BodyLowering<'_> {
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
-        let dst = self.flow.root(dst)?;
-        if self.region.is_none() && self.copies.contains(&dst) {
-            self.builder.def_var(self.root_vars[&dst], value);
-            return Ok(());
-        }
-        self.store_root_at(dst, value)
+        self.store_root(dst, value)
     }
 
     pub(super) fn stage_copy(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
         self.stage_root(dst)?;
         self.store_root_at(dst, value)
-    }
-
-    // On a path without a copy, the current definition is the original
-    // local or a later write-through value. Never publish outgoing slots.
-    pub(super) fn publish_copies(&mut self) -> Result<(), BackendCompileError> {
-        debug_assert!(self.region.is_none());
-        if self.copies.is_empty() {
-            return Ok(());
-        }
-        let base = self.roots();
-        for &dst in self.copies {
-            let value = self.load_root_at(dst)?;
-            self.store_word(base, dst, value)?;
-        }
-        Ok(())
     }
 }
 

@@ -1,15 +1,124 @@
+//! Synchronize local SSA references with the shadow bank at transfers.
 //! Physical outgoing roots for a single native frame. Slots below the
 //! staged end are initialized, including holes. Slots above it are null
 //! on standalone public paths. A core may leave stale words there
 //! until publication. Uninitialized words require a pending private frame.
 //! No machine state is needed to track this boundary.
-use super::{BodyLowering, check_cancel};
-use crate::{internal_error, jit::compact::banks::clear_words};
+use super::{BodyLowering, Ingress, check_cancel};
+use crate::{
+    internal_error,
+    jit::compact::banks::{bank_word, clear_words},
+};
+use cranelift_codegen::ir;
+use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::{EnumOp, JitBody, JitInstruction, ScalarTerminator};
+use kagari_exec::jit::{EnumOp, JitBanks, JitBody, JitInstruction, ScalarTerminator, roots::Point};
+use std::mem::offset_of;
 
 impl BodyLowering<'_> {
+    fn physical_roots(&mut self) -> ir::Value {
+        self.header_word(self.runtime, offset_of!(JitBanks, roots))
+    }
+
+    pub(super) fn roots(&mut self) -> ir::Value {
+        debug_assert!(self.region.is_none());
+        if self.outgoing_refs.start == 0 {
+            self.physical_roots()
+        } else {
+            self.builder
+                .use_var(self.root_base.expect("physical frame"))
+        }
+    }
+
+    pub(super) fn enter_roots(
+        &mut self,
+        body: &JitBody,
+        ingress: &Ingress,
+    ) -> Result<(), BackendCompileError> {
+        self.root_vars.reserve(body.refs.len());
+        self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
+        // A long-lived value can cost more to synchronize at every
+        // handoff than to store once and reload at its actual uses.
+        // Estimate both placements in bank words, independent of slot ID.
+        for slot in 0..body.refs.len() {
+            check_cancel(self.cancel)?;
+            let native = self.root_base.is_none()
+                || body.ssa.local_roots.as_ref().is_some_and(|facts| {
+                    let usage = facts.usage[slot];
+                    usage.exposures <= usage.reads + usage.writes + u32::from(slot < body.ref_count)
+                });
+            self.root_vars.push(native.then(|| {
+                self.sync_masks[slot / 64] |= 1 << (slot % 64);
+                self.builder.declare_var(self.pointer)
+            }));
+        }
+        if self.root_base.is_some() {
+            self.reload_roots(Point::before(0))?;
+        } else if let Ingress::Core(block) = ingress {
+            for (index, &var) in self.root_vars.iter().take(body.ref_count).enumerate() {
+                let input = self.builder.block_params(*block)[index + 1];
+                self.builder.def_var(var.expect("private input"), input);
+            }
+        }
+        Ok(())
+    }
+
+    // All reaching definitions share a placement. Without a liveness
+    // map the whole initialized bank stays authoritative.
+    fn live_roots(
+        &mut self,
+        point: Point,
+        mut visit: impl FnMut(&mut Self, u32, Variable, bool) -> Result<(), BackendCompileError>,
+    ) -> Result<(), BackendCompileError> {
+        if let Some(facts) = &self.flow.body.ssa.local_roots {
+            for (lane, mut live) in facts.map.masks(point).enumerate() {
+                check_cancel(self.cancel)?;
+                live &= self.sync_masks[lane];
+                while live != 0 {
+                    let slot = lane * 64 + live.trailing_zeros() as usize;
+                    live &= live - 1;
+                    let var = self.root_vars[slot].expect("synchronized SSA local");
+                    visit(self, slot as u32, var, facts.usage[slot].writes != 0)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish_roots(&mut self, pc: usize) -> Result<(), BackendCompileError> {
+        if self.root_base.is_none() || self.root_vars.is_empty() {
+            return Ok(());
+        }
+        let base = self.roots();
+        self.live_roots(Point::before(pc as u32), |this, slot, var, written| {
+            if !written {
+                return Ok(());
+            }
+            let value = this.builder.use_var(var);
+            this.store_word(base, slot, value)
+        })
+    }
+
+    pub(super) fn refresh_roots(&mut self, pc: usize) -> Result<(), BackendCompileError> {
+        self.reload_roots(Point::after(pc as u32))
+    }
+
+    fn reload_roots(&mut self, point: Point) -> Result<(), BackendCompileError> {
+        debug_assert!(self.region.is_none());
+        if self.root_vars.is_empty() {
+            return Ok(());
+        }
+        let base = self.physical_roots();
+        self.builder
+            .def_var(self.root_base.expect("physical frame"), base);
+        self.live_roots(point, |this, slot, var, _| {
+            let value = bank_word(&mut this.builder, base, slot)?;
+            this.builder.def_var(var, value);
+            Ok(())
+        })
+    }
+
     pub(super) fn staged_limit(&self, count: u32) -> Result<u32, BackendCompileError> {
         self.outgoing_refs
             .start
@@ -92,7 +201,6 @@ impl BodyLowering<'_> {
     // Initialize before reconstructing operands on a miss. Clearing at
     // the callback itself could discard a just-restored argument.
     pub(super) fn prepare_outgoing(&mut self) -> Result<(), BackendCompileError> {
-        self.publish_copies()?;
         self.initialize_to(self.outgoing_refs.end)
     }
 

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     internal_error,
-    jit::compact::{banks::bank_word, check_cancel, plan::InlineLoop},
+    jit::compact::{check_cancel, plan::InlineLoop},
 };
 use cranelift_codegen::ir::{
     self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC, types,
@@ -164,7 +164,7 @@ impl BodyLowering<'_> {
         } else {
             self.invoke_call(pc, args, out)
         };
-        self.resume(status)?;
+        self.resume(pc, status)?;
         self.load_scalar_result(result, out)
     }
 
@@ -321,12 +321,11 @@ impl BodyLowering<'_> {
         if sources.is_empty() {
             return Ok(());
         }
-        // Local roots were published before this transfer. A constructor
-        // miss may have moved them, so reacquire the current bank.
+        // The original moves precede the consumer's live mask. Use the
+        // evaluated definitions, including a renewed constructor result.
         let base = self.roots();
         for (i, &src) in sources.iter().enumerate() {
-            let slot = self.flow.root(src)?;
-            let word = bank_word(&mut self.builder, base, slot)?;
+            let word = self.load_root(src)?;
             self.store_word(base, ref_base + i as u32, word)?;
         }
         Ok(())
@@ -380,7 +379,7 @@ impl BodyLowering<'_> {
         // original call, which polls for itself. Only the successful leaf
         // polls here, before publishing its result or retiring any roots.
         if EXECUTION_CANCELLATION {
-            self.poll(PollSite::Instruction(site.pc as usize));
+            self.poll(PollSite::Instruction(site.pc as usize))?;
         }
         Ok(value)
     }
@@ -418,8 +417,9 @@ impl BodyLowering<'_> {
         let out = self.result_address();
         // Null selects Runtime's staged banks, never the scalar self-tail route.
         let args = self.builder.ins().iconst(self.pointer, 0);
+        self.publish_roots(pc)?;
         let status = self.invoke_call(pc, args, out);
-        self.resume(status)?;
+        self.resume(pc, status)?;
         self.load_scalar_result(result, out)
     }
 
@@ -461,7 +461,7 @@ impl BodyLowering<'_> {
             let poll = self.builder.create_block();
             self.builder.ins().brif(resumed, poll, &[], select, &[]);
             self.builder.switch_to_block(poll);
-            self.poll(PollSite::Instruction(pc));
+            self.poll(PollSite::Instruction(pc))?;
             self.builder.ins().jump(restart, &[]);
         } else {
             self.builder.ins().brif(resumed, restart, &[], select, &[]);

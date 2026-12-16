@@ -131,6 +131,7 @@ impl<'a> BodyLowering<'a> {
         let next = self.builder.create_block();
         self.builder.ins().jump(next, &[]);
         self.builder.switch_to_block(exit);
+        self.publish_roots(site.pc)?;
         self.prepare_outgoing()?;
         let [status, origin] = *self
             .builder
@@ -153,7 +154,7 @@ impl<'a> BodyLowering<'a> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
         let refs = usize::from(site.extents[0]);
         let outgoing = root_window(body, self.pointer)?;
-        let mut root_vars = BTreeMap::new();
+        let mut root_vars = Vec::with_capacity(refs);
         let mut lengths = BTreeMap::new();
         let order = path.and_then(|p| p.blocks(site));
         let region = Region {
@@ -187,7 +188,7 @@ impl<'a> BodyLowering<'a> {
                     lengths.insert(index as u32, bound);
                 }
             }
-            root_vars.insert(index as u32, v);
+            root_vars.push(Some(v));
         }
         let flow = Flow::new(&mut self.builder, body, cancel)?;
         self.bind_scalars(site, body, &scalar_prefix, |builder, index, value| {

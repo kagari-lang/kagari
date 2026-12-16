@@ -145,7 +145,8 @@ pub(super) fn define_linked(
         cancel,
         flow: Flow::new(&mut builder, body, cancel)?,
         root_base,
-        root_vars: BTreeMap::new(),
+        root_vars: Vec::new(),
+        sync_masks: Vec::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
         private_outgoing: declared.is_some_and(|core| core.framed())
             && !EXECUTION_CANCELLATION
@@ -159,7 +160,6 @@ pub(super) fn define_linked(
         calls,
         site_signature: None,
         direct_calls,
-        copies: &[],
         region: None,
         array_lengths: BTreeMap::new(),
         bodies,
@@ -168,7 +168,7 @@ pub(super) fn define_linked(
         out,
         error,
     };
-    lower.emit_body(body, ingress, kernel.as_ref(), plan, cancel)?;
+    lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
     lower.builder.finalize(target);
     ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
@@ -277,7 +277,8 @@ struct BodyLowering<'a> {
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     root_base: Option<Variable>,
-    root_vars: BTreeMap<u32, Variable>,
+    root_vars: Vec<Option<Variable>>,
+    sync_masks: Vec<u64>,
     outgoing_refs: Range<u32>,
     private_outgoing: bool,
     staged_end: u32,
@@ -287,7 +288,6 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     site_signature: Option<ir::SigRef>,
     direct_calls: DirectCalls<'a>,
-    copies: &'a [u32],
     region: Option<Region<'a>>,
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
@@ -303,29 +303,9 @@ impl<'a> BodyLowering<'a> {
         body: &JitBody,
         ingress: Ingress,
         kernel: Option<&Kernel>,
-        plan: &'a Plan,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        if self.root_base.is_some() {
-            plan.mirror_roots(body, |slot| {
-                self.root_vars
-                    .insert(slot, self.builder.declare_var(self.pointer));
-            });
-            self.refresh_roots()?;
-        } else if let Ingress::Core(block) = ingress {
-            // No operation in this core can expose a shadow frame. Only
-            // initialized inputs arrive at entry. Other uses are dominated
-            // by verified writes, including after control-flow joins.
-            for slot in 0..body.refs.len() {
-                check_cancel(cancel)?;
-                let var = self.builder.declare_var(self.pointer);
-                if slot < body.ref_count {
-                    let input = self.builder.block_params(block)[1 + slot];
-                    self.builder.def_var(var, input);
-                }
-                self.root_vars.insert(slot as u32, var);
-            }
-        }
+        self.enter_roots(body, &ingress)?;
         for index in 0..body.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
@@ -347,9 +327,6 @@ impl<'a> BodyLowering<'a> {
         let mut recovery_budget = plan::REGION_BUDGET;
         for (index, block) in body.blocks.iter().enumerate() {
             check_cancel(cancel)?;
-            if self.root_base.is_some() {
-                self.copies = plan.delayed_copies(index);
-            }
             self.flow
                 .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
             self.staged_end = self.staged_limit(block.staged_entry)?;
@@ -525,7 +502,7 @@ impl<'a> BodyLowering<'a> {
         match *terminator {
             ScalarTerminator::Jump { target, poll } => {
                 if EXECUTION_CANCELLATION && let Some(pc) = poll {
-                    self.poll(PollSite::Instruction(pc));
+                    self.poll(PollSite::Instruction(pc))?;
                 }
                 self.edge(from, target)?.jump(&mut self.builder);
             }
@@ -579,7 +556,7 @@ impl<'a> BodyLowering<'a> {
                     let taken = Edge::plain(self.builder.create_block());
                     Edge::branch(&mut self.builder, again, &taken, &exit);
                     self.builder.switch_to_block(taken.block);
-                    self.poll(PollSite::ForLoopBackEdge(pc));
+                    self.poll(PollSite::ForLoopBackEdge(pc))?;
                     back.jump(&mut self.builder);
                 } else {
                     Edge::branch(&mut self.builder, again, &back, &exit);
@@ -737,6 +714,7 @@ impl<'a> BodyLowering<'a> {
                 .ins()
                 .jump(exit, &[status.into(), origin.into()]);
         } else {
+            self.publish_roots(pc)?;
             self.prepare_outgoing()?;
             self.builder.ins().jump(self.error, &[status.into()]);
         }
@@ -818,7 +796,9 @@ impl<'a> BodyLowering<'a> {
         })
     }
 
-    fn poll(&mut self, site: PollSite) {
+    fn poll(&mut self, site: PollSite) -> Result<(), BackendCompileError> {
+        let (PollSite::Instruction(pc) | PollSite::ForLoopBackEdge(pc)) = site;
+        self.publish_roots(pc)?;
         let signature = self.site_callback();
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, poll));
         let origin = match site {
@@ -831,6 +811,7 @@ impl<'a> BodyLowering<'a> {
             .iconst(self.pointer, site.encode() as i64);
         let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
         self.check_status(status);
+        Ok(())
     }
 
     fn check_status(&mut self, status: ir::Value) {
@@ -857,13 +838,13 @@ impl<'a> BodyLowering<'a> {
 
     // A successful poll preserves the activation. A stateful continuation
     // may have a different bank and new local results even on the cold edge.
-    fn resume(&mut self, status: ir::Value) -> Result<(), BackendCompileError> {
+    fn resume(&mut self, pc: usize, status: ir::Value) -> Result<(), BackendCompileError> {
         self.check_status(status);
-        self.refresh_roots()
+        self.refresh_roots(pc)
     }
 
     fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {
-        self.publish_copies()?;
+        self.publish_roots(pc)?;
         if let Some(out) = self.out {
             // The C entry publishes a reference only by its verified PC.
             if let JitSlot::Scalar(src) = slot {

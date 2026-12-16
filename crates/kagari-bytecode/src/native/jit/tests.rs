@@ -308,7 +308,7 @@ fn pending_calls_preserve_loop_inputs_and_drop_replaced_destinations() {
     let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
         .unwrap()
         .unwrap();
-    let roots = projected.ssa.local_roots.unwrap();
+    let roots = projected.ssa.local_roots.unwrap().map;
     // Slot 64 survives only via the back edge. Slot 65 survives the
     // second call via the exit edge. The final return reads the new 1.
     assert_eq!(
@@ -323,6 +323,14 @@ fn pending_calls_preserve_loop_inputs_and_drop_replaced_destinations() {
         roots.masks(Point::suspended(last)).collect::<Vec<_>>(),
         [0, 0]
     );
+    // Reload the first result even across the lane boundary. The next
+    // call's result is overwritten on both paths before any read.
+    assert_eq!(roots.masks(Point::after(first)).collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(
+        roots.masks(Point::after(second)).collect::<Vec<_>>(),
+        [1, 3]
+    );
+    assert_eq!(roots.masks(Point::after(last)).collect::<Vec<_>>(), [2, 0]);
 }
 
 #[test]
@@ -450,7 +458,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     // The text capture has transferred to the window before construction.
     // The closure receiver stays live until its target owns the call.
     let code = sealed.instructions(FunctionRef::new(0)).unwrap();
-    let roots = creator.ssa.local_roots.as_ref().unwrap();
+    let roots = &creator.ssa.local_roots.as_ref().unwrap().map;
     let at = |ordinal: usize| code[ordinal].start_pc as u32;
     assert_eq!(roots.masks(Point::before(at(1))).next(), Some(1));
     assert_eq!(roots.masks(Point::before(at(4))).next(), Some(0));
