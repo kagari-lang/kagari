@@ -183,6 +183,7 @@ impl<'a> Layouts<'a> {
                     receiver,
                     layout,
                     transfer,
+                    prior: None,
                 })
             }
             (Opcode::LoadString | Opcode::LoadStringWide, Operands::Index { reg: dst, index }) => {
@@ -366,5 +367,6 @@ fn access(
         receiver,
         layout,
         transfer,
+        prior: None,
     })
 }

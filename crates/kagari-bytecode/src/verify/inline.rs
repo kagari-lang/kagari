@@ -10,11 +10,11 @@ use kagari_exec::{
     inline::{Input, MAX_STEPS, Right, ScalarExpr, Step},
 };
 
-use super::{ClosureEntry, VerifiedCompactProgram, VerifyError};
+use super::{ClosureEntry, VerifiedCompactProgram, VerifyError, flow::VerifiedFlow};
 use crate::{
     program::{CompactFunction, CompactProgram, ModuleRef, TypedConstant},
     word::{
-        DecodedInstruction, Opcode, Operands, ResultSlot,
+        AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot,
         numeric::{RightOperand, scalar_operation},
     },
 };
@@ -30,6 +30,80 @@ const LANES: usize = 16;
 pub struct InlineTarget {
     pub value: ScalarExpr,
     pub depth: u32,
+}
+
+/// The next operation can reuse this scalar after successful execution
+/// of the selected product's complete expression. Any other binding or
+/// entry into the continuation must execute the original field read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FieldReuse {
+    pub function: FunctionRef,
+    /// Decoded ordinal of the direct call, including capture declarations.
+    pub call: u32,
+    /// Local scalar slot still holding the first read after the call.
+    pub source: u16,
+}
+
+// A complete expression can trap or read, but cannot write or call out.
+// Keep this product-local effect separate from native transfer requirements.
+// Within a block argument staging touches only the outgoing window. No
+// other operation may intervene between the read, call and second read.
+pub(super) fn field_reuses(
+    flows: &[VerifiedFlow],
+    decoded: &[Vec<DecodedInstruction>],
+    targets: &[Option<InlineTarget>],
+    cancel: &CancellationToken,
+) -> Result<Vec<FieldReuse>, VerifyError> {
+    let mut sites = Vec::new();
+    for (id, flow) in flows.iter().enumerate() {
+        let code = &decoded[id];
+        for block in 0..flow.len() {
+            cancel.check().map_err(|_| VerifyError::Cancelled)?;
+            let range = flow.operations(block);
+            let mut prior = None;
+            for (ordinal, pair) in range.clone().zip(code[range].windows(2)) {
+                cancel.check().map_err(|_| VerifyError::Cancelled)?;
+                let op = pair[0];
+                if matches!(op.opcode, Opcode::MoveToOutRef | Opcode::MoveToOutScalar) {
+                    continue;
+                }
+                if op.opcode == Opcode::CallDirect
+                    && let Some((source, field)) = prior
+                    && let Operands::CallDirect {
+                        target,
+                        result: ResultSlot::Scalar(dst),
+                        ..
+                    } = op.operands
+                    && targets[target as usize].is_some()
+                    && source != dst
+                    && scalar_field(pair[1]).is_some_and(|(_, next)| next == field)
+                {
+                    sites.push(FieldReuse {
+                        function: FunctionRef::new(id),
+                        call: ordinal as u32,
+                        source: source as u16,
+                    });
+                }
+                prior = scalar_field(op);
+            }
+        }
+    }
+    Ok(sites)
+}
+
+fn scalar_field(op: DecodedInstruction) -> Option<(u32, (u32, u32, AggregateMember))> {
+    if op.opcode == Opcode::GetStructFieldScalar
+        && let Operands::AggregateRead {
+            receiver,
+            dst,
+            layout,
+            member,
+        } = op.operands
+    {
+        Some((dst, (receiver, layout, member)))
+    } else {
+        None
+    }
 }
 
 /// Exactly one checked scalar store followed by an unconditional unit

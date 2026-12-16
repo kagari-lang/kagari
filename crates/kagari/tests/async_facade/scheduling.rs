@@ -409,3 +409,76 @@ fn parked_debugger_roots_keep_independent_steps_across_publication(#[case] level
         assert!(step.word_pc() > original.word_pc());
     }
 }
+
+#[test]
+fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
+    const URI: &str = "memory:///selected-effects.kgr";
+    const SOURCE: &str = include_str!("../fixtures/embedding/async/selected-effects.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let first = session
+        .compile_source(SourceFile::new(URI, SOURCE))
+        .unwrap();
+    let options = ArtifactOptions::default();
+    let lowering = options.lowering.clone();
+    let shared = link(&first, options, &cancel).into_shared();
+    let run = shared.bind::<(bool, i32), i32>("run").unwrap();
+    let saved = shared.bind::<(), i32>("saved").unwrap();
+    let parked = shared
+        .bind_async::<(FutureRoot<i32>,), i32>("parked")
+        .unwrap();
+    let mut actor = shared.runtime(RuntimeLimits {
+        max_heap_bytes: 32 * 1024,
+        ..Default::default()
+    });
+    assert_eq!(actor.call_with_cancel(run, (true, 2), &cancel).unwrap(), 17);
+    assert_eq!(actor.jit_entries() != 0, HELPER_ENTRIES != 0);
+    let fault = actor
+        .call_with_cancel(run, (true, i32::MAX), &cancel)
+        .unwrap_err();
+    assert_eq!(fault.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = fault.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("calculate"));
+    assert_eq!(at.word_pc(), 0);
+    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 17);
+    let (input, done) = actor.pending::<i32>().unwrap();
+    let task = actor
+        .submit_with_cancel(parked, (&input,), &cancel)
+        .unwrap();
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Waiting);
+    assert!(task.outcome().is_none());
+
+    // Force collection between the two reads, with the mutation target
+    // live throughout. Distinguish the retained bodies from fresh ones.
+    let successor = SOURCE
+        .replace(
+            "x + 1",
+            "enemy.hp = 19;
+        var i = 0;
+        while i < 4096 {
+            val row = [i];
+            i = row[0] + 1;
+        }
+        x + 1",
+        )
+        .replace("before + p.hp + d", "before + p.hp + d + 100");
+    let checked = session
+        .check_file_replacement(&first, URI.into(), successor, &cancel)
+        .unwrap();
+    shared
+        .publish(
+            session
+                .prepare_update(&shared, &checked, &lowering)
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(done.complete(2).unwrap());
+    assert_eq!(actor.drive_ready().unwrap(), DriveStatus::Idle);
+    assert_eq!(task.outcome().unwrap().result().unwrap(), 29);
+    assert_eq!(actor.call_with_cancel(saved, (), &cancel).unwrap(), 29);
+    assert_eq!(actor.call_with_cancel(run, (true, 2), &cancel).unwrap(), 29);
+    assert_eq!(
+        actor.call_with_cancel(run, (false, 2), &cancel).unwrap(),
+        17
+    );
+}

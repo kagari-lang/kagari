@@ -10,9 +10,9 @@ use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy, i32_binary};
 
 use crate::{
     code::{
-        BodyIndex, CodeLease, ExecPc, InlineAction, PreparedFunc,
+        BodyIndex, CodeLease, ExecPc, PreparedFunc,
         aggregate::field_operand,
-        inline::{Operand, Value as InlineValue},
+        inline::{InlineAction, Operand, Value as InlineValue},
     },
     heap::{GcHeap, GcSlot, InterfaceReceiver},
 };
@@ -292,7 +292,7 @@ impl CallHandoff {
                     return None;
                 }
             }
-            InlineAction::Scalar(_) => return None,
+            InlineAction::Scalar { .. } => return None,
         }
         scratch.refs[self.outgoing[0]..].fill(GcSlot::NULL);
         Some(())
@@ -309,10 +309,10 @@ impl CallHandoff {
         body: &PreparedFunc,
         prefix: &CallPrefix<'_>,
     ) -> Option<u64> {
-        let InlineAction::Scalar(target) = body.inline_action.as_ref()? else {
+        let InlineAction::Scalar { value, depth } = body.inline_action.as_ref()? else {
             return None;
         };
-        if EXECUTION_CANCELLATION && target.depth > 1 {
+        if EXECUTION_CANCELLATION && *depth > 1 {
             return None;
         }
         let ([refs, scalars], _) = self.placement(body, prefix);
@@ -324,7 +324,7 @@ impl CallHandoff {
                 .copied()
                 .unwrap_or_else(|| scratch.scalars[scalars + (slot - values.len())])
         };
-        let value = match target.value {
+        let value = match *value {
             InlineValue::Param(i) => bits(i),
             InlineValue::Constant(value) => value,
             InlineValue::Add { lhs, rhs, subtract } => {

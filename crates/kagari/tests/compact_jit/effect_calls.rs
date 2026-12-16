@@ -528,6 +528,15 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         24 + 4096 + 23 + producer_pc + 8
     );
     assert_eq!(actor.jit_entries() - before, counted_entries(2, 3));
+
+    // The ninth Host call reenters produce and mutates the same object.
+    let read = program
+        .bind::<(HostRoot<Driver>,), i32>("read_across_host")
+        .unwrap();
+    assert_eq!(
+        actor.call_with_cancel(read, (&root,), &cancel).unwrap(),
+        7 + 19 + 3 + 9
+    );
 }
 
 fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {

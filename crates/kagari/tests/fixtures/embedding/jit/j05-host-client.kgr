@@ -6,9 +6,18 @@ use effect_probe::{Driver, caller_pc, cancel_here, drive};
 
 static var COMMITTED: i32 = 0;
 
+struct Player {
+    var hp: i32
+}
+
+static val PLAYER: Player = Player { hp: 7 };
+
 pub fn produce(seed: i32) -> i32 {
     if seed < 0 {
         cancel_here()
+    } else if seed == 27 {
+        PLAYER.hp = 19;
+        3
     } else if seed == 23 {
         var index = 0;
         while index < 4096 {
@@ -47,6 +56,13 @@ pub fn through_host(driver: Driver, seed: i32) -> i32 {
     val suspended = [seed + 1];
     val result = interpreted(driver, seed);
     suspended[0] + result
+}
+
+pub fn read_across_host(driver: Driver) -> i32 {
+    val p = PLAYER;
+    val before = p.hp;
+    val result = interpreted(driver, 27);
+    before + p.hp + result
 }
 
 fn trace_tail(n: i32) -> i32 {

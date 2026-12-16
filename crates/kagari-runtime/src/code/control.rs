@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{KnownReceiver, ParkLiveness},
+    verify::{KnownReceiver, ParkLiveness, inline::FieldReuse},
     word::{
         DecodedInstruction, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -12,7 +12,7 @@ use kagari_bytecode::{
 use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
 
 use super::{
-    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, InlineAction, LinkError, PreparedFunc,
+    ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc, inline::InlineAction,
     interfaces::InterfaceTables, numeric, poll,
 };
 
@@ -110,6 +110,7 @@ pub(super) fn select_calls(
     bodies: &mut [PreparedFunc],
     slots: &[ActiveSlot],
     receivers: &[KnownReceiver],
+    reuses: &[FieldReuse],
     interfaces: &InterfaceTables,
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
@@ -146,7 +147,7 @@ pub(super) fn select_calls(
         let body = &bodies[slot.body.index() as usize];
         eligible.push(body.inline_action.is_some());
     }
-    for body in bodies {
+    for body in bodies.iter_mut() {
         for call in &mut body.projection.records {
             poll(cancel)?;
             if call.opcode() == Opcode::CallDirect && !call.is_self_tail() {
@@ -155,6 +156,15 @@ pub(super) fn select_calls(
                     call.dispatch = Dispatch::InlineCall;
                 }
             }
+        }
+    }
+    for site in reuses {
+        poll(cancel)?;
+        let records = &mut bodies[site.function.index()].projection.records;
+        let call = site.call as usize;
+        if records[call].dispatch == Dispatch::InlineCall {
+            records[call].dispatch = Dispatch::InlineCallAndCopy;
+            records[call + 1].set_field_source(site.source);
         }
     }
     Ok(())
