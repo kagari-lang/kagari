@@ -5315,6 +5315,52 @@ permutation after dead join elimination. Affected rerun, cancellation,
 counted SDK managed cases, fixture formatting and local gates passed.
 Full suites and other platforms stay with CI.
 
+### NA05 projected edges and expansion work
+
+**Diagnosis.** The new guarded read of Chain.keys splits a straight
+sequence at the join for the chain index. Projection represented it as
+a forward jump. Each insert and get expansion now paid for an extra
+transfer. The final update at map_chain word 48 exceeded the existing
+growth budget. Hand Cranelift 0.137.1 SpeedAndSize Chain.get using
+the same array layout, checked subtraction, four bounds checks and
+packed result compiled to 208 bytes with the keys read inside or on
+guarded entry. Both versions passed head and linked hits, empty and
+exhausted chains, overflow and bounds. They share one failure sentinel,
+so only compare branch placement. Neither the hand code nor Kagari's
+get acquired a branch at this join.
+
+**Decision.** From scratch, preserve the origin known at projection.
+[LLVM 21.1](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Analysis/InlineCost.cpp#L2355-L2363)
+discounts unconditional branches. Kagari still bounds explicit transfers,
+switch residuals, empty projected blocks and loop polls. A fallthrough
+after copied work adds no operation. No change to the budget, edge
+arguments, successor order or Compact. Runtime tiering, native effects
+and Cranelift share the same backedge fact.
+
+**Evidence.** Same [four-pair protocol](#na05-enum-carriers-and-cursor-control)
+against `96475cb55`. The original call remains in the input. The second
+BL disappears, map_chain grows 4204 → 4424 bytes, insert shrinks
+780 → 604 and the image drops from 239 to 238 functions, 138072 →
+138012 bytes. Full JIT 11.35 → 9.65 µs, paired ratio 0.850
+(0.846–0.877), VM 1.003. Eight unchanged micro inputs, 422036 bytes
+each side, preparation totals 250.50 / 250.27 ms. The final minimum
+charge for empty fallthroughs kept all 157 collection projections
+and normalized optimized bodies identical to the timed version.
+
+Against `9b4e5a6b2` directly, full map_chain JIT/VM ratios were
+1.018/1.031, clustered 1.018/1.016, replace 1.056/1.044, full map_std
+1.002/1.001, reserved vec_std 0.985/1.005. On a first hit the new
+preheader also enables [native placement](#na05-field-reads-in-expanded-loops)
+of links and its length before the key comparison, two unnecessary
+loads at offsets 0x6a8 and 0x6ac plus an extension move at 0x6b4.
+Dominating the latch need not imply execution on a successful exit.
+Keep this placement gap and VM replace cost open. The machine-code
+difference alone does not explain the VM.
+
+Focused verifier projection, shared guards, tiering, native calls,
+origins, cancellation (both latches), counted SDK CFG and no-replay
+cases passed. Local gates passed. CI retains broader suites and targets.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

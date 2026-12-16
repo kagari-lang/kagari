@@ -505,7 +505,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
                     instructions: vec![Constant { dst: 6, bits: 13 }],
                     terminator: Jump {
                         target: 5,
-                        poll: None,
+                        kind: JumpKind::Forward,
                     },
                 },
                 consume(single, call_pc, 0, 0, 5, 10),
@@ -1221,7 +1221,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     instructions: vec![Constant { dst: 6, bits: 1 }],
                     terminator: Jump {
                         target: 0,
-                        poll: Some(back_pc),
+                        kind: JumpKind::BackEdge(back_pc),
                     },
                 },
                 JitBlock {

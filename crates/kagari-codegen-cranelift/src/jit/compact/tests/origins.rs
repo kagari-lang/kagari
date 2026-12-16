@@ -424,7 +424,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             instructions: vec![StageRoot { src: 0, dst: 34 }],
             terminator: Jump {
                 target: 2,
-                poll: None,
+                kind: JumpKind::Forward,
             },
         },
         JitBlock {
@@ -492,7 +492,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     // The public adapter must still retire roots from its own base.
     dirty.blocks[0].terminator = Jump {
         target: 1,
-        poll: Some(12),
+        kind: JumpKind::BackEdge(12),
     };
     dirty.blocks.push(JitBlock {
         parameters: Default::default(),

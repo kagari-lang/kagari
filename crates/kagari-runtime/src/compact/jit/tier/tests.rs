@@ -8,7 +8,7 @@ use kagari_exec::{
     jit::{
         CallArgs, CallSite, CallTarget,
         Home::{Root, Scalar},
-        JitBlock, JitEntry, JitSlot, JitVmCtx, NativeSsa, ScalarSnapshot, Selection,
+        JitBlock, JitEntry, JitSlot, JitVmCtx, JumpKind, NativeSsa, ScalarSnapshot, Selection,
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -155,7 +155,7 @@ fn variable_sized_switches_and_native_ssa_share_the_compilation_budget() {
             instructions: vec![],
             terminator: ScalarTerminator::Jump {
                 target: 2,
-                poll: None,
+                kind: JumpKind::Forward,
             },
         },
     );

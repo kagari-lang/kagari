@@ -43,8 +43,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
-        ScalarCondition, ScalarOperand, ScalarTerminator,
+        CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, JumpKind,
+        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator,
         origins::{Part, Position, Transition},
     },
     operations::LoopPredicate,
@@ -175,7 +175,7 @@ pub(super) fn define_linked(
         direct_calls,
         region: None,
         array_lengths: BTreeMap::new(),
-        loop_loads: (symbol.is_none() && (expansion == Expansion::Loop || abi::has_loop(body)))
+        loop_loads: (symbol.is_none() && (expansion == Expansion::Loop || body.has_loop()))
             .then(Vec::new),
         bodies,
         module,
@@ -545,8 +545,8 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *terminator {
-            ScalarTerminator::Jump { target, poll } => {
-                if EXECUTION_CANCELLATION && let Some(pc) = poll {
+            ScalarTerminator::Jump { target, kind } => {
+                if EXECUTION_CANCELLATION && let JumpKind::BackEdge(pc) = kind {
                     self.poll(PollSite::Instruction(pc))?;
                 }
                 self.edge(from, target)?.jump(&mut self.builder);

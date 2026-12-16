@@ -25,7 +25,7 @@ use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
         COUNT_PRIVATE_ENTRIES, Home, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx,
-        ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End, origins::Part,
+        JumpKind, ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End, origins::Part,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
@@ -66,7 +66,10 @@ fn incoming(body: &JitBody, from: usize, to: usize, id: u32) -> u32 {
 fn arm(body: &JitBody, index: usize) -> Option<(&[Op], u32, usize)> {
     let block = body.blocks.get(index)?;
     let (end, target) = match block.terminator {
-        End::Jump { target, poll: None } => {
+        End::Jump {
+            target,
+            kind: JumpKind::Forward | JumpKind::Fallthrough,
+        } => {
             let suffix = body.blocks.get(target)?;
             suffix
                 .instructions

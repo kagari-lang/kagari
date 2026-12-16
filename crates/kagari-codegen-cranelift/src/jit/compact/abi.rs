@@ -104,17 +104,6 @@ fn parameter_word(
         .load(types::I64, MemFlagsData::trusted(), args, offset))
 }
 
-pub(super) fn is_latch(end: &ScalarTerminator) -> bool {
-    matches!(
-        end,
-        ScalarTerminator::Jump { poll: Some(_), .. } | ScalarTerminator::ForLoop { .. }
-    )
-}
-
-pub(super) fn has_loop(body: &JitBody) -> bool {
-    body.blocks.iter().any(|block| is_latch(&block.terminator))
-}
-
 pub(super) fn core_signature(module: &dyn Module, framed: bool, refs: usize) -> Signature {
     let mut sig = module.make_signature();
     sig.params

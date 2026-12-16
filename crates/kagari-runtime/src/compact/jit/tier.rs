@@ -120,17 +120,7 @@ impl Tiered {
             .map(|body| {
                 let count = match body {
                     None => SKIP,
-                    Some(body)
-                        if body.blocks.iter().any(|b| {
-                            matches!(
-                                b.terminator,
-                                ScalarTerminator::ForLoop { .. }
-                                    | ScalarTerminator::Jump { poll: Some(_), .. }
-                            )
-                        }) =>
-                    {
-                        LOOP
-                    }
+                    Some(body) if body.has_loop() => LOOP,
                     Some(_) => COLD,
                 };
                 AtomicU8::new(count)

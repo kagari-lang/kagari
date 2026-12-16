@@ -22,7 +22,7 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
         DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, JitSlot, NativeEffect, ScalarTerminator, Transfer,
+        JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator, Transfer,
     },
 };
 use std::{
@@ -504,7 +504,7 @@ impl<'a> InlineLoop<'a> {
         let back = |i: usize| {
             matches!(
                 body.blocks.get(i).map(|b| &b.terminator),
-                Some(ScalarTerminator::Jump { target, poll: Some(_) }) if *target == head
+                Some(ScalarTerminator::Jump { target, kind: JumpKind::BackEdge(_) }) if *target == head
             )
         };
         // A fused increment or a separate, polled latch. Keep every
@@ -596,7 +596,10 @@ impl Path {
                 let block = blocks.get(next)?;
                 next = match block.terminator {
                     ScalarTerminator::Return { .. } => break,
-                    ScalarTerminator::Jump { target, poll: None } => target,
+                    ScalarTerminator::Jump {
+                        target,
+                        kind: JumpKind::Forward | JumpKind::Fallthrough,
+                    } => target,
                     ScalarTerminator::Branch { yes, no, .. } => {
                         // The selected path has no outgoing call. Prefer a
                         // continuation over an empty return, then check the
@@ -770,10 +773,17 @@ impl Qualification<'_, '_> {
         let mut writes = 0;
         for (index, _) in block_order(body, order) {
             let block = &body.blocks[index];
-            // The first return binds SSA results directly. Additional
-            // returning edges still require their own transfer.
-            if returns || !matches!(block.terminator, ScalarTerminator::Return { .. }) {
-                *budget = budget.checked_sub(1)?;
+            // Splitting a straight-line sequence at a join copies no
+            // transfer. Charge the block itself if all its operations
+            // disappeared during staging. Only the first return can be
+            // completely free, since it binds SSA results directly.
+            match block.terminator {
+                ScalarTerminator::Jump {
+                    kind: JumpKind::Fallthrough,
+                    ..
+                } if !block.instructions.is_empty() => {}
+                ScalarTerminator::Return { .. } if !returns => {}
+                _ => *budget = budget.checked_sub(1)?,
             }
             // IDs track discovery order. A forward diamond can jump to an
             // earlier ID. Only JumpBack carries a poll among these jumps.
@@ -791,10 +801,15 @@ impl Qualification<'_, '_> {
                     *budget = budget.checked_sub(12)?;
                     false
                 }
-                ScalarTerminator::Jump { poll, .. }
-                    if poll.is_none() || !EXECUTION_CANCELLATION =>
-                {
-                    effects.has_loop |= poll.is_some();
+                ScalarTerminator::Jump {
+                    kind: JumpKind::Forward | JumpKind::Fallthrough,
+                    ..
+                } => false,
+                ScalarTerminator::Jump {
+                    kind: JumpKind::BackEdge(_),
+                    ..
+                } if !EXECUTION_CANCELLATION => {
+                    effects.has_loop = true;
                     false
                 }
                 ScalarTerminator::ForLoop { .. } if !EXECUTION_CANCELLATION => {
@@ -974,7 +989,10 @@ fn infallible_suffix<'a>(
     while let Some(end) = work.pop() {
         let successors = match *end {
             ScalarTerminator::Return { .. } => continue,
-            ScalarTerminator::Jump { target, poll: None } => [Some(target), None],
+            ScalarTerminator::Jump {
+                target,
+                kind: JumpKind::Forward | JumpKind::Fallthrough,
+            } => [Some(target), None],
             ScalarTerminator::Branch { yes, no, .. } => [Some(yes), Some(no)],
             _ => return None,
         };
