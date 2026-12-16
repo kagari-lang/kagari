@@ -5,6 +5,7 @@ use crate::{
     internal_error,
     jit::compact::{
         abi, check_cancel,
+        origins::Output,
         plan::{Call, MAX_LEVELS, Plan, REGION_BUDGET},
     },
 };
@@ -24,7 +25,7 @@ use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
         COUNT_PRIVATE_ENTRIES, Home, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx,
-        ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End,
+        ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End, origins::Part,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
@@ -346,6 +347,7 @@ impl Kernel {
         caller: &mut ir::Function,
         body: &JitBody,
         plan: &Plan,
+        output: &mut Output<'_>,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, BackendCompileError> {
         check_cancel(cancel)?;
@@ -383,7 +385,7 @@ impl Kernel {
                 .map_err(|e| internal_error(format!("optimize recursive computation: {e}")))?;
             check_cancel(cancel)?;
         }
-        let bounds = abi::emit(module, ctx, id, false)?;
+        let bounds = abi::emit(module, ctx, id, output, Part::Worker)?;
         check_cancel(cancel)?;
         let target = module.declare_func_in_func(id, caller);
         Ok(Some(Self {

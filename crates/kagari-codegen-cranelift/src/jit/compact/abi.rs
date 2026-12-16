@@ -1,6 +1,6 @@
 //! Internal machine entries use the platform register convention with
 //! two word results. Rust only calls the ordinary C entry adapter.
-use super::{banks, check_cancel};
+use super::{banks, check_cancel, origins::Output};
 use crate::internal_error;
 use cranelift_codegen::{
     Context, RelocTarget,
@@ -16,7 +16,10 @@ use kagari_exec::{
         native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
         representation::ValueType,
     },
-    jit::{JitBanks, JitBody, JitSlot, JitVmCtx, ScalarTerminator},
+    jit::{
+        JitBanks, JitBody, JitSlot, JitVmCtx, ScalarTerminator,
+        origins::{Part, Transition},
+    },
 };
 use std::mem::offset_of;
 
@@ -193,6 +196,7 @@ pub(super) fn adapter(
     body: &JitBody,
     core: Target,
     inner: ObjectBody,
+    output: &mut Output<'_>,
     cancel: &CancellationToken,
 ) -> Result<(FuncId, ObjectBody), BackendCompileError> {
     let mut context = module.make_context();
@@ -214,6 +218,9 @@ pub(super) fn adapter(
         inputs.push(load_parameter(&mut b, args, index, ty)?);
     }
     let call = b.ins().call(function, &inputs);
+    if let Some(maps) = output.maps() {
+        maps.tag(b.func, call, Transition::Adapter);
+    }
     let [bits, code] = *b
         .inst_results(call)
         .first_chunk::<2>()
@@ -260,7 +267,7 @@ pub(super) fn adapter(
     publish(&mut b, ctx, code);
     b.seal_all_blocks();
     b.finalize(module.target_config());
-    let wrapper = emit(module, context, id, false)?;
+    let wrapper = emit(module, context, id, output, Part::Adapter)?;
     let stack_bytes = inner
         .stack_bytes
         .checked_add(wrapper.stack_bytes)
@@ -282,7 +289,8 @@ pub(super) fn emit(
     module: &mut impl Module,
     mut context: Context,
     id: FuncId,
-    exported: bool,
+    output: &mut Output<'_>,
+    part: Part,
 ) -> Result<ObjectBody, BackendCompileError> {
     module
         .define_function(id, &mut context)
@@ -290,6 +298,8 @@ pub(super) fn emit(
     let code = context
         .compiled_code()
         .ok_or_else(|| internal_error("compiled Compact native code unavailable"))?;
+    output.record(id, code, part)?;
+    let exported = output.symbol().is_some();
     // All AOT helper calls go through the context. Do not publish code needing
     // external symbols, including libcalls introduced by machine lowering.
     if exported

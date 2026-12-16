@@ -3,6 +3,7 @@ mod abi;
 mod banks;
 mod column;
 pub(crate) mod lower;
+mod origins;
 mod plan;
 
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -10,7 +11,11 @@ mod tests;
 
 #[cfg(feature = "jit-dump")]
 use self::plan::Call;
-use self::{lower::Definition, plan::Expansion};
+use self::{
+    lower::Definition,
+    origins::{Maps, Output},
+    plan::Expansion,
+};
 use super::CodeMemory;
 #[cfg(feature = "jit-dump")]
 use crate::dump::Recording;
@@ -52,6 +57,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
         let (plans, tables) = plan::prepare(module, bodies, cancel)?;
+        let mut maps = Maps::default();
         let mut reservations = Vec::new();
         let mut linkage = Vec::with_capacity(bodies.len());
         for (i, (body, mut plan)) in bodies.iter().zip(plans).enumerate() {
@@ -79,13 +85,29 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 if !children.is_empty() {
                     reservations.push((i, children));
                 }
-                let current =
-                    lower::define_linked(module, None, body, cancel, &plan, bodies, &tables)?;
+                maps.body = i as u32;
+                let current = lower::define_linked(
+                    module,
+                    Output::Image(&mut maps),
+                    body,
+                    cancel,
+                    &plan,
+                    bodies,
+                    &tables,
+                )?;
                 let base = general
                     .as_ref()
                     .map(|plan| {
                         check_cancel(cancel)?;
-                        lower::define_linked(module, None, body, cancel, plan, bodies, &tables)
+                        lower::define_linked(
+                            module,
+                            Output::Image(&mut maps),
+                            body,
+                            cancel,
+                            plan,
+                            bodies,
+                            &tables,
+                        )
                     })
                     .transpose()?;
                 #[cfg(feature = "jit-dump")]
@@ -153,8 +175,10 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
             })
             .collect();
         check_cancel(cancel)?;
-        // SAFETY: entries are in body order and only reference this owner's code.
-        Ok(unsafe { JitImage::new(entries, Arc::new(owner)) })
+        let functions = maps.resolve(|id| module.get_finalized_function(id).addr());
+        // SAFETY: entries are in body order. Each range uses the finalized
+        // address and exact text and return offsets of its own definition.
+        Ok(unsafe { JitImage::new(entries, Arc::new(owner)).with_functions(functions) })
     }
 }
 

@@ -516,7 +516,10 @@ unpublished return can pop a pending PC and reuse its old roots.
 ### Entry and private calls
 
 Keep the checked platform C adapter for Rust, interpreter transitions,
-cross-backend and cross-image calls. Bind each entry to an exact signature,
+cross-backend and ABI-incompatible cross-image calls. Two JIT images
+using the same platform scalar ABI may bind a typed unframed entry
+directly under the [retained contract](#na03-retained-scalar-imports).
+Bind each entry to an exact signature,
 target, artifact, helper contract, code owner and compatible context layout.
 Keep the existing result channel and status at the external boundary until
 its consumers migrate together. Validate AOT manifests before trusted load.
@@ -3143,6 +3146,38 @@ Runtime tests. Structure, format, workspace Clippy and diff passed.
 The context adds a trailing pointer. Rebuild generated artifacts
 together. Managed handoff and broader private edges remain in NA03.
 Full workspace and platform coverage remain in CI.
+
+### NA03 final call positions
+
+From scratch ask the emitter which call actually survived and where
+it returns. A single script call can have private, finish and Runtime
+continuations. A planned edge cannot supply those addresses.
+[Cranelift 0.137.1 tags](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/debug_tags.rs#L1-L34)
+follow a call through lowering, including its argument moves. Only
+[post tags on calls](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/vcode.rs#L986-L1041)
+identify return PCs. [Collect](../crates/kagari-codegen-cranelift/src/jit/compact/origins.rs)
+typed transitions before dropping each compilation context. Resolve
+entries, cores, adapters and total recursive workers independently
+after relocation. [Lookup](../crates/kagari-exec/src/jit/origins.rs)
+borrows the image. Use the preceding byte for range selection only,
+then the exact return offset. An instruction PC selects its own range.
+Neither lookup dereferences an arbitrary address.
+
+Checked calls and substitution (14 tests), polling back edge and
+relocating effects with cancellation, six SDK cases including retained
+faults and pending roots. Compared offsets against the ISA emitter's
+call sites and verified three continuations at word 4. The preceding
+reload check without private counters gave identical results and
+entry counts on all 24 rows. Across six emitted images all 193
+relocated functions (26,684 bytes) matched byte for byte. No compile
+cost or speed claim. Structure, format, workspace Clippy and diff
+passed. Windows and the full matrix remain CI work.
+
+Only script and stateful transitions and adapter calls carry origins.
+Total recurrence workers and stateless leaves need no safepoints.
+Keep explicit trap statuses. Instruction origins inside expanded
+regions, physical roots and native segment transitions remain open.
+AOT needs addresses after final linking in NA06.
 
 ### Evidence at each checkpoint
 

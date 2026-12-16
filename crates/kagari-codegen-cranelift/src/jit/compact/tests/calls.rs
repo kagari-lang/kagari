@@ -14,6 +14,7 @@ use kagari_exec::{
         JitScalarBinding,
         ScalarTerminator::Select,
         ScalarWindow, Selection,
+        origins::{Part, Transition},
     },
 };
 
@@ -611,6 +612,39 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
         .unwrap()
         .compile_jit(&[Some(child), Some(caller)], &CancellationToken::default())
         .unwrap();
+    // The private call, its publication exit and the original miss have
+    // the same script word but three distinct native continuations.
+    let mut mapped = Vec::new();
+    for f in image.functions() {
+        for site in &f.returns {
+            let address = f.start + site.offset as usize;
+            let (owner, origin) = image.return_site(address).unwrap();
+            assert!(ptr::eq(owner, f));
+            assert!(ptr::eq(image.instruction_owner(address - 1).unwrap(), f));
+            assert!(image.return_site(address - 1).is_none());
+            mapped.push((owner.body, owner.part, origin));
+        }
+    }
+    assert_eq!(
+        image
+            .functions()
+            .iter()
+            .map(|f| f.bytes as usize)
+            .sum::<usize>(),
+        image.code_bytes()
+    );
+    assert!(mapped.contains(&(0, Part::Adapter, Transition::Adapter)));
+    for pc in [10, 20, 21] {
+        assert!(mapped.contains(&(0, Part::Core, Transition::Effect(pc))));
+    }
+    for site in [
+        Transition::Private(4),
+        Transition::Finish(4),
+        Transition::Call(4),
+    ] {
+        assert!(mapped.contains(&(1, Part::Entry, site)));
+    }
+
     let mut sites = [u32::MAX];
     let mut roots = [ptr::null_mut(); 2];
     let mut old = [UNWRITTEN; 7];
@@ -827,6 +861,23 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             &CancellationToken::default(),
         )
         .unwrap();
+
+    for body in [0, 1] {
+        let entry = image.functions().iter().find(|f| f.body == body).unwrap();
+        assert!(
+            entry
+                .returns
+                .iter()
+                .any(|s| s.transition == Transition::Call(12))
+        );
+        assert_eq!(
+            entry
+                .returns
+                .iter()
+                .any(|s| s.transition == Transition::ForLoopBackEdge(10)),
+            EXECUTION_CANCELLATION
+        );
+    }
 
     let result = (-0.0f64).to_bits();
     let run = |index, reply, success| {
