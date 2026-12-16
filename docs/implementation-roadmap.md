@@ -3398,6 +3398,22 @@ Value structs may later reuse the checked layout foundation from
 and are not a prerequisite for that work. No separate implementation plan is
 activated by this record.
 
+## Deferred bytecode protection and obfuscation
+
+Recorded at the user's request on 2026-12-16; design is captured in
+[bytecode protection and obfuscation](bytecode-protection-design.md) and
+implementation is deferred (`BP01`–`BP05`, unstarted).
+
+Target use case is client-side `.kbc`/`.kapp` distribution rather than
+server-side deployment. Encryption and authentication remain entirely
+host-supplied through thin SDK `ArtifactOpener` (client/source-free) and
+`ArtifactSealer` (build/source) hooks outside the `KBCE` envelope, with zero
+cryptographic dependencies in Kagari. Metadata stripping, origin anonymization
+with offline Symbol Maps, hot-reload-safe deterministic symbol renaming, and
+opt-in verified MIR obfuscation remain Kagari-owned stages that preserve full
+independent verification, checked arithmetic, cancellation, and `v1 -> v2`
+reload continuity. No implementation phase is activated by this record.
+
 ## GC library redesign
 
 The [actor heap](spec/runtime.md#gc-heap) and

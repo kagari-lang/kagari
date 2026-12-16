@@ -252,6 +252,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
 - [Interactive REPL](repl-design.md): persistent incremental `kg repl` and
   embeddable host console sharing `SnippetCompiler` with debugger Tier 2
   evaluation; not implemented.
+- [Client-side bytecode protection and obfuscation](bytecode-protection-design.md):
+  deferred design for host-supplied SDK `ArtifactOpener`/`ArtifactSealer` hooks
+  (zero built-in crypto), debug/origin anonymization with offline Symbol Maps,
+  reload-safe deterministic symbol renaming, and opt-in MIR obfuscation; not
+  implemented.
 - [Host integration follow-ups](implementation-roadmap.md#host-integration-follow-ups)
   cover actor data, callback lifetimes and owned resources. See the
   [embedding API](spec/embedding-api.md) for current behavior and
