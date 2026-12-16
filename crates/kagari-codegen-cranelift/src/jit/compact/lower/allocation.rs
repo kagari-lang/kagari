@@ -10,9 +10,23 @@ use std::mem::offset_of;
 
 impl BodyLowering<'_> {
     pub(super) fn allocate(&mut self, plan: &Allocation) -> Result<(), BackendCompileError> {
-        let args = plan.args;
+        let site = plan.site;
+        let args = site.args;
+        if let Some(group) = self.field_group(site.dst)? {
+            for i in 0..args.roots {
+                let word = self.root_input(args, i)?;
+                self.builder
+                    .def_var(self.fields[group][usize::from(i)], word);
+            }
+            for (i, operand) in self.arguments(args.scalars)?.enumerate() {
+                let word = self.argument_bits(operand)?;
+                self.builder
+                    .def_var(self.fields[group][usize::from(args.roots) + i], word);
+            }
+            return self.retire_staged();
+        }
         if !self.plan.may_reserve {
-            return self.window_effect(plan.pc, args);
+            return self.window_effect(site.pc as usize, args);
         }
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
@@ -36,19 +50,19 @@ impl BodyLowering<'_> {
             offset += 8;
         }
         // The result may alias any argument. Commit after the last read.
-        self.store_root(plan.dst, slot)?;
+        self.store_root(site.dst, slot)?;
         self.retire_staged()?;
         self.recover(miss, |this| {
             this.stage_sources(args)?;
             this.consumer_inputs(args.scalars)?;
-            this.effect(plan.pc, [None, None], None)
+            this.effect(site.pc as usize, [None, None], None)
         })
     }
 
     fn reserve_slot(&mut self, plan: &Allocation, miss: Block) -> Value {
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
         self.require(reserve, miss);
-        if plan.requires_host_check {
+        if plan.site.requires_host_check {
             self.require_no_host_handles(miss);
         }
 

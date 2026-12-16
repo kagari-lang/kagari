@@ -393,7 +393,6 @@ fn allocation(
     if roots + scalars > Allocation::MAX_INPUTS {
         return None;
     }
-    let pc = site.pc as usize;
     let tail = match site.kind {
         ConstructorKind::Struct => NativeTail::Struct(body.epoch()),
         ConstructorKind::Variant(tag) => NativeTail::Variant(tag),
@@ -413,10 +412,10 @@ fn allocation(
         }
     };
     Some(Allocation {
-        pc,
-        requires_host_check: site.requires_host_check && roots != 0,
+        site: Constructor {
+            requires_host_check: site.requires_host_check && roots != 0,
+            ..site
+        },
         layout: GcHeap::native_layout(tail, [roots, scalars])?,
-        args: site.args,
-        dst: site.dst,
     })
 }

@@ -14,7 +14,7 @@ use kagari_exec::{
     jit::{JitInstruction, Transfer},
 };
 use kagari_runtime::{
-    compact::{Program, RuntimeLimits},
+    compact::{ExecutionError, Program, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 
@@ -618,4 +618,52 @@ fn field_stability_follows_each_declaration_and_receiver() {
     assert_eq!(actor.call(sum, (false, 0)).unwrap(), 0);
     assert_eq!(actor.call(sum, (true, 4)).unwrap(), 4 * (7 + 7) + 6);
     assert_eq!(actor.call(sum, (false, 4)).unwrap(), distinct);
+}
+
+#[test]
+fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let division = opcode_pc(&product, "make_meter", Opcode::NumericBinary);
+    let allocation = opcode_pc(&product, "make_meter", Opcode::MakeStruct);
+    let program = link_jit(product, &cancel);
+    let run = program.bind::<(i32, i32), i32>("run_meter").unwrap();
+    let across = program.bind::<(i32,), i32>("meter_across_call").unwrap();
+    let identity = program.bind::<(i32,), i32>("meter_identity").unwrap();
+    // Sample and the static Counter fit together. A material Meter
+    // would require another slot while its Sample is still live.
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 48,
+        ..Default::default()
+    });
+    actor.start_backend_observation();
+    let denied = actor.call(run, (3, 2)).unwrap_err();
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted), (2, 0));
+    let check_denied = |error: ExecutionError| {
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        let at = error.location().unwrap();
+        assert_eq!(at.function().declaration.name(), Some("make_meter"));
+        assert_eq!(at.word_pc(), allocation);
+    };
+    check_denied(denied);
+    let trap = actor.call(run, (3, 0)).unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = trap.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("make_meter"));
+    assert_eq!(at.word_pc(), division);
+    // Even with only field uses, inspect can collect between them.
+    check_denied(actor.call(across, (3,)).unwrap_err());
+    // Both arguments name the same object, whose identity is compared.
+    check_denied(actor.call(identity, (3,)).unwrap_err());
+    if EXECUTION_CANCELLATION {
+        check_denied(actor.call(run, (3, 2)).unwrap_err());
+    } else {
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(run, (3, 2)).unwrap(), 9 + 12 + 15);
+        assert_eq!(actor.jit_entries() - before, 1);
+    }
+    let mut roomy = program.runtime(Default::default());
+    assert_eq!(roomy.call(across, (3,)).unwrap(), 9 + 17 + 12);
+    assert_eq!(roomy.call(identity, (3,)).unwrap(), 7);
 }

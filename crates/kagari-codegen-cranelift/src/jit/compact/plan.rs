@@ -14,6 +14,7 @@ use kagari_codegen::{
     compact::{
         FrameExposure,
         effects::{self, Summary},
+        objects,
     },
     diagnostic::BackendCompileError,
 };
@@ -21,10 +22,13 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
         DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, NativeEffect, ScalarTerminator, Transfer,
+        JitCapacity, JitInstruction, JitSlot, NativeEffect, ScalarTerminator, Transfer,
     },
 };
-use std::slice;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    slice,
+};
 
 pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
@@ -63,6 +67,7 @@ pub(super) struct Plan {
     pub(super) may_reserve: bool,
     pub(super) expansion: Expansion,
     pub(super) summary: Summary,
+    pub(super) fields: BTreeMap<u16, usize>,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
     scalar_limit_exceeded: bool,
@@ -233,6 +238,7 @@ fn select_expansions<'a>(
 ) -> Result<Pending<'a>, BackendCompileError> {
     let mut remaining = REGION_BUDGET;
     let mut surviving = Vec::new();
+    let mut factories = Vec::new();
     for op in body.blocks.iter().flat_map(|b| &b.instructions) {
         check_cancel(cancel)?;
         let (sites, dynamic) = match op {
@@ -290,6 +296,9 @@ fn select_expansions<'a>(
                 let route = if commit == Commit::InOrder {
                     Call::Terminal
                 } else {
+                    if !dynamic && !effects.skipped && matches!(site.result, JitSlot::Root(_)) {
+                        factories.push((plan.calls.len(), site));
+                    }
                     plan.exposure = FrameExposure::DuringCall;
                     Call::Expand {
                         defer_entry: effects.prefix != 0,
@@ -302,6 +311,30 @@ fn select_expansions<'a>(
                 }
                 surviving.push((site, dynamic));
             }
+        }
+    }
+    if !factories.is_empty() {
+        let mut terminal = BTreeSet::new();
+        for &((pc, _), ref route) in &plans[i].calls {
+            check_cancel(cancel)?;
+            if matches!(route, Call::Terminal) {
+                terminal.insert(pc);
+            }
+        }
+        let replacements = objects::promote(
+            body,
+            bodies,
+            |index| &plans[index].summary,
+            i,
+            factories.into_iter(),
+            &terminal,
+            cancel,
+        )
+        .map_err(|_| internal_error("Compact native compilation cancelled"))?;
+        for object in replacements {
+            check_cancel(cancel)?;
+            plans[i].calls[object.producer].1 = Call::Terminal;
+            plans[i].fields.insert(object.home, object.words);
         }
     }
     Ok(Pending {
@@ -639,6 +672,8 @@ enum Commit {
 }
 
 struct RegionEffects {
+    // Replay may omit a trap prefix. Such a region cannot become terminal.
+    skipped: bool,
     has_loop: bool,
     // Conservative cost. A Unit store checks its index but emits no store.
     prefix: usize,
@@ -666,6 +701,7 @@ fn qualify(
         return None;
     }
     let mut effects = RegionEffects {
+        skipped: false,
         has_loop: false,
         prefix: 0,
     };
@@ -717,6 +753,7 @@ fn qualify(
             // numeric failure even in a block ending with an explicit trap.
             ref end if end.traps() => {
                 if commit != Commit::InOrder {
+                    effects.skipped |= !block.instructions.is_empty();
                     continue;
                 }
                 false
@@ -819,6 +856,7 @@ fn qualify(
                     };
                     let nested = qualify(bodies, plans, child, levels - 1, child_commit, budget, path)?;
                     effects.has_loop |= nested.has_loop;
+                    effects.skipped |= nested.skipped;
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>

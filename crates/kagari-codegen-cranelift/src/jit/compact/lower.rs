@@ -158,6 +158,7 @@ pub(super) fn define_linked(
         flow: Flow::new(&mut builder, body, cancel)?,
         root_base,
         root_bindings: Vec::new(),
+        fields: Vec::new(),
         sync_masks: Vec::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
         private_outgoing: declared.is_some_and(|core| core.framed())
@@ -323,6 +324,7 @@ struct BodyLowering<'a> {
     root_base: Option<Variable>,
     pending: Option<Variable>,
     root_bindings: Vec<Root>,
+    fields: Vec<Box<[Variable]>>,
     sync_masks: Vec<u64>,
     outgoing_refs: Range<u32>,
     private_outgoing: bool,

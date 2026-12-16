@@ -427,12 +427,9 @@ pub enum ConstructorKind {
 /// fits the header and both consecutive eight-byte tails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Allocation {
-    pub pc: usize,
-    /// A hit requires the activation to exclude Host capabilities.
-    pub requires_host_check: bool,
+    /// Retain the verified kind and evaluated inputs through linking.
+    pub site: Constructor,
     pub layout: AllocationLayout,
-    pub args: CallArgs,
-    pub dst: u32,
 }
 
 /// Linked header and request. A slot requiring extra Runtime metadata

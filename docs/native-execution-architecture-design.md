@@ -4968,6 +4968,89 @@ and seventeen SDK cases per ordinary, counted and cancellation
 build passed, including payloads, checked traps and retained calls.
 Implementation gates passed. CI and escape analysis remain open.
 
+### NA05 scalar replacement after expansion
+
+On `b3fe9726f` word 8 of vec_iter returns a fresh struct through
+two direct calls. Only word 11 uses it, as the receiver of next.
+The five receiver reads in next access three fields. The nested
+revision check receives the shared Vec, whose mutable state still
+matters. Each outer iteration paid for the cursor even though all
+these calls had expanded. The linker had discarded the verified
+constructor kind and the backend represented every return by a word.
+
+**From scratch** keep the [constructor](../crates/kagari-exec/src/jit.rs)
+through linking. After expansion selection, prove both private use and
+the absence of live stateful transfers. Follow the [MIR rule](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
+of accounting for every read. OpenJDK 17.0.7+7 C2 separates
+[escape and replacement](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/escape.cpp#L227-L302)
+and [records fields at safepoints](https://github.com/openjdk/jdk17u/blob/jdk-17.0.7%2B7/src/hotspot/share/opto/macro.cpp#L680-L810).
+Kagari has no reconstruction of an object at a collecting transfer.
+The [shared analysis](../crates/kagari-codegen/src/compact/objects.rs)
+intersects original live runs with remaining transfer points. A
+single-writer result may feed exact field operations and unchanged
+inputs of complete terminal expansions. Reject any unaccounted use,
+including a merge that loses the exact SSA definition. Keep real
+storage for Host checks, identity and reference stores. Limit this
+step to direct return chains with complete prefixes. Keep existing
+expansion budgets and decline any omitted trap code.
+
+The [caller](../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
+owns the three variables across returns and loop backedges. Initialize
+them at the original allocation. Commit the resulting region in order.
+There is no synthetic pointer, replay or independent root for this
+object. Ordinary field loads on the shared Vec keep their original
+semantics. See the [contract](spec/jit.md).
+
+**Evidence.** Same checked Release [protocol](#na05-enum-carriers-and-cursor-control)
+on M1 Max. Four alternating pairs. Identical KBC. All seven micro
+entries ran natively. Preparation summed to 381.91 / 389.50 ms,
+665,116 / 663,232 bytes. The collection image stayed at 137,792 bytes.
+Warm medians in µs, paired ratios and range follow.
+
+| Case | Before / after | Ratio and range |
+| --- | ---: | ---: |
+| vec_iter | 153.29 / 70.90 | 0.463 (0.456–0.472) |
+| vec_each | 184.08 / 187.29 | 1.012 (0.952–1.060) |
+| vec_get | 60.25 / 61.31 | 1.015 (0.990–1.107) |
+| vec_index | 48.10 / 48.29 | 1.006 (1.000–1.088) |
+| vec_push_pop | 781.96 / 783.19 | 1.002 (0.997–1.030) |
+| array_index | 24.60 / 25.06 | 1.023 (0.942–1.059) |
+| buffer_read | 31.94 / 32.13 | 1.006 (1.000–1.039) |
+| vec_std reserved | 5.35 / 5.71 | 1.074 (0.948–1.140) |
+| map_std full | 228.25 / 228.06 | 1.000 (0.994–1.008) |
+
+The active vec_iter body shrank from 1,208 to 884 bytes. The inner
+index is carried in x7. No cursor loads or stores remain. Separate
+counted checks gave 225,000, 6,254 / 4 objects, 200,160 / 160 bytes,
+151 / 0 reservation misses and 1 / 0 collections. Five controls
+matched routes and heap counts. vec_each still allocates 6,256
+objects. Its surviving for_each call consumes the cursor and a
+closure. The closure definition is visible at the outer site, lost
+at the callee's dispatch. Retain the reserved and access timing
+uncertainties. No control speedup claim.
+
+**Remaining gap.** Repeat the hand control with scalarized fields
+throughout, Cranelift 0.137.1 SpeedAndSize. Pass the next index as a
+second argument of the Option join. Direct control flow took 50.52 µs
+and 140 bytes. Packing the Option took 58.22 µs and 172 bytes. Add a
+branch before both loops, storing zero or the Vec pointer at bank
+offset eight, a word neither loop reads. Direct and packed now take
+57.57 / 68.65 µs and 212 / 244 bytes. Both reload the Guard and revision
+inside the loop as in Kagari. The [last-store join](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/alias_analysis.rs#L635-L688)
+loses identity across another merge. Preserve the knowledge that the
+loop cannot mutate these locations. Also carry the selected return
+edge through the caller's branch before choosing a packed word.
+
+**Local checks.** The [Meter case](../crates/kagari/tests/compact_jit/fields.rs)
+distinguishes elimination under a 48-byte quota from observation,
+a live transfer, identity and polled execution. It checks division
+before construction, the allocation fault PC, aliased loop updates and actor
+reuse. Twenty-five SDK cases each in ordinary, counted and cancellation
+builds passed. Four bytecode projection, eighteen backend and three
+library cases passed, covering staging, liveness, exact origins,
+Guard conflicts, replacement and invalidation. Fixture formatting
+and implementation gates passed. Full suites and platforms await CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

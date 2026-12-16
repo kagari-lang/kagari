@@ -569,6 +569,23 @@ field, call polls and current call selection. A guard miss
 must restore construction before the call, including its original fault
 location. Heap quotas charge actual storage only.
 
+Complete direct expansions can also return a fresh struct into
+private field variables. The [shared proof](../../crates/kagari-codegen/src/compact/objects.rs)
+requires a verified struct constructor with no Host check, a unique
+result definition, and all original uses accounted for as field
+accesses. A deferred argument must bind an unchanged input of a
+complete terminal expansion with the same use restrictions. Keep the
+object for identity, reference stores, unknown uses or any possible
+stateful transfer while live. Even a nonescaping object can hold the
+only reference to a child needed after collection.
+
+Each execution initializes the fields in evaluated argument order.
+The caller owns them across branches, loop iterations and expanded
+returns. They have no physical object word. Preserve checked effects
+and terminal failure locations, including before construction. Public
+observation and cancellable calls keep their ordinary material route.
+Recompute the proof for each installation.
+
 A linked Buffer operation must preserve vacant-slot faults, full-width
 bounds, storage and parking checks. Publish a loaded reference before
 retiring inputs. No miss may follow a committed write. A Buffer
