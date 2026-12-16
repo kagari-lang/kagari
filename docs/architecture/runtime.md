@@ -286,10 +286,10 @@ reference result. A failed status never consumes the PC/result. Later scheduler
 terminal arbitration retains this Return location without adding a Return poll.
 See [native return admission](../../crates/kagari-runtime/src/vm/jit.rs).
 
-Cargo features are additive; Web explicitly enables cancellation on Runtime/Std
-in source and artifact-only modes and on the SDK when present. Independent
-consumers must establish default-off behavior and native code without automatic
-cancellation helpers; workspace `--all-targets` feature unification cannot do so.
+Both Web products leave automatic cancellation off by default. Opting in
+forwards the feature to Runtime, Std and the SDK when present. Cargo features
+are additive. Verify default-off execution and the absence of automatic
+cancellation helpers in independent consumers outside workspace unification.
 Even an opted-in Worker cannot process a cancellation message while stuck in its
 own infinite loop; Playground Stop/Reset terminate and replace it. The
 [execution specification](../spec/execution.md) owns semantics and

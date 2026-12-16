@@ -104,11 +104,12 @@ absence of automatic checks with an independent consumer outside workspace/dev
 feature unification. A workspace `--all-targets` build is not evidence of a
 zero-check default path.
 
-The [Web manifest](../../crates/kagari-web/Cargo.toml) explicitly enables
-`cancellation` on Runtime and Std in both source and artifact-only products, and
-on the SDK when present. This does not let a message on the same Worker preempt an
-infinite loop: that Worker cannot process the message while executing it.
-Playground Stop/Reset still terminate and replace the Worker.
+The [Web manifest](../../crates/kagari-web/Cargo.toml) leaves `cancellation`
+off by default for both source and artifact-only products. Opting in forwards
+the feature to Runtime, Std and the SDK when present. Both modes retain
+compilation and queued or waiting task cancellation. A Worker executing an
+infinite loop cannot process its own cancellation message in either mode.
+Playground Stop/Reset terminate and replace the Worker.
 
 [IP15](../interpreter-performance-plan.md#ip15--allocation-driven-gc-and-opt-in-cancellation-in-progress)
 is the single implementation and validation owner for this contract.

@@ -13,13 +13,20 @@ import check_features
 
 
 WEB_ARTIFACT_GRAPH = """kagari-web v0.0.0|
+kagari-runtime v0.0.0|
+kagari-exec v0.0.0|
+"""
+WEB_SOURCE_GRAPH = WEB_ARTIFACT_GRAPH.replace(
+    "kagari-web v0.0.0|", "kagari-web v0.0.0|source"
+) + "kagari v0.0.0|source,stdlib\nkagari-compiler v0.0.0|source\nkagari-source v0.0.0|\n"
+WEB_ARTIFACT_CANCEL_GRAPH = """kagari-web v0.0.0|cancellation
 kagari-runtime feature "cancellation"
 kagari-runtime v0.0.0|cancellation
 kagari-exec feature "cancellation"
 kagari-exec v0.0.0|cancellation (*)
 """
-WEB_SOURCE_GRAPH = WEB_ARTIFACT_GRAPH.replace(
-    "kagari-web v0.0.0|", "kagari-web v0.0.0|source"
+WEB_SOURCE_CANCEL_GRAPH = WEB_ARTIFACT_CANCEL_GRAPH.replace(
+    "kagari-web v0.0.0|cancellation", "kagari-web v0.0.0|cancellation,source"
 ) + "kagari v0.0.0|cancellation,source,stdlib\nkagari-compiler v0.0.0|source\nkagari-source v0.0.0|\n"
 
 
@@ -89,14 +96,19 @@ class FeatureTests(unittest.TestCase):
 
     def test_web_graphs_select_only_production_wasm_features(self):
         with patch.object(check_features.subprocess, "check_output", side_effect=[
-            WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH,
+            WEB_SOURCE_GRAPH,
+            WEB_ARTIFACT_GRAPH,
+            WEB_SOURCE_CANCEL_GRAPH,
+            WEB_ARTIFACT_CANCEL_GRAPH,
         ]) as tree:
             check_features.check_web_cancellation_boundaries(self.output)
 
-        self.assertEqual(tree.call_count, 2)
+        self.assertEqual(tree.call_count, 4)
         for index, (label, features, graph) in enumerate((
             ("source", ["--features", "source"], WEB_SOURCE_GRAPH),
             ("artifact-only", [], WEB_ARTIFACT_GRAPH),
+            ("source-cancellation", ["--features", "source,cancellation"], WEB_SOURCE_CANCEL_GRAPH),
+            ("artifact-only-cancellation", ["--features", "cancellation"], WEB_ARTIFACT_CANCEL_GRAPH),
         )):
             with self.subTest(label=label):
                 call = tree.call_args_list[index]
@@ -108,18 +120,26 @@ class FeatureTests(unittest.TestCase):
                 self.assertEqual(call.kwargs["timeout"], 120)
                 self.assertEqual((self.output / f"web-{label}-cancellation-graph.log").read_text(), graph)
 
-    def test_web_rejects_disabled_actual_features_and_artifact_frontend_leaks(self):
+    def test_web_rejects_unexpected_or_missing_cancellation_and_artifact_frontend_leaks(self):
         # Feature-edge labels alone must not stand in for the resolved package mode.
         cases = (
-            (WEB_ARTIFACT_GRAPH.replace("kagari-runtime v0.0.0|cancellation", "kagari-runtime v0.0.0|"),
-             "kagari-runtime.*cancellation disabled"),
-            (WEB_ARTIFACT_GRAPH.replace("kagari-exec v0.0.0|cancellation", "kagari-exec v0.0.0|"),
-             "kagari-exec.*cancellation disabled"),
-            (WEB_ARTIFACT_GRAPH + "kagari-source v0.0.0|\n", "frontend dependencies"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_CANCEL_GRAPH], "kagari-runtime.*cancellation unexpectedly enabled"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH + "kagari-source v0.0.0|\n"], "frontend dependencies"),
+            ([
+                WEB_SOURCE_GRAPH,
+                WEB_ARTIFACT_GRAPH,
+                WEB_SOURCE_CANCEL_GRAPH,
+                WEB_ARTIFACT_CANCEL_GRAPH.replace("kagari-runtime v0.0.0|cancellation", "kagari-runtime v0.0.0|"),
+            ], "kagari-runtime.*cancellation disabled"),
+            ([
+                WEB_SOURCE_GRAPH,
+                WEB_ARTIFACT_GRAPH,
+                WEB_SOURCE_CANCEL_GRAPH,
+                WEB_ARTIFACT_CANCEL_GRAPH.replace("kagari-exec v0.0.0|cancellation", "kagari-exec v0.0.0|"),
+            ], "kagari-exec.*cancellation disabled"),
         )
-        for artifact_graph, message in cases:
+        for graphs, message in cases:
             with self.subTest(message=message), \
-                    patch.object(check_features.subprocess, "check_output", side_effect=[
-                        WEB_SOURCE_GRAPH, artifact_graph,
-                    ]), self.assertRaisesRegex(AssertionError, message):
+                    patch.object(check_features.subprocess, "check_output", side_effect=graphs), \
+                    self.assertRaisesRegex(AssertionError, message):
                 check_features.check_web_cancellation_boundaries(self.output)

@@ -165,7 +165,13 @@ def check_web_cancellation_boundaries(output: Path) -> None:
         "kagari-compiler", "kagari-mir", "kagari-codegen", "kagari-codegen-cranelift",
         "kagari-codegen-llvm",
     }
-    for label, features in (("source", ("--features", "source")), ("artifact-only", ())):
+    cases = (
+        ("source", ("--features", "source"), False, True),
+        ("artifact-only", (), False, False),
+        ("source-cancellation", ("--features", "source,cancellation"), True, True),
+        ("artifact-only-cancellation", ("--features", "cancellation"), True, False),
+    )
+    for label, features, expect_cancel, expect_source in cases:
         graph = subprocess.check_output([
             "cargo", "tree", "--locked", "--offline", "-p", "kagari-web",
             "--no-default-features", *features, "--target", "wasm32-unknown-unknown",
@@ -180,12 +186,16 @@ def check_web_cancellation_boundaries(output: Path) -> None:
                     feature_names.removesuffix(" (*)").split(","))
         assert "kagari-web" in enabled, (label, "missing Web graph root")
         for package in ("kagari-runtime", "kagari-exec"):
-            assert "cancellation" in enabled.get(package, set()), (label, package, "cancellation disabled")
-        if label == "artifact-only":
-            assert not frontend & enabled.keys(), (label, "frontend dependencies", frontend & enabled.keys())
-        else:
+            has_cancel = "cancellation" in enabled.get(package, set())
+            if expect_cancel:
+                assert has_cancel, (label, package, "cancellation disabled")
+            else:
+                assert not has_cancel, (label, package, "cancellation unexpectedly enabled")
+        if expect_source:
             assert {"kagari", "kagari-compiler", "kagari-source"} <= enabled.keys(), (label, "missing source graph")
-    print("Web source and frontend-free artifact graphs force Runtime/Exec cancellation", flush=True)
+        else:
+            assert not frontend & enabled.keys(), (label, "frontend dependencies", frontend & enabled.keys())
+    print("Web source and frontend-free artifact graphs keep cancellation opt-in", flush=True)
 
 
 def check_crate_boundaries(output: Path = OUTPUT) -> None:

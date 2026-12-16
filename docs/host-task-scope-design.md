@@ -108,11 +108,10 @@ allocation-driven GC creates a scheduling slice.
 J07 allows eligible synchronous JIT calls during unobserved drives in JIT
 installations. Async resumes, whole observed drives and AOT scheduling remain
 interpreted; synchronous reentry inherits that capability. No native suspension,
-`yield_now` or shared-memory browser cancellation is added. Web explicitly enables
-cancellation for Runtime and Std in both source and artifact-only products, and
-for the SDK when present. That cannot make a same-Worker message preempt an infinite
-loop. Playground Stop/Reset still terminate and replace the Worker instead of
-waiting for it to process a message.
+`yield_now` or shared-memory browser cancellation is added. Both Web products
+use [opt-in execution cancellation](spec/execution.md#opt-in-execution-cancellation).
+A Worker running an infinite loop cannot process its own cancellation message
+in either mode. Playground Stop/Reset terminate and replace the Worker.
 
 An Actor can interleave business messages with notifications that request another
 drive, but a CPU-bound drive does not yield periodically to that mailbox. Re-arm

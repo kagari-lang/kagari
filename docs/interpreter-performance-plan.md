@@ -694,11 +694,13 @@ new build-fingerprint framework.
 
 **Validation plan:** regenerate Core then Std because old images contain Poll;
 exercise small, distinct allocation/GC-root and native return scenarios. Verify
-both default and opt-in cancellation execution using isolated consumers to avoid
-Cargo feature unification by the Web dependency. Web explicitly enables
-cancellation for source and artifact-only modes. Native lowering checks must
-prove default loop/return code has no cancellation helper calls and both modes
-preserve exact fault/result PCs. AOT rejects mode mismatches before loading.
+both default and opt-in execution using isolated consumers. Check Web source
+and artifact-only graphs with cancellation off by default and explicitly on.
+Require Runtime, Exec and Std in all four graphs and the SDK only with source.
+Check actual resolved features and keep artifact-only builds frontend-free.
+Verify that default loop and return code contains no cancellation helpers.
+Both modes must preserve the exact fault and result PCs. AOT rejects mode
+mismatches before loading.
 Run focused tests plus workspace Clippy, structure, formatting and diff checks;
 full workspace and exhaustive backend/platform matrices remain CI-only. No
 speedup is claimed without a separate matched measurement.
