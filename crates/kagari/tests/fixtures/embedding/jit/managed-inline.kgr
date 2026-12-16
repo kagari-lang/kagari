@@ -76,7 +76,10 @@ mod records {
     pub fn forward(counter: Counter, slots: [i32], index: u64, extra: bool) {
         guarded(counter, counter, slots, index, extra);
     }
-    pub fn exchange(first: Counter, other: Counter, slots: [i32], index: u64) {
+    pub struct Output {
+        pub var saved: [i32],
+    }
+    pub fn exchange(first: Counter, other: Counter, slots: [i32], index: u64, output: Output) {
         first.value += 1;
         first.value += 2;
         slots[index] = other.value;
@@ -87,6 +90,7 @@ mod records {
         } else {
             99
         };
+        output.saved = slots;
     }
 }
 
@@ -147,9 +151,9 @@ pub fn replace(alias: bool, index: u64) -> i32 {
     } else {
         records::SPARE
     };
-    val slots = [0];
-    records::exchange(first, other, slots, index);
-    slots[0]
+    val output = records::Output { saved: [-1] };
+    records::exchange(first, other, [0], index, output);
+    output.saved[0]
 }
 
 pub fn write_read(value: i32, divisor: i32) -> i32 {

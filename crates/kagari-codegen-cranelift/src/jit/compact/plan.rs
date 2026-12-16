@@ -839,11 +839,11 @@ fn infallible_suffix<'a>(
                         operation: EnumOp::Construct { .. },
                         ..
                     } => {}
-                    // Exact scalar stores emit only a payload write. A root
-                    // store, variant or array access can still take a miss.
+                    // Projected field stores commit without a miss.
+                    // Variant and array accesses still need their guards.
                     JitInstruction::Field {
                         layout,
-                        transfer: Transfer::WriteScalar(_),
+                        transfer: Transfer::WriteScalar(_) | Transfer::WriteRoot(_),
                         ..
                     } if matches!(
                         layout.shape,
