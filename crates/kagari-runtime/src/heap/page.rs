@@ -119,10 +119,8 @@ impl PagePool {
 
 struct Page {
     block: Block,
-    // The current free word owns occupancy until it fills, the class
-    // changes active page or marking starts. WORDS means a full page.
+    // First word with space, or WORDS for a full page.
     word: usize,
-    free: u64,
 }
 
 impl Page {
@@ -134,13 +132,7 @@ impl Page {
                 .cast::<PageHeader>()
                 .write(PageHeader::new(class))
         };
-        let mut page = Self {
-            block,
-            word: 0,
-            free: 0,
-        };
-        page.seek_free_word();
-        page
+        Self { block, word: 0 }
     }
 
     fn header(&self) -> &PageHeader {
@@ -153,20 +145,22 @@ impl Page {
         unsafe { &mut *self.block.base().cast() }
     }
 
-    fn take_bit(&mut self, stride: usize) -> GcPtr {
-        let word = self.word;
-        debug_assert!(word < WORDS && self.free != 0);
-        debug_assert_eq!(stride, usize::from(self.header().slot_size));
-        let bit = self.free.trailing_zeros() as usize;
-        self.free &= self.free - 1;
-        let index = word * MASK_BITS + bit;
-        // SAFETY: the owning class supplies its stride. The free bits
-        // cover only complete slots of this class within the page.
-        unsafe { self.block.slot_ptr(DATA_OFFSET + index * stride) }
+    fn free_bits(&self) -> u64 {
+        let header = self.header();
+        header.valid_bits(self.word) & !header.occupied[self.word]
     }
 
-    fn commit_word(&mut self) {
-        let (word, free) = (self.word, self.free);
+    fn active_word(&self) -> ActiveWord {
+        let free = self.free_bits();
+        debug_assert_ne!(free, 0);
+        let offset = self.word * MASK_BITS * usize::from(self.header().slot_size);
+        // SAFETY: a nonempty word begins at a complete slot in this page.
+        let base = unsafe { self.block.slot_ptr(DATA_OFFSET + offset) };
+        ActiveWord { base, free }
+    }
+
+    fn commit_word(&mut self, free: u64) {
+        let word = self.word;
         let header = self.header_mut();
         // The active word is exact, including holes from the last sweep.
         let occupied = header.valid_bits(word) & !free;
@@ -175,12 +169,7 @@ impl Page {
     }
 
     fn seek_free_word(&mut self) {
-        while self.word < WORDS {
-            let header = self.header();
-            self.free = header.valid_bits(self.word) & !header.occupied[self.word];
-            if self.free != 0 {
-                return;
-            }
+        while self.word < WORDS && self.free_bits() == 0 {
             self.word += 1;
         }
     }
@@ -221,11 +210,19 @@ impl Page {
     }
 }
 
+// The sole uncommitted occupancy word in a class. The base names the
+// first slot it describes, independent of moves of the page owner.
+struct ActiveWord {
+    base: GcPtr,
+    free: u64,
+}
+
 #[derive(Default)]
 struct Class {
     pages: Vec<Page>,
     // Available pages are a prefix; allocation never scans full pages.
     available: usize,
+    active: Option<ActiveWord>,
 }
 
 impl Class {
@@ -245,32 +242,49 @@ impl Class {
             let last = self.pages.len() - 1;
             self.pages.swap(0, last);
             self.available = 1;
+            self.activate();
         }
-        Ok(self.take_slot(class))
+        Ok(self.take_slot(class).expect("available page"))
     }
 
-    fn take_slot(&mut self, class: usize) -> GcPtr {
-        let page = &mut self.pages[self.available - 1];
-        let ptr = page.take_bit(SLOT_SIZES[class]);
-        if page.free == 0 {
-            Self::advance(page, &mut self.available);
+    fn activate(&mut self) {
+        self.active = self.pages[..self.available].last().map(Page::active_word);
+    }
+
+    fn take_slot(&mut self, class: usize) -> Option<GcPtr> {
+        let word = self.active.as_mut()?;
+        debug_assert_ne!(word.free, 0);
+        debug_assert_eq!(
+            usize::from(self.pages[self.available - 1].header().slot_size),
+            SLOT_SIZES[class]
+        );
+        let bit = word.free.trailing_zeros() as usize;
+        word.free &= word.free - 1;
+        // SAFETY: the mask covers only complete slots of this class.
+        // The page stays attached through the last allocation in it.
+        let ptr = unsafe { word.base.word_slot(bit * SLOT_SIZES[class]) };
+        if word.free == 0 {
+            self.advance();
         }
-        ptr
+        Some(ptr)
     }
 
     // Only an exhausted word can change the active page. Publish it
     // before selecting the next word or returning to the available prefix.
     #[inline(never)]
-    fn advance(page: &mut Page, available: &mut usize) {
-        page.commit_word();
+    fn advance(&mut self) {
+        let page = &mut self.pages[self.available - 1];
+        page.commit_word(0);
         page.word += 1;
         page.seek_free_word();
         if page.is_full() {
-            *available -= 1;
+            self.available -= 1;
         }
+        self.activate();
     }
 
     fn sweep(&mut self, pool: Option<&PagePool>, available_bytes: &mut usize) -> usize {
+        self.active = None;
         self.available = 0;
         let mut empty = 0;
         let mut bytes = 0;
@@ -302,13 +316,14 @@ impl Class {
             }
             index += 1;
         }
+        self.activate();
         bytes
     }
 
     // Only the last available page can have an uncommitted word.
     fn commit_active(&mut self) {
-        if self.available != 0 {
-            self.pages[self.available - 1].commit_word();
+        if let Some(word) = &self.active {
+            self.pages[self.available - 1].commit_word(word.free);
         }
     }
 
@@ -326,6 +341,7 @@ impl Class {
             self.pages.swap(index, self.available);
             self.available += 1;
         }
+        self.activate();
     }
 }
 
@@ -347,8 +363,7 @@ impl Classes {
 
     #[inline]
     pub(super) fn existing(&mut self, class: usize) -> Option<GcPtr> {
-        let current = &mut self.0[class];
-        (current.available != 0).then(|| current.take_slot(class))
+        self.0[class].take_slot(class)
     }
 
     pub(super) fn allocate(

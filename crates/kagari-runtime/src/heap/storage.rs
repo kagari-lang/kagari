@@ -487,6 +487,14 @@ pub(super) struct GcPtr(NonNull<ObjHeader>);
 unsafe impl Send for GcPtr {}
 
 impl GcPtr {
+    /// The offset from this word's first slot must select a complete
+    /// slot in the same attached page with the owning class's stride.
+    pub(super) unsafe fn word_slot(self, offset: usize) -> Self {
+        debug_assert!(self.page().1 + offset <= PAGE_BYTES - size_of::<ObjHeader>());
+        // SAFETY: the caller selected a valid bit within this allocation.
+        Self(unsafe { self.0.byte_add(offset) })
+    }
+
     /// Initialize the complete matching layout in exclusive, uninitialized storage.
     pub(super) unsafe fn initialize(
         self,
