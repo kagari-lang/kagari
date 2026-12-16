@@ -13,6 +13,7 @@ import check_features
 
 
 WEB_ARTIFACT_GRAPH = """kagari-web v0.0.0|
+kagari-stdlib v0.0.0|
 kagari-runtime v0.0.0|
 kagari-exec v0.0.0|
 """
@@ -20,6 +21,7 @@ WEB_SOURCE_GRAPH = WEB_ARTIFACT_GRAPH.replace(
     "kagari-web v0.0.0|", "kagari-web v0.0.0|source"
 ) + "kagari v0.0.0|source,stdlib\nkagari-compiler v0.0.0|source\nkagari-source v0.0.0|\n"
 WEB_ARTIFACT_CANCEL_GRAPH = """kagari-web v0.0.0|cancellation
+kagari-stdlib v0.0.0|cancellation
 kagari-runtime feature "cancellation"
 kagari-runtime v0.0.0|cancellation
 kagari-exec feature "cancellation"
@@ -123,6 +125,15 @@ class FeatureTests(unittest.TestCase):
     def test_web_rejects_unexpected_or_missing_cancellation_and_artifact_frontend_leaks(self):
         # Feature-edge labels alone must not stand in for the resolved package mode.
         cases = (
+            ([WEB_SOURCE_GRAPH.replace("kagari-exec v0.0.0|", "")], "kagari-exec.*missing package"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH.replace("kagari-stdlib v0.0.0|", "")],
+             "kagari-stdlib.*missing package"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH,
+              WEB_SOURCE_CANCEL_GRAPH.replace("|cancellation,source,stdlib", "|source,stdlib")],
+             "kagari.*cancellation disabled"),
+            ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH,
+              WEB_SOURCE_CANCEL_GRAPH.replace("kagari-stdlib v0.0.0|cancellation", "kagari-stdlib v0.0.0|")],
+             "kagari-stdlib.*cancellation disabled"),
             ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_CANCEL_GRAPH], "kagari-runtime.*cancellation unexpectedly enabled"),
             ([WEB_SOURCE_GRAPH, WEB_ARTIFACT_GRAPH + "kagari-source v0.0.0|\n"], "frontend dependencies"),
             ([

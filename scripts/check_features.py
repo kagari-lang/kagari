@@ -185,8 +185,12 @@ def check_web_cancellation_boundaries(output: Path) -> None:
                 enabled.setdefault(package.split()[0], set()).update(
                     feature_names.removesuffix(" (*)").split(","))
         assert "kagari-web" in enabled, (label, "missing Web graph root")
-        for package in ("kagari-runtime", "kagari-exec"):
-            has_cancel = "cancellation" in enabled.get(package, set())
+        required = ["kagari-runtime", "kagari-exec", "kagari-stdlib"]
+        if expect_source:
+            required.append("kagari")
+        for package in required:
+            assert package in enabled, (label, package, "missing package")
+            has_cancel = "cancellation" in enabled[package]
             if expect_cancel:
                 assert has_cancel, (label, package, "cancellation disabled")
             else:

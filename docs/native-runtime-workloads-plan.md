@@ -93,6 +93,16 @@ Report fixed and live installations separately. Verify the live route for
 official cases and ordinary shared structs, including CD's vectors. Separate
 manual rewrites, value types and hand-written controls from every score.
 
+**Local result, 2026-12-16, `f905f8a65` with checker changes.** Main was
+still `e804b5469`. The negative checker cases exposed missing packages
+passing as disabled. The checker now requires Runtime, Exec and Std in
+all four resolved graphs and the SDK in both source graphs. The three
+Python tests, four real wasm32 graphs and four `kagari-web --lib` runs
+passed (11 source and 8 artifact tests in each cancellation mode).
+Both default-off WASM products built with wasm-bindgen 0.2.129. The
+infinite-loop Worker stop/reset case passed in Chrome 158. This exercises
+Worker replacement. Same-Worker preemption was outside this check.
+
 ## W2. Remove integer iteration overhead at the source
 
 Keep the six existing Native range representations and [Script cursors](../library/core/core/ops.kgr).
