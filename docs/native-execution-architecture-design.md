@@ -5435,6 +5435,65 @@ and 0.947/1.024 for reserved vec_std. Carry the cumulative VM cost.
 The same eight micro KBCs retained 422036 native bytes, with total
 preparation medians of 251.32 and 251.80 ms.
 
+### NA05 entry and synchronous return
+
+**Decision.** From scratch select the implementation on admission, before
+borrowing interpreter registers. OpenJDK 25
+[JavaCalls](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/runtime/javaCalls.cpp#L349-L382)
+can enter compiled code with interpreter-shaped arguments because
+[Method](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/method.cpp#L1270-L1287)
+publishes the adapter. Kagari selects against the admitted lease and
+publication. It cannot replace retained bodies by reading a global
+current pointer. Keep the tier sample once per drive, the debugger in
+control and actual stack headroom checked immediately before entry.
+
+For `kernel(p, p, x)`, the old driver saved interpreter state before
+trying native code, even when the entire invocation completed natively.
+Moving selection to a separate loop introduced a second large result
+transfer on every interpreter return (139 → 145 ns). Instead share one
+entry operation between the initial frame and new callees. A returning
+child hands back to the existing interpreter. A waking task continues
+at its saved PC. Only the task driver can forward Waiting. A synchronous
+caller consumes raw results and rejects suspension. Only conversion to
+an external value checks reference escape and registers a root.
+Pass the current script target and staged windows unchanged through
+self-tail selection, substitution and full admission. A retained caller
+selects a fresh ordinary target. Exact helpers still use their own lease.
+Native eligibility is still consulted at reservation and invocation.
+
+**Evidence.** Same Release protocol, machine and stripped input as
+[the selected helper](#na05-selected-helper-and-the-second-field-read).
+AArch64 synchronous driver frames above native invocation, excluding
+Execution::run and try_run_native, 192 + 592 → 192 bytes against
+`ce08d1252`. Interpreted entry still needs 640 more, 48 above the
+previous combined interpreter. Against `9a453aed1`, ten alternating
+pairs, VM 139 → 136 ns (0.965–0.993), JIT 95 → 89 ns (0.917–0.937).
+Decode/verify 180 → 179 µs, VM link 79 → 75 µs, JIT link with compilation
+1.040 → 1.024 ms. Driver peak RSS VM 14.87 → 14.76 MB and JIT
+16.81 → 16.56 MB. Eight-pair x+15 control VM 68 → 66 ns, JIT
+98 → 92 ns. Varying argument padding still gives JIT samples up to
+118 ns for the kernel. No claim of layout independence.
+
+Against `ce08d1252`, four-pair JIT/VM ratios for full map_chain
+0.998/1.007, replace 1.000/1.006, full map_std 1.001/0.989 and
+reserved vec_std 0.977/0.987. Eight matched micro artifacts,
+422036 native bytes both, preparation totals 250.03 / 250.65 ms.
+Directly against `9b4e5a6b2`, full map_std and reserved vec_std VM
+ratios 0.999/0.999, but full map_chain 1.022/1.057 and replace
+1.044/1.074 JIT/VM. In a stripped standalone Chain, guarded placement
+adds a MoveScalar at word 11 to both insert and get on the first hit.
+MIR forwards the initial index to the header via the new preheader.
+Investigate Compact interval allocation separately from speculative
+native loads on that exit.
+
+Focused runtime tests passed for failed reservations, self-tail calls,
+guards, GC, reentry, reference escapes, debug and retained resume.
+SDK async VM and counted JIT cases plus counted and cancellation
+native cases passed, including stack exhaustion, cold initializers
+and internal scoped returns followed by rejected external escape.
+Local structure, formatting, workspace Clippy and diff checks passed.
+Broader suites and platform matrices remain with CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

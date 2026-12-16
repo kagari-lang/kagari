@@ -19,6 +19,7 @@ use crate::{
     heap::{GcHeap, GcSlot},
     vm::{
         Argument, Returned, RuntimeLimits, Vm,
+        call::ScriptCall,
         jit::{invoke_effect_for_test, invoke_poll_for_test},
         native::guard::GuardOperation::{Leave, Probe},
         tests::{assert_idle, interpolation::root_string, parameter},
@@ -255,12 +256,11 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let caller = *caller;
         let call = body.instruction(call_pc as usize);
         execution
-            .call(
-                caller,
-                body,
-                repeat_ref,
-                [call.a(), call.b()],
+            .admit_script_call(
+                execution.call_handoff(caller, [call.a(), call.b()]),
+                ScriptCall::direct(image, repeat_ref).unwrap(),
                 ResultSlot::Ref(1),
+                false,
             )
             .unwrap();
         let [caller, callee] = execution.scratch.frames.as_slice() else {

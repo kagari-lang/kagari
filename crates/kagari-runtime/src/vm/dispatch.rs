@@ -29,7 +29,7 @@ use kagari_types::{
 
 use super::{
     Execution, Fault, FaultOrigin, ReturnTo, Returned, RunOutcome,
-    call::{CallHandoff, CallPrefix},
+    call::{CallHandoff, CallPrefix, ScriptCall},
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
@@ -38,52 +38,75 @@ use crate::code::ExecPc;
 
 pub(super) enum FrameEffect {
     Continue,
-    EnteredInitializer,
     EnteredFrame,
     Waiting(PendingAwait),
 }
 
-/// Whether the result crosses an escape boundary or stays in the VM banks.
-#[derive(Clone, Copy)]
-pub(super) enum ReturnBoundary {
-    External,
-    Internal,
-}
-
 impl Execution<'_> {
-    pub(super) fn drive_from(
+    pub(super) fn drive_task(
         &mut self,
-        floor: usize,
         fault_origin: &mut FaultOrigin,
         debug: Option<DebugDispatch<'_, '_>>,
         fresh_frame: bool,
     ) -> Result<RunOutcome, Fault> {
-        match self.drive_until_boundary(
-            floor,
-            ReturnBoundary::External,
-            fault_origin,
-            debug,
-            fresh_frame,
-        )? {
-            RunOutcome::Complete(returned) => {
-                let frame = *self.scratch.frames.last().expect("returning frame");
-                self.finish(frame, returned).map(RunOutcome::Complete)
-            }
+        match self.drive_until_boundary(0, fault_origin, debug, fresh_frame)? {
+            RunOutcome::Complete(returned) => self.finish(returned).map(RunOutcome::Complete),
             RunOutcome::Waiting(pending) => Ok(RunOutcome::Waiting(pending)),
+        }
+    }
+
+    #[inline]
+    pub(super) fn run_sync(
+        &mut self,
+        floor: usize,
+        fault_origin: &mut FaultOrigin,
+    ) -> Result<Returned, Fault> {
+        match self.drive_until_boundary(floor, fault_origin, None, true) {
+            Ok(RunOutcome::Complete(returned)) => Ok(returned),
+            Ok(RunOutcome::Waiting(_)) => Err(Fault::SuspensionUnavailable),
+            Err(fault) => Err(fault),
         }
     }
 
     /// Drives frames above `floor`, leaving the completing frame and its banks
     /// live for the caller's return handoff.
-    pub(super) fn drive_until_boundary(
+    #[inline(always)]
+    fn drive_until_boundary(
         &mut self,
         floor: usize,
-        boundary: ReturnBoundary,
         fault_origin: &mut FaultOrigin,
-        mut debug: Option<DebugDispatch<'_, '_>>,
-        mut fresh_frame: bool,
+        debug: Option<DebugDispatch<'_, '_>>,
+        fresh_frame: bool,
     ) -> Result<RunOutcome<Returned>, Fault> {
         let native_enabled = debug.is_none() && self.native_enabled(fresh_frame);
+        if fresh_frame && let Some(returned) = self.enter_frame(native_enabled, fault_origin)? {
+            return Ok(RunOutcome::Complete(returned));
+        }
+        self.interpret(floor, fault_origin, debug, native_enabled)
+    }
+
+    // A newly admitted frame either completes here or starts interpretation.
+    // A resumed caller or parked task must never replay this selection.
+    #[inline]
+    fn enter_frame(
+        &mut self,
+        native_enabled: bool,
+        fault_origin: &mut FaultOrigin,
+    ) -> Result<Option<Returned>, Fault> {
+        if native_enabled && let Some(returned) = self.try_run_native(fault_origin)? {
+            return Ok(Some(returned));
+        }
+        self.observe_interpreted();
+        Ok(None)
+    }
+
+    fn interpret(
+        &mut self,
+        floor: usize,
+        fault_origin: &mut FaultOrigin,
+        mut debug: Option<DebugDispatch<'_, '_>>,
+        native_enabled: bool,
+    ) -> Result<RunOutcome<Returned>, Fault> {
         let observing = self.observation.is_some();
         let batch = {
             let eligible = debug.is_none() && self.host.is_none();
@@ -91,21 +114,7 @@ impl Execution<'_> {
             let eligible = eligible && self.before_instruction.is_none();
             eligible
         };
-
-        // Reloading a frame after a return or an await does not make it fresh.
         'frame: loop {
-            if fresh_frame {
-                fresh_frame = false;
-                if native_enabled && let Some(returned) = self.try_run_native(fault_origin)? {
-                    if self.scratch.frames.len() == floor + 1 {
-                        return self.complete_boundary(returned, boundary);
-                    }
-                    let frame = *self.scratch.frames.last().expect("returning native frame");
-                    self.return_to_caller(frame, returned)?;
-                } else if observing {
-                    self.observe_interpreted();
-                }
-            }
             // Only the bank bases of this snapshot survive a step. Read the
             // live frame for the current PC and return or guard metadata.
             let mut frame = *self.scratch.frames.last().expect("active compact frame");
@@ -369,36 +378,26 @@ impl Execution<'_> {
                         poll!({});
                         let slot =
                             FunctionRef::new(instruction.extension().function_target() as usize);
+                        let target = ScriptCall::direct(image, slot).expect("linked direct target");
                         let bases = [instruction.a(), instruction.b()];
                         if instruction.is_self_tail()
                             && debug.is_none()
                             && let Some(entry) =
-                                self.restart_self_tail(caller, body, slot, bases[1])
+                                self.restart_self_tail(caller, body, target.index, bases[1])
                         {
                             registers = self.scratch.registers(frame);
                             suffix = body.suffix(entry);
                             continue;
                         }
                         let result = instruction.direct_result().expect("verified direct result");
-                        // Reuse the selected body only across this transfer.
-                        // Growth, leases and native preflight stay with `call`;
-                        // its fallible result carries drop glue.
-                        let entered = 'direct: {
-                            if caller.image != 0 {
-                                break 'direct None;
-                            }
-                            let Some(index) = self.image.body_index(slot) else {
-                                break 'direct None;
-                            };
-                            if native_enabled
-                                && self.select_native_entry(&image.code, index).is_some()
-                            {
-                                break 'direct None;
-                            }
-                            let Some(callee) = image.code.body(index) else {
-                                break 'direct None;
-                            };
-                            let handoff = CallHandoff::new(body, caller, bases);
+                        let handoff = CallHandoff::new(body, caller, bases);
+                        let callee = target.body;
+                        if caller.image == 0
+                            && !(native_enabled
+                                && self
+                                    .select_native_entry(&image.code, target.index)
+                                    .is_some())
+                        {
                             if instruction.dispatch != Word(CallDirect)
                                 && batch
                                 && !observing
@@ -441,22 +440,24 @@ impl Execution<'_> {
                                     _ => {}
                                 }
                             }
-                            handoff
-                                .try_enter_direct(self.scratch, index, callee, result, self.limits)
-                                .map(|frame| (frame, callee))
-                        };
-                        if let Some((entered, callee)) = entered {
-                            if observing {
-                                self.observe_interpreted();
+                            if let Some(entered) = handoff.try_enter_direct(
+                                self.scratch,
+                                target.index,
+                                callee,
+                                result,
+                                self.limits,
+                            ) {
+                                if observing {
+                                    self.observe_interpreted();
+                                }
+                                resume!(entered, entered.pc, callee);
                             }
+                        }
+                        let entered = self.admit_script_call(handoff, target, result, false)?;
+                        if !native_enabled && !observing {
                             resume!(entered, entered.pc, callee);
                         }
-                        let entered = self.call(caller, body, slot, bases, result)?;
-                        fresh_frame = native_enabled || observing;
-                        if fresh_frame || entered.image != 0 {
-                            continue 'frame;
-                        }
-                        resume!(entered, entered.pc);
+                        break 'dispatch;
                     }
                     Word(Opcode::CallInterface) => {
                         let caller = self.publish_pc(pc);
@@ -474,8 +475,7 @@ impl Execution<'_> {
                                 resume!(entered, entered.pc);
                             }
                             InterfaceDispatch::Script => {
-                                fresh_frame = native_enabled || observing;
-                                continue 'frame;
+                                break 'dispatch;
                             }
                         }
                     }
@@ -491,8 +491,7 @@ impl Execution<'_> {
                             resume!(entered, entered.pc);
                         }
                         self.call_closure(body, instruction, false)?;
-                        fresh_frame = native_enabled || observing;
-                        continue 'frame;
+                        break 'dispatch;
                     }
                     Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let returned = match op {
@@ -504,7 +503,7 @@ impl Execution<'_> {
 
                         if self.scratch.frames.len() == floor + 1 {
                             self.publish_pc(pc);
-                            return self.complete_boundary(returned, boundary);
+                            return Ok(RunOutcome::Complete(returned));
                         }
                         // The common return stays inside the active image and
                         // addresses a caller register: pop, restore the caller's
@@ -595,13 +594,8 @@ impl Execution<'_> {
                             FrameEffect::Continue => {
                                 registers = self.scratch.registers(frame);
                             }
-                            FrameEffect::EnteredInitializer => {
-                                fresh_frame = native_enabled || observing;
-                                continue 'frame;
-                            }
                             FrameEffect::EnteredFrame => {
-                                fresh_frame = native_enabled || observing;
-                                continue 'frame;
+                                break 'dispatch;
                             }
                             FrameEffect::Waiting(pending) => {
                                 return Ok(RunOutcome::Waiting(pending));
@@ -611,18 +605,11 @@ impl Execution<'_> {
                 }
                 suffix = remaining;
             }
+            if let Some(returned) = self.enter_frame(native_enabled, fault_origin)? {
+                let frame = *self.scratch.frames.last().expect("returning native callee");
+                self.return_to_caller(frame, returned)?;
+            }
         }
-    }
-
-    fn complete_boundary(
-        &self,
-        returned: Returned,
-        boundary: ReturnBoundary,
-    ) -> Result<RunOutcome<Returned>, Fault> {
-        if let (ReturnBoundary::External, Returned::Ref(slot)) = (boundary, returned) {
-            self.check_parkable(&[slot], false)?;
-        }
-        Ok(RunOutcome::Complete(returned))
     }
 
     #[cold]

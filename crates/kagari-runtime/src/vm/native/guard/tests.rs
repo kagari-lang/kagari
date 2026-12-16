@@ -11,7 +11,10 @@ use crate::{
     },
     error::RuntimeErrorKind,
     heap::{GcHeap, GcSlot},
-    vm::{CallFrame, Execution, ExecutionError, Fault, FaultOrigin, RuntimeLimits, Value, Vm},
+    vm::{
+        CallFrame, Execution, ExecutionError, Fault, FaultOrigin, RuntimeLimits, Value, Vm,
+        call::ScriptCall,
+    },
 };
 
 use super::{
@@ -53,9 +56,13 @@ fn early_return_restores_only_the_child_and_preserves_the_scalar_handoff() {
         let owner = execution.heap.alloc_leaf(0, &[0]).unwrap();
         execution.guard_operation(owner, Probe).unwrap();
         let caller = execution.scratch.frames[0];
-        let body = execution.image.function(main).unwrap();
         execution
-            .call(caller, body, helper, [0, 0], ResultSlot::Scalar(0))
+            .admit_script_call(
+                execution.call_handoff(caller, [0, 0]),
+                ScriptCall::direct(execution.image, helper).unwrap(),
+                ResultSlot::Scalar(0),
+                false,
+            )
             .unwrap();
         assert_conflict(execution.guard_operation(owner, Leave));
         execution.guard_operation(owner, Probe).unwrap();
@@ -188,7 +195,11 @@ fn limits_and_synchronous_boundaries_fail_before_state_or_frame_reuse() {
         execution.guard_operation(owner, Exclusive).unwrap();
         let frame = execution.scratch.frames[0];
         let body = execution.image.function(main).unwrap();
-        assert!(execution.restart_self_tail(frame, body, main, 0).is_none());
+        assert!(
+            execution
+                .restart_self_tail(frame, body, frame.body, 0)
+                .is_none()
+        );
         assert!(matches!(
             execution.await_value(frame, 0, ResultSlot::Unit),
             Err(Fault::SuspensionUnavailable)

@@ -111,7 +111,7 @@ impl Execution<'_> {
             | Opcode::StoreStaticScalar
             | Opcode::StoreStaticRef => {
                 if !self.access_static(frame, op, instruction.index(), instruction.a(), false)? {
-                    return Ok(FrameEffect::EnteredInitializer);
+                    return Ok(FrameEffect::EnteredFrame);
                 }
             }
             Opcode::MakeClosure => {
