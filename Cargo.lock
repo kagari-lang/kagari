@@ -622,13 +622,16 @@ dependencies = [
  "kagari-base",
  "kagari-bytecode",
  "kagari-codegen-cranelift",
+ "kagari-codegen-llvm",
  "kagari-exec",
  "kagari-package",
  "kagari-runtime",
  "kagari-source",
  "kagari-stdlib",
  "kagari-types",
+ "libloading",
  "mlua",
+ "tempfile",
 ]
 
 [[package]]
@@ -701,6 +704,16 @@ dependencies = [
  "kagari-exec",
  "kagari-types",
  "thiserror",
+]
+
+[[package]]
+name = "kagari-codegen-llvm"
+version = "0.1.0"
+dependencies = [
+ "kagari-base",
+ "kagari-codegen",
+ "kagari-exec",
+ "kagari-types",
 ]
 
 [[package]]

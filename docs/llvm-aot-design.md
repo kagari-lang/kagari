@@ -1,8 +1,8 @@
 # LLVM AOT for Kagari
 
 **Deployment track, LA00–LA09.** The [unified migration](native-execution-architecture-design.md#migration-and-acceptance)
-owns shared execution contracts and timing of integration. The LLVM producer
-and its SDK options are still unimplemented. [AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
+owns shared execution contracts and timing of integration. The LLVM scalar prototype
+emits diagnostic IR. SDK options and publication remain open. [AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
 [execution](spec/execution.md) and [module activation](spec/module-activation.md)
 remain authoritative. This proposal covers offline production builds.
 
@@ -104,7 +104,7 @@ portable IR, a second verifier or a backend dependency on MIR.
 | `kagari-bytecode` | Verify the entire artifact, derive product-local facts, project eligible bodies and independently verify manifest records. |
 | `kagari-exec` | Own shared executable facts, native entry and helper ABI, target layout contracts and address-free image metadata. |
 | `kagari-codegen` | Define the offline compiler handoff and errors when a second producer needs it. Return the object and per-body evidence. |
-| Proposed `kagari-codegen-llvm` | Generate and verify LLVM IR, optimize and emit object code, and establish machine-level requirements. No source, bytecode or Runtime dependency. |
+| `kagari-codegen-llvm` | Generate and verify LLVM IR, optimize and emit object code, and establish machine-level requirements. No source, bytecode or Runtime dependency. |
 | `kagari` and `kg` | Choose producer and target, apply coverage policy, link, validate and publish. Keep file and process orchestration out of Runtime. |
 | `kagari-runtime` | Link providers, select implementations, admit frames, enforce limits, own roots, traps, leases and publication. |
 
@@ -435,8 +435,51 @@ provide a compatible probe before admitting such objects. No increase
 to the probe threshold. One sequential warm run, opt plus llc including
 process launch, took 27–31 ms per control. No execution timing.
 All eight controls and local repository gates passed. Still needed
-in LA00 are real projected bodies, production evidence and large-frame
-linkage. Windows execution and platform coverage remain open.
+in LA00 are production evidence and large-frame linkage. Windows execution and platform coverage remain open.
+
+### LA00 projected scalar IR and first LA01 execution
+
+**Decision.** From scratch, [lower](../crates/kagari-codegen-llvm/src/function.rs)
+the verified canonical SSA directly. A block parameter already has the
+definition, predecessor list and incoming values required by LLVM phi.
+Use one labeled predecessor per projected edge even if a local fault or
+poll splits its source. O2 folded these labels and copies in the sample.
+No MIR dependency or reconstruction of types from bytecode.
+The [22.1.8 language reference](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/docs/LangRef.rst)
+defines signed overflow results and leaves both signed division and
+remainder undefined on zero and MIN with minus one. Branch to the
+original word-PC status before either instruction under both policies.
+Only success writes the scalar and actual return PC. A selected body
+outside the current i32 and Bool subset fails the module.
+
+**Evidence.** Build the [fixture](../benchmarks/tests/fixtures/llvm/scalar.kgr)
+with kg build --release --overflow-checks on and off. Pass each stripped
+KBC to `cargo run --locked -p kagari-bench --example llvm_ir -- FILE`.
+Use the Windows controls' O2 settings and export the three corresponding
+symbols. Both linked DLLs had no imports and three leaf frames of zero
+bytes. With `--features kagari-codegen-llvm/cancellation` the loop
+calls the context poll on taken backedges. StackSize, linked pushes and
+unwind agreed on 104 bytes checked and 88 wrapping (eight or six saves
+plus 40). The other frames stayed zero. These exclude callback depth.
+
+Set KAGARI_LLVM_BIN to the pinned bin directory. Repeat
+`cargo test --locked -p kagari-bench --example llvm_ir -- --ignored stripped_scalar_execution`
+with and without the same feature before the separator. On M1 Max macOS
+with Rust 1.100.0 the [differential](../benchmarks/examples/llvm_ir/tests.rs)
+passed against the interpreter after local Clang retargeting. It checks
+both returns, non-taken branches, nested arithmetic, exact division and
+remainder failures, untouched outputs and cancellation before a later
+overflow. The sparse selection and cancellation test also passed.
+No Windows execution, deployed load or speed claim. Production machine
+evidence, probe linkage, broader scalar coverage and CI remain open.
+
+Local structure, formatting, workspace Clippy and diff checks passed.
+`uv run python scripts/check_features.py --boundaries-only` stops before
+the backend checks on the existing sema-production bincode dependency
+(body memo and persistent queries, a2b2aac60). Leave this with the
+semantic persistence owner. The three SDK execution graphs and both
+backend normal/build graphs passed separately. Each backend depends
+only on Kagari Base, Types, Exec and Codegen among workspace crates.
 
 ### Performance objectives
 
