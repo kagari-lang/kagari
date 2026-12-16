@@ -424,18 +424,18 @@ straight-line controls only.
 | Leaf | 0 / 13 | 0 / 13 | Bytes match |
 | Six argument indirect call | 56 / 54 | 56 / 46 | Bytes and unwind match |
 | 32 values live across a call | 312 / 591 | 296 / 569 | Bytes and unwind match |
-| Escaping 8192-byte local | 8248 / 46 | 8232 / 41 | Missing __chkstk rejected |
+| Escaping 8192-byte local | 8248 / 46 | 8232 / 41 | Missing __chkstk rejected, linked probe verified |
 
 The spill case uses ordered volatile stores. A sum let O2 accumulate
 before the call and showed only 56 bytes. The large frame requires
 [a probe](https://learn.microsoft.com/en-us/cpp/build/prolog-and-epilog?view=msvc-170).
 The inline-asm probe attribute produced an external symbol literally
-named inline-asm. Keep the unresolved dependency negative test and
-provide a compatible probe before admitting such objects. No increase
+named inline-asm. Retain the unresolved dependency test alongside the
+[linked probe control](#la00-windows-x64-stack-probe). No increase
 to the probe threshold. One sequential warm run, opt plus llc including
 process launch, took 27–31 ms per control. No execution timing.
 All eight controls and local repository gates passed. Still needed
-in LA00 are production evidence and large-frame linkage. Windows execution and platform coverage remain open.
+in LA00 are production evidence and execution on Windows.
 
 ### LA00 projected scalar IR and first LA01 execution
 
@@ -471,7 +471,7 @@ both returns, non-taken branches, nested arithmetic, exact division and
 remainder failures, untouched outputs and cancellation before a later
 overflow. The sparse selection and cancellation test also passed.
 No Windows execution, deployed load or speed claim. Production machine
-evidence, probe linkage, broader scalar coverage and CI remain open.
+evidence, broader scalar coverage and CI remain open.
 
 Local structure, formatting, workspace Clippy and diff checks passed.
 `uv run python scripts/check_features.py --boundaries-only` stops before
@@ -480,6 +480,35 @@ the backend checks on the existing sema-production bincode dependency
 semantic persistence owner. The three SDK execution graphs and both
 backend normal/build graphs passed separately. Each backend depends
 only on Kagari Base, Types, Exec and Codegen among workspace crates.
+
+### LA00 Windows x64 stack probe
+
+**Decision.** From scratch use a leaf for the Windows prolog contract.
+Keep LLVM's threshold and call. The [MSVC x64 ABI](https://learn.microsoft.com/en-us/cpp/build/prolog-and-epilog?view=msvc-170)
+leaves the allocation in RAX for the caller to subtract and permits
+R10, R11 and flags as scratch. [LLVM 22.1.8 compiler-rt](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/compiler-rt/lib/builtins/x86_64/chkstk.S)
+walks pages from the caller's RSP and saves registers with two pushes.
+That distribution's source exports the MinGW spelling, and the macOS
+toolchain has no Windows builtins archive. Assemble the
+[MSVC symbol](../crates/kagari-codegen-llvm/src/win64/chkstk.s)
+with the pinned llvm-mc. Keep the cursor and final address in scratch
+registers. Start above the probe's return address, touch at intervals
+of at most 4096 bytes, end at the exact pending RSP and return without
+changing RSP. The call adds one temporary return address before the
+fixed allocation. The deepest touch lies within the already required
+frame for these large allocations. Admission must precede the prolog.
+
+**Evidence.** Both large controls still reject the missing symbol.
+Relink with the helper, resolve the sole REL32 field, compare the
+other bytes and follow the displacement to the separate 32-byte leaf.
+All eight controls passed with unchanged frame sizes, no DLL entry,
+imports or extra exports. Local gates passed. A separate macOS x86-64
+Rosetta check assembled the same source with llvm-mc for Darwin and
+compared all 32 code bytes to COFF. In a Clang -O2 -mno-red-zone
+caller, pass 8 through 32768 in multiples of eight in RAX and four
+distinct nonzero sentinels in RCX, RDX, R8 and R9. All returned intact.
+This checks the register contract only. Windows guard page growth,
+production object integration, complete stack evidence and CI remain open.
 
 ### Performance objectives
 
