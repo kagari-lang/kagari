@@ -30,9 +30,9 @@ are linked, exact installed adapters may authorize length, capacity,
 packed reads, Buffer reads and writes, and width-specific square roots.
 Only the exact active unobserved installation without exclusions, sticky
 failure or execution cancellation may take that route. It requires no
-spare Script frame. A selected square root or length operation can
-execute without any Runtime transition, including inside an adopted
-private call. The general entry preserves the original Native call
+spare Script frame. A selected square root, length, element read or
+scalar element write can execute without any Runtime transition,
+including inside an adopted private call. The general entry preserves the original Native call
 whether its arguments use scalar snapshots or rooted banks.
 Where a store bypasses the Host retention checks,
 the verified input and activation must rule out a violation. Registering
@@ -376,14 +376,17 @@ incomplete, compare against an exact length when available or obtain
 the dynamic extent. These facts do not identify the object, validate a
 store value or authorize reusing an interior pointer across collection.
 
-For a direct fixed-array operation, a failed bounds comparison reports
+For a direct fixed-array operation, installed element read or installed
+scalar Buffer write, a failed bounds comparison reports
 `ArrayIndexOutOfBounds` through the [native trap status](../../crates/kagari-exec/src/jit.rs)
-at the original access word. Never resume after the failed access.
+at the original access or Native call word. A managed Buffer read
+also reports a script trap for an in-range vacancy. Never resume after
+the failed access.
 A speculative substitution can still replay the original call before
 committing its writes. Reference stores requiring Host admission stay
 in Runtime. There, conversion to a valid index carrier precedes Host
-checks and the physical length comparison follows them. Installed
-Buffer operations retain their own provider error paths.
+checks and the physical length comparison follows them. A guarded
+reference write to a Buffer must preserve that same order on a miss.
 
 A verified scalar store to a fixed array or an exact installed Buffer
 takes the canonical value of the element type. Use its storage width

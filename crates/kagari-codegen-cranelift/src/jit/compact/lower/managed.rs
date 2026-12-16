@@ -12,8 +12,8 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     jit::{
         ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, Intrinsic,
-        JitBanks, JitSlot, JitTrap, JitVmCtx, ScalarOperand, ScalarSnapshot, Transfer,
-        origins::Transition,
+        JitBanks, JitSlot, JitTrap, JitVmCtx, NativeEffect, ScalarOperand, ScalarSnapshot,
+        Transfer, origins::Transition,
     },
     numeric_exec::payload::operation::FloatType,
 };
@@ -519,7 +519,7 @@ impl BodyLowering<'_> {
     }
 
     // Compare the entire carrier before any narrowing, scaling or
-    // zero-width Unit access. Installed Buffer operations own their miss.
+    // zero-width Unit access.
     fn check_index(
         &mut self,
         position: ir::Value,
@@ -592,36 +592,18 @@ impl BodyLowering<'_> {
         kind: InstalledOp,
         mut args: CallArgs,
     ) -> Result<(), BackendCompileError> {
+        let guarded = kind.effect() == NativeEffect::Runtime;
+        if !guarded && self.plan.expansion == Expansion::None {
+            // A general entry cannot assume the installed operation.
+            let scalar = match kind {
+                InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => Some(dst),
+                _ => None,
+            };
+            self.prepare_outgoing()?;
+            return self.replay(pc, args, scalar, false, self.cancel);
+        }
         if let InstalledOp::Intrinsic(op, dst) = kind {
-            if self.plan.expansion == Expansion::None {
-                self.prepare_outgoing()?;
-                return self.replay(pc, args, Some(dst), false, self.cancel);
-            }
-            match op {
-                Intrinsic::Sqrt(width) => {
-                    let ty = match width {
-                        FloatType::F32 => ValueType::F32,
-                        FloatType::F64 => ValueType::F64,
-                    };
-                    let operand = self.scalar_input(args.scalars, 0)?;
-                    let (actual, value) = self.argument(operand)?;
-                    if actual != ty {
-                        return Err(internal_error("mismatched sqrt operand"));
-                    }
-                    let result = self.builder.ins().sqrt(value);
-                    self.write(dst, ty, result)?;
-                }
-                Intrinsic::Length => {
-                    let home = self.root_input_home(args, 0)?;
-                    let value = if let Some(&count) = self.array_lengths.get(&home) {
-                        self.builder.use_var(count)
-                    } else {
-                        let ptr = self.load_root_at(home)?;
-                        self.physical_length(ptr, None)
-                    };
-                    self.write_bits(dst, value)?;
-                }
-            }
+            self.intrinsic(op, args, dst)?;
             return self.retire_staged();
         }
         let receiver = u32::from(args.ref_base);
@@ -637,91 +619,142 @@ impl BodyLowering<'_> {
             }
             args.deferred = false;
         }
-        let miss = self.miss_block();
-        if self.plan.expansion == Expansion::None {
+        let miss = guarded.then(|| self.miss_block());
+        if let Some(miss) = miss
+            && self.plan.expansion == Expansion::None
+        {
             self.require_current(miss)?;
         }
-        let scalar = match kind {
-            InstalledOp::NativeLeaf { slot, dst } => {
-                // This noncollecting borrow keeps all SSA inputs live on a miss.
-                debug_assert!(self.region.is_none());
-                let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
-                let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
-                self.require(enabled, miss);
-                let scalars = self.spill_window(args.scalars)?;
-                let base = self.roots();
-                let refs = self.builder.ins().iadd_imm_s(base, i64::from(receiver) * 8);
-                let pending = self.pending_depth();
-                let sig = abi::import_callback(
-                    self.module,
-                    &mut self.builder,
-                    [
-                        self.pointer,
-                        types::I32,
-                        self.pointer,
-                        self.pointer,
-                        self.pointer,
-                    ],
-                    self.pointer,
-                );
-                let target = self.builder.ins().iconst(types::I32, i64::from(slot));
-                let slot = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars, pending]);
-                let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
-                self.require(valid, miss);
-                if let Some(dst) = dst {
-                    self.store_root(dst, slot)?;
-                }
-                None
-            }
-            kind => {
-                let ptr = self.root_input(args, 0)?;
-                let length = self.physical_length(ptr, None);
-                let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
-                self.check_index(position, length, Exit::Miss(miss))?;
-                match kind {
-                    InstalledOp::ReadScalar(element, dst)
-                        if !matches!(
-                            element,
-                            ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never
-                        ) =>
-                    {
-                        let base = self.element_address(ptr, position, element);
-                        self.load_element(base, element, dst)?;
-                        Some(dst)
-                    }
-                    InstalledOp::ReadRoot(dst) => {
-                        let base = self.element_address(ptr, position, ArrayKind::Ref);
-                        let edge = self.payload_load(self.pointer, base, 0);
-                        // A vacant Buffer slot is a canonical provider error.
-                        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
-                        self.require(valid, miss);
-                        self.store_root(dst, edge)?;
-                        None
-                    }
-                    InstalledOp::Write(element) => {
-                        let base = self.element_address(ptr, position, element);
-                        if element == ArrayKind::Ref {
-                            // This one operation imports a new edge into a
-                            // Buffer. Preserve both storage and parking checks.
-                            self.require_no_host_handles(miss);
-                            let child = self.root_input(args, 1)?;
-                            self.payload_store(base, 0, child);
-                        } else {
-                            let value = self.argument(self.scalar_input(args.scalars, 1)?)?;
-                            self.store_element(element, base, value)?;
-                        }
-                        None
-                    }
-                    _ => return Err(internal_error("invalid installed element operation")),
-                }
-            }
-        };
+        if let InstalledOp::NativeLeaf { slot, dst } = kind {
+            self.native_leaf(slot, dst, args, miss.expect("leaf can miss"))?;
+        } else {
+            let exit = miss.map_or_else(|| self.guard_exit(pc), Exit::Miss);
+            self.installed_element(kind, args, exit)?;
+        }
         self.retire_staged()?;
-        self.recover(miss, |this| {
-            this.stage_sources(args)?;
-            this.consumer_inputs(args.scalars)?;
-            this.call_with_banks(pc, scalar)
-        })
+        if let Some(miss) = miss {
+            self.recover(miss, |this| this.replay(pc, args, None, false, this.cancel))?;
+        }
+        Ok(())
+    }
+
+    fn intrinsic(
+        &mut self,
+        op: Intrinsic,
+        args: CallArgs,
+        dst: u32,
+    ) -> Result<(), BackendCompileError> {
+        match op {
+            Intrinsic::Sqrt(width) => {
+                let ty = match width {
+                    FloatType::F32 => ValueType::F32,
+                    FloatType::F64 => ValueType::F64,
+                };
+                let operand = self.scalar_input(args.scalars, 0)?;
+                let (actual, value) = self.argument(operand)?;
+                if actual != ty {
+                    return Err(internal_error("mismatched sqrt operand"));
+                }
+                let result = self.builder.ins().sqrt(value);
+                self.write(dst, ty, result)?;
+            }
+            Intrinsic::Length => {
+                let home = self.root_input_home(args, 0)?;
+                let value = if let Some(&count) = self.array_lengths.get(&home) {
+                    self.builder.use_var(count)
+                } else {
+                    let ptr = self.load_root_at(home)?;
+                    self.physical_length(ptr, None)
+                };
+                self.write_bits(dst, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn native_leaf(
+        &mut self,
+        slot: u32,
+        dst: Option<u32>,
+        args: CallArgs,
+        miss: ir::Block,
+    ) -> Result<(), BackendCompileError> {
+        let receiver = u32::from(args.ref_base);
+        // This noncollecting borrow keeps all SSA inputs live on a miss.
+        debug_assert!(self.region.is_none());
+        let leaf = self.header_word(self.vmctx, offset_of!(JitVmCtx, native_leaf));
+        let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, leaf, 0);
+        self.require(enabled, miss);
+        let scalars = self.spill_window(args.scalars)?;
+        let base = self.roots();
+        let refs = self.builder.ins().iadd_imm_s(base, i64::from(receiver) * 8);
+        let pending = self.pending_depth();
+        let sig = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [
+                self.pointer,
+                types::I32,
+                self.pointer,
+                self.pointer,
+                self.pointer,
+            ],
+            self.pointer,
+        );
+        let target = self.builder.ins().iconst(types::I32, i64::from(slot));
+        let slot = self.invoke(sig, leaf, &[self.runtime, target, refs, scalars, pending]);
+        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
+        self.require(valid, miss);
+        if let Some(dst) = dst {
+            self.store_root(dst, slot)?;
+        }
+        Ok(())
+    }
+
+    fn installed_element(
+        &mut self,
+        kind: InstalledOp,
+        args: CallArgs,
+        exit: Exit,
+    ) -> Result<(), BackendCompileError> {
+        let ptr = self.root_input(args, 0)?;
+        let length = self.physical_length(ptr, None);
+        let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
+        self.check_index(position, length, exit)?;
+        match kind {
+            InstalledOp::ReadScalar(element, dst)
+                if !matches!(element, ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never) =>
+            {
+                let base = self.element_address(ptr, position, element);
+                self.load_element(base, element, dst)
+            }
+            InstalledOp::ReadRoot(dst) => {
+                let base = self.element_address(ptr, position, ArrayKind::Ref);
+                let edge = self.payload_load(self.pointer, base, 0);
+                // A vacant slot traps only after its full index passed.
+                let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
+                self.guard(JitTrap::Trap, exit, Guard::Require(valid))?;
+                self.store_root(dst, edge)
+            }
+            InstalledOp::Write(element) => {
+                let base = self.element_address(ptr, position, element);
+                if element == ArrayKind::Ref {
+                    // Runtime checks incoming storage and parking before
+                    // physical bounds. Even a failed index must replay.
+                    let Exit::Miss(miss) = exit else {
+                        return Err(internal_error("unguarded reference store"));
+                    };
+                    self.require_no_host_handles(miss);
+                    let child = self.root_input(args, 1)?;
+                    self.payload_store(base, 0, child);
+                    Ok(())
+                } else {
+                    let value = self.argument(self.scalar_input(args.scalars, 1)?)?;
+                    self.store_element(element, base, value)
+                }
+            }
+            _ => Err(internal_error("invalid installed element operation")),
+        }
     }
 
     fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value, ty: ir::Type) -> ir::Value {

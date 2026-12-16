@@ -395,75 +395,69 @@ fn buffer(element: Ty) -> Ty {
 
 #[test]
 fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
-    let mut owner = host_module();
-    let [entry] = compile(
-        &mut owner,
-        [JitBody {
-            scalar_receiver: false,
-            export_leaf: None,
-            ssa: NativeSsa {
-                local_roots: None,
-                homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
-                operands: Box::new([0, 2]),
-                joins: Box::new([]),
-            },
-            overflow: Default::default(),
-            slots: vec![U64, I32],
-            param_count: 1,
-            ref_count: 1,
-            refs: vec![SlotType::Value(buffer(Ty::builtin(BuiltinType::I16))); 33]
-                .into_boxed_slice(),
-            outgoing_refs: 33,
-            outgoing_scalars: 1,
-            blocks: vec![JitBlock {
-                parameters: Default::default(),
-                staged_entry: 0,
-                instructions: vec![
-                    // Read from the high local. Stage one root outside the
-                    // actual argument to test full retirement.
-                    CopyRoot { src: 1, dst: 2 },
-                    StageRoot { src: 2, dst: 65 },
-                    Primitive {
-                        pc: 3,
-                        kind: InstalledOp::ReadScalar(ArrayKind::I16, 3),
-                        args: CallArgs {
-                            deferred: true,
-                            ref_base: 33,
-                            roots: 1,
-                            scalars: ScalarSnapshot {
-                                base: 2,
-                                first: 0,
-                                count: 1,
-                            },
+    let body = JitBody {
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            local_roots: None,
+            homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
+            operands: Box::new([0, 2]),
+            joins: Box::new([]),
+        },
+        overflow: Default::default(),
+        slots: vec![U64, I32],
+        param_count: 1,
+        ref_count: 1,
+        refs: vec![SlotType::Value(buffer(Ty::builtin(BuiltinType::I16))); 33].into_boxed_slice(),
+        outgoing_refs: 33,
+        outgoing_scalars: 1,
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![
+                // Read from the high local. Stage one root outside the
+                // actual argument to test full retirement.
+                CopyRoot { src: 1, dst: 2 },
+                StageRoot { src: 2, dst: 65 },
+                Primitive {
+                    pc: 3,
+                    kind: InstalledOp::ReadScalar(ArrayKind::I16, 3),
+                    args: CallArgs {
+                        deferred: true,
+                        ref_base: 33,
+                        roots: 1,
+                        scalars: ScalarSnapshot {
+                            base: 2,
+                            first: 0,
+                            count: 1,
                         },
                     },
-                ],
-                terminator: Return {
-                    pc: 5,
-                    value: JitSlot::Scalar(3),
                 },
-            }],
+            ],
+            terminator: Return {
+                pc: 5,
+                value: JitSlot::Scalar(3),
+            },
         }],
-    );
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap();
     let header = (2u64 << 32) | ((ArrayKind::I16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
     let mut object = [header, 0xff80_0001u64];
     let ptr = object.as_mut_ptr().cast();
-    for (capacity, index, expected) in [
+    let wide = (1u64 << 32) + 1;
+    for (current, index, expected) in [
+        (false, 1, JIT_STATUS_ENGINE_FAULT),
+        (false, wide, JIT_STATUS_ENGINE_FAULT),
         (
-            JitCapacity::RETAINED,
-            1,
-            (JIT_STATUS_ENGINE_FAULT, UNWRITTEN),
+            true,
+            wide,
+            JitTrap::ArrayIndexOutOfBounds.status(3).unwrap(),
         ),
-        (
-            JitCapacity::available(0, 0, [0, 0]),
-            (1u64 << 32) + 1,
-            (JIT_STATUS_ENGINE_FAULT, UNWRITTEN),
-        ),
-        (
-            JitCapacity::available(0, 0, [0, 0]),
-            1,
-            (JIT_STATUS_OK, (-128i64) as u64),
-        ),
+        (true, 1, JIT_STATUS_OK),
     ] {
         let mut roots = [ptr::null_mut(); 66];
         roots[0] = ptr;
@@ -480,20 +474,32 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             unexpected_call,
             unexpected_effect,
         );
-        context.capacity = capacity;
-        assert_eq!(invoke_native(entry, &[index], context), expected);
-        let staged = if expected.0 == JIT_STATUS_OK {
-            ptr::null_mut()
+        context.capacity = if current {
+            JitCapacity::available(0, 0, [0, 0])
         } else {
-            // A cold call receives both arguments, including the high bits.
-            assert_eq!(scalars[2], index);
-            ptr
+            JitCapacity::RETAINED
         };
+        let mut out = UNWRITTEN;
+        // SAFETY: both entries have a live owner and complete local and
+        // staged banks. The single checked argument addresses a live Buffer.
+        let status = unsafe {
+            entry
+                .select(current)
+                .invoke(&mut context, [index].as_ptr(), &mut out)
+        };
+        assert_eq!(status, expected);
+        let success = status == JIT_STATUS_OK;
+        assert_eq!(out, if success { (-128i64) as u64 } else { UNWRITTEN });
+        assert_eq!(context.return_pc, if success { 5 } else { usize::MAX });
+        // Only the general route stages the original arguments. A
+        // terminal failure retains the initialized high root for cleanup.
+        assert_eq!(scalars[2], if current { UNWRITTEN } else { index });
         assert_eq!(roots[0], ptr);
         assert_eq!(roots[1..32], [ptr::null_mut(); 31]);
-        assert_eq!(roots[32..34], [ptr, staged]);
+        assert_eq!(roots[32], ptr);
+        assert_eq!(roots[33], if current { ptr::null_mut() } else { ptr });
         assert_eq!(roots[34..65], [ptr::null_mut(); 31]);
-        assert_eq!(roots[65], staged);
+        assert_eq!(roots[65], if success { ptr::null_mut() } else { ptr });
     }
 }
 
