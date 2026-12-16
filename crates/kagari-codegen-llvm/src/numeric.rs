@@ -184,7 +184,7 @@ impl Function<'_> {
                 "  {result} = {sign}{operation} i{bits} {lhs}, {rhs}"
             )
             .unwrap();
-        } else if self.body.overflow == OverflowPolicy::Checked {
+        } else if self.body.overflow == OverflowPolicy::Checked && !self.guards.fits(pc) {
             // LLVM 22 resolves overloaded intrinsic declarations from the call.
             writeln!(self.ir, "  %pair{dst} = call {{i{bits}, i1}} @llvm.{sign}{operation}.with.overflow.i{bits}(i{bits} {lhs}, i{bits} {rhs})
   %overflow{dst} = extractvalue {{i{bits}, i1}} %pair{dst}, 1").unwrap();

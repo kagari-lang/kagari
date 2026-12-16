@@ -1,0 +1,47 @@
+use core::cmp::PartialOrd;
+
+pub fn bare(i: u64) -> u64 {
+    if i < 4u64 {
+        i + 1u64
+    } else {
+        0u64
+    }
+}
+
+pub fn cold(i: u64, a: [u64]) -> u64 {
+    if i < 4u64 {
+        i + 1u64
+    } else {
+        a[0u64]
+    }
+}
+
+pub fn nested(i: u64, a: [u64], enabled: bool) -> u64 {
+    if i < 4u64 {
+        if enabled {
+            i + 1u64
+        } else {
+            0u64
+        }
+    } else {
+        a[0u64]
+    }
+}
+
+pub fn changed(i: u64, a: [u64], enabled: bool) -> u64 {
+    if i < 4u64 {
+        val value = if enabled {
+            i
+        } else {
+            a[0u64]
+        };
+        a[0u64] = i;
+        value + 1u64
+    } else {
+        0u64
+    }
+}
+
+pub fn make(value: u64) -> [u64] {
+    [value]
+}

@@ -7121,6 +7121,33 @@ values, real overflow and exhausted analysis budgets. Compare [Cranelift](../cra
 and [LLVM](../crates/kagari-codegen-llvm/src/numeric.rs) before and after
 backend optimization. Verify fault origin and completed effects.
 
+**Range checkpoint 2026-12-16.** Stripped [bare, cold, nested and
+changed inputs](../crates/kagari/tests/fixtures/embedding/jit/checked-ranges.kgr)
+first returned false/true/false/false for `fits`. A checked u64 add plus
+a matching comparison now requests analysis even in a scalar body.
+Propagate facts to both successors, preferring nearby tests, with at
+most eight distinct facts per block. Count each predecessor arm once
+after renaming. A duplicate comparison on one path cannot cover a
+different path. Overflowing the budget retains checks. Both projections
+now prove precisely the first three. LLVM still emitted all four checks
+until its integer lowering consumed the same per-PC proof as Cranelift.
+
+On Apple ARM64 with Rust 1.100.0, default optimized test profile and
+Cranelift 0.137.1, run `compact_jit source_free_checked_add` with features
+`jit,aot-build,kagari-codegen-cranelift/jit-dump` and `KAGARI_JIT_DUMP`.
+Before and after CLIF optimization only the fourth function has
+`uadd_overflow.i64`. Decode the relocated text with `llvm-mc`. Ordinary
+adds survive in the first three. In the last, the store precedes `adds`
+and `b.hs`. VM and JIT agree on the committed write and trap PC 11.
+For each canonical body, inspect `emit_ir` before and after LLVM 22.1.8
+`opt -verify-each -passes=default<O2>`. Only the last calls the checked
+intrinsic. With the [Windows object settings](../crates/kagari-codegen-llvm/src/win64/tools.rs)
+`llc` and `llvm-objdump -d` show the last store before `incq/je` and
+the original failure code. No Windows execution or timing claim.
+Six guard cases and two SDK controls passed, including the JIT-only
+configuration. Fixture format, structure, formatting, workspace Clippy
+and diff checks passed locally.
+
 Derive [recursive bounds](#na05-fast-path-review) from reaching NativeSsa
 constants and branch polarity. Keep the worker and its budget local to
 Cranelift. Exercise both encodings on stripped input independently of B,

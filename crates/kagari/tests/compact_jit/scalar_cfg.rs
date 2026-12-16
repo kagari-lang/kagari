@@ -16,12 +16,19 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::Opcode,
 };
+use kagari_codegen::compact::guards::Guards;
+#[cfg(all(feature = "aot-build", target_pointer_width = "64"))]
+use kagari_codegen_llvm::{Unsupported, emit_ir};
+use kagari_exec::{jit::JitInstruction, numeric_exec::payload::operation::ScalarOperation};
 use kagari_runtime::{
-    compact::{ExecutionError, Parameters, Program, ValueType},
+    compact::{ArrayRoot, ExecutionError, Parameters, Program, ValueType},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use kagari_types::arithmetic::OverflowPolicy;
+use kagari_types::{
+    arithmetic::{IntegerBinaryOp, OverflowPolicy},
+    scalar::IntegerType,
+};
 
 use std::fmt::{Debug, Write};
 
@@ -120,6 +127,99 @@ impl Backends {
     }
 }
 
+fn stripped(product: VerifiedCompactProgram, cancel: &CancellationToken) -> VerifiedCompactProgram {
+    let bytes = CompactArtifact::from_verified(product, cancel)
+        .unwrap()
+        .to_bytes(cancel)
+        .unwrap();
+    CompactArtifact::from_bytes(&bytes, cancel)
+        .unwrap()
+        .into_parts()
+        .0
+}
+
+#[test]
+fn source_free_checked_add_follows_the_guarded_value() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/embedding/jit/checked-ranges.kgr");
+    let product = stripped(
+        compile("memory:///checked-ranges.kgr", source, &cancel),
+        &cancel,
+    );
+    let image = jit::project_image(&product, CallPolicy::Inline, &cancel).unwrap();
+    let names = ["bare", "cold", "nested", "changed"];
+    #[cfg(all(feature = "aot-build", target_pointer_width = "64"))]
+    {
+        let checked = names.map(|name| {
+            let body = jit::project(
+                &product,
+                function_ref(&product, name),
+                CallPolicy::Canonical,
+                &cancel,
+            )
+            .unwrap();
+            let module = emit_ir(&[body], Unsupported::Reject, &cancel).unwrap();
+            assert_eq!(module.selected, [true]);
+            module.ir.contains("@llvm.uadd.with.overflow.i64")
+        });
+        assert_eq!(checked, [false, false, false, true]);
+    }
+    let additions = names.map(|name| {
+        let body = image[function_ref(&product, name).index()]
+            .as_ref()
+            .unwrap();
+        let mut adds = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter_map(|op| match op {
+                JitInstruction::Numeric {
+                    pc,
+                    op:
+                        ScalarOperation::Integer {
+                            domain: IntegerType::U64,
+                            op: IntegerBinaryOp::Add,
+                        },
+                    ..
+                } => Some(*pc),
+                _ => None,
+            });
+        let pc = adds.next().expect("one checked u64 addition");
+        assert_eq!(adds.next(), None, "{name}");
+        (pc, Guards::derive(body, &cancel).unwrap().fits(pc))
+    });
+    let mut backends = Backends::link(product, cancel);
+    backends.returns("bare", (3u64,), 4u64);
+    backends.returns("bare", (u64::MAX,), 0u64);
+    for ((program, actor), jit) in [
+        (&mut backends.native, true),
+        (&mut backends.interpreter, false),
+    ] {
+        let make = program.bind::<(u64,), ArrayRoot<u64>>("make").unwrap();
+        let cold = program.bind::<(u64, ArrayRoot<u64>), u64>("cold").unwrap();
+        let nested = program
+            .bind::<(u64, ArrayRoot<u64>, bool), u64>("nested")
+            .unwrap();
+        let changed = program
+            .bind::<(u64, ArrayRoot<u64>, bool), u64>("changed")
+            .unwrap();
+        let items = actor.call(make, (u64::MAX,)).unwrap();
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(cold, (3, &items)).unwrap(), 4);
+        assert_eq!(actor.call(nested, (3, &items, true)).unwrap(), 4);
+        assert_eq!(actor.call(nested, (3, &items, false)).unwrap(), 0);
+        assert_eq!(actor.call(nested, (4, &items, true)).unwrap(), u64::MAX);
+        // The other incoming value can overflow. The earlier store is committed.
+        let error = actor.call(changed, (3, &items, false)).unwrap_err();
+        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(error.to_string(), OVERFLOW);
+        assert_eq!(error.location().unwrap().word_pc(), additions[3].0);
+        assert_eq!(actor.call(cold, (4, &items)).unwrap(), 3);
+        assert_eq!(actor.jit_entries() - before, if jit { 6 } else { 0 });
+    }
+    assert_eq!(additions.map(|(_, fits)| fits), [true, true, true, false]);
+}
+
 #[test]
 fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
     let cancel = CancellationToken::default();
@@ -130,15 +230,7 @@ fn source_free_wrapping_keeps_exact_width_and_independent_scalar_traps() {
         let checked = session
             .compile_source(SourceFile::new("memory:///wrap.kgr", source))
             .unwrap();
-        let product = prepare(&checked, &lowering).unwrap();
-        let bytes = CompactArtifact::from_verified(product, &cancel)
-            .unwrap()
-            .to_bytes(&cancel)
-            .unwrap();
-        CompactArtifact::from_bytes(&bytes, &cancel)
-            .unwrap()
-            .into_parts()
-            .0
+        stripped(prepare(&checked, &lowering).unwrap(), &cancel)
     };
     let product = load(INTEGERS);
     // The offline producer has no source settings and uses canonical calls.

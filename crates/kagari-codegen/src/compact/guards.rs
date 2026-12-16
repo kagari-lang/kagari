@@ -15,7 +15,7 @@ use kagari_types::{
     arithmetic::{IntegerBinaryOp, OverflowPolicy},
     scalar::IntegerType,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Proven operations in a single checked graph. A length supplied by
 /// an installed intrinsic is valid only for the current image.
@@ -60,10 +60,38 @@ struct Guard {
     fact: Fact,
 }
 
-#[derive(Clone, Copy, Default)]
+// Bound the number of facts propagated across each edge independently of
+// nesting depth. A dropped fact leaves the consumer's original check.
+const GUARDS_PER_BLOCK: usize = 8;
+
+#[derive(Clone, Default)]
 struct Incoming {
-    remaining: usize,
-    common: Option<Guard>,
+    edges: usize,
+    guards: Vec<(Guard, BTreeSet<(usize, usize)>)>,
+}
+
+impl Incoming {
+    // The same fact may arrive both from an enclosing branch and from
+    // the edge's own predicate. Count each arm only once after renaming.
+    fn admit(&mut self, guard: Guard, from: usize, arm: usize) -> bool {
+        if let Some((_, seen)) = self.guards.iter_mut().find(|(g, _)| *g == guard) {
+            return self.edges > 1 && seen.insert((from, arm)) && seen.len() == self.edges;
+        }
+        if self.guards.len() == GUARDS_PER_BLOCK {
+            return false;
+        }
+        // Most blocks have one incoming edge and a single relevant fact.
+        // No edge set needs to allocate in that case.
+        let mut seen = BTreeSet::new();
+        if self.edges > 1 {
+            seen.insert((from, arm));
+        }
+        if self.guards.is_empty() {
+            self.guards.reserve_exact(1);
+        }
+        self.guards.push((guard, seen));
+        self.edges == 1
+    }
 }
 
 // Scalar and root definitions share one SSA namespace. Record only
@@ -119,23 +147,42 @@ impl Guards {
     /// Join branch predicates after simultaneous edge renaming.
     /// A missing predecessor proof leaves the original checked access.
     pub fn derive(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        let mut checked_add = false;
+        let mut comparison = false;
         for block in &body.blocks {
             cancel.check()?;
             for op in &block.instructions {
                 cancel.check()?;
-                if matches!(
-                    op,
+                match op {
                     JitInstruction::Array { .. }
-                        | JitInstruction::Enum {
-                            operation: EnumOp::Scalar { .. }
-                                | EnumOp::Direct { .. }
-                                | EnumOp::Tag {
-                                    expected: Some(_),
-                                    ..
-                                },
-                            ..
-                        }
-                ) {
+                    | JitInstruction::Enum {
+                        operation:
+                            EnumOp::Scalar { .. }
+                            | EnumOp::Direct { .. }
+                            | EnumOp::Tag {
+                                expected: Some(_), ..
+                            },
+                        ..
+                    } => return Self::solve(body, cancel),
+                    JitInstruction::Numeric {
+                        op:
+                            ScalarOperation::Integer {
+                                domain: IntegerType::U64,
+                                op: IntegerBinaryOp::Add,
+                            },
+                        ..
+                    } if body.overflow == OverflowPolicy::Checked => checked_add = true,
+                    JitInstruction::Numeric {
+                        op:
+                            ScalarOperation::Compare {
+                                domain: ComparisonDomain::U64,
+                                condition: Comparison::Lt,
+                            },
+                        ..
+                    } => comparison = true,
+                    _ => continue,
+                }
+                if checked_add && comparison {
                     return Self::solve(body, cancel);
                 }
             }
@@ -150,7 +197,7 @@ impl Guards {
             cancel.check()?;
             for to in block.terminator.successors() {
                 cancel.check()?;
-                incoming[to].remaining += 1;
+                incoming[to].edges += 1;
             }
             for op in &block.instructions {
                 cancel.check()?;
@@ -161,7 +208,8 @@ impl Guards {
         }
 
         let mut proven = Self::default();
-        let mut edges = Vec::new();
+        // Seed direct predicates before propagating more distant facts.
+        let mut edges = VecDeque::new();
         for (from, block) in body.blocks.iter().enumerate() {
             cancel.check()?;
             if let ScalarTerminator::Branch {
@@ -187,18 +235,16 @@ impl Guards {
                         .0
                         .insert(site.pc, Proof::Branch(VariantBranch { tag, condition: id }));
                 }
-                edges.push((from, yes, guard));
+                edges.push_back((from, 0, yes, guard));
             } else if let Some((to, guard)) =
                 Guard::counted_edge(&block.terminator, body.overflow, &defs)
             {
-                edges.push((from, to, guard));
+                edges.push_back((from, 0, to, guard));
             }
         }
 
-        // Count each incoming edge once. Both arms of a branch to the
-        // same destination count, but only one can carry a proof. Entry
-        // has an implicit ABI edge. A cycle cannot prove itself.
-        while let Some((from, to, guard)) = edges.pop() {
+        // Entry has an implicit ABI edge. A cycle cannot prove itself.
+        while let Some((from, arm, to, guard)) = edges.pop_front() {
             cancel.check()?;
             if to == 0 {
                 continue;
@@ -214,12 +260,7 @@ impl Guards {
             {
                 continue;
             }
-            let state = &mut incoming[to];
-            if *state.common.get_or_insert(guard) != guard {
-                continue;
-            }
-            state.remaining -= 1;
-            if state.remaining != 0 {
+            if !incoming[to].admit(guard, from, arm) {
                 continue;
             }
             for op in &block.instructions {
@@ -232,8 +273,13 @@ impl Guards {
                     guard.subject = dst;
                 }
             }
-            if let ScalarTerminator::Jump { target, .. } = block.terminator {
-                edges.push((to, target, guard));
+            if matches!(
+                block.terminator,
+                ScalarTerminator::Jump { .. } | ScalarTerminator::Branch { .. }
+            ) {
+                for (arm, target) in block.terminator.successors().enumerate() {
+                    edges.push_back((to, arm, target, guard));
+                }
             }
         }
         Ok(proven)
@@ -768,6 +814,102 @@ mod tests {
             bits: u64::MAX,
         };
         assert!(!proven(&body));
+    }
+
+    fn below_four(src: u32, dst: u32) -> JitInstruction {
+        JitInstruction::Numeric {
+            pc: dst as usize,
+            op: ScalarOperation::Compare {
+                domain: ComparisonDomain::U64,
+                condition: Comparison::Lt,
+            },
+            dst,
+            lhs: ScalarOperand::Slot(src),
+            rhs: Some(ScalarOperand::Immediate(4)),
+        }
+    }
+
+    fn increment(src: u32, dst: u32) -> JitInstruction {
+        JitInstruction::Numeric {
+            pc: dst as usize,
+            op: ScalarOperation::Integer {
+                domain: IntegerType::U64,
+                op: IntegerBinaryOp::Add,
+            },
+            dst,
+            lhs: ScalarOperand::Slot(src),
+            rhs: Some(ScalarOperand::Immediate(1)),
+        }
+    }
+
+    #[test]
+    fn a_repeated_test_on_one_path_cannot_cover_another_predecessor() {
+        // Both paths reach block 5. On 1 -> 3 -> 5 the same predicate
+        // is tested twice. Only 2 -> 5 can prove the other incoming edge.
+        let branch = |id, yes, no| ScalarTerminator::Branch {
+            condition: ScalarCondition::Truthy(id),
+            yes,
+            no,
+        };
+        let exit = |pc| ScalarTerminator::Return {
+            pc,
+            value: JitSlot::Empty,
+        };
+        let mut body = fragment(
+            vec![],
+            vec![
+                block(vec![below_four(0, 3)], branch(1, 1, 2)),
+                block(vec![], branch(3, 3, 4)),
+                block(vec![], branch(3, 5, 4)),
+                block(vec![], branch(3, 5, 4)),
+                block(vec![], exit(5)),
+                block(vec![increment(0, 6)], exit(7)),
+            ],
+        );
+        let fits = |body: &JitBody| {
+            Guards::derive(body, &CancellationToken::default())
+                .unwrap()
+                .fits(6)
+        };
+        assert!(fits(&body));
+        body.blocks[2].terminator = branch(2, 5, 4);
+        assert!(!fits(&body));
+    }
+
+    #[test]
+    fn a_deep_guard_chain_retains_the_nearest_proof_and_checks_the_rest() {
+        let count = GUARDS_PER_BLOCK as u32 + 1;
+        let mut blocks: Vec<_> = (0..count)
+            .map(|i| {
+                block(
+                    vec![below_four(i, count + i)],
+                    ScalarTerminator::Branch {
+                        condition: ScalarCondition::Truthy(count + i),
+                        yes: i as usize + 1,
+                        no: count as usize + 1,
+                    },
+                )
+            })
+            .collect();
+        let pc = 2 * count;
+        blocks.push(block(
+            vec![increment(0, pc), increment(count - 1, pc + 1)],
+            ScalarTerminator::Return {
+                pc: pc as usize + 2,
+                value: JitSlot::Empty,
+            },
+        ));
+        blocks.push(block(
+            vec![],
+            ScalarTerminator::Return {
+                pc: pc as usize + 3,
+                value: JitSlot::Empty,
+            },
+        ));
+        let body = fragment(vec![], blocks);
+        let guards = Guards::derive(&body, &CancellationToken::default()).unwrap();
+        assert!(!guards.fits(pc as usize));
+        assert!(guards.fits(pc as usize + 1));
     }
 
     #[test]

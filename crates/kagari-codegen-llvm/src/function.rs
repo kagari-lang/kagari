@@ -36,7 +36,7 @@ pub(crate) struct Function<'a> {
     pub(crate) floats: bool,
     data: String,
     convention: Convention,
-    guards: &'a Guards,
+    pub(crate) guards: &'a Guards,
     scalar_result: bool,
     frame: Frame<'a>,
     bank_uses: usize,
