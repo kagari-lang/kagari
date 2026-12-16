@@ -7,12 +7,32 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_OK, representation::ValueType},
-    jit::{DirectCall, JitSlot, JitTrapOrigin, JitVmCtx},
+    jit::{DirectCall, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
     native_bundle::symbol,
 };
 use std::{fmt::Write, mem::offset_of};
 
-impl Function<'_> {
+impl<'a> Function<'a> {
+    pub(super) fn arguments(&self, args: ScalarSnapshot) -> Result<&'a [u32], BackendCompileError> {
+        let first = args.first as usize;
+        self.body
+            .ssa
+            .operands
+            .get(first..first + usize::from(args.count))
+            .ok_or_else(|| invalid("missing scalar call operands"))
+    }
+
+    pub(super) fn pack(&mut self, id: u32, name: &str) -> Result<String, BackendCompileError> {
+        let ty = self.carrier(id)?;
+        let bits = width(ty)?;
+        if bits == 64 {
+            return Ok(format!("%v{id}"));
+        }
+        let extend = if ty == ValueType::I32 { "sext" } else { "zext" };
+        writeln!(self.ir, "  {name} = {extend} i{bits} %v{id} to i64").unwrap();
+        Ok(name.to_owned())
+    }
+
     pub(super) fn begin_core(
         &mut self,
         index: u32,
@@ -45,22 +65,43 @@ impl Function<'_> {
     ) -> Result<(), BackendCompileError> {
         writeln!(
             self.ir,
-            "\ndefine i32 @{}(ptr %ctx, ptr %args, ptr %out) nounwind uwtable {{\nentry:",
+            "\ndefine i32 @{}(ptr %ctx, ptr %incoming, ptr %out) nounwind uwtable {{",
             symbol(index)
         )
         .unwrap();
+        if self.frame.has_restarts() {
+            self.ir.push_str("prologue:\n");
+            self.load_parameters("initial", cancel)?;
+            self.restart_parameters(cancel)
+        } else {
+            self.ir.push_str("entry:\n");
+            self.frame.allocate(self.ir);
+            self.load_parameters("v", cancel)
+        }
+    }
+
+    fn load_parameters(
+        &mut self,
+        prefix: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
         for id in 0..self.body.param_count {
             check_cancel(cancel)?;
-            let bits = width(self.carrier(id as u32)?)?;
-            let name = if bits == 64 { "v" } else { "bits" };
+            let ty = self.carrier(id as u32)?;
+            if ty == ValueType::Unit {
+                writeln!(self.ir, "  %{prefix}{id} = add i1 0, 0").unwrap();
+                continue;
+            }
+            let bits = width(ty)?;
+            let name = if bits == 64 { prefix } else { "bits" };
             writeln!(
                 self.ir,
-                "  %arg{id} = getelementptr i64, ptr %args, i64 {id}
+                "  %arg{id} = getelementptr i64, ptr %incoming, i64 {id}
   %{name}{id} = load i64, ptr %arg{id}"
             )
             .unwrap();
             if bits != 64 {
-                writeln!(self.ir, "  %v{id} = trunc i64 %bits{id} to i{bits}").unwrap();
+                writeln!(self.ir, "  %{prefix}{id} = trunc i64 %bits{id} to i{bits}").unwrap();
             }
         }
         Ok(())
@@ -115,15 +156,7 @@ success:
             JitSlot::Root(_) => return Err(BackendCompileError::unsupported("LLVM root result")),
             JitSlot::Scalar(id) => {
                 self.scalar_result = true;
-                let ty = self.carrier(id)?;
-                let bits = width(ty)?;
-                if bits == 64 {
-                    format!("%v{id}")
-                } else {
-                    let extend = if ty == ValueType::I32 { "sext" } else { "zext" };
-                    writeln!(self.ir, "  %result{n} = {extend} i{bits} %v{id} to i64").unwrap();
-                    format!("%result{n}")
-                }
+                self.pack(id, &format!("%result{n}"))?
             }
         };
         if self.convention == Convention::Core {
@@ -156,14 +189,7 @@ success:
     ) -> Result<(), BackendCompileError> {
         let pc = site.pc;
         let target = core_symbol(site.target);
-        let args = site.args.scalars;
-        let first = args.first as usize;
-        let operands = self
-            .body
-            .ssa
-            .operands
-            .get(first..first + usize::from(args.count))
-            .ok_or_else(|| invalid("missing scalar call operands"))?;
+        let operands = self.arguments(site.args.scalars)?;
         write!(
             self.ir,
             "  %call{pc} = notail call fastcc {{i64, i32}} @{target}(ptr %ctx"
@@ -186,7 +212,15 @@ error{pc}:"
         .unwrap();
         self.relay(site)?;
         writeln!(self.ir, "continue{pc}:").unwrap();
-        match site.result {
+        self.unpack_result(pc, site.result)
+    }
+
+    pub(super) fn unpack_result(
+        &mut self,
+        pc: usize,
+        result: JitSlot,
+    ) -> Result<(), BackendCompileError> {
+        match result {
             JitSlot::Empty => {}
             JitSlot::Root(_) => return Err(invalid("root result on scalar call")),
             JitSlot::Scalar(id) => {

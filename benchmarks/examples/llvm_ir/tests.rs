@@ -12,7 +12,7 @@ use kagari_bytecode::{artifact::CompactArtifact, word::Opcode};
 use kagari_exec::{
     abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_CANCELLED, JIT_STATUS_OK},
     ids::FunctionRef,
-    jit::{JitBody, JitEntryFn, JitTrap, JitTrapOrigin, JitVmCtx, PollSite},
+    jit::{JIT_STATUS_TAIL, JitBody, JitEntryFn, JitTrap, JitTrapOrigin, JitVmCtx, PollSite},
     native_bundle::symbol,
 };
 use kagari_runtime::{compact::ExecutionError, error::RuntimeErrorKind};
@@ -26,6 +26,8 @@ struct Probe {
     site: Option<usize>,
     count: usize,
     origin: u64,
+    calls: Vec<(usize, Vec<u64>)>,
+    reply: Option<(usize, i32, u64)>,
     cancel: bool,
 }
 
@@ -41,8 +43,22 @@ unsafe extern "C" fn poll(runtime: *mut c_void, site: usize) -> i32 {
     }
 }
 
-unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _: *mut u64) -> i32 {
-    -1
+unsafe extern "C" fn call(runtime: *mut c_void, pc: usize, args: *const u64, out: *mut u64) -> i32 {
+    // SAFETY: invoke lends the probe and the fixture's verified arguments
+    // for this synchronous callback. A successful scalar reply has one word.
+    let probe = unsafe { &mut *runtime.cast::<Probe>() };
+    let Some((count, status, value)) = probe.reply else {
+        return -1;
+    };
+    if args.is_null() {
+        return -1;
+    }
+    let snapshot = unsafe { std::slice::from_raw_parts(args, count) };
+    probe.calls.push((pc, snapshot.to_vec()));
+    if status == JIT_STATUS_OK {
+        unsafe { out.write(value) };
+    }
+    status
 }
 
 unsafe extern "C" fn unexpected_effect(_: *mut c_void, _: usize) -> i32 {
@@ -68,12 +84,7 @@ fn assert_fault(error: ExecutionError, status: i32, output: u64, pc: usize) {
 }
 
 fn invoke(library: &Library, wire: usize, words: &[u64], probe: &mut Probe) -> (i32, u64, usize) {
-    let mut ctx = JitVmCtx::new(
-        ptr::from_mut(probe).cast(),
-        poll,
-        unexpected_call,
-        unexpected_effect,
-    );
+    let mut ctx = JitVmCtx::new(ptr::from_mut(probe).cast(), poll, call, unexpected_effect);
     let mut output = UNTOUCHED;
     // SAFETY: each fixed fixture supplies its exact scalar ingress and
     // one result word to the Compact entry. Storage outlives the call.
@@ -253,16 +264,13 @@ fn private_scalar_calls() {
             .position(|f| f.identity.declaration.name() == Some(name))
             .unwrap()
     };
-    for name in ["non_tail", "amplify", "middle", "caller"] {
-        assert!(!module.selected[wire(name)], "{name}");
+    assert!(!module.selected[wire("middle")]);
+    for name in ["non_tail", "amplify", "caller"] {
+        assert!(module.selected[wire(name)], "{name}");
     }
     let [leaf, middle, outer] = ["checked", "twice", "thrice"].map(wire);
-    assert!(module.selected[leaf]);
-    for id in [middle, outer] {
-        assert_eq!(module.selected[id], !EXECUTION_CANCELLATION);
-    }
-    if EXECUTION_CANCELLATION {
-        return;
+    for id in [leaf, middle, outer] {
+        assert!(module.selected[id]);
     }
     let ops = verified.instructions(FunctionRef::new(outer)).unwrap();
     let caller_pc = ops
@@ -270,6 +278,21 @@ fn private_scalar_calls() {
         .find(|op| op.opcode == Opcode::CallDirect)
         .unwrap()
         .start_pc;
+    if EXECUTION_CANCELLATION {
+        let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+        let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+        let mut probe = Probe {
+            reply: Some((2, JIT_STATUS_CANCELLED, 0)),
+            ..Default::default()
+        };
+        assert_eq!(
+            invoke(&library, outer, &[5, 11], &mut probe),
+            (JIT_STATUS_CANCELLED, UNTOUCHED, usize::MAX)
+        );
+        assert_eq!(probe.calls, [(caller_pc, vec![5, 11])]);
+        assert_eq!(probe.count, 0);
+        return;
+    }
     let return_pc = ops
         .iter()
         .find(|op| op.opcode == Opcode::ReturnScalar)
@@ -338,5 +361,75 @@ fn private_scalar_calls() {
             (JIT_STATUS_OK, 4, return_pc)
         );
         assert_eq!((probe.origin, probe.count), (0, 0));
+    }
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn admitted_scalar_restarts() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///tail.kgr",
+            include_str!("../../../crates/kagari-compiler/tests/fixtures/compact-tail.kgr"),
+        ))
+        .unwrap();
+    let verified = source::prepare(&checked, &Default::default()).unwrap();
+    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    let site = |name| {
+        let id = verified
+            .program()
+            .functions
+            .iter()
+            .position(|f| f.identity.declaration.name() == Some(name))
+            .unwrap();
+        assert!(module.selected[id]);
+        let pc = verified
+            .instructions(FunctionRef::new(id))
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == Opcode::CallDirect)
+            .unwrap()
+            .start_pc;
+        (id, pc)
+    };
+    let (ordinary, pc) = site("after_call");
+    let mut probe = Probe {
+        reply: Some((1, JIT_STATUS_OK, 4)),
+        ..Default::default()
+    };
+    let (status, out, _) = invoke(&library, ordinary, &[5], &mut probe);
+    assert_eq!((status, out), (JIT_STATUS_OK, 5));
+    assert_eq!(probe.calls, [(pc, vec![4])]);
+    let (tail, pc) = site("rotate");
+    let words = [100_001, 5, (-9i32) as u64];
+    let mut probe = Probe {
+        reply: Some((3, JIT_STATUS_TAIL, 0)),
+        ..Default::default()
+    };
+    let (status, out, _) = invoke(&library, tail, &words, &mut probe);
+    assert_eq!((status, out), (JIT_STATUS_OK, (-14i32) as u64));
+    assert_eq!(probe.calls, [(pc, vec![100_000, words[2], words[1]])]);
+    assert_eq!(
+        probe.count,
+        if EXECUTION_CANCELLATION { 100_000 } else { 0 }
+    );
+    if EXECUTION_CANCELLATION {
+        probe.cancel = true;
+        probe.count = 0;
+        probe.calls.clear();
+        assert_eq!(
+            invoke(&library, tail, &words, &mut probe),
+            (JIT_STATUS_CANCELLED, UNTOUCHED, usize::MAX)
+        );
+        assert_eq!(probe.calls.len(), 1);
+        assert_eq!(
+            (probe.count, probe.site),
+            (1, Some(PollSite::Instruction(pc).encode()))
+        );
     }
 }

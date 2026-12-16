@@ -28,9 +28,10 @@ suspends nor replays in another backend.
   `KAGARI_LLVM_BIN` to the directory containing opt, llc, llvm-remarkutil and
   llvm-mc. The scalar slice includes arithmetic, comparisons, branching,
   loops, selection and acyclic direct calls among local scalar bodies.
-  Recursive calls, calls requiring runtime participation and managed
-  operations still require the interpreter. A 64-bit build host can emit
-  Windows objects offline.
+  Recursive and other admitted scalar calls use Runtime selection and
+  frame checks. A certified self-tail restart reuses the active frame
+  after approval and retains cancellation polls. Managed bodies still
+  require the interpreter. A 64-bit host can emit Windows objects offline.
   Only selected functions become DLL exports. The producer checks machine
   code, constants, unwind data, stack reports and any private probing helper
   against the linked DLL. Incomplete or inconsistent output fails the build.

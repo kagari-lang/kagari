@@ -325,6 +325,8 @@ jobs:
           cargo test --locked -p kagari --features aot-build --lib -- --ignored static_llvm_package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p kagari-bench --example llvm_ir -- --include-ignored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p kagari-bench --example llvm_ir --features kagari-codegen-llvm/cancellation -- --ignored admitted_scalar_restarts private_scalar_calls stripped_scalar_execution
 
       - name: Test AOT reload and retained execution
         run: cargo test --locked -p kagari-runtime --lib vm::tests::jit::aot --no-fail-fast

@@ -1,6 +1,7 @@
 //! Block parameters and the public Compact entry ABI.
 mod abi;
 mod dispatch;
+mod runtime;
 
 use crate::{invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
@@ -17,7 +18,11 @@ use kagari_exec::{
     operations::LoopPredicate,
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
-use std::{fmt::Write, mem::offset_of};
+use runtime::Frame;
+use std::{
+    fmt::{Display, Write},
+    mem::offset_of,
+};
 
 pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
@@ -26,6 +31,7 @@ pub(crate) struct Function<'a> {
     data: String,
     convention: Convention,
     scalar_result: bool,
+    frame: Frame<'a>,
 }
 
 impl<'a> Function<'a> {
@@ -39,6 +45,7 @@ impl<'a> Function<'a> {
         if body.banked() {
             return Err(BackendCompileError::unsupported("managed LLVM body"));
         }
+        let start = ir.len();
         let mut f = Self {
             ir,
             body,
@@ -46,10 +53,11 @@ impl<'a> Function<'a> {
             data: String::new(),
             convention,
             scalar_result: false,
+            frame: Frame::default(),
         };
         if convention == Convention::Core {
             f.begin_core(index, cancel)?;
-        } else {
+        } else if convention == Convention::Entry {
             f.begin_entry(index, cancel)?;
         }
         writeln!(f.ir, "  br label %b0").unwrap();
@@ -81,6 +89,13 @@ impl<'a> Function<'a> {
             f.terminate(n, &block.terminator, cancel)?;
         }
         writeln!(f.ir, "}}").unwrap();
+        if convention == Convention::Unbound {
+            // Emit the frame after lowering has established its actual
+            // snapshot size and every restart predecessor.
+            let body = f.ir.split_off(start);
+            f.begin_entry(index, cancel)?;
+            f.ir.push_str(&body);
+        }
         f.ir.push_str(&f.data);
         if convention == Convention::Core {
             f.adapter(index, cancel)?;
@@ -125,6 +140,16 @@ impl<'a> Function<'a> {
             JitInstruction::Direct(ref site) if self.convention != Convention::Unbound => {
                 self.direct(site, cancel)?
             }
+            JitInstruction::Direct(ref site) => {
+                self.runtime_call(site.pc, site.args, site.result, false, cancel)?
+            }
+            JitInstruction::Call(site) => self.runtime_call(
+                site.pc as usize,
+                site.args,
+                site.result,
+                site.self_tail,
+                cancel,
+            )?,
             _ => return Err(BackendCompileError::unsupported("LLVM scalar operation")),
         }
         Ok(())
@@ -241,7 +266,7 @@ impl<'a> Function<'a> {
         writeln!(self.ir, "e{n}_{to}:\n  br label %b{to}").unwrap();
     }
 
-    fn poll(&mut self, n: usize, site: PollSite) {
+    fn poll(&mut self, n: impl Display, site: PollSite) {
         let offset = offset_of!(JitVmCtx, poll);
         let site = site.encode();
         writeln!(

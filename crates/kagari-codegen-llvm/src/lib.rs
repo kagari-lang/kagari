@@ -11,7 +11,7 @@ use kagari_codegen::{
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
 use kagari_exec::{jit::JitBody, native_bundle::TARGET};
-use plan::Plan;
+use plan::{Convention, Plan};
 
 /// Coverage policy for projected operations outside LLVM lowering.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -58,7 +58,9 @@ target triple = "{TARGET}"
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;
-                    plan.emitted(index, cancel)?;
+                    if convention == Convention::Core {
+                        plan.emitted_core(index, cancel)?;
+                    }
                 }
                 Err(error) if unsupported == Unsupported::Interpret && error.is_unsupported() => {
                     ir.truncate(start);
@@ -66,11 +68,6 @@ target triple = "{TARGET}"
                 Err(error) => return Err(error),
             }
         }
-    }
-    if unsupported == Unsupported::Reject && plan.unresolved() {
-        return Err(BackendCompileError::unsupported(
-            "unresolved scalar call graph",
-        ));
     }
     // MSVC's CRT marker requests x87 setup and formatted I/O support.
     // The standalone x64 SSE2 image has neither dependency.

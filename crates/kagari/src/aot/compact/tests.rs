@@ -261,7 +261,9 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         assert_eq!(
             actor.take_backend_observation(),
             Some(BackendCounts {
-                aot: 1,
+                // The interpreted main enters answer(40), then Runtime
+                // admits one non-tail recursive child in the DLL.
+                aot: 2,
                 interpreted: 1,
                 jit: 0
             })

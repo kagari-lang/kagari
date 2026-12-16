@@ -821,6 +821,45 @@ checks and local gates passed. The mixed SDK fixture now uses a managed
 caller to retain the interpreted-to-native boundary. Windows execution,
 CI, admitted recursive and runtime edges, and timing are open.
 
+### LA03 scalar calls requiring Runtime
+
+**Decision.** From scratch, let the existing
+[Runtime handoff](../crates/kagari-runtime/src/vm/jit/call.rs) select
+and admit children for recursive components, missing targets, poll-bearing
+calls and ordinary scalar helpers. A root-free physical entry lends a
+snapshot of evaluated operands and a disjoint result word until return.
+Size it for the largest actual call. Consume the reply only on success.
+The first certified self-tail restart requires Runtime approval. That
+decision belongs to the active frame, including its trace marker. Further
+restarts preserve the call poll and update parameters in parallel.
+
+**Rejected design.** In [rotate](../crates/kagari-compiler/tests/fixtures/compact-tail.kgr)
+the values for (count - 1, right, left) already exist at the call.
+Merging ingress and snapshot pointers forced three reloads after first
+approval. LLVM O2 eliminated repeated stores in the noncancellable loop
+but emitted two left and two right shifts around the loop. An equivalent
+handwritten Cranelift 0.137.1 Windows fastcall control (speed, checked
+subtractions at words 5 and 3, call at 9, Return at 11 or 4) passed three
+i32 block parameters and a resumed flag, retaining the actual callback,
+snapshot and status checks. It needed neither reloads nor shifts.
+Use [typed phi inputs](../crates/kagari-codegen-llvm/src/function/runtime.rs)
+for each restart edge and stage only on the callback path.
+
+**Evidence.** Isolate rotate, build stripped Release with overflow checks
+on, feed the same KBC to llvm_ir and compare opt default O2, llc baseline
+x64 and llvm-objdump -dr with cancellation off as above. Text fell from
+218 to 186 bytes with no reloads or shifts on restart. Unwind data shows
+a tradeoff, 88 to 104 fixed bytes including two versus five saved registers.
+Charge the larger frame. This is code shape, without a timing claim.
+The llvm_ir example with and without cancellation checked 100001 swaps,
+one approval, 100000 subsequent polls when enabled, cancellation at a
+repeated call, ordinary result delivery and untouched outputs on failure.
+The four standalone disassemblies still match. Focused SDK publication,
+linked frame controls, scoped feature graphs and local gates passed.
+The SDK fixture now crosses from the interpreter to answer(40), then
+recurses through Runtime to answer(39). Actual Windows entry counts,
+stack exhaustion through the DLL, CI and comparative timings remain open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

@@ -183,12 +183,7 @@ fn scalar_dispatch() {
         .find(|op| op.opcode == Opcode::JumpBack)
         .unwrap()
         .start_pc;
-    let omit: &[&str] = if EXECUTION_CANCELLATION {
-        &["selected_count"]
-    } else {
-        &[]
-    };
-    let mut pair = Pair::load(artifact, omit, &cancel);
+    let mut pair = Pair::load(artifact, &[], &cancel);
     if !EXECUTION_CANCELLATION {
         compare!(pair, "selected_count", (i32 = 7, i32 = 2) -> i32);
     }

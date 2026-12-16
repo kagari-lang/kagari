@@ -5,7 +5,7 @@ use kagari_codegen::{
     diagnostic::BackendCompileError,
 };
 use kagari_exec::jit::{JitBody, NativeEffect};
-use std::collections::VecDeque;
+use std::{collections::VecDeque, ops::Range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Convention {
@@ -22,6 +22,7 @@ pub(super) struct Plan {
     remaining: Vec<usize>,
     ready: VecDeque<usize>,
     local: Vec<bool>,
+    pending: Range<usize>,
 }
 
 impl Plan {
@@ -54,11 +55,17 @@ impl Plan {
             remaining,
             ready,
             local,
+            pending: 0..bodies.len(),
         })
     }
 
     pub(super) fn next(&mut self) -> Option<(usize, Convention)> {
-        let index = self.ready.pop_front()?;
+        let Some(index) = self.ready.pop_front() else {
+            // Cycles and callers of unavailable bodies require admission.
+            // Only private definitions can discharge a dependency.
+            let index = self.pending.find(|&i| self.remaining[i] != 0)?;
+            return Some((index, Convention::Unbound));
+        };
         let convention = if !self.local[index] {
             Convention::Unbound
         } else if self.callers[index].is_empty() {
@@ -69,9 +76,7 @@ impl Plan {
         Some((index, convention))
     }
 
-    /// Unavailable children and recursive groups never satisfy the
-    /// dependency count. No edge in such a group can escape admission.
-    pub(super) fn emitted(
+    pub(super) fn emitted_core(
         &mut self,
         index: usize,
         cancel: &CancellationToken,
@@ -84,9 +89,5 @@ impl Plan {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn unresolved(&self) -> bool {
-        self.remaining.iter().any(|&n| n != 0)
     }
 }
