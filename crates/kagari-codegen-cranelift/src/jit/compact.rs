@@ -24,7 +24,10 @@ use cranelift_codegen::isa::TargetIsa;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
+use kagari_codegen::{
+    compact::{CompactJitCompiler, check_cancel},
+    diagnostic::BackendCompileError,
+};
 use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitLeafFn};
 use std::{
     mem,
@@ -221,10 +224,4 @@ fn compact_isa(isa: &Arc<dyn TargetIsa>) -> Result<Arc<dyn TargetIsa>, BackendCo
     }
 
     with_inline_stack_probes(isa.as_ref()).map_err(|e| internal_error(e.to_string()))
-}
-
-pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileError> {
-    cancel
-        .check()
-        .map_err(|_| internal_error("Compact native compilation cancelled"))
 }

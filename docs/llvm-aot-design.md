@@ -611,6 +611,40 @@ target even though the stack report still matched. Scoped graphs and
 local gates passed. The earlier sema graph issue, control flow beyond
 branches and loops, Windows execution and CI remain open.
 
+### LA01 selection and residual control flow
+
+**Decision.** From scratch the projection keeps ownership of the
+dense interval, assignments and residual edges. Both native backends
+use the same [column encoding](../crates/kagari-codegen/src/compact/column.rs)
+and cancellation diagnostic. The emitter owns its symbol, storage and
+extraction operations. Preserve the previous Cranelift choices and
+standalone behavior. In [LLVM](../crates/kagari-codegen-llvm/src/function/dispatch.rs)
+subtract the signed low key modulo 2^32 and test the unsigned offset
+before shifting or indexing. Publish both selected definitions only
+on a hit. A miss keeps the incoming selector for any residual switch.
+Use one phi predecessor per distinct successor even for shared keys.
+The [LLVM 22.1.8 switch and phi rules](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/docs/LangRef.rst)
+do not require the backend to rediscover a dense value assignment.
+
+Use llc -data-sections with -function-sections. Without it two
+129-element columns shared a section, with the second symbol at a
+nonzero offset. Separate sections give the machine reader the complete
+extent of each byte or i32 column, including after an odd-sized table.
+Keep rejecting any unresolved relocation or unknown machine dependency.
+
+**Evidence.** The linked evidence command passed all seven LLVM tests.
+Also run the cancellation build with filters scalar_dispatch and
+stripped_scalar_execution. The [control-flow fixture](../crates/kagari/tests/fixtures/embedding/jit/scalar-cfg.kgr)
+exercises packed signed lanes, residual keys and holes, i64 and
+not-equal latches and exact plain JumpBack cancellation. Omit the
+inter-body selected_count from this LLVM sample until LA03.
+Two generated 17-element columns covered both sides of each interval
+and the negative-to-positive transition. The Cranelift standalone
+column case and compact_jit dense_signed_columns_share_a_join and
+scalar_cfg_reaches_switch_arms cases passed. Scoped graphs and local
+gates passed. The sema graph issue, production integration, Windows
+execution and CI remain open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

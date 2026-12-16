@@ -55,6 +55,7 @@ fn build(dir: &Path, ir: &str, extra: &[&str]) -> String {
             "-O2",
             "-filetype=obj",
             "-function-sections",
+            "-data-sections",
             "-pass-remarks-output=stack.yaml",
             "-pass-remarks-filter=prologepilog",
             "checked.ll",

@@ -1,19 +1,24 @@
 //! Use the same scalar projection as the source-free JIT numeric tests.
-use super::{Probe, assert_fault, invoke, windows};
+use super::{Probe, UNTOUCHED, assert_fault, invoke, windows};
 use kagari::engine::{
     core_engine,
     source::{self, ArtifactOptions, SourceSession},
 };
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::Opcode;
 use kagari_bytecode::{
     artifact::CompactArtifact,
     native::jit::{CallPolicy, project_image},
 };
-use kagari_exec::abi::native_call::JIT_STATUS_OK;
+use kagari_exec::{
+    abi::native_call::{EXECUTION_CANCELLATION, JIT_STATUS_CANCELLED, JIT_STATUS_OK},
+    ids::FunctionRef,
+    jit::PollSite,
+};
 use kagari_runtime::compact::{Program, Runtime, Scalar};
 use kagari_source::source::SourceFile;
 use libloading::Library;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write};
 use tempfile::TempDir;
 
 const INTEGERS: &str =
@@ -31,7 +36,7 @@ struct Pair {
 }
 
 impl Pair {
-    fn load(artifact: CompactArtifact, cancel: &CancellationToken) -> Self {
+    fn load(artifact: CompactArtifact, omit: &[&str], cancel: &CancellationToken) -> Self {
         let bytes = artifact.to_bytes(cancel).unwrap();
         let (verified, text) = CompactArtifact::from_bytes(&bytes, cancel)
             .unwrap()
@@ -41,8 +46,7 @@ impl Pair {
         let mut wires = BTreeMap::new();
         for (i, function) in verified.program().functions.iter().enumerate() {
             let name = function.identity.declaration.name().unwrap();
-            if name == "hash_widths" {
-                // Hashing has its own helper ABI and no arithmetic oracle here.
+            if omit.contains(&name) {
                 selected[i] = None;
             } else {
                 wires.insert(name.to_owned(), i);
@@ -88,7 +92,11 @@ fn integer_domains() {
         .unwrap();
     for checks in [true, false] {
         let options = ArtifactOptions::default().with_overflow_checks(checks);
-        let mut pair = Pair::load(source::export(&checked, options).unwrap(), &cancel);
+        let mut pair = Pair::load(
+            source::export(&checked, options).unwrap(),
+            &["hash_widths"],
+            &cancel,
+        );
         compare!(pair, "add_byte", (u8 = 255, u8 = 1) -> u8);
         compare!(pair, "negate_byte", (i8 = i8::MIN) -> i8);
         compare!(pair, "sub_word", (i16 = i16::MIN, i16 = 1) -> i16);
@@ -119,6 +127,7 @@ fn float_domains() {
         .unwrap();
     let mut pair = Pair::load(
         source::export(&checked, Default::default()).unwrap(),
+        &[],
         &cancel,
     );
     compare!(pair, "arithmetic_f32", (f32 = 2.5, f32 = 4.0, f32 = -1.0) -> f32);
@@ -141,5 +150,91 @@ fn float_domains() {
     compare!(pair, "i64_to_f64", (i64 = i64::MIN) -> f64);
     let above_halfway = (1u64 << 63) + (1u64 << 39) + 1;
     compare!(pair, "u64_to_f32", (u64 = above_halfway) -> f32);
+    assert_eq!(pair.actor.jit_entries(), 0);
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn scalar_dispatch() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let checked = session
+        .compile_source(SourceFile::new(
+            "memory:///cfg.kgr",
+            include_str!("../../../../crates/kagari/tests/fixtures/embedding/jit/scalar-cfg.kgr"),
+        ))
+        .unwrap();
+    let artifact = source::export(&checked, Default::default()).unwrap();
+    let wire = artifact
+        .program()
+        .program()
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("step_until"))
+        .unwrap();
+    let back = artifact
+        .program()
+        .instructions(FunctionRef::new(wire))
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::JumpBack)
+        .unwrap()
+        .start_pc;
+    // The final inter-body call belongs to LA03.
+    let mut pair = Pair::load(artifact, &["selected_count"], &cancel);
+    for key in [-1, 1, 4, 5, i32::MAX] {
+        compare!(pair, "dense_dispatch", (i32 = key, bool = true) -> i32);
+    }
+    compare!(pair, "dense_dispatch", (i32 = 1, bool = false) -> i32);
+    for key in [i32::MIN, -100, -98, 7, 1000] {
+        compare!(pair, "sparse_dispatch", (i32 = key) -> i32);
+    }
+    compare!(pair, "counted_wide", (i64 = 2, i64 = 22) -> i64);
+    compare!(pair, "counted_wide", (i64 = i64::MAX, i64 = i64::MAX) -> i64);
+    compare!(pair, "until_equal", (i32 = 2, i32 = 8) -> i32);
+    compare!(pair, "until_equal", (i32 = i32::MAX - 2, i32 = i32::MAX - 1) -> i32);
+    compare!(pair, "step_until", (i32 = 1, i32 = 7, i32 = 2) -> i32);
+    if EXECUTION_CANCELLATION {
+        let mut probe = Probe {
+            cancel: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            invoke(&pair.library, wire, &[1, 7, 2], &mut probe),
+            (JIT_STATUS_CANCELLED, UNTOUCHED, usize::MAX)
+        );
+        assert_eq!(probe.site, Some(PollSite::Instruction(back).encode()));
+        assert_eq!(probe.count, 1);
+    }
+    assert_eq!(pair.actor.jit_entries(), 0);
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn multiple_data_columns() {
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let mut source = String::new();
+    // Force adjacent data columns with different element widths. One shared
+    // section would give the second reference a nonzero symbol offset.
+    for (name, factor) in [("byte", 1), ("word", -5000)] {
+        writeln!(source, "pub fn {name}(k: i32) -> i32 {{ val v = match k {{").unwrap();
+        for key in -8..=8 {
+            writeln!(source, "{key} => {},", (key + 9) * factor).unwrap();
+        }
+        source.push_str("_ => 13579, }; v + k }\n");
+    }
+    let checked = session
+        .compile_source(SourceFile::new("memory:///columns.kgr", source))
+        .unwrap();
+    let mut pair = Pair::load(
+        source::export(&checked, Default::default()).unwrap(),
+        &[],
+        &cancel,
+    );
+    for key in [-9, -8, 0, 8, 9] {
+        compare!(pair, "byte", (i32 = key) -> i32);
+        compare!(pair, "word", (i32 = key) -> i32);
+    }
     assert_eq!(pair.actor.jit_entries(), 0);
 }

@@ -4,9 +4,9 @@
 mod text;
 mod unwind;
 
-use crate::{check, invalid};
+use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
+use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{jit::JitBody, native_bundle::symbol};
 use object::{
     Architecture, Object, ObjectKind, pe,
@@ -39,7 +39,7 @@ impl MachineOutput<'_> {
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<ObjectBody>>, BackendCompileError> {
         let evidence = self.inspect(selected, cancel);
-        check(cancel)?;
+        check_cancel(cancel)?;
         evidence.map_err(|e| invalid(&e.to_string()))
     }
 

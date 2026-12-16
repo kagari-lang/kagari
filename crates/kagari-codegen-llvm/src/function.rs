@@ -1,7 +1,9 @@
 //! Block parameters and the public Compact entry ABI.
-use crate::{check, invalid};
+mod dispatch;
+
+use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::{
         native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
@@ -21,6 +23,7 @@ pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
     pub(crate) body: &'a JitBody,
     pub(crate) floats: bool,
+    data: String,
 }
 
 impl<'a> Function<'a> {
@@ -37,6 +40,7 @@ impl<'a> Function<'a> {
             ir,
             body,
             floats: false,
+            data: String::new(),
         };
         writeln!(
             f.ir,
@@ -45,7 +49,7 @@ impl<'a> Function<'a> {
         )
         .unwrap();
         for id in 0..body.param_count {
-            check(cancel)?;
+            check_cancel(cancel)?;
             let bits = width(f.carrier(id as u32)?)?;
             let name = if bits == 64 { "v" } else { "bits" };
             writeln!(
@@ -60,14 +64,14 @@ impl<'a> Function<'a> {
         }
         writeln!(f.ir, "  br label %b0").unwrap();
         for (n, block) in body.blocks.iter().enumerate() {
-            check(cancel)?;
+            check_cancel(cancel)?;
             writeln!(f.ir, "b{n}:").unwrap();
             if let Some(join) = block.parameters.get(&body.ssa.joins) {
                 for (dst, inputs) in join.columns() {
                     let ty = width(f.carrier(dst)?)?;
                     write!(f.ir, "  %v{dst} = phi i{ty} ").unwrap();
                     for (i, (&from, value)) in join.predecessors().iter().zip(inputs).enumerate() {
-                        check(cancel)?;
+                        check_cancel(cancel)?;
                         if i != 0 {
                             f.ir.push_str(", ");
                         }
@@ -81,12 +85,13 @@ impl<'a> Function<'a> {
                 }
             }
             for op in &block.instructions {
-                check(cancel)?;
+                check_cancel(cancel)?;
                 f.operation(op)?;
             }
-            f.terminate(n, &block.terminator)?;
+            f.terminate(n, &block.terminator, cancel)?;
         }
         writeln!(f.ir, "}}").unwrap();
+        f.ir.push_str(&f.data);
         Ok(f.floats)
     }
 
@@ -125,7 +130,12 @@ impl<'a> Function<'a> {
         Ok(())
     }
 
-    fn terminate(&mut self, n: usize, term: &ScalarTerminator) -> Result<(), BackendCompileError> {
+    fn terminate(
+        &mut self,
+        n: usize,
+        term: &ScalarTerminator,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
         match *term {
             ScalarTerminator::Return { pc, value } => {
                 match value {
@@ -188,6 +198,12 @@ impl<'a> Function<'a> {
                 )
                 .unwrap();
             }
+            ScalarTerminator::Switch {
+                slot,
+                ref cases,
+                default,
+            } => return self.switch(n, slot, cases, default, cancel),
+            ScalarTerminator::Select(ref table) => self.selection(n, table, cancel)?,
             ScalarTerminator::ForLoop {
                 predicate,
                 pc,
@@ -244,11 +260,15 @@ impl<'a> Function<'a> {
         let mut previous = None;
         for to in term.successors() {
             if previous != Some(to) {
-                writeln!(self.ir, "e{n}_{to}:\n  br label %b{to}").unwrap();
+                self.edge(n, to);
                 previous = Some(to);
             }
         }
         Ok(())
+    }
+
+    fn edge(&mut self, n: usize, to: usize) {
+        writeln!(self.ir, "e{n}_{to}:\n  br label %b{to}").unwrap();
     }
 
     fn poll(&mut self, n: usize, site: PollSite) {
