@@ -41,6 +41,10 @@ of its receiver. A reference in the slot can point to mutable storage.
 Preserve identity, guard ordering and root lifetimes. A collector can
 reuse the address within a single invocation. Field stability alone
 cannot justify a function-wide readonly load or an earlier fault.
+For example, moving a load across a branch also requires that its
+receiver is already valid there. A successful enum projection can
+share a word with the input without sharing its validity as a pointer.
+An array's physical extent stays fixed independently of element writes.
 
 A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads

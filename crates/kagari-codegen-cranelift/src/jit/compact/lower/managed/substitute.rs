@@ -65,7 +65,7 @@ impl BodyLowering<'_> {
             };
             match transfer {
                 Transfer::ReadScalar(dst) => {
-                    let bits = self.field_load(layout.shape, object, offset);
+                    let bits = self.field_load(layout.shape, object, offset, None);
                     self.write_bits(dst, bits)?;
                 }
                 Transfer::WriteScalar(src) => {

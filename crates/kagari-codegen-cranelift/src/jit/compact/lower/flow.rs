@@ -21,7 +21,12 @@ enum Binding {
         var: Variable,
         home: u16,
     },
-    Root(u32),
+    Root {
+        home: u32,
+        // A typed input or stable projection chain is valid from the
+        // point its outer receiver was admitted. A guarded cast is not.
+        admitted: Option<ir::Block>,
+    },
     // StageRoot already preserved the incoming value in the outgoing
     // window. The type witness has no address the consumer can load.
     RootWindow,
@@ -40,6 +45,7 @@ impl<'a> Flow<'a> {
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
         let mut values = Vec::with_capacity(body.ssa.homes.len());
+        let inputs = body.param_count..body.param_count + body.ref_count;
         for &home in &body.ssa.homes {
             check_cancel(cancel)?;
             let binding = match home {
@@ -54,9 +60,14 @@ impl<'a> Flow<'a> {
                         home,
                     }
                 }
-                Home::Root(home) if usize::from(home) < body.refs.len() => {
-                    Binding::Root(home.into())
-                }
+                Home::Root(home) if usize::from(home) < body.refs.len() => Binding::Root {
+                    home: home.into(),
+                    admitted: if inputs.contains(&values.len()) {
+                        builder.current_block()
+                    } else {
+                        None
+                    },
+                },
                 Home::RootWindow(ty) if usize::from(ty) < body.refs.len() => Binding::RootWindow,
                 Home::Root(_) | Home::RootWindow(_) => {
                     return Err(internal_error("unknown root declaration"));
@@ -140,7 +151,7 @@ impl<'a> Flow<'a> {
     pub(super) fn value(&self, id: u32) -> Result<(ValueType, Variable), BackendCompileError> {
         match self.binding(id)? {
             Binding::Scalar { ty, var, .. } => Ok((ty, var)),
-            Binding::Root(_) | Binding::RootWindow => {
+            Binding::Root { .. } | Binding::RootWindow => {
                 Err(internal_error("expected scalar definition"))
             }
         }
@@ -149,13 +160,29 @@ impl<'a> Flow<'a> {
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         match self.binding(id)? {
             Binding::Scalar { home, .. } => Ok(home),
-            Binding::Root(_) | Binding::RootWindow => Err(internal_error("missing scalar home")),
+            Binding::Root { .. } | Binding::RootWindow => {
+                Err(internal_error("missing scalar home"))
+            }
+        }
+    }
+
+    pub(super) fn admission(&self, id: u32) -> Option<ir::Block> {
+        match self.values[id as usize] {
+            Binding::Root { admitted, .. } => admitted,
+            _ => None,
+        }
+    }
+
+    pub(super) fn inherit_admission(&mut self, dst: u32, src: u32) {
+        let source = self.admission(src);
+        if let Binding::Root { admitted, .. } = &mut self.values[dst as usize] {
+            *admitted = source;
         }
     }
 
     pub(super) fn root(&self, id: u32) -> Result<u32, BackendCompileError> {
         match self.binding(id)? {
-            Binding::Root(slot) => Ok(slot),
+            Binding::Root { home, .. } => Ok(home),
             Binding::Scalar { .. } | Binding::RootWindow => {
                 Err(internal_error("expected local root definition"))
             }

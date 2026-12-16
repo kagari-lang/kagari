@@ -2,8 +2,8 @@
 mod allocation;
 mod call;
 mod direct;
-mod fields;
 mod flow;
+mod invariants;
 mod managed;
 mod numeric;
 mod operands;
@@ -166,7 +166,7 @@ pub(super) fn define_linked(
         direct_calls,
         region: None,
         array_lengths: BTreeMap::new(),
-        loop_fields: (symbol.is_none() && (expansion == Expansion::Loop || abi::has_loop(body)))
+        loop_loads: (symbol.is_none() && (expansion == Expansion::Loop || abi::has_loop(body)))
             .then(Vec::new),
         bodies,
         module,
@@ -176,11 +176,11 @@ pub(super) fn define_linked(
     };
     lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
     lower.builder.finalize(target);
-    let fields = lower.loop_fields;
+    let loads = lower.loop_loads;
     ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
     if symbol.is_none() {
-        optimize_managed(expansion, fields.as_deref(), &mut context, module.isa())
+        optimize_managed(expansion, loads.as_deref(), &mut context, module.isa())
             .map_err(|e| internal_error(format!("optimize managed operations: {e}")))?;
         check_cancel(cancel)?;
     }
@@ -221,20 +221,20 @@ pub(super) fn define_linked(
 // when the original caller has no back edge or also calls other bodies.
 fn optimize_managed(
     expansion: Expansion,
-    loop_fields: Option<&[ir::Inst]>,
+    loop_loads: Option<&[invariants::Load]>,
     context: &mut Context,
     isa: &dyn TargetIsa,
 ) -> CodegenResult<()> {
     let expanded = expansion != Expansion::None;
-    let has_loop = loop_fields.is_some();
+    let has_loop = loop_loads.is_some();
     let egraph = isa.flags().opt_level() == OptLevel::None
         && (expanded || has_loop)
         && needs_egraph(&context.func, expanded, has_loop);
-    let fields = loop_fields.unwrap_or_default();
-    if !egraph && fields.is_empty() {
+    let loads = loop_loads.unwrap_or_default();
+    if !egraph && loads.is_empty() {
         return Ok(());
     }
-    optimize_graph(context, isa, fields, egraph)
+    optimize_graph(context, isa, loads, egraph)
 }
 
 fn needs_egraph(func: &ir::Function, expanded: bool, has_loop: bool) -> bool {
@@ -264,7 +264,7 @@ fn needs_egraph(func: &ir::Function, expanded: bool, has_loop: bool) -> bool {
 fn optimize_graph(
     context: &mut Context,
     isa: &dyn TargetIsa,
-    fields: &[ir::Inst],
+    loads: &[invariants::Load],
     egraph: bool,
 ) -> CodegenResult<()> {
     // Follow Cranelift 0.137's e-graph preconditions. JITModule still
@@ -274,7 +274,7 @@ fn optimize_graph(
     context.remove_constant_phis(isa)?;
     context.func.dfg.resolve_all_aliases();
     context.compute_loop_analysis();
-    fields::place(context, fields);
+    invariants::place(context, loads);
     if !egraph {
         return Ok(());
     }
@@ -306,7 +306,7 @@ struct BodyLowering<'a> {
     maps: Option<&'a mut Maps>,
     plan: &'a Plan,
     // Collect lifetime-scoped loads only in bodies that can contain loops.
-    loop_fields: Option<Vec<ir::Inst>>,
+    loop_loads: Option<Vec<invariants::Load>>,
     cancel: &'a CancellationToken,
     flow: Flow<'a>,
     builder: FunctionBuilder<'a>,

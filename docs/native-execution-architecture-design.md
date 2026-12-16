@@ -3861,7 +3861,7 @@ unwritten private inputs. Keep refreshable homes at collecting edges.
 From scratch retain both facts. Cranelift's [memory flags](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/memflags.rs#L263-L350)
 and [pure load rule](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inst_predicates.rs#L45-L58)
 have a longer lifetime than an object at a reusable address. Keep
-[placement](../crates/kagari-codegen-cranelift/src/jit/compact/lower/fields.rs)
+[placement](../crates/kagari-codegen-cranelift/src/jit/compact/lower/invariants.rs)
 within a call-free loop's guaranteed header entry. Require receiver
 dominance and an unconditional edge. Do not speculate on zero trips.
 
@@ -3938,6 +3938,40 @@ Local tests cover both routes, cancellation and counted entries,
 late faults and ordered commits, packed and Unit access, Buffer
 vacancy, aliases, pending roots, calls, origins and substitution.
 Local implementation gates passed. Platform matrices remain in CI.
+
+### NA04 receiver lifetime after a guard
+
+After a successful write to `other.cfg.levels[0]`, the three stable
+reads from `p` occupied a successor block. Header placement alone
+could not move them. Conversely an enum's empty variant can use an
+immediate where a different variant carries a pointer. The incoming
+bits dominate either path. Dereferencing before the test could fault.
+
+From scratch keep typed admission independent of pointer dominance.
+LLVM 21.1 [LICM](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Transforms/Scalar/LICM.cpp#L1711-L1737)
+permits a guaranteed instruction or one safe to speculate in its new
+context. Kagari's [bindings](../crates/kagari-codegen-cranelift/src/jit/compact/lower/flow.rs)
+retain where a parameter became valid, following exact copies and
+stable projections only. Use that proof for later blocks dominating
+the sole backedge of a call-free loop. Require the actual receiver to
+dominate the move. Include immutable physical extents. Keep indices,
+checked arithmetic and element accesses in place.
+
+Same [field protocol](#na04-stable-fields-and-private-inputs) against
+`98f1ffd8c`. Array alias 5.256 to 5.046 us (5.043–5.196), 1.08 times
+the earlier hand median. Seven loads after the positive trip test,
+two ordered length tests and one store and reload per iteration.
+Hand CLIF tests the write once and reloads the read length. NA05
+owns remaining invariant guards and code placement. Text unchanged
+at 3,028 bytes, one private edge, no warm publication. Pure 2.578
+to 2.579 and mixed 4.258 to 4.132 us. No change attributed to those
+controls. The comparison excludes preparation.
+
+The [CLIF test](../crates/kagari-codegen-cranelift/src/jit/compact/lower/invariants/tests.rs)
+checks equal load flags and different receiver proofs on a tagged
+branch. Local ranges, substitution, mixed fields, late stores, packed
+indices, enums, pending collection, reference and abstraction workloads,
+sampled cancellation and implementation gates passed. Full CI pending.
 
 ### Evidence at each checkpoint
 
