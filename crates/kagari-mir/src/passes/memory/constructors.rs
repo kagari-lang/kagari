@@ -1,9 +1,9 @@
-//! Replace private fields with SSA locals. Other constructors
-//! require only projections in their barrier-free region.
+//! Replace private fields with SSA locals, fold private projections and
+//! reuse an existing enum value when returning its unchanged payload.
 mod private;
 use super::{Layouts, memory_barrier, same_type};
 use crate::{
-    function::MirFunction,
+    function::{BasicBlock, MirFunction},
     ids::TempId,
     instruction::{Constant, Instruction, MirValue, Terminator},
     passes::{PassStatistics, Work, dead::RemovalPlan},
@@ -87,15 +87,25 @@ pub(super) fn apply(
 }
 
 fn find_projections(
-    function: &MirFunction,
+    function: &mut MirFunction,
     layouts: &Layouts<'_>,
     work: &mut Work<'_>,
 ) -> Result<Projections, MirVerificationError> {
     let mut projections = Projections::new();
     work.charge(function.blocks.len())?;
     let mut incoming = vec![0; function.blocks.len()];
-    for block in &function.blocks {
+    let returns_enum = !function.effects.may_suspend
+        && matches!(
+            function.semantic.result.as_ref().map(Ty::kind),
+            Some(TyKind::Enum(_))
+        );
+    for block in &mut function.blocks {
         work.charge(1)?;
+        // Rewrite before counting uses. An original constructor now consumed
+        // by the return must not be removed as a private projection source.
+        if returns_enum && let Some(Terminator::Return(Some(result))) = block.terminator {
+            reuse_enum_return(block, result, &function.semantic, work)?;
+        }
         for target in block.terminator.iter().flat_map(Terminator::successors) {
             work.charge(1)?;
             incoming[target.index()] += 1;
@@ -174,6 +184,79 @@ fn find_projections(
         }
     }
     Ok(projections)
+}
+
+// A successful read proves the variant. The payload slot is immutable even
+// when the referenced object changes. Keep the read and every intervening
+// effect, and never extend a root across a call, allocation or suspension.
+fn reuse_enum_return(
+    block: &mut BasicBlock,
+    result: MirValue,
+    semantic: &SemanticSlots,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    let mut rebuild = None;
+    for (position, op) in block.instructions.iter().enumerate().rev() {
+        work.charge(1)?;
+        if let Instruction::MakeEnum {
+            dst,
+            variant,
+            fields,
+            ..
+        } = op
+            && *dst == result
+        {
+            let [field] = fields.as_slice() else { break };
+            let Some(ty) = semantic.registers.get(&field.temp.index()) else {
+                break;
+            };
+            let admitted = match ty.kind() {
+                TyKind::Struct(_) | TyKind::Array(_) => admitted_struct_field(semantic, *field, ty),
+                _ => admitted_scalar(semantic, *field, ty),
+            };
+            if !admitted {
+                break;
+            }
+            rebuild = Some((position, *field, *variant));
+            continue;
+        }
+        let effects = op.effects();
+        if effects.allocates
+            || effects.calls
+            || effects.may_suspend
+            || matches!(op, Instruction::Call { .. })
+        {
+            break;
+        }
+        if let Some((site, field, tag)) = rebuild {
+            if let Instruction::ReadEnumPayload {
+                dst,
+                value,
+                variant,
+                index: 0,
+                ..
+            } = *op
+                && dst == field
+                && variant == tag
+                && same_type(semantic, value, result)
+            {
+                block.instructions[site] = Instruction::Move {
+                    dst: result,
+                    src: value,
+                };
+                break;
+            }
+        } else {
+            // A direct return has no successor. Reject any other use of the
+            // rebuilt value before it leaves this block.
+            let inputs = op.inputs();
+            work.charge(inputs.len())?;
+            if inputs.contains(&result) {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn admit<'a>(

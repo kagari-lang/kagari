@@ -1,0 +1,111 @@
+use core::convert::From;
+
+use core::option::{None, Option, Some};
+
+use core::result::{Err, Ok, Result};
+
+struct Player {
+    var hp: i32,
+}
+
+fn keep(input: Option<Player>) -> Option<Player> {
+    val player = input?;
+    player.hp += 1;
+    Some(player)
+}
+
+fn replace(input: Option<Player>, team: [Player], next: Player) -> Option<Player> {
+    val player = input?;
+    player.hp += 1;
+    team[0] = next;
+    Some(team[0])
+}
+
+fn heal(player: Player) {
+    player.hp += 10;
+}
+
+fn across_call(input: Option<Player>) -> Option<Player> {
+    val player = input?;
+    heal(player);
+    Some(player)
+}
+
+pub fn player_case(hp: i32, present: bool, swap: bool) -> i32 {
+    val original = Player { hp: hp };
+    val team = [original];
+    val next = Player { hp: 40 };
+    val input: Option<Player> = if present {
+        Some(team[0])
+    } else {
+        None
+    };
+    val result = if swap {
+        replace(input, team, next)
+    } else {
+        keep(input)
+    };
+    match across_call(result) {
+        Some(player) => {
+            if player === original {
+                player.hp
+            } else if player === next {
+                original.hp + player.hp
+            } else {
+                -1
+            }
+        },
+        None => original.hp,
+    }
+}
+
+fn nested(input: Option<Option<i32>>) -> Option<Option<i32>> {
+    Some(input?)
+}
+
+pub fn nested_case(present: bool) -> i32 {
+    val input: Option<Option<i32>> = if present {
+        Some(None)
+    } else {
+        None
+    };
+    match nested(input) {
+        Some(None) => 1,
+        Some(Some(n)) => n,
+        None => 0,
+    }
+}
+
+static var conversions: i32 = 0;
+
+struct Cause {
+    val code: i32,
+}
+
+impl From<Cause> for i32 {
+    fn from(value: Cause) -> Self {
+        conversions += 1;
+        value.code
+    }
+}
+
+fn convert(input: Result<i32, Cause>) -> Result<i32, i32> {
+    Ok(input?)
+}
+
+fn reject(input: Result<i32, i32>) -> Result<i32, i32> {
+    Err(input?)
+}
+
+pub fn conversion_case(fail: bool) -> i32 {
+    val input: Result<i32, Cause> = if fail {
+        Err(Cause { code: 7 })
+    } else {
+        Ok(2)
+    };
+    val code = match reject(convert(input)) {
+        Ok(n) => n,
+        Err(e) => -e,
+    };
+    100 * conversions + code
+}

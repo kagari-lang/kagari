@@ -1,3 +1,5 @@
+mod enums;
+
 use crate::{
     bytecode::compact_emit,
     source::{lower::instances::MirLoweringOptions, program::lower_program_with_demands},

@@ -6991,6 +6991,30 @@ a changed payload, a mixed-variant join, an effectful `?` conversion and
 a nested option. Show which operations disappeared and which checks remain.
 Use independent examples for enum folding and loop placement.
 
+**Reconstruction implemented 2026-12-16.** In the
+[return control](../crates/kagari-compiler/tests/fixtures/enum-reconstruction.kgr),
+`keep` extracts a player, increments its HP and returns the same player
+in `Some`. Before the change MIR and Compact each rebuilt the enum once.
+Now both retain the successful payload check, arithmetic and store, but
+drop reconstruction. Compact goes from 10 to 8 operations and 15 to 12
+words, staged references from one to zero, local reference slots from
+three to two. The original value and payload can both be live (peak
+logical roots 1 → 2). Limit the proof to a direct return in the same
+block, exact enum application, variant and single payload definition.
+Keep calls, allocation and suspension as barriers. Reject transparent
+or Host payloads. Reusing an existing immutable value also works with
+an already boxed carrier under [physical heap charging](spec/runtime.md).
+No target width or single-allocation assumption enters MIR.
+
+The VM distinguishes replacement, alias mutation and absence. A new
+load, another variant, a call, nested options and error conversion retain
+their constructions. The conversion runs once. Overflow retains its
+source and the actor remains usable. Debug still constructs and exposes
+the source locals. Release exposes no additional watch. Fourteen MIR
+memory tests and the compiler Debug/Release comparison passed, as did
+fixture formatting, structure, formatting, workspace Clippy and diff
+checks. No 32-bit execution or general Towers gain is claimed.
+
 **Guarded loop reads rechecked 2026-12-16.** The [existing implementation](#na05-guarded-stable-loop-reads)
 already moves the guaranteed stable prefix on the taken edge. Keep it.
 For `total += player.cfg.damage * levels[i]`, call the
