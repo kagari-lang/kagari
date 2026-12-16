@@ -293,3 +293,43 @@ pub fn mixed_fields(alias: bool, n: i32) -> i32 {
     }
     sum_fields(first, other, n)
 }
+
+fn make_meter(sample: Sample, divisor: i32) -> Meter {
+    Meter { sample, value: 12 / divisor }
+}
+
+fn advance(meter: Meter, alias: Meter) -> i32 {
+    meter.value += meter.sample.number;
+    alias.value
+}
+
+pub fn run_meter(step: i32, divisor: i32) -> i32 {
+    val meter = make_meter(Sample { other: 13, number: step }, divisor);
+    var sum = 0;
+    var i = 0;
+    while i < 3 {
+        sum += advance(meter, meter);
+        i += 1;
+    }
+    sum
+}
+
+pub fn meter_across_call(step: i32) -> i32 {
+    val meter = make_meter(Sample { other: 13, number: step }, 2);
+    val first = advance(meter, meter);
+    val saved = inspect();
+    first + saved + advance(meter, meter)
+}
+
+fn match_meter(first: Meter, second: Meter) -> i32 {
+    first.value += 1;
+    if first === second {
+        return second.value;
+    }
+    0
+}
+
+pub fn meter_identity(step: i32) -> i32 {
+    val meter = make_meter(Sample { other: 13, number: step }, 2);
+    match_meter(meter, meter)
+}

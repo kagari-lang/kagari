@@ -21,6 +21,8 @@ pub(super) enum Root {
     Bank,
     Local(Variable),
     Input(ir::Value),
+    /// Index into the outer caller's field variables. No root word exists.
+    Fields(usize),
 }
 
 impl BodyLowering<'_> {
@@ -156,41 +158,53 @@ impl BodyLowering<'_> {
         });
     }
 
+    pub(super) fn field_group(&self, id: u32) -> Result<Option<usize>, BackendCompileError> {
+        let home = self.flow.root(id)?;
+        Ok(match self.root_bindings.get(home as usize) {
+            Some(&Root::Fields(group)) => Some(group),
+            _ => None,
+        })
+    }
+
     pub(super) fn enter_roots(
         &mut self,
         body: &JitBody,
         ingress: &Ingress,
     ) -> Result<(), BackendCompileError> {
         self.root_bindings.reserve(body.refs.len());
-        if self.root_base.is_none() {
-            let Ingress::Core { block, receiver } = ingress else {
-                return Err(internal_error("missing private ingress"));
-            };
-            for slot in 0..body.refs.len() {
-                check_cancel(self.cancel)?;
-                let input = (slot < body.ref_count)
-                    .then(|| self.builder.block_params(*block)[slot + 1 + usize::from(*receiver)]);
-                let binding = self.private_root(body, slot, input);
-                self.root_bindings.push(binding);
-            }
-            return Ok(());
+        if self.root_base.is_some() {
+            self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
         }
-        self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
-        // A long-lived value can cost more to synchronize at every
-        // handoff than to store once and reload at its actual uses.
-        // Estimate both placements in bank words, independent of slot ID.
         for slot in 0..body.refs.len() {
             check_cancel(self.cancel)?;
-            let native = body.ssa.local_roots.as_ref().is_some_and(|facts| {
+            let binding = if let Some(&words) = self.plan.fields.get(&(slot as u16)) {
+                let vars = (0..words)
+                    .map(|_| self.builder.declare_var(self.pointer))
+                    .collect();
+                let group = self.fields.len();
+                self.fields.push(vars);
+                Root::Fields(group)
+            } else if self.root_base.is_none() {
+                let Ingress::Core { block, receiver } = ingress else {
+                    return Err(internal_error("missing private ingress"));
+                };
+                let input = (slot < body.ref_count)
+                    .then(|| self.builder.block_params(*block)[slot + 1 + usize::from(*receiver)]);
+                self.private_root(body, slot, input)
+            } else if body.ssa.local_roots.as_ref().is_some_and(|facts| {
+                // Estimate synchronization versus storage in bank words.
                 let usage = facts.usage[slot];
                 usage.exposures <= usage.reads + usage.writes + u32::from(slot < body.ref_count)
-            });
-            self.root_bindings.push(if native {
+            }) {
                 self.sync_masks[slot / 64] |= 1 << (slot % 64);
                 Root::Local(self.builder.declare_var(self.pointer))
             } else {
                 Root::Bank
-            });
+            };
+            self.root_bindings.push(binding);
+        }
+        if self.root_base.is_none() {
+            return Ok(());
         }
         if self.pending.is_none() && body.banked() {
             self.renew_base();

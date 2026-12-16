@@ -212,7 +212,7 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
         }
         JitInstruction::StageRoot { src, .. } => names.forwarded(src),
         JitInstruction::Construct(site) => names.write_root(&mut site.dst),
-        JitInstruction::Allocate(site) => names.write_root(&mut site.dst),
+        JitInstruction::Allocate(plan) => names.write_root(&mut plan.site.dst),
     }
 }
 

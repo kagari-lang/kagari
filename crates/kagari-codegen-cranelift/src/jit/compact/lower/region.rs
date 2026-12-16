@@ -2,7 +2,7 @@
 //! Speculative misses rejoin the uncommitted call. Complete regions
 //! commit in order and retain the exact source of a terminal failure.
 use super::{
-    BodyLowering,
+    BodyLowering, Root,
     flow::{Edge, Flow},
 };
 use crate::{
@@ -29,6 +29,7 @@ enum Destination {
     Unit,
     Scalar(ValueType, Variable),
     Root(u32, Variable),
+    Fields(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +181,10 @@ impl<'a> BodyLowering<'a> {
                 Some(word)
             } else if let Some(&src) = sources.get(index - ref_prefix.len()) {
                 let src = self.flow.root(src)?;
+                if let Some(&Root::Fields(group)) = self.root_bindings.get(src as usize) {
+                    root_bindings.push(Root::Fields(group));
+                    continue;
+                }
                 let word = self.load_root_at(src)?;
                 if let Some(&count) = self.array_lengths.get(&src) {
                     // Give each explicit parameter an independent length.
@@ -206,7 +211,23 @@ impl<'a> BodyLowering<'a> {
                 let (ty, var) = self.flow.value(dst)?;
                 Destination::Scalar(ty, var)
             }
-            JitSlot::Root(dst) => Destination::Root(dst, self.builder.declare_var(self.pointer)),
+            JitSlot::Root(dst) => {
+                if let Some(group) = self.field_group(dst)? {
+                    // The expansion returns one unique tail result. Bind it
+                    // to the same variables through every forwarding layer.
+                    let ScalarTerminator::Return {
+                        value: JitSlot::Root(src),
+                        ..
+                    } = body.blocks[0].terminator
+                    else {
+                        return Err(internal_error("missing expanded object result"));
+                    };
+                    root_bindings[flow.root(src)? as usize] = Root::Fields(group);
+                    Destination::Fields(group)
+                } else {
+                    Destination::Root(dst, self.builder.declare_var(self.pointer))
+                }
+            }
         };
         let parent = self.region.replace(region);
         let lengths = mem::replace(&mut self.array_lengths, lengths);
@@ -296,6 +317,8 @@ impl<'a> BodyLowering<'a> {
                         let value = self.read_as(src, ty)?;
                         self.builder.def_var(var, value);
                     }
+                    (Destination::Fields(group), JitSlot::Root(src))
+                        if self.field_group(src)? == Some(group) => {}
                     (Destination::Root(_, var), JitSlot::Root(src)) => {
                         let value = self.load_root(src)?;
                         self.builder.def_var(var, value);

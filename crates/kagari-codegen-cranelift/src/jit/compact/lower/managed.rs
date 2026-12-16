@@ -144,6 +144,7 @@ impl BodyLowering<'_> {
         match self.root_bindings.get(src as usize) {
             Some(&Root::Input(value)) => return Ok(value),
             Some(&Root::Local(var)) => return Ok(self.builder.use_var(var)),
+            Some(Root::Fields(_)) => return Err(internal_error("escaped scalarized object")),
             Some(Root::Bank) | None => {}
         }
         if self.private_roots() {
@@ -172,6 +173,9 @@ impl BodyLowering<'_> {
     }
 
     fn store_root_at(&mut self, dst: u32, value: ir::Value) -> Result<(), BackendCompileError> {
+        if matches!(self.root_bindings.get(dst as usize), Some(Root::Fields(_))) {
+            return Err(internal_error("overwritten scalarized object"));
+        }
         if let Some(&Root::Local(var)) = self.root_bindings.get(dst as usize) {
             self.builder.def_var(var, value);
             if self.region.is_some() {
@@ -354,7 +358,29 @@ impl BodyLowering<'_> {
             self.prepare_outgoing()?;
             return self.access_effect(pc, None, transfer);
         }
-        let offset = displacement(layout, transfer)?;
+        let index = field_index(layout, transfer)?;
+        if let Some(group) = self.field_group(receiver)? {
+            let var = self.fields[group][index as usize];
+            return match transfer {
+                Transfer::ReadRoot(dst) => {
+                    let value = self.builder.use_var(var);
+                    self.store_root(dst, value)
+                }
+                Transfer::ReadScalar(dst) => {
+                    let bits = self.builder.use_var(var);
+                    self.write_bits(dst, bits)
+                }
+                Transfer::WriteScalar(src) => {
+                    let bits = self.read_bits(src)?;
+                    self.builder.def_var(var, bits);
+                    Ok(())
+                }
+                Transfer::WriteRoot(_) => {
+                    Err(internal_error("unexpected scalarized reference store"))
+                }
+            };
+        }
+        let offset = heap::HEADER + 8 * index;
         let ptr = self.load_root(receiver)?;
         let admitted = self.flow.admission(receiver);
         let miss = self.variant_guard(ptr, layout);
@@ -439,6 +465,10 @@ impl BodyLowering<'_> {
 }
 
 fn displacement(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendCompileError> {
+    Ok(heap::HEADER + 8 * field_index(layout, transfer)?)
+}
+
+fn field_index(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendCompileError> {
     let write = matches!(transfer, Transfer::WriteScalar(_) | Transfer::WriteRoot(_));
     let reference = matches!(transfer, Transfer::ReadRoot(_) | Transfer::WriteRoot(_));
     let (start, count) = if reference {
@@ -451,7 +481,7 @@ fn displacement(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendC
     if layout.ordinal >= count || (write && !writable) {
         return Err(internal_error("invalid managed field transfer"));
     }
-    Ok(heap::HEADER + 8 * (i32::from(start) + i32::from(layout.ordinal)))
+    Ok(i32::from(start) + i32::from(layout.ordinal))
 }
 
 impl BodyLowering<'_> {
