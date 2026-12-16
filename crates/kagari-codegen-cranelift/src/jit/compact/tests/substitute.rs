@@ -50,6 +50,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            inherited: false,
             // The second branch overwrites slot one before its call.
             ssa: NativeSsa {
                 homes: Box::new([0, 1, 2, 0, 1, 0, 0].map(Scalar)),
@@ -184,6 +185,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // The child must see the outer constant table even when its immediate
     // caller has no literals. A mismatch must use the original bridge.
     let leaf = JitBody {
+        inherited: false,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Root(0)]),
             ..NativeSsa::default()
@@ -229,6 +231,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         ],
     };
     let site = DirectCall {
+        slot: None,
         captures: None,
         pc: 3,
         target: 0,
@@ -266,6 +269,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
             instructions.push(CopyRoot { src: 0, dst: 2 });
         }
         JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: if banked {
                     Box::new([Root(0), Scalar(0), Root(1)])
@@ -414,6 +418,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         // Each operation defines a new value in the same physical local.
         let result = instructions.len() as u32;
         Some(JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: vec![Scalar(0); instructions.len() + 1].into_boxed_slice(),
                 operands: if outgoing_scalars == 0 {
@@ -443,6 +448,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     };
     let call = |pc, target, words| {
         Direct(Box::new(DirectCall {
+            slot: None,
             captures: None,
             pc,
             target,
@@ -608,6 +614,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         let words = locals + outgoing;
         let scalars = u16::from(matches!(target, 3 | 6));
         Direct(Box::new(DirectCall {
+            slot: None,
             captures: None,
             pc,
             target,
@@ -629,6 +636,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
         Some(JitBody {
+            inherited: false,
             ssa: NativeSsa::default(),
             overflow: Default::default(),
             slots: vec![],
@@ -984,6 +992,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
                 operands: Box::new([0, 2]),
@@ -1074,6 +1083,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0), Root(0), Root(1)]),
                 operands: Box::new([0, 1, 2]),
@@ -1167,6 +1177,7 @@ fn enum_ordinal_uses_the_exact_carrier_without_a_payload_test() {
             ("Scalar", TagStorage::Immediate),
         ]
         .map(|(name, storage)| JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: Box::new([Root(0), Scalar(0)]),
                 ..NativeSsa::default()

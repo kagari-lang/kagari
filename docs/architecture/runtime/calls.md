@@ -53,10 +53,11 @@ Each projected return names its own source and exact PC. The
 declares local targets before emitting calls, including recursive edges.
 One finalized module owns the graph. The active invocation pins that
 module. A different image, exclusion, observer, enabled cancellation or
-sticky reentry failure prevents private machine calls. A Host scope does not by itself
+sticky reentry failure prevents these same-image calls. A Host scope does not by itself
 change script call admission. Host operations still publish pending
 callers and use the original field or Native adapter. A target requiring its own literal table
-or outside this compilation uses Runtime selection.
+or outside this compilation uses Runtime selection unless eligible for
+the retained scalar route below.
 
 Before committing a reserved call, require room for at least one
 eligible [entry and its stack bound](../../../crates/kagari-exec/src/jit.rs).
@@ -75,6 +76,18 @@ expansion without testing activation at each site. They still check
 dynamic receiver identity, physical admission for surviving machine
 calls and all operation-specific guards. Other bodies share code. Charge all emitted text to the image, and only current
 implementations to the largest private stack bound.
+
+[Linking](../../../crates/kagari-runtime/src/code/compiled.rs) attaches
+the ordinary stable slot alongside the dense target. General code
+lists its distinct scalar imports in slot order. Each retained
+[invocation](../../../crates/kagari-runtime/src/vm/jit.rs) borrows
+an immutable table for that entry only. Resolve slots against the
+adopted image and frozen JIT publication. Each non-null entry names a
+typed unframed core with enough headroom above the general caller,
+and the current body index for fault reporting. The two leases stay
+live through synchronous reentry. No historical image pair is cached.
+A null table or entry leaves the original call intact. See
+[retained scalar calls](../../spec/jit.md#code-lifetime-and-reload).
 
 For example, a call from module A to a literal-free B wrapper and
 then to B's `label()` still carries A's table. The leaf checks the
@@ -214,7 +227,8 @@ flowchart LR
 Rust sees only the [C entry](../../../crates/kagari-exec/src/jit.rs).
 The [image ABI](../../../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
 adds a private signature and a C adapter for surviving machine targets
-and callers expanding a loop. This keeps the external result pointer
+and callers expanding a loop. Inherited unframed scalar implementations
+also need a callable core for retained callers. This keeps the external result pointer
 out of the expanded loop. Other bodies need only a C entry.
 For a scalar leaf `inc(5)` this lets a generated caller pass context
 and the value 5 directly. A child that can expose its frame also

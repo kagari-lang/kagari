@@ -391,7 +391,7 @@ impl Execution<'_> {
                                 break 'direct None;
                             };
                             if native_enabled
-                                && self.select_native_entry(&image.code, index, true).is_some()
+                                && self.select_native_entry(&image.code, index).is_some()
                             {
                                 break 'direct None;
                             }

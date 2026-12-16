@@ -185,6 +185,7 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
+        inherited: false,
         ssa,
         overflow: program.program().overflow,
         slots,

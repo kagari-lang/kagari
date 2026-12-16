@@ -1,4 +1,4 @@
-//! Same-image calls use machine arguments. Only a child that can expose
+//! Private calls use machine arguments. Only a child that can expose
 //! its frame borrows the caller's outgoing Scratch area.
 use super::{BodyLowering, call::capacity, check_cancel, region::Failure};
 use crate::{
@@ -9,7 +9,7 @@ use crate::{
         plan::{Admission, Call, Plan},
     },
 };
-use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -17,7 +17,8 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{
-        COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitSlot, JitTrapOrigin, JitVmCtx,
+        COUNT_PRIVATE_ENTRIES, DirectCall, JitBanks, JitCapacity, JitScalarBinding, JitSlot,
+        JitTrapOrigin, JitVmCtx,
     },
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -64,12 +65,78 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        let imports = &self.direct_calls.plan.imports;
+        if let Some(slot) = site.slot
+            && let Ok(index) = imports.binary_search_by_key(&slot.index(), |s| s.index())
+        {
+            let miss = self.miss_block();
+            self.imported_call(site, index, miss)?;
+            return self.recover(miss, |this| this.replay_direct(site, cancel));
+        }
+        self.replay_direct(site, cancel)
+    }
+
+    fn replay_direct(
+        &mut self,
+        site: &DirectCall,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
         let result = match site.result {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
         };
         let sources = site.deferred_roots(&self.flow.body.ssa.operands);
         self.replay(site.pc, site.args, sources, result, false, cancel)
+    }
+
+    /// Runtime has admitted each non-null binding for the full invocation.
+    /// Even if the defining target is absent from this compilation, the
+    /// evaluated operands carry the checked signature of the stable slot.
+    fn imported_call(
+        &mut self,
+        site: &DirectCall,
+        index: usize,
+        miss: ir::Block,
+    ) -> Result<(), BackendCompileError> {
+        let flags = MemFlagsData::trusted().with_readonly();
+        let table = self.builder.ins().load(
+            self.pointer,
+            flags,
+            self.vmctx,
+            offset_of!(JitVmCtx, bindings) as i32,
+        );
+        self.require(table, miss);
+        let offset = (index * size_of::<JitScalarBinding>()) as i64;
+        let binding = self.builder.ins().iadd_imm_u(table, offset);
+        let function = self.builder.ins().load(
+            self.pointer,
+            flags,
+            binding,
+            offset_of!(JitScalarBinding, function) as i32,
+        );
+        self.require(function, miss);
+        let mut signature = abi::core_signature(self.module, false);
+        let mut inputs = vec![self.vmctx];
+        for operand in self.arguments(site.args.scalars)? {
+            check_cancel(self.cancel)?;
+            let (ty, value) = self.argument(operand)?;
+            signature.params.push(AbiParam::new(abi::scalar_type(ty)?));
+            inputs.push(value);
+        }
+        let signature = self.builder.import_signature(signature);
+        let call = self
+            .builder
+            .ins()
+            .call_indirect(signature, function, &inputs);
+        let [bits, terminal] = *self
+            .builder
+            .inst_results(call)
+            .first_chunk()
+            .expect("private results");
+        if COUNT_PRIVATE_ENTRIES {
+            self.count_child();
+        }
+        self.complete_scalar(site, bits, terminal, Some(binding))
     }
 
     pub(super) fn dispatch(
@@ -251,6 +318,17 @@ impl BodyLowering<'_> {
             return Ok(Some([bits, terminal, roots]));
         }
 
+        self.complete_scalar(site, bits, terminal, None)?;
+        Ok(None)
+    }
+
+    fn complete_scalar(
+        &mut self,
+        site: &DirectCall,
+        bits: ir::Value,
+        terminal: ir::Value,
+        binding: Option<ir::Value>,
+    ) -> Result<(), BackendCompileError> {
         // A leaf can fail only with a scalar trap. Preserve the actual
         // parent for publication and send the child's origin on this exit.
         let failed = abi::status(&mut self.builder, terminal);
@@ -261,27 +339,43 @@ impl BodyLowering<'_> {
         self.prepare_outgoing()?;
         let origin = JitTrapOrigin::encode(site.target, site.pc)
             .ok_or_else(|| internal_error("invalid private trap origin"))?;
-        let origin = self.builder.ins().iconst(types::I64, origin as i64);
+        let caller = self
+            .builder
+            .ins()
+            .iconst(types::I64, (origin & JitTrapOrigin::CALLER_MASK) as i64);
+        let origin = if let Some(binding) = binding {
+            let body = self.builder.ins().load(
+                types::I32,
+                MemFlagsData::trusted().with_readonly(),
+                binding,
+                offset_of!(JitScalarBinding, body) as i32,
+            );
+            let body = self.builder.ins().uextend(types::I64, body);
+            let body = self.builder.ins().ishl_imm_u(body, 32);
+            self.builder.ins().bor(body, caller)
+        } else {
+            self.builder.ins().iconst(types::I64, origin as i64)
+        };
         // A nested scalar expansion names its own failing body. The
         // nearest physical caller is still at this machine call.
         let nested = self
             .builder
             .ins()
             .band_imm_s(bits, !JitTrapOrigin::CALLER_MASK as i64);
-        let caller = self
-            .builder
-            .ins()
-            .band_imm_s(origin, JitTrapOrigin::CALLER_MASK as i64);
         let rebased = self.builder.ins().bor(nested, caller);
         let origin = self.builder.ins().select(bits, rebased, origin);
-        self.finish_child(terminal, origin)?;
-        self.builder.ins().jump(done, &[]);
+        if binding.is_some() {
+            // A retained invocation has no pending ancestors.
+            self.return_failure(failed, origin);
+        } else {
+            self.finish_child(terminal, origin)?;
+            self.builder.ins().jump(done, &[]);
+        }
         self.builder.switch_to_block(done);
         if let JitSlot::Scalar(dst) = site.result {
             self.write_bits(dst, bits)?;
         }
-        self.retire_staged()?;
-        Ok(None)
+        self.retire_staged()
     }
 
     /// The third word remains opaque until the pending and status checks

@@ -3063,6 +3063,87 @@ diagnostic counts passed all seven controls. Structure, format,
 workspace Clippy, links and diff passed. CI still owns Windows
 and the full matrix.
 
+### NA02 loop placement control
+
+Keep MIR rotation. On the same M1 Max with Rust 1.100.0 release,
+default Cargo parallelism, checked KBC, no cancellation or counters,
+six alternating fresh process pairs compared ordinary lowering with
+rotation temporarily omitted. Two warmups and five timed samples
+per process, 10 ms storage calibration, build and JIT setup excluded.
+At 128/129 sites, single header / rotated took 1.248/1.250× for JIT
+hot-first and 3.737/3.757× for VM. Hot-last JIT 1.199/1.210×.
+Both rare inputs and all execution counts checked. One-iteration
+Towers and Permute controls stayed within 3% by paired median.
+
+[Exit ordering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+puts the continuing arm second in the optimized single-header child.
+The rotated child instead has two predecessors of the shared return.
+[Cranelift 0.137.1](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/blockorder.rs#L199-L230)
+places the return after the loop in both. Hand CLIF with matching
+child sizes and failure PCs, default unoptimized emission and the
+preceding six-pair protocol, isolated the *outer* loop. Falling
+through into each iteration saved 4.68 µs. Removing just the extra
+overflow test saved under 0.001 µs. With identical callers the two
+children differed by 0.001 µs. Duplicating the rotated return added
+12 bytes and saved 4.75 µs on zero iterations, with no clear gain on
+one iteration. The probe simplifies caller failure handling. From
+scratch preserve the caller's zero marker on the back edge for NA05.
+The standalone callee lacks that evidence. Keep List's profitable
+exit ordering and avoid a blanket layout change.
+
+### NA03 retained scalar imports
+
+From scratch keep the defining lease and adopted dispatch separate.
+As in [OTP 27.3.4's external calls](https://github.com/erlang/otp/blob/c388a2d1b3f9918652276d4798692dd4d8ef97fc/erts/emulator/beam/jit/arm/instr_call.cpp#L144-L157),
+a pinned caller can reach another implementation without entering
+the interpreter. Kagari also needs this within one module. Use the
+already checked stable slot and frozen visibility at admission.
+[General code](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+calls the adopted scalar core, including where the new image has
+expanded every local call. Keep calls with unknown effects intact.
+[Runtime](../crates/kagari-runtime/src/vm/jit.rs) never grants old
+code permission to use old expansions. A selected v1 closure retains
+its operand order while v2 subtraction can trap in the v2 expanded
+callee. A v3 static write followed by a trap must commit once.
+The same closure calls v4 division on the next adoption.
+
+[Reload protocol](../benchmarks/README.md#cold-sites-and-reload),
+same host and release configuration as above. Four fresh pairs
+against `8dbc46cd8`, alternating process and actor order. Warm
+medians of 11 samples after calibration and three warmups. Separate
+instrumentation changed 5,002 Runtime transfers into two plus 5,000
+private calls, zero pending publications or finishes. Observation
+still counts all 5,002. The timed old handler went from 561.96 to
+6.68 µs (1.34 ns per call including wrapper). Fresh 2.62 µs.
+**2.553× (2.527–2.588), still above 1.20×**. Single-iteration
+old/fresh cost 307/157 ns. Repeated/once 1.000×, unrelated/repeated
+1.001×, current with old/fresh state 1.007×. Subscribed/fixed
+1.034× (1.026–1.065), still above 1.03× by median. Keep the
+Scratch comparison open. Median repeated preparation 9.98 ms,
+publication 85.9 µs, first call with adoption 27.1 µs. Diagnostic
+text grew from 3,272 to 3,668 bytes initially and 3,288 to 4,648
+on replacement, including inherited cores and C adapters.
+
+Hand Cranelift `speed_and_size --reload` gave 6.26 µs indirect,
+6.25 direct and 3.84 expanded. Its unrotated loop and hardware traps
+differ. The actual general loop at 0x54 loads and checks the table
+and target, calls via `blr`, tests packed status and adds with
+overflow. Only the miss calls Runtime. The fresh loop expands and
+uses the checked range. Merely changing call addressing cannot
+explain the gap. Keep the general route for cold use. NA05 must
+recover the current callee and its effects for hot retained code.
+Measure the per-invocation table allocation and text growth separately.
+
+Checked default and diagnostic SDK selection, cancellation, observed
+and actual fault PC, stateful replacement, a 542-argument mixed
+indirect call, publication failures, exclusion, tier lifetime,
+pending roots, queued and parked work. The SlotPlan test initializer
+initially lacked its inherited prefix. Fixed and reran the affected
+Runtime tests. Structure, format, workspace Clippy and diff passed.
+The context adds a trailing pointer. Rebuild generated artifacts
+together. Managed handoff and broader private edges remain in NA03.
+Full workspace and platform coverage remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

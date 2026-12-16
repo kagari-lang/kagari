@@ -195,8 +195,8 @@ leave the outer entry's sentinel untouched. A materialized child returns
 via Runtime, which resolves references by the actual verified return PC.
 Neither path exposes a reference through the C scalar output.
 `Runtime::jit_entries()` counts transfers from Runtime into JIT code,
-including reentries and faulted entries. A call made entirely inside
-the same machine image has no Runtime transfer. The SDK's explicit
+including reentries and faulted entries. A private machine call within or across
+images has no Runtime transfer. The SDK's explicit
 `jit-entry-counts` diagnostic build also counts those private machine
 entries, including faulted children. Expanded operations and AOT
 entries contribute to neither JIT count. A diagnostic count does not
@@ -448,6 +448,18 @@ cancellation when enabled. A later invocation starts without this proof.
 If reuse is denied the site uses ordinary call admission. See
 [activation](module-activation.md#live-installations-and-call-selection) and
 [execution](execution.md).
+
+A retained general JIT entry can call an adopted unframed scalar
+implementation through an ordinary stable slot. Keep the original
+argument evaluation and the compatible signature checked at link.
+The adopted implementation supplies its own effect and stack proofs.
+The old caller receives no current-image capacity. Bind only without
+execution cancellation, observation, exclusions or sticky reentry
+failure. When the implementation cannot be bound, including for
+insufficient headroom or a stateful replacement, use the ordinary
+call at its original PC. Never replay a started call. On a terminal
+scalar trap the caller's lease owns the call word and the adopted
+lease owns the failing body and word, including an expanded child.
 
 ## Non-collecting reservation
 

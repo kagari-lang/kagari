@@ -7,9 +7,11 @@ use cranelift_module::{FuncId, Module};
 use kagari_codegen::{diagnostic::BackendDiagnosticKind, object::ObjectBody};
 use kagari_exec::{
     abi::representation::ValueType::Unit,
+    ids::FunctionRef,
     jit::{
         CallSite, Constructor, ConstructorKind, DirectCall,
         JitInstruction::{Call, Construct, Direct},
+        JitScalarBinding,
         ScalarTerminator::Select,
         ScalarWindow, Selection,
     },
@@ -82,6 +84,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         terminator,
     };
     let body = |blocks| JitBody {
+        inherited: false,
         ssa: NativeSsa {
             homes: (0..count).map(Scalar).collect(),
             ..NativeSsa::default()
@@ -95,7 +98,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         outgoing_scalars: 0,
         blocks,
     };
-    let leaf = body(vec![
+    let mut leaf = body(vec![
         block(Branch {
             condition: Truthy(last - 2),
             yes: 1,
@@ -115,6 +118,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         }),
         block(Trap { pc: 9 }),
     ]);
+    leaf.inherited = true;
     // The caller exchanges the first and last floating-point arguments.
     let result = JitSlot::Scalar(u32::from(count));
     let mut caller = body(vec![block(Return {
@@ -128,6 +132,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
     caller.blocks[0]
         .instructions
         .push(Direct(Box::new(DirectCall {
+            slot: Some(FunctionRef::new(42)),
             captures: None,
             pc: 2048,
             target: 0,
@@ -187,6 +192,33 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_staging() {
         assert_eq!(&storage[..slots.len()], &input);
         assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
         assert!(entry.select(true).stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
+
+        // The retained signature comes from evaluated arguments. Exercise
+        // the same mixed register and stack boundary through a stable slot.
+        if index == 1 && !EXECUTION_CANCELLATION {
+            assert_eq!(entry.imports(), &[FunctionRef::new(42)]);
+            let (function, _) = image.entry(0).unwrap().scalar().unwrap();
+            let binding = JitScalarBinding {
+                function: Some(function),
+                body: 0,
+            };
+            ctx.capacity = JitCapacity::INACTIVE;
+            ctx.bindings = &binding;
+            ctx.direct_entries = 0;
+            ctx.return_pc = 0;
+            out = UNWRITTEN;
+            // SAFETY: the same pinned scalar core and input prefix remain
+            // live for the general entry's only import.
+            let status = unsafe {
+                entry
+                    .select(false)
+                    .invoke(&mut ctx, storage.as_ptr(), &mut out)
+            };
+            assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, nan));
+            assert_eq!(ctx.direct_entries, counted_private(1));
+            assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
+            assert!(entry.select(false).stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
+        }
     }
 }
 
@@ -301,6 +333,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1].map(Scalar)),
                 joins: joins.into_boxed_slice(),
@@ -419,6 +452,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
 fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
     let child = || JitBody {
+        inherited: false,
         ssa: NativeSsa {
             homes: Box::new([
                 Scalar(0),
@@ -531,6 +565,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
 
 fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
     let caller = JitBody {
+        inherited: false,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Scalar(1), Root(0)]),
             operands: Box::new([0, 1]),
@@ -547,6 +582,7 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
             parameters: Default::default(),
             staged_entry: 0,
             instructions: vec![Direct(Box::new(DirectCall {
+                slot: None,
                 captures: None,
                 pc: 4,
                 target: 0,
@@ -654,6 +690,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             Ty::builtin(BuiltinType::F64),
         ]));
         JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: Box::new([
                     Scalar(0),
@@ -771,6 +808,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     let missing = body(vec![
         Constant { dst: 7, bits: 31 },
         Direct(Box::new(DirectCall {
+            slot: None,
             pc: 12,
             target: 2,
             captures: None,
@@ -885,6 +923,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
     let [entry] = compile(
         &mut owner,
         [JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),
                 joins,

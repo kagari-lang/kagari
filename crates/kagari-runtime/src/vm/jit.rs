@@ -34,8 +34,8 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitTrapOrigin,
-        JitVmCtx, PollSite, ScalarTrap,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitScalarBinding,
+        JitTrapOrigin, JitVmCtx, PollSite, ScalarTrap,
     },
 };
 use kagari_types::{
@@ -151,7 +151,6 @@ impl Execution<'_> {
         &self,
         lease: &'code CodeLease,
         index: BodyIndex,
-        current: bool,
     ) -> Option<(NativeTier, &'code JitEntry, bool)> {
         let state = self.native_state()?;
         if state.publication == 0 {
@@ -169,12 +168,43 @@ impl Execution<'_> {
         }
         // The adopted image cannot change during synchronous execution.
         // The same binding is eligible at reservation and actual entry.
-        let active = current
-            && entry.0 == NativeTier::Jit
+        let private = entry.0 == NativeTier::Jit
             && state.exclusions.is_empty()
             && self.scratch.reentry_failure.is_none()
             && self.observation.is_none();
-        Some((entry.0, entry.1, active))
+        Some((entry.0, entry.1, private))
+    }
+
+    /// Bind the general implementation's distinct imports once, before
+    /// exposing bank pointers. The adopted image pins all selected code
+    /// through this drive, including across synchronous reentry.
+    fn bind_retained(
+        &self,
+        entry: &JitEntry,
+        publication: u64,
+        headroom: usize,
+    ) -> Vec<JitScalarBinding> {
+        let mut bindings = Vec::new();
+        let imports = entry.imports();
+        if bindings.try_reserve_exact(imports.len()).is_err() {
+            return bindings;
+        }
+        for &slot in imports {
+            let binding = self.image.body_index(slot).and_then(|index| {
+                let (NativeTier::Jit, target) =
+                    self.image.code.compiled.entry(index, publication)?
+                else {
+                    return None;
+                };
+                let (function, stack) = target.scalar()?;
+                (stack <= headroom).then_some(JitScalarBinding {
+                    function: Some(function),
+                    body: index.index(),
+                })
+            });
+            bindings.push(binding.unwrap_or_default());
+        }
+        bindings
     }
 
     #[inline]
@@ -195,9 +225,7 @@ impl Execution<'_> {
         // Keep the exact owner local so the selected code remains borrowed
         // across helpers without a second lookup in the publication table.
         let lease = Arc::clone(self.frame_lease(frame));
-        let Some((tier, entry, current)) =
-            self.select_native_entry(&lease, frame.body, frame.image == 0)
-        else {
+        let Some((tier, entry, private)) = self.select_native_entry(&lease, frame.body) else {
             return Ok(None);
         };
         let body = lease.body(frame.body).expect("admitted native body");
@@ -211,11 +239,22 @@ impl Execution<'_> {
         let remaining = remaining_stack();
         // A cold leaf can make the current peak too large. Use the
         // general implementation from the start, before any effects.
-        let active = current && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
+        let active = private
+            && frame.image == 0
+            && check_stack(entry.select(true).stack_bytes(), remaining).is_ok();
         let native = entry.select(active);
         if !active {
             check_stack(native.stack_bytes(), remaining)?;
         }
+        let headroom = remaining
+            .unwrap_or_default()
+            .saturating_sub(native.stack_bytes())
+            .saturating_sub(2 * POLL_STACK_MARGIN);
+        let bindings = if private && frame.image != 0 && !EXECUTION_CANCELLATION {
+            self.bind_retained(entry, publication, headroom)
+        } else {
+            Vec::new()
+        };
         let ref_out = frame.ref_base as usize + body.local_refs;
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();
@@ -261,6 +300,9 @@ impl Execution<'_> {
             native_call,
             effect::native_effect,
         );
+        if !bindings.is_empty() {
+            context.bindings = bindings.as_ptr();
+        }
         context.constants = constants;
         context.constant_owner = constant_owner;
         if active {
@@ -278,10 +320,7 @@ impl Execution<'_> {
                 .image(frame.body, publication)
                 .expect("native image")
                 .largest_frame();
-            remaining
-                .unwrap_or_default()
-                .saturating_sub(native.stack_bytes())
-                .saturating_sub(2 * POLL_STACK_MARGIN)
+            headroom
                 .checked_div(largest)
                 .unwrap_or(0)
                 .min(u32::MAX as usize) as u32

@@ -10,10 +10,7 @@ mod tests;
 
 #[cfg(feature = "jit-dump")]
 use self::plan::Call;
-use self::{
-    lower::Definition,
-    plan::{Expansion, Plan},
-};
+use self::{lower::Definition, plan::Expansion};
 use super::CodeMemory;
 #[cfg(feature = "jit-dump")]
 use crate::dump::Recording;
@@ -23,7 +20,7 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::CompactJitCompiler, diagnostic::BackendCompileError};
-use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage};
+use kagari_exec::jit::{JitBody, JitEntry, JitEntryFn, JitImage, JitScalarFn};
 use std::{
     mem,
     sync::{Arc, Mutex},
@@ -56,7 +53,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let mut entries = vec![None; bodies.len()];
         let (plans, tables) = plan::prepare(module, bodies, cancel)?;
         let mut reservations = Vec::new();
-        for (i, (body, plan)) in bodies.iter().zip(plans).enumerate() {
+        let mut linkage = Vec::with_capacity(bodies.len());
+        for (i, (body, mut plan)) in bodies.iter().zip(plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
                 #[cfg(feature = "jit-dump")]
@@ -77,16 +75,17 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 // require a current binding even with no spare capacity.
                 let children: Vec<_> = plan.reserved_children().collect();
                 let general = (plan.expansion != Expansion::None || !children.is_empty())
-                    .then(|| Plan::new(plan.direct_heap));
+                    .then(|| plan.general());
                 if !children.is_empty() {
                     reservations.push((i, children));
                 }
                 let current =
                     lower::define_linked(module, None, body, cancel, &plan, bodies, &tables)?;
-                let general = general
+                let base = general
+                    .as_ref()
                     .map(|plan| {
                         check_cancel(cancel)?;
-                        lower::define_linked(module, None, body, cancel, &plan, bodies, &tables)
+                        lower::define_linked(module, None, body, cancel, plan, bodies, &tables)
                     })
                     .transpose()?;
                 #[cfg(feature = "jit-dump")]
@@ -95,12 +94,17 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         i,
                         core,
                         current.id,
-                        general.as_ref().map(|e| e.id),
+                        base.as_ref().map(|e| e.id),
                         body,
                         &routes,
                     )
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
-                entries[i] = Some((current, general));
+                let export = plan.core.filter(|c| body.inherited && !c.framed());
+                let imports = general.unwrap_or(plan).imports.into_boxed_slice();
+                linkage.push((imports, export));
+                entries[i] = Some((current, base));
+            } else {
+                linkage.push((Box::default(), None));
             }
         }
         reserve_children(&mut entries, reservations, cancel)?;
@@ -111,7 +115,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
 
         let entries = entries
             .into_iter()
-            .map(|entry| {
+            .zip(linkage)
+            .map(|(entry, (imports, export))| {
                 let (current, general) = entry?;
                 let resolve = |code: Definition| {
                     let bounds = code.bounds;
@@ -124,16 +129,26 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         bounds.code_bytes as usize,
                     )
                 };
+                let scalar = export.map(|core| {
+                    let pointer = module.get_finalized_function(core.id);
+                    // SAFETY: the unframed core has the typed scalar signature.
+                    let function = unsafe { mem::transmute::<*const u8, JitScalarFn>(pointer) };
+                    (
+                        function,
+                        current.core_stack.expect("declared core") as usize,
+                    )
+                });
                 // SAFETY: each bound includes that entry's adapter. Only
                 // active invocations may reach an unguarded expansion.
                 Some(unsafe {
                     let (function, stack, bytes) = resolve(current);
-                    if let Some(general) = general {
+                    let entry = if let Some(general) = general {
                         let (base, bound, text) = resolve(general);
                         JitEntry::new(base, bound, text).with_current(function, stack, bytes)
                     } else {
                         JitEntry::new(function, stack, bytes)
-                    }
+                    };
+                    entry.with_linkage(imports, scalar)
                 })
             })
             .collect();

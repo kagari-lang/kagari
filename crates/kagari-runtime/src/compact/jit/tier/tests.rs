@@ -56,6 +56,7 @@ unsafe impl JitPreparation for UnitCompiler {
 
 fn empty() -> JitBody {
     JitBody {
+        inherited: false,
         ssa: NativeSsa::default(),
         overflow: Default::default(),
         slots: vec![],

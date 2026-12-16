@@ -179,6 +179,7 @@ impl Projection<'_> {
             return None;
         }
         Some(DirectCall {
+            slot: None,
             captures,
             args,
             deferred,
