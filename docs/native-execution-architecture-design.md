@@ -5051,6 +5051,58 @@ library cases passed, covering staging, liveness, exact origins,
 Guard conflicts, replacement and invalidation. Fixture formatting
 and implementation gates passed. Full suites and platforms await CI.
 
+### NA05 field reads in expanded loops
+
+The [last-store experiment](#na05-scalar-replacement-after-expansion)
+isolates a backend limitation. After scalar replacement on `539db6a0e`
+the inner loop has no writes. The branch joining two earlier memory
+states still prevented reuse of Guard and revision. In addition, each
+expansion reset receiver validity at the callee's entry.
+
+**From scratch** preserve typed admission through explicit arguments
+and the unchanged reference fields of a private result. A guarded
+projection still needs its own proof. Extend [loop placement](../crates/kagari-codegen-cranelift/src/jit/compact/lower/invariants.rs)
+on the final CLIF graph, following the [LLVM 21.1 rule](#na04-receiver-lifetime-after-a-guard).
+A call or opaque effect precludes motion. Any store in the loop or a
+nested loop precludes moving mutable field loads. Keep the actual
+address dominance and zero-trip protections. Never promote a field to
+function-wide readonly. The backend can now merge both Guard reads
+and fold the equal revisions. Length precedes the inner loop. Capacity
+and element access still follow the successful logical bounds test.
+
+**Evidence.** Same M1 Max checked Release [four-pair protocol](#na05-enum-carriers-and-cursor-control).
+vec_iter shrank from 884 to 828 bytes with 225,000 preserved.
+The six counted controls matched routes, heap and collections.
+The eight timed micro images used identical KBC, full native entries,
+254.85 / 251.04 ms preparation and 423,308 / 423,048 bytes.
+Median µs and paired ratios follow.
+
+| Case | Before / after | Ratio and range |
+| --- | ---: | ---: |
+| vec_iter | 68.46 / 53.13 | 0.776 (0.775–0.7765) |
+| vec_each | 179.08 / 177.94 | 0.997 (0.973–1.002) |
+| vec_get | 58.71 / 58.67 | 0.999 (0.996–1.002) |
+| vec_index | 47.31 / 47.10 | 0.996 (0.958–1.004) |
+| struct_field_rw | 15.75 / 15.73 | 1.000 (0.997–1.000) |
+| struct_field_flat_rw | 15.69 / 15.73 | 1.003 (1.000–1.005) |
+| array_ref_rw | 19.63 / 19.65 | 1.000 (1.000–1.002) |
+| array_ref_rw_host | 19.60 / 19.67 | 1.003 (1.002–1.004) |
+| vec_std reserved | 5.46 / 5.29 | 0.985 (0.939–1.016) |
+| map_std full | 224.87 / 224.60 | 1.000 (0.995–1.008) |
+
+Collection text grew by 88 bytes. Keep map replacement (+0.8%)
+and the small Host array change under review. Separate forms pairs
+gave 33.78 / 33.79 ms preparation and 65,320 bytes each. Capture
+cell, generic and interface ratios were 1.001, 1.000 and 0.998.
+The packed return remains in vec_iter. Prioritize the surviving
+callback and cursor in vec_each. No change to reload selection.
+
+**Local checks.** Strengthened the tagged-carrier test with a possible
+write through an independent input. Twenty-nine backend cases and
+twenty-six SDK cases in each ordinary, counted and cancellation build
+passed, including live captures, aliases, invalid indices and pending
+collection. Implementation gates passed. CI pending.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

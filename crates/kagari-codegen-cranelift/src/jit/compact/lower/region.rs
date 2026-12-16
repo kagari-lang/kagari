@@ -66,10 +66,20 @@ impl<'a> BodyLowering<'a> {
     // distinct elements never partially overlap. Select raw bits in
     // store order before extending a packed value or testing vacancy.
     pub(super) fn payload_load(&mut self, ty: ir::Type, base: ir::Value, offset: i32) -> ir::Value {
-        let mut value = self
+        let value = self
             .builder
             .ins()
             .load(ty, MemFlagsData::trusted(), base, offset);
+        self.forward_payload(value, base, offset)
+    }
+
+    pub(super) fn forward_payload(
+        &mut self,
+        mut value: ir::Value,
+        base: ir::Value,
+        offset: i32,
+    ) -> ir::Value {
+        let ty = self.builder.func.dfg.value_type(value);
         if let Some(region) = &self.region {
             for &(previous, at, bits) in &region.writes {
                 if at == offset && self.builder.func.dfg.value_type(bits) == ty {
@@ -175,11 +185,17 @@ impl<'a> BodyLowering<'a> {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
         };
+        let mut flow = Flow::new(&mut self.builder, body, cancel)?;
         let sources = site.args.deferred_roots(&self.flow.body.ssa.operands);
         for index in 0..refs {
             let input = if let Some(&word) = ref_prefix.get(index) {
                 Some(word)
             } else if let Some(&src) = sources.get(index - ref_prefix.len()) {
+                // Expansion preserves an earlier proof for the exact input.
+                // Captures and guarded projections still start at this call.
+                if let Some(at) = self.flow.admission(src) {
+                    flow.set_admission((body.param_count + index) as u32, Some(at));
+                }
                 let src = self.flow.root(src)?;
                 if let Some(&Root::Fields(group)) = self.root_bindings.get(src as usize) {
                     root_bindings.push(Root::Fields(group));
@@ -199,7 +215,6 @@ impl<'a> BodyLowering<'a> {
             };
             root_bindings.push(self.private_root(body, index, input));
         }
-        let flow = Flow::new(&mut self.builder, body, cancel)?;
         self.bind_scalars(site, body, &scalar_prefix, |builder, index, value| {
             let (_, var) = flow.value(index)?;
             builder.def_var(var, value);
@@ -243,6 +258,12 @@ impl<'a> BodyLowering<'a> {
         if let Destination::Root(dst, var) = destination {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
+        } else if let Destination::Fields(_) = destination
+            && let JitSlot::Root(dst) = site.result
+        {
+            // The private reference fields are initialized on this edge
+            // and the field-use proof excludes later reference stores.
+            self.flow.set_admission(dst, self.builder.current_block());
         }
         self.retire_staged()
     }

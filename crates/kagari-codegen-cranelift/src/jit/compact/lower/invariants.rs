@@ -1,4 +1,4 @@
-//! Place stable loads and invariant branches at guaranteed loop entries.
+//! Place invariant loads and invariant branches at guaranteed loop entries.
 //! A later collection can reuse an address even in the same compiled body.
 
 #[cfg(test)]
@@ -10,10 +10,13 @@ use cranelift_codegen::{
     ir::{Block, BlockCall, Inst, InstructionData, Opcode, ValueDef},
     loop_analysis::Loop,
 };
+use kagari_exec::jit::NativeEffect;
 use std::mem;
 
 pub(super) struct Load {
     pub(super) inst: Inst,
+    /// An immutable field or extent also survives stores through aliases.
+    pub(super) stable: bool,
     /// Earliest block with a proof of the receiver's exact carrier.
     /// Independently require its actual address to dominate the move.
     pub(super) admitted: Option<Block>,
@@ -26,53 +29,67 @@ pub(super) fn place(context: &mut Context, loads: &[Load]) {
     if loads.is_empty() {
         return;
     }
-    let calls = loops_with_calls(context);
+    let effects = loop_effects(context);
     // A moved reference can be the receiver of the next load.
     for load in loads {
-        if let Some(edge) = load.placement(context, &calls) {
+        if let Some(edge) = load.placement(context, &effects) {
             context.func.layout.remove_inst(load.inst);
             context.func.layout.insert_inst(load.inst, edge);
         }
     }
 }
 
-fn loops_with_calls(context: &Context) -> SecondaryMap<Loop, bool> {
+// Classify the emitted loop, including nested loops, after expansion
+// and scalar replacement. A surviving call can end an object's lifetime.
+// Every physical store is a possible alias of a mutable field.
+fn loop_effects(context: &Context) -> SecondaryMap<Loop, NativeEffect> {
     let func = &context.func;
     let loops = &context.loop_analysis;
-    let dom = &context.domtree;
-    let mut calls = SecondaryMap::new();
-    for &block in dom.cfg_rpo() {
+    let mut effects = SecondaryMap::with_default(NativeEffect::Local);
+    for &block in context.domtree.cfg_rpo() {
         let Some(mut lp) = loops.innermost_loop(block) else {
             continue;
         };
-        if calls[lp]
-            || !func
-                .layout
-                .block_insts(block)
-                .any(|i| func.dfg.insts[i].opcode().is_call())
-        {
+        let mut effect = effects[lp];
+        if effect == NativeEffect::Runtime {
             continue;
         }
-        while !calls[lp] {
-            calls[lp] = true;
+        for inst in func.layout.block_insts(block) {
+            let op = func.dfg.insts[inst].opcode();
+            if op.is_call() || op.other_side_effects() {
+                effect = NativeEffect::Runtime;
+                break;
+            }
+            if op.can_store() {
+                effect = NativeEffect::Store;
+            }
+        }
+        while effect > effects[lp] {
+            effects[lp] = effect;
             let Some(parent) = loops.loop_parent(lp) else {
                 break;
             };
             lp = parent;
         }
     }
-    calls
+    effects
 }
 
 impl Load {
-    fn placement(&self, context: &Context, calls: &SecondaryMap<Loop, bool>) -> Option<Inst> {
+    fn placement(
+        &self,
+        context: &Context,
+        effects: &SecondaryMap<Loop, NativeEffect>,
+    ) -> Option<Inst> {
         let func = &context.func;
         let dom = &context.domtree;
         let loops = &context.loop_analysis;
         let block = func.layout.inst_block(self.inst)?;
         let lp = loops.innermost_loop(block)?;
-        if calls[lp] {
-            return None;
+        match effects[lp] {
+            NativeEffect::Local => {}
+            NativeEffect::Store if self.stable => {}
+            NativeEffect::Store | NativeEffect::Runtime => return None,
         }
         let header = loops.loop_header(lp);
         let (entry, edge, _) = entry_jump(context, header)?;
