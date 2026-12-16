@@ -1,6 +1,6 @@
 //! Substitute bounded control flow before emitting any call protocol.
-//! Speculative misses rejoin the uncommitted call. Complete read-only
-//! regions instead retain the exact source of a terminal failure.
+//! Speculative misses rejoin the uncommitted call. Complete regions
+//! commit in order and retain the exact source of a terminal failure.
 use super::{
     BodyLowering,
     flow::{Edge, Flow},
@@ -49,7 +49,9 @@ pub(super) struct Region<'a> {
 
 impl<'a> BodyLowering<'a> {
     pub(super) fn payload_store(&mut self, base: ir::Value, offset: i32, value: ir::Value) {
-        if let Some(region) = &mut self.region {
+        if let Some(region) = &mut self.region
+            && matches!(region.failure, Failure::Replay(_))
+        {
             region.writes.push((base, offset, value));
         } else {
             self.builder

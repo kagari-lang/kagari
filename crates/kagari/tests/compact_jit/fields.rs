@@ -229,12 +229,13 @@ fn expanded_root_return_selects_the_outer_float_exit_and_recovers_on_a_late_miss
 }
 
 #[test]
-fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() {
+fn terminal_writes_observe_aliases_and_preserve_the_prefix_on_a_nested_fault() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let store_pc = record_pc(&product, "exchange", Opcode::ArraySetScalar);
     record_pc(&product, "exchange", Opcode::SetStructFieldRef);
     let late_pc = record_pc(&product, "update_then_store", Opcode::ArraySetScalar);
+    let nested_pc = record_pc(&product, "add_two", Opcode::AddI32Imm);
     let program = link_jit(product, &cancel);
     let inspect = program.bind::<(), i32>("inspect").unwrap();
     let replace = program.bind::<(bool, u64), i32>("replace").unwrap();
@@ -251,7 +252,7 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     assert_eq!(calls.interpreted, 0);
     assert!(calls.jit >= 2);
     // The same alias determines both the array value and the branch
-    // after staging the writes. Both successors publish the array
+    // after both increments. Both successors publish the array
     // through a reference field after the scalar commit.
     for (alias, saved, after) in [(true, 53, 41), (false, 9, 50)] {
         let before = actor.jit_entries();
@@ -268,7 +269,7 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
         assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), after);
     }
 
-    // A miss must leave both increments to the ordinary call.
+    // Both increments precede the terminal bounds failure.
     // The conditional reset is beyond the failing store.
     let error = actor
         .call_with_cancel(replace, (true, 1 << 32), &cancel)
@@ -292,14 +293,16 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     ] {
         let before = actor.jit_entries();
         assert_eq!(actor.call(conditional, args).unwrap(), stored);
+        let physical = if args.0 == 0 { 2 } else { 3 };
         assert_eq!(
             actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 2 } else { 1 }
+            if EXECUTION_CANCELLATION { physical } else { 1 }
         );
         assert_eq!(actor.call(inspect, ()).unwrap(), after);
     }
     // Only the entry increment survives the failed store. An early commit
     // followed by a replay would leave 64, a reordered local write 65.
+    let before = actor.jit_entries();
     let error = actor
         .call_with_cancel(conditional, (2, true), &cancel)
         .unwrap_err();
@@ -307,11 +310,31 @@ fn terminal_writes_observe_field_aliases_and_replay_only_the_uncommitted_call() 
     let at = error.location().unwrap();
     assert_eq!(at.function().declaration.name(), Some("update_then_store"));
     assert_eq!(at.word_pc(), late_pc);
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
+    );
     assert_eq!(actor.call_with_cancel(inspect, (), &cancel).unwrap(), 63);
+
+    // The alias sees MAX only after the entry increment. The nested
+    // addition must trap in its own body without retrying the increment.
+    let write = program.bind::<(i32, i32), i32>("write_read").unwrap();
+    assert_eq!(actor.call(write, (i32::MAX - 1, 1)).unwrap(), i32::MAX - 1);
+    let before = actor.jit_entries();
+    let error = actor.call(conditional, (1, true)).unwrap_err();
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
+    );
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = error.location().unwrap();
+    assert_eq!(at.function().declaration.name(), Some("add_two"));
+    assert_eq!(at.word_pc(), nested_pc);
+    assert_eq!(actor.call(inspect, ()).unwrap(), i32::MAX);
 }
 
 #[test]
-fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
+fn packed_stores_preserve_alias_order_before_a_late_bounds_trap() {
     let cancel = CancellationToken::default();
     let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
     let read = record_pc(&product, "overlap", Opcode::ArrayGetScalar);
@@ -329,7 +352,7 @@ fn staged_elements_use_the_last_matching_address_before_a_late_miss() {
     assert_eq!(counts.interpreted, 0);
     assert!(counts.jit >= 2);
     // A signed byte write separates two potentially aliasing word stores.
-    // The helper reads before commitment and the caller checks the actual tail.
+    // The helper and caller must agree on the last write to each address.
     for (args, seen, first) in [
         ((true, 0, 0), 17, 17),
         ((false, 0, 0), 11, 11),
@@ -460,7 +483,8 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
     assert_eq!((seen.interpreted, seen.jit, seen.aot), (0, 4, 0));
 
     // The common route reaches the array store through the other alias.
-    // The conditional arm has to re-enter both omitted calls.
+    // The conditional arm reads a linked static for add_eight, so
+    // its possible initializer must re-enter both omitted calls.
     for (extra, expected, entries) in [
         (false, 29, if EXECUTION_CANCELLATION { 3 } else { 1 }),
         (

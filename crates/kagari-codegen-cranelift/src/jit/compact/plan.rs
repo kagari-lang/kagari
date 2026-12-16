@@ -10,12 +10,15 @@ use crate::internal_error;
 use cranelift_codegen::ir::Endianness;
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
+use kagari_codegen::{
+    compact::{FrameExposure, effects},
+    diagnostic::BackendCompileError,
+};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
         DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, ScalarTerminator, Transfer,
+        JitCapacity, JitInstruction, NativeEffect, ScalarTerminator, Transfer,
     },
 };
 use std::slice;
@@ -60,7 +63,6 @@ pub(super) struct Plan {
     pub(super) calls: Vec<(Site, Call)>,
     scalar_limit_exceeded: bool,
     literals: Option<u32>,
-    local: FrameExposure,
     exposure: FrameExposure,
 }
 
@@ -88,7 +90,6 @@ impl Plan {
         tables: &mut Tables,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        self.local = FrameExposure::Never;
         // Qualification can visit the same callee through many callers
         // and nested paths. Reference definitions reuse their root homes.
         if self.direct_heap && !EXECUTION_CANCELLATION && body.ssa.homes.len() > REGION_VARIABLES {
@@ -109,34 +110,7 @@ impl Plan {
             if let ScalarTerminator::Select(select) = &block.terminator {
                 tables.define(module, select, cancel)?;
             }
-            self.local.terminator(&block.terminator);
-            for op in &block.instructions {
-                check_cancel(cancel)?;
-                // Direct edges contribute their selected implementation's
-                // effects below. Dispatch always has a Runtime miss.
-                if !matches!(op, JitInstruction::Direct(_)) && op.requires_frame() {
-                    self.local = FrameExposure::DuringCall;
-                }
-                // A sealed total Native call is a complete expansion.
-                // Only the current entry may assume its installed adapter.
-                if self.direct_heap
-                    && matches!(
-                        op,
-                        JitInstruction::Primitive {
-                            kind: InstalledOp::Intrinsic(..),
-                            ..
-                        }
-                    )
-                {
-                    self.expansion = Expansion::Acyclic;
-                }
-                // All verified literal indices in this body use one table.
-                if let JitInstruction::Literal { owner, .. } = op {
-                    self.literals = Some(*owner);
-                }
-            }
         }
-        self.exposure = self.local;
         Ok(())
     }
 
@@ -208,11 +182,16 @@ pub(super) fn prepare(
     // Resolve complete expansions first. A surviving call may have to
     // publish even if the child itself needs no frame. Its declaration
     // can depend on a later body, including across a recursive cycle.
+    let summaries = effects::summarize(bodies, cancel)
+        .map_err(|_| internal_error("Compact native compilation cancelled"))?;
     let mut pending = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
         let Some(body) = body else { continue };
-        let calls = select_expansions(i, body, bodies, &mut plans, cancel)?;
+        if summaries[i] == NativeEffect::Local {
+            plans[i].exposure = FrameExposure::Never;
+        }
+        let calls = select_expansions(i, body, bodies, &summaries, &mut plans, cancel)?;
         pending.push((i, body, calls));
     }
     let stack_order = resolve_exposure(&pending, &mut plans, cancel)?;
@@ -232,11 +211,12 @@ struct Pending<'a> {
     surviving: Vec<(&'a DirectCall, bool)>,
 }
 
-/// Choose complete regions using local facts, independent of declaration order.
+/// Choose complete regions using installed effects, independent of declaration order.
 fn select_expansions<'a>(
     i: usize,
     body: &'a JitBody,
     bodies: &[Option<JitBody>],
+    summaries: &[NativeEffect],
     plans: &mut [Plan],
     cancel: &CancellationToken,
 ) -> Result<Pending<'a>, BackendCompileError> {
@@ -247,6 +227,21 @@ fn select_expansions<'a>(
         let (sites, dynamic) = match op {
             JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
             JitInstruction::Dispatch(group) => (group.as_ref(), true),
+            // Only the current entry may assume the installed adapter.
+            JitInstruction::Primitive {
+                kind: InstalledOp::Intrinsic(..),
+                ..
+            } => {
+                if plans[i].expansion == Expansion::None {
+                    plans[i].expansion = Expansion::Acyclic;
+                }
+                continue;
+            }
+            // All verified literal indices in this body use one table.
+            JitInstruction::Literal { owner, .. } => {
+                plans[i].literals = Some(*owner);
+                continue;
+            }
             _ => continue,
         };
         for site in sites {
@@ -263,11 +258,19 @@ fn select_expansions<'a>(
             // Neither a rejected candidate nor a shrinking one can fund
             // a larger expansion at another site.
             let mut budget = remaining + 1;
+            let commit = if !dynamic
+                && site.captures.is_none()
+                && summaries[site.target] != NativeEffect::Runtime
+            {
+                Commit::InOrder
+            } else {
+                Commit::OnReturn
+            };
             // Runtime grants no private machine credit with cancellation.
             // An expansion takes no machine credit and would skip its poll.
             if !EXECUTION_CANCELLATION
                 && let Some(effects) =
-                    qualify(bodies, plans, site, MAX_LEVELS, true, &mut budget, None)
+                    qualify(bodies, plans, site, MAX_LEVELS, commit, &mut budget, None)
             {
                 remaining = remaining.min(budget);
                 let plan = &mut plans[i];
@@ -276,7 +279,7 @@ fn select_expansions<'a>(
                 } else if plan.expansion == Expansion::None {
                     plan.expansion = Expansion::Acyclic;
                 }
-                let route = if effects.terminal && !dynamic {
+                let route = if commit == Commit::InOrder {
                     Call::Terminal
                 } else {
                     plan.exposure = FrameExposure::DuringCall;
@@ -416,7 +419,7 @@ fn link_calls(
                 plans,
                 site,
                 MAX_LEVELS,
-                true,
+                Commit::OnReturn,
                 &mut budget,
                 Some(&path),
             )
@@ -618,8 +621,16 @@ pub(super) fn block_order(
     })
 }
 
+/// A nested region inherits the outer recovery point even when its
+/// own operations cannot miss.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Commit {
+    InOrder,
+    OnReturn,
+    Forbidden,
+}
+
 struct RegionEffects {
-    terminal: bool,
     has_loop: bool,
     // Conservative cost. A Unit store checks its index but emits no store.
     prefix: usize,
@@ -630,7 +641,7 @@ fn qualify(
     plans: &[Plan],
     site: &DirectCall,
     levels: usize,
-    can_commit: bool,
+    commit: Commit,
     budget: &mut usize,
     path: Option<&Path>,
 ) -> Option<RegionEffects> {
@@ -647,9 +658,6 @@ fn qualify(
         return None;
     }
     let mut effects = RegionEffects {
-        terminal: plans[site.target].local == FrameExposure::Never
-            && path.is_none()
-            && site.captures.is_none(),
         has_loop: false,
         prefix: 0,
     };
@@ -695,11 +703,11 @@ fn qualify(
                     *budget = budget.checked_sub(effects.prefix)?;
                 }
                 returns = true;
-                can_commit
+                commit != Commit::Forbidden
             }
             // A complete terminal expansion must preserve an earlier
             // numeric failure even in a block ending with an explicit trap.
-            ScalarTerminator::Trap { .. } if effects.terminal => false,
+            ScalarTerminator::Trap { .. } if commit == Commit::InOrder => false,
             ScalarTerminator::Trap { .. } => continue,
             _ => return None,
         };
@@ -711,8 +719,14 @@ fn qualify(
             writes = effects.prefix;
         }
         for (position, op) in block.instructions.iter().enumerate() {
-            // A child or reservation can commit only when every expanded
-            // ancestor returns immediately with no pending writes.
+            // The complete graph already proved each non-call operation
+            // can finish or trap in place. Only growth and argument binding
+            // remain to be checked in nested bodies.
+            if commit == Commit::InOrder && !matches!(op, JitInstruction::Direct(_)) {
+                continue;
+            }
+            // In a replayable region a child or reservation can commit
+            // only when every ancestor returns with no pending writes.
             let terminal = returning && position + 1 == block.instructions.len();
             match op {
                 JitInstruction::Constant { .. }
@@ -756,7 +770,7 @@ fn qualify(
                 | JitInstruction::Primitive {
                     kind: InstalledOp::Write(_),
                     ..
-                } if can_commit => {
+                } if commit == Commit::OnReturn => {
                     if order.is_none() && !returning {
                         // Prefer the existing early commit. Otherwise only
                         // the full outer entry dominates all exits. No
@@ -786,9 +800,13 @@ fn qualify(
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {
-                    let nested = qualify(bodies, plans, child, levels - 1, terminal, budget, path)?;
+                    let child_commit = if commit == Commit::InOrder || terminal {
+                        commit
+                    } else {
+                        Commit::Forbidden
+                    };
+                    let nested = qualify(bodies, plans, child, levels - 1, child_commit, budget, path)?;
                     effects.has_loop |= nested.has_loop;
-                    effects.terminal &= nested.terminal;
                 }
                 JitInstruction::Inline(child)
                     if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
