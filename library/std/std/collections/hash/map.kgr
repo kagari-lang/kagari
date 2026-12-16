@@ -87,7 +87,7 @@ impl<K, V> HashMap<K, V> where K: Eq + Hash {
 
     /// Inserts or replaces a value and returns this map. An equal stored key is retained.
     pub fn insert(self, key: K, value: V) -> Self {
-        self.table.insert(key, value);
+        self.table.insert(key, value, true);
         self
     }
 
@@ -164,7 +164,7 @@ impl<K, V> Map<K, V> for HashMap<K, V> where K: Eq + Hash {
 
 impl<K, V> MutableMap<K, V> for HashMap<K, V> where K: Eq + Hash {
     fn insert(self, key: K, value: V) {
-        self.table.insert(key, value);
+        self.table.insert(key, value, true);
     }
 
     fn remove(self, key: K) -> Option<V> {

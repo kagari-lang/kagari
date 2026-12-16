@@ -39,7 +39,7 @@ impl<T> HashSet<T> where T: Eq + Hash {
         val length = source.len();
         var index = 0u64;
         while index < length {
-            values.table.insert(source[index], ());
+            values.table.insert(source[index], (), false);
             index += 1u64;
         }
         values
@@ -62,7 +62,7 @@ impl<T> HashSet<T> where T: Eq + Hash {
 
     /// Inserts an element if absent and returns this set. An equal stored element is retained.
     pub fn insert(self, value: T) -> Self {
-        self.table.insert(value, ());
+        self.table.insert(value, (), false);
         self
     }
 
@@ -134,7 +134,7 @@ impl<T> Set<T> for HashSet<T> where T: Eq + Hash {
 
 impl<T> MutableSet<T> for HashSet<T> where T: Eq + Hash {
     fn insert(self, value: T) {
-        self.table.insert(value, ());
+        self.table.insert(value, (), false);
     }
 
     fn remove(self, value: T) -> bool {

@@ -7394,6 +7394,50 @@ probe cleanup, revision rules and reentrant equality. Require no replacement
 on a Set hit and no extra hash or equality call on a miss. Check collisions,
 map replacement, reload and growth failure. Savings remain unmeasured.
 
+**Hash decision 2026-12-16.** Distinguish member insertion and value
+replacement inside the existing guarded search. A Set hit keeps the
+original key and revision. A Map hit still re-admits the value. Let
+lookup return the actual bucket. Only removal needs the dense index.
+Keep the second row read for `get`. A separate generic result protocol
+reduced reads from 2,000 to 1,000 but saved only about 10 µs per 1,000
+hits versus a bucket-only prototype and slowed replacements by about
+5% in the test profile. A row wrapper also risks boxing on narrow roots.
+Keep probe and leave in one frame.
+
+For a fresh table, insert 17 into a Set 1,000 times. In separate work
+probes the VM went from 91,079 to 79,093 instructions, 1,998 to 999 row
+reads and 1,000 to one row construction and write. Both perform 1,000
+probe/leave pairs. With 64 calls on one actor, diagnostic allocation
+counts fell from 64,384 to 448, charged bytes from 2,067,456 to 21,504
+and collections from seven to zero. The two-insertion minimum fell from
+368 to 336 bytes on this target. After inserting `17 → 9`, 1,000 gets
+return 9000 with 91,159 → 82,161 VM instructions. Observe work and
+heap counters separately in the optimized test profile.
+
+Use the E Release runtime to link both checked products. With a fresh
+actor per operation, four fresh processes per version in balanced order,
+one warmup and five groups of 12, median µs per 1,000 operations follow.
+All separate JIT route probes were fully native. The two products include
+all controls and an async observation wrapper.
+
+| Work | VM before / after | JIT before / after |
+| --- | ---: | ---: |
+| Duplicate Set | 395.87 / 321.93 | 43.15 / 38.93 |
+| Map hit | 407.07 / 358.31 | 42.43 / 41.38 |
+| Map miss, key 25 | 290.77 / 290.86 | 40.37 / 39.91 |
+| Map replacement | 392.18 / 395.86 | 42.87 / 43.19 |
+| Distinct Set, 0 to 999 | 866.44 / 865.07 | 78.94 / 78.88 |
+
+The two VM hit ranges after the change were 320.86–322.84 and
+357.95–358.57 µs. Replacement pays a branch. Serialized bytes changed
+from 52,225 to 53,272, JIT text from 132,532 to 132,900. Verification
+and decode took about 34 ms on either side, VM link 6.23/6.07 ms and
+link including eager JIT 80.89/80.18 ms. The [collision control](../crates/kagari-stdlib/tests/fixtures/collections/hash-collision-order.kgr)
+checks hash and equality counts, iteration and original key identity.
+Ten table cases plus Host containment passed, including reentry, reload,
+growth failure and source-free execution. Fixture formatting, structure,
+formatting, workspace Clippy and diff checks passed.
+
 **String interpolation.** [StrConcatN](../crates/kagari-bytecode/src/word.rs)
 fuses dispatch but [still constructs the temporary array](../crates/kagari-runtime/src/vm/strings.rs).
 Measure fragment count, allocation, copied bytes and GC for short and long

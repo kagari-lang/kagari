@@ -2,12 +2,17 @@ use std::collections::{HashMap, HashSet};
 
 use std::hash::Hash;
 
+static var HASH_CALLS: i32 = 0;
+
+static var EQ_CALLS: i32 = 0;
+
 struct Key {
     val number: i32
 }
 
 impl PartialEq for Key {
     fn eq(self, other: Self) -> bool {
+        EQ_CALLS += 1;
         self.number == other.number
     }
 }
@@ -16,6 +21,7 @@ impl Eq for Key {}
 
 impl Hash for Key {
     fn hash(self) -> i64 {
+        HASH_CALLS += 1;
         if self.number < 100 {
             7
         } else {
@@ -93,14 +99,25 @@ fn set_duplicate() -> bool {
     val original = key(1);
     set.insert(original);
     val cursor = set.iter();
+    HASH_CALLS = 0;
+    EQ_CALLS = 0;
     set.insert(key(1));
-    if set.remove(key(2)) || !set.contains(key(1)) {
+    if HASH_CALLS != 1 || EQ_CALLS != 1 || set.len() != 1 {
         return false;
     }
     if val Some(member) = cursor.next() {
-        return member === original && set.len() == 1;
+        if member !== original {
+            return false;
+        }
+    } else {
+        return false;
     }
-    false
+    // A colliding miss must not probe twice to insert the new key.
+    set.insert(key(2));
+    if HASH_CALLS != 2 || EQ_CALLS != 2 || !set.remove(key(2)) {
+        return false;
+    }
+    set.contains(key(1)) && !set.remove(key(2)) && set.len() == 1
 }
 
 fn main() -> i32 {

@@ -16,6 +16,9 @@ use core::hash::Hash;
 
 use core::option::{Option, Some, None};
 
+/// An impossible bucket number because occupied indices fit in u32.
+const NO_BUCKET: u64 = !0u64;
+
 struct HashRow<K, V> {
     val hash: i64,
     val key: K,
@@ -104,35 +107,34 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         }
     }
 
-    // A miss returns the end of the dense range, not an allocated Option.
+    // Return the occupied bucket, or NO_BUCKET on a miss.
     fn lookup(self, key: K) -> u64 {
         self.guard.probe();
         val hash = key.hash();
-        var index = self.length;
-        if index != 0u64 {
+        if self.length != 0u64 {
             val slot = self.find_slot(key, hash);
-            val position = self.positions[slot];
-            if position > 1u32 {
-                index = (position - 2u32) as u64;
+            if self.positions[slot] > 1u32 {
+                self.guard.leave();
+                return slot;
             }
         }
         self.guard.leave();
-        index
+        NO_BUCKET
     }
 
     fn get(self, key: K) -> Option<V> {
-        val index = self.lookup(key);
-        if index == self.length {
+        val slot = self.lookup(key);
+        if slot == NO_BUCKET {
             return None;
         }
-        Some(self.row(index).value)
+        Some(self.rows.read(slot).value)
     }
 
     fn contains(self, key: K) -> bool {
-        self.lookup(key) != self.length
+        self.lookup(key) != NO_BUCKET
     }
 
-    fn insert(self, key: K, value: V) {
+    fn insert(self, key: K, value: V, replace_existing: bool) {
         self.guard.check_write();
         // Clear retains storage. While empty no read consults positions, so
         // even an interrupted reset is safe to repeat before the first write.
@@ -150,6 +152,9 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         val slot = self.find_slot(key, hash);
         self.guard.leave();
         if self.positions[slot] > 1u32 {
+            if !replace_existing {
+                return;
+            }
             // Re-admit the new value through Buffer, retaining the original key.
             val row = self.rows.read(slot);
             self.rows.write(slot, HashRow<K, V> { hash: row.hash, key: row.key, value });
@@ -215,15 +220,15 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
         self.revision = revision;
     }
 
-    fn erase(self, index: u64) {
+    fn erase(self, slot: u64) {
         val last = self.length - 1u64;
         val revision = self.revision + 1u64;
         if revision == 0u64 {
             core::iter::fail_overflow();
         }
-        val slot = self.slots[index] as u64;
         val tail = self.slots[last];
         val position = self.positions[slot];
+        val index = (position - 2u32) as u64;
         self.rows.release(slot, 1u64);
         // Move only the dense index. Marking the victim last also handles
         // removal of the tail itself, where both slots are the same.
@@ -236,22 +241,22 @@ impl<K, V> HashTable<K, V> where K: Eq + Hash {
 
     fn remove(self, key: K) -> Option<V> {
         self.guard.check_write();
-        val index = self.lookup(key);
-        if index == self.length {
+        val slot = self.lookup(key);
+        if slot == NO_BUCKET {
             return None;
         }
-        val result = Some(self.row(index).value);
-        self.erase(index);
+        val result = Some(self.rows.read(slot).value);
+        self.erase(slot);
         result
     }
 
     fn remove_member(self, key: K) -> bool {
         self.guard.check_write();
-        val index = self.lookup(key);
-        if index == self.length {
+        val slot = self.lookup(key);
+        if slot == NO_BUCKET {
             return false;
         }
-        self.erase(index);
+        self.erase(slot);
         true
     }
 
@@ -278,8 +283,8 @@ fn table_eq<K: Eq + Hash, V: PartialEq>(left: HashTable<K, V>, right: HashTable<
         // The right probe can change the left row. Compare the value already
         // read, after releasing the right probe and before the next left read.
         val value = row.value;
-        val candidate = right.lookup(row.key);
-        if candidate == right.length || !(value == right.row(candidate).value) {
+        val slot = right.lookup(row.key);
+        if slot == NO_BUCKET || !(value == right.rows.read(slot).value) {
             return false;
         }
         index += 1u64;
