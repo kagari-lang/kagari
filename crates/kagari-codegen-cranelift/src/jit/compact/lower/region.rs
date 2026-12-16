@@ -9,7 +9,7 @@ use crate::{
     internal_error,
     jit::compact::{
         banks::root_window,
-        plan::{Path, Selection, block_order},
+        plan::{Path, block_order},
     },
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
@@ -156,7 +156,7 @@ impl<'a> BodyLowering<'a> {
     pub(super) fn expand_terminal(
         &mut self,
         site: &DirectCall,
-        selections: &[Selection],
+        selections: &[DirectCall],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let exit = self.builder.create_block();
@@ -190,7 +190,7 @@ impl<'a> BodyLowering<'a> {
         failure: Failure,
         path: Option<&'a Path>,
         defer_entry: bool,
-        selections: &[Selection],
+        selections: &[DirectCall],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         // A complete expansion cannot collect or reenter. Bind each
@@ -198,7 +198,7 @@ impl<'a> BodyLowering<'a> {
         // Cell contents remain mutable through every alias.
         let mut bound = Vec::with_capacity(selections.len());
         for selected in selections {
-            bound.push((selected, self.captures(Some(selected.inputs))?));
+            bound.push((selected, self.captures(selected.captures)?));
         }
         let mut selections = bound.into_iter();
         let mut parents = Vec::new();
@@ -371,13 +371,16 @@ impl<'a> BodyLowering<'a> {
 
     // Resume at the instruction after the child. Its successful join
     // already selected the physical block and bound the return value.
-    fn region_body(
+    fn region_body<'s>(
         &mut self,
         scope: &mut Expansion<'a>,
         failure: Failure,
-        selections: &mut vec::IntoIter<(&Selection, Captures)>,
+        selections: &mut vec::IntoIter<(&'s DirectCall, Captures)>,
         cancel: &CancellationToken,
-    ) -> Result<Option<(&'a DirectCall, Captures)>, BackendCompileError> {
+    ) -> Result<Option<(&'s DirectCall, Captures)>, BackendCompileError>
+    where
+        'a: 's,
+    {
         let body = self.flow.body;
         for (index, successor) in block_order(body, scope.order).skip(scope.block) {
             let block = &body.blocks[index];
@@ -402,11 +405,14 @@ impl<'a> BodyLowering<'a> {
                     JitInstruction::Direct(child) => {
                         (child.as_ref(), self.captures(child.captures)?)
                     }
-                    JitInstruction::Dispatch(group) => {
-                        let (selected, inputs) = selections.next().expect("qualified dispatch");
-                        let site = &group[selected.arm];
-                        debug_assert_eq!(selected.site, (site.pc, site.target));
-                        (site, inputs)
+                    JitInstruction::Dispatch(_) | JitInstruction::Call(_) => {
+                        let resolved = selections.next().expect("qualified callback");
+                        debug_assert!(match op {
+                            JitInstruction::Dispatch(group) => resolved.0.pc == group[0].pc,
+                            JitInstruction::Call(site) => resolved.0.pc == site.pc as usize,
+                            _ => false,
+                        });
+                        resolved
                     }
                     _ => {
                         self.instruction(op, block.instructions[..position].last(), cancel)?;

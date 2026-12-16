@@ -864,3 +864,123 @@ fn checked_uses_survive_the_call_expansion_budget() {
     assert_eq!(err.kind(), RuntimeErrorKind::IndexOutOfBounds);
     assert_eq!(err.location().unwrap().word_pc(), unguarded);
 }
+
+fn closure_factories(extra: usize) -> String {
+    (1..=extra)
+        .map(|i| format!("pub fn make{i}() -> fn(i32) -> i32 {{ |n| n - {i} }}\n"))
+        .collect()
+}
+
+#[test]
+fn forwarded_closure_keeps_its_constructor_after_dispatch_budget() {
+    let cancel = CancellationToken::default();
+    for (count, earlier) in [(1, false), (8, false), (9, false), (8, true)] {
+        // The fallthrough block is projected first. With eight matches
+        // it takes the dynamic candidates before the hot callback.
+        let body = if earlier {
+            "if hot { return f(x); } f(x + 1)"
+        } else {
+            "f(x)"
+        };
+        let source = format!(
+            "fn apply(f: fn(i32) -> i32, x: i32, hot: bool) -> i32 {{
+                 {body}
+             }}
+             pub fn run(x: i32, bias: i32, hot: bool) -> i32 {{
+                 apply(|n| n + bias, x, hot)
+             }}
+             {}",
+            closure_factories(count - 1)
+        );
+        let product = compile("memory:///forwarded.kgr", &source, &cancel);
+        let program = link_jit(product, &cancel);
+        let run = program.bind::<(i32, i32, bool), i32>("run").unwrap();
+        let mut actor = program.runtime(Default::default());
+        actor.start_backend_observation();
+        assert_eq!(actor.call(run, (5, 7, true)).unwrap(), 12);
+        let seen = actor.take_backend_observation().unwrap();
+        assert_eq!((seen.jit, seen.interpreted), (3, 0));
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(run, (5, 8, true)).unwrap(), 13);
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION { 3 } else { 1 },
+            "candidates={count} earlier={earlier}"
+        );
+        assert_eq!(
+            actor.call(run, (5, 7, false)).unwrap(),
+            if earlier { 13 } else { 12 }
+        );
+    }
+}
+
+#[test]
+fn forwarded_closure_across_the_expansion_budget() {
+    let cancel = CancellationToken::default();
+    // Each step grows a complete expansion by one operation. No dynamic
+    // target group can save the callback if the exact argument is lost.
+    for (count, hot_then) in [(128, true), (128, false), (129, true), (129, false)] {
+        let cold = format!(
+            "var value = x; {} value",
+            "value = step(value);\n".repeat(count - 1)
+        );
+        let hot = "apply(|n| n + bias, x)";
+        let (yes, no) = if hot_then {
+            (hot, cold.as_str())
+        } else {
+            (cold.as_str(), hot)
+        };
+        let source = format!(
+            "fn apply(f: fn(i32) -> i32, x: i32) -> i32 {{ f(x) }}
+             fn step(x: i32) -> i32 {{ (x + 1) % 97 }}
+             pub fn run(x: i32, bias: i32, flag: bool) -> i32 {{
+                 if flag {{ {yes} }} else {{ {no} }}
+             }}
+             {}",
+            closure_factories(8)
+        );
+        let product = compile("memory:///forwarded-budget.kgr", &source, &cancel);
+        let apply = function_ref(&product, "apply");
+        let image = jit::project_image(&product, CallPolicy::Inline, &cancel).unwrap();
+        let calls = image[function_ref(&product, "run").index()]
+            .as_ref()
+            .unwrap()
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter_map(|op| match op {
+                JitInstruction::Direct(call) => Some(CallTarget::Current(call.target as u32)),
+                JitInstruction::Inline(call) => Some(call.target),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(calls.len(), count);
+        assert_eq!(
+            calls[if hot_then { count - 1 } else { 0 }],
+            CallTarget::Current(apply.index() as u32)
+        );
+        let program = link_jit(product, &cancel);
+        let run = program.bind::<(i32, i32, bool), i32>("run").unwrap();
+        let mut actor = program.runtime(Default::default());
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(run, (5, 8, hot_then)).unwrap(), 13);
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION { 3 } else { 1 },
+            "calls={count} hot_then={hot_then}"
+        );
+        let before = actor.jit_entries();
+        assert_eq!(
+            actor.call(run, (5, 7, !hot_then)).unwrap(),
+            (5 + count as i32 - 1) % 97
+        );
+        if !EXECUTION_CANCELLATION {
+            // At 129 sites the remaining step needs a private machine
+            // entry. The shared growth budget still caps the caller.
+            assert_eq!(
+                actor.jit_entries() - before,
+                counted_entries(1, if count == 129 { 2 } else { 1 })
+            );
+        }
+    }
+}

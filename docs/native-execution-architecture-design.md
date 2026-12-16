@@ -6907,7 +6907,7 @@ Reproduce against the current compiler before accepting an automatic pass.
 
 #### NA05-C Shared call effects and binding
 
-**P0. Resolve forwarded closures before charging dynamic candidates.**
+**P0. Exact forwarded binding implemented, 2026-12-16.** Original control follows.
 Run [vec_each](../benchmarks/suites/matched/micro_ops/abstraction.kgr) with
 50,003 as its loop limit. Add eight unused public factories returning
 one-argument unit closures. Change only the last closure's parameter from
@@ -6937,6 +6937,40 @@ A truncated set never proves exhaustiveness. Require stable exact binding
 at 1, 8 and 9 candidates and after an earlier cold site spends the budget.
 Measure surviving Runtime transfers and code growth. Test a different
 live tag, mutable captures and pre-reload closures with current inner calls.
+
+**Binding checkpoint.** [Shared summaries](../crates/kagari-codegen/src/compact/effects.rs)
+now preserve the installed generated constructor, exact SSA receiver and
+capture layout independently of the number of dispatch candidates.
+Both a generic callback and a guarded group retain their call site and
+operands. Only a fully qualified expansion may use this contextual target.
+Unbound calls and named values keep ordinary selection. Callers with
+proven constructors scan again to spend the same growth budget first
+on edges that would otherwise lose the binding. Compile cost of that
+scan remains to be isolated.
+
+With one, eight and nine candidates the original unobserved entry
+counts were 1/1/2. An earlier cold site also forced 2. All four now
+take one entry. At 128/129 calls the selected forwarding site stays
+expanded in either order. A remaining cold arithmetic step at 129
+still needs a private call. Nine-candidate text fell from 2572 to 2436
+bytes in the small control. The [SDK tests](../crates/kagari/tests/compact_jit/fields.rs)
+cover both boundaries. Sampled normal, private-counting and cancellable
+JIT, live captures, dynamic targets, old closures and reloaded ordinary
+calls passed locally. The checks under cancellation require three frames.
+
+Reusing the five original stripped inputs per side, four fresh Release
+processes per side, balanced order, one warm and five timed groups of six,
+same machine and runtime options as the original probes, the JIT medians
+in µs at eight/nine were Vec 56.82/57.15, increment 15.79/16.07, arithmetic
+219.05/219.38 and local construction 31.65/31.82. Vec text was
+71248/71068 bytes. A **dynamic** alternating receiver still costs
+70.74/5446.80 µs. With a diagnostic two-tag subset of the eight-way
+projection and an ordinary miss, covering both, one or neither live
+tag took roughly 64, 2672 and 5112 µs (one process each, all returned
+75004). Reject arbitrary truncation by declaration order. Carry the
+dynamic case into C/E for a bounded target set based on actual incoming
+values or measured receiver activity. Never treat selected arms as
+exhaustive.
 
 **Shared range proofs.** [Guards::derive](../crates/kagari-codegen/src/compact/guards.rs)
 currently starts the solver for array or selected enum operations only.

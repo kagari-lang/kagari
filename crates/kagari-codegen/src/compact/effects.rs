@@ -4,8 +4,8 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        ClosureInputs, ConstructorKind, DirectCall, EnumOp, EnumPayload, JitBody, JitInstruction,
-        JitSlot, NativeEffect, ScalarTerminator,
+        CallSite, CallTarget, ClosureInputs, ConstructorKind, DirectCall, EnumOp, EnumPayload,
+        JitBody, JitInstruction, JitSlot, NativeEffect, ScalarTerminator,
     },
 };
 use std::collections::BTreeMap;
@@ -58,10 +58,40 @@ struct Closure {
     target: usize,
     // Keep the definition in the expansion's outermost caller, even
     // when several forwarding bodies give it different local names.
-    receiver: u32,
+    inputs: ClosureInputs,
+}
+
+// Dispatch arms share the verified call. Their targets and tags are
+// speculation for unbound calls, never evidence of an exact receiver.
+fn callback(op: &JitInstruction) -> Option<CallSite> {
+    match op {
+        JitInstruction::Call(
+            site @ CallSite {
+                target: CallTarget::Closure(_),
+                self_tail: false,
+                ..
+            },
+        ) => Some(*site),
+        JitInstruction::Dispatch(group) => {
+            let site = group.first()?;
+            Some(CallSite {
+                target: CallTarget::Closure(site.captures?.receiver),
+                pc: site.pc.try_into().ok()?,
+                self_tail: false,
+                args: site.args,
+                result: site.result,
+            })
+        }
+        _ => None,
+    }
 }
 
 impl Closures {
+    /// Whether at least one SSA definition pins a generated body.
+    pub fn has_bindings(&self) -> bool {
+        !self.0.is_empty()
+    }
+
     /// Start an ordered expansion if all unconditional effects allow it.
     /// Forward only explicit SSA arguments. A conditional expansion must
     /// still resolve every dispatch and admit each selected body.
@@ -78,7 +108,7 @@ impl Closures {
         if !summary.required.callbacks {
             return Some(Self::default());
         }
-        if self.0.is_empty() {
+        if !self.has_bindings() {
             return None;
         }
         let base = child.param_count + site.captures.map_or(0, |c| usize::from(c.refs));
@@ -96,20 +126,24 @@ impl Closures {
         (!inputs.is_empty()).then_some(Self(inputs))
     }
 
-    /// A singleton list or matching signature alone proves nothing.
-    /// Only a generated constructor in this installation pins a body.
-    /// Return the arm and its capture layout bound to the outer receiver.
-    pub fn select(&self, group: &[DirectCall]) -> Option<(usize, ClosureInputs)> {
-        let local = group.first()?.captures?.receiver;
-        let closure = self.0.get(&local)?;
-        let arm = group
-            .iter()
-            .position(|site| site.target == closure.target)?;
-        let inputs = ClosureInputs {
-            receiver: closure.receiver,
-            ..group[arm].captures?
+    /// Resolve a callback for a complete expansion, independent of the
+    /// dynamic target budget. Only the capture receiver refers to the
+    /// outer caller. Arguments, result and origin stay in the inner body.
+    pub fn select(&self, op: &JitInstruction) -> Option<DirectCall> {
+        let site = callback(op)?;
+        let CallTarget::Closure(local) = site.target else {
+            return None;
         };
-        Some((arm, inputs))
+        let closure = self.0.get(&local)?;
+        Some(DirectCall {
+            slot: None,
+            scalar_receiver: false,
+            captures: Some(closure.inputs),
+            pc: site.pc as usize,
+            target: closure.target,
+            result: site.result,
+            args: site.args,
+        })
     }
 }
 
@@ -193,13 +227,20 @@ fn local(
             // Named function values keep their ordinary selection semantics.
             if let JitInstruction::Allocate(plan) = op
                 && let ConstructorKind::Closure(wire) = plan.site.kind
+                && let Ok(refs) = plan.site.args.roots.try_into()
+                && let Ok(scalars) = plan.site.args.scalars.count.try_into()
             {
                 let receiver = plan.site.dst;
                 summary.closures.0.insert(
                     receiver,
                     Closure {
                         target: wire.index(),
-                        receiver,
+                        inputs: ClosureInputs {
+                            receiver,
+                            refs,
+                            scalars,
+                            dispatch_tag: 0,
+                        },
                     },
                 );
             }
@@ -212,7 +253,7 @@ fn local(
                 && let Some(edges) = callers.get_mut(site.target)
             {
                 edges.push(caller);
-            } else if matches!(op, JitInstruction::Dispatch(_)) && !EXECUTION_CANCELLATION {
+            } else if !EXECUTION_CANCELLATION && callback(op).is_some() {
                 required.callbacks = true;
             } else {
                 required.unconditional = required.unconditional.max(summary.guards.effect(op));

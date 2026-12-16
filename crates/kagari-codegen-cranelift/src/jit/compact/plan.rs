@@ -21,12 +21,12 @@ use kagari_codegen::{
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        ClosureInputs, DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp,
-        JitBody, JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator,
-        Transfer,
+        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
+        JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator, Transfer,
     },
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     slice,
 };
@@ -78,7 +78,7 @@ impl Admission {
 
 pub(super) enum Call {
     /// The entire region can only return or deliver a native trap.
-    Terminal(Box<[Selection]>),
+    Terminal(Box<[DirectCall]>),
     Expand {
         defer_entry: bool,
     },
@@ -283,8 +283,21 @@ fn select_expansions<'a>(
     let mut remaining = REGION_BUDGET;
     let mut surviving = Vec::new();
     let mut factories = Vec::new();
-    for op in body.blocks.iter().flat_map(|b| &b.instructions) {
+    // A standalone callee loses the caller's exact argument and needs
+    // Runtime for its callback. Try to remove that boundary before
+    // spending the same growth budget on ordinary machine edges.
+    let ops = body.blocks.iter().flat_map(|b| &b.instructions);
+    let forwarded = plans[i]
+        .summary
+        .closures
+        .has_bindings()
+        .then(|| ops.clone());
+    let first = forwarded.into_iter().flatten().map(|op| (true, op));
+    for (binding_pass, op) in first.chain(ops.map(|op| (false, op))) {
         check_cancel(cancel)?;
+        if binding_pass && !matches!(op, JitInstruction::Direct(site) if site.args.roots != 0) {
+            continue;
+        }
         let (sites, dynamic) = match op {
             JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
             JitInstruction::Dispatch(group) => (group.as_ref(), true),
@@ -324,6 +337,9 @@ fn select_expansions<'a>(
             } else {
                 None
             };
+            if binding_pass != bindings.as_ref().is_some_and(Closures::has_bindings) {
+                continue;
+            }
             let ordered = bindings.is_some();
             // Runtime grants no private machine credit with cancellation.
             // An expansion takes no machine credit and would skip its poll.
@@ -711,24 +727,18 @@ enum Commit {
     Forbidden,
 }
 
-// One choice per expanded dispatch in emission order. The same body
-// may occur several times with different bindings in a single region.
-pub(super) struct Selection {
-    pub(super) site: Site,
-    pub(super) arm: usize,
-    pub(super) inputs: ClosureInputs,
-}
-
 struct Visit<'a> {
-    site: &'a DirectCall,
+    // Only resolved callbacks need an edge absent from the original body.
+    site: Cow<'a, DirectCall>,
     commit: Commit,
     bindings: Closures,
-    arm: Option<(usize, ClosureInputs)>,
 }
 
 #[derive(Default)]
 struct RegionEffects {
-    selections: Vec<Selection>,
+    // One choice per callback in emission order. The same body may
+    // occur several times with different bindings in a single region.
+    selections: Vec<DirectCall>,
     // Replay may omit a trap prefix. Such a region cannot become terminal.
     skipped: bool,
     has_loop: bool,
@@ -756,25 +766,20 @@ fn qualify(
         pending: Vec::new(),
     };
     let root = Visit {
-        site,
+        site: Cow::Borrowed(site),
         commit: if bindings.is_some() {
             Commit::InOrder
         } else {
             Commit::OnReturn
         },
         bindings: bindings.unwrap_or_default(),
-        arm: None,
     };
-    let mut effects = work.visit(root, true)?;
+    let mut effects = work.visit(&root, true)?;
     while let Some(visit) = work.pending.pop() {
-        if let Some((arm, inputs)) = visit.arm {
-            effects.selections.push(Selection {
-                site: (visit.site.pc, visit.site.target),
-                inputs,
-                arm,
-            });
+        let nested = work.visit(&visit, false)?;
+        if let Cow::Owned(site) = visit.site {
+            effects.selections.push(site);
         }
-        let nested = work.visit(visit, false)?;
         effects.has_loop |= nested.has_loop;
         effects.skipped |= nested.skipped;
     }
@@ -793,13 +798,10 @@ struct Qualification<'a, 'b> {
 }
 
 impl Qualification<'_, '_> {
-    fn visit(&mut self, visit: Visit<'_>, outer: bool) -> Option<RegionEffects> {
-        let Visit {
-            site,
-            commit,
-            bindings,
-            ..
-        } = visit;
+    fn visit(&mut self, visit: &Visit<'_>, outer: bool) -> Option<RegionEffects> {
+        let site = visit.site.as_ref();
+        let commit = visit.commit;
+        let bindings = &visit.bindings;
         let start = self.pending.len();
         let budget = &mut *self.budget;
         let path = self.path;
@@ -896,25 +898,23 @@ impl Qualification<'_, '_> {
                 // can finish or trap in place. Only growth and argument binding
                 // remain to be checked in nested bodies.
                 if commit == Commit::InOrder {
-                    let (child, arm) = match op {
-                        JitInstruction::Direct(child) => (child.as_ref(), None),
-                        JitInstruction::Dispatch(group) => {
-                            let (arm, inputs) = bindings.select(group)?;
-                            (&group[arm], Some((arm, inputs)))
+                    let child = match op {
+                        JitInstruction::Direct(child) => Cow::Borrowed(child.as_ref()),
+                        JitInstruction::Dispatch(_) | JitInstruction::Call(_) => {
+                            Cow::Owned(bindings.select(op)?)
                         }
                         _ => continue,
                     };
                     let callee = self.bodies.get(child.target)?.as_ref()?;
                     self.pending.push(Visit {
-                        site: child,
                         commit,
                         bindings: bindings.bind(
                             body,
-                            child,
+                            &child,
                             callee,
                             &self.plans[child.target].summary,
                         )?,
-                        arm,
+                        site: child,
                     });
                     continue;
                 }
@@ -994,10 +994,9 @@ impl Qualification<'_, '_> {
                     } => continue,
                     JitInstruction::Direct(child) if order.is_none() => {
                         self.pending.push(Visit {
-                            site: child,
+                            site: Cow::Borrowed(child),
                             commit: if terminal { commit } else { Commit::Forbidden },
                             bindings: Closures::default(),
-                            arm: None,
                         });
                     }
                     JitInstruction::Inline(child) if !EXECUTION_CANCELLATION => {

@@ -439,8 +439,9 @@ fixing it, beginning with [tiered JIT publication](native-execution-architecture
 Incremental publication and the 17-root order control are in place.
 Bounded waiting groups now prioritize resampled roots. Carry memory and
 representative pressure measurements into E.
-MIR reachability before promotion (B) is in place. Next P0 is forwarded
-closure identity independent of dispatch budgets (C). The
+MIR reachability before promotion (B) is in place. Exact forwarded
+closure identity now survives dispatch budgets (C). Dynamic receiver
+selection remains open. Continue with interpreter eligibility (A). The
 [fast path review](native-execution-architecture-design.md#na05-fast-path-review)
 assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
 nonallocating enum execution, MIR simplification and loop reads. NA05-C
