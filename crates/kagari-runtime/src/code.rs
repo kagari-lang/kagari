@@ -743,7 +743,14 @@ impl StagedProgram {
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
         code.specialize(&mut projected, &bodies, &slots, &natives.dispatch, cancel)?;
         let active_funcs = slots.active_slots(previous, image_id, cancel)?;
-        let methods = MethodTable::link(&interfaces, &active_funcs, &mut projected, cancel)?;
+        let methods = interface_link.method_table(
+            &program.modules,
+            &vtable_abis,
+            &interfaces,
+            &active_funcs,
+            &mut projected,
+            cancel,
+        )?;
         let (compiled, jit) = code.prepare(projected, wire_entry, cancel)?;
         let interface_slots = interface_link.finish();
 

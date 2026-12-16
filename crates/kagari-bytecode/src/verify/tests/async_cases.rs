@@ -720,7 +720,7 @@ fn make_future_checks_exact_creator_and_consumes_both_capture_windows() {
     // The resume body takes the scalar first, even though its creator
     // moves the reference first and the verifier numbers roots first.
     let operands = &sealed.flow.operands;
-    let Outgoing::Consume(id) = operands.operations[2].outgoing else {
+    let Outgoing::Consume { id, .. } = operands.operations[2].outgoing else {
         panic!("expected capture inputs");
     };
     assert_eq!(operands.window(id).1, [Slot::Scalar(0), Slot::Root(0)]);

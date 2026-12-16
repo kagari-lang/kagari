@@ -332,6 +332,7 @@ impl Checker<'_, '_> {
         // Each bank advances independently, even for interleaved arguments.
         // The checked absolute base and each bank count fit MAX_BANK.
         Ok(flow::WindowInputs {
+            ancestor: 0,
             counts: counts.map(|n| n as u16),
             bases: bases.map(|base| base as u16),
             slots,

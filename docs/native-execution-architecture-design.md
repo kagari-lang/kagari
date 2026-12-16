@@ -3704,6 +3704,56 @@ Structure, format, workspace Clippy and diff passed. Full and
 platform suites stay in CI. Adjusted views and pure non-leaf
 exports remain open.
 
+### NA03 inherited interface calls
+
+A `Step` box and its ancestor `Base` both have method zero. Using
+the first row for both would call `step(delta)` with the signature
+of `bias()`. The verifier already found the declaring view in the
+applied trait closure and the corresponding physical table for each
+receiver. Previously it discarded both results. The JIT disabled all
+adjusted calls, including substitutions.
+
+From scratch keep both indices. The [call position](../crates/kagari-bytecode/src/verify/structure/interfaces.rs)
+belongs to the site since two views can share a contract. The
+[supplier](../crates/kagari-bytecode/src/catalog/interfaces.rs)
+owns the distinct parent tables in the same traversal order.
+Projection uses the actual target for both known and uniform
+substitutions. For residual calls, link one word per application,
+ancestor and method. This replaces the separate u32 method array
+and pointer. Each method index costs four more bytes on arm64.
+A retained site needs one load per adjustment regardless of depth.
+The declaration and ancestry contracts survive publication.
+
+Rust 1.86 [shares the first supertrait prefix and emits additional
+vtable pointers](https://github.com/rust-lang/rust/blob/1.86.0/compiler/rustc_trait_selection/src/traits/vtable.rs#L38-L72)
+to bound duplication in diamonds. Kagari's box keeps a stable
+application through reload. Keep one row per physical supplier and
+use relative positions to select adopted rows, without materializing
+a new trait object or changing value-producing upcasts.
+
+Same [read protocol](#na03-adopted-interface-leaves), changing the
+captured type to a child with method zero returning 1, and keeping
+the parent's read at zero. Against 9d7867cfe, retained 574.862 to
+9.810 us (9.807–9.821), fresh 560.046 to 2.662 us. The 5,000
+interface callbacks became 5,000 private calls without publication
+in the retained loop and expanded loads in the fresh loop.
+Hand CLIF with matching rows and a preadmitted call measured
+6.302 us, exact view 5.641 us. Both adjusted AArch64 loops load
+the application, child base, parent base, method slot and target.
+Kagari still branches on capacity and missing bindings. Exact-view
+retained read 9.894 to 9.835 us, mixed 17.495 to 17.426 us.
+Keep the [invariant target work](#na03-shared-private-bindings) in NA05.
+
+Passed ten projection and operand cases, twelve backend cases and
+seven Runtime cases including transitive generic views, wrong and
+missing parents, collection, native targets and renumbering. The
+SDK fixture now includes an empty intermediate view. Replacing
+both callers leaves the old closure's parent call intact, selecting
+137 while the fresh closure selects 32. All eight field cases and
+three related SDK cases passed, four SDK cases also in diagnostic
+and cancellation builds. Fixture format, structure, workspace
+format and Clippy, links and diff passed. Full suites stay in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

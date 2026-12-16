@@ -4,8 +4,8 @@ use super::{
     CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_receiver, scalar_type,
 };
 use crate::{
-    program::{CompactTarget, CompactVTable},
-    verify::{ReferenceFact, inline::terminal_store},
+    program::CompactTarget,
+    verify::{ReferenceFact, Supplier, inline::terminal_store},
     word::Operands,
 };
 use kagari_exec::{
@@ -400,10 +400,11 @@ impl Projection<'_> {
             }
             CallTarget::Interface {
                 receiver,
-                method: Some(ordinal),
-                ..
+                ancestor,
+                method: ordinal,
             } => {
-                let method = |table: &CompactVTable, bank| {
+                let method = |supplier: Supplier| {
+                    let table = supplier.table(ancestor)?;
                     let CompactTarget::Function(function) = *table.targets.get(ordinal as usize)?
                     else {
                         return None;
@@ -412,14 +413,12 @@ impl Projection<'_> {
                         function,
                         prefix: Prefix::Interface {
                             receiver,
-                            scalar: bank == SlotBank::Scalar,
+                            scalar: SlotBank::for_value(&supplier.abi.receiver) == SlotBank::Scalar,
                         },
                     })
                 };
-                if let Some(Operands::MakeInterface { table, bank, .. }) =
-                    self.receiver_origin(index)
-                {
-                    return method(self.program.interface_vtable(self.id, table)?.0, bank);
+                if let Some(Operands::MakeInterface { table, .. }) = self.receiver_origin(index) {
+                    return method(self.program.supplier(self.id, table)?);
                 }
                 // Linking requires a supplier for every inherited application.
                 // Compare full plans so the common operation includes the
@@ -429,7 +428,7 @@ impl Projection<'_> {
                 if group.len() > DISPATCH_LIMIT {
                     return None;
                 }
-                let mut sites = group.iter().map(|&(table, bank)| method(table, bank));
+                let mut sites = group.iter().copied().map(method);
                 let first = sites.next()??;
                 sites
                     .all(|site| site.as_ref() == Some(&first))

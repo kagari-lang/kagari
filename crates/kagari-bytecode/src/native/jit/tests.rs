@@ -446,7 +446,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     let sealed = fixture.seal(&cancel);
     let operands = &sealed.flow(FunctionRef::new(0)).operands;
     let arguments = |index: usize| {
-        let Outgoing::Consume(id) = operands.operations[index].outgoing else {
+        let Outgoing::Consume { id, .. } = operands.operations[index].outgoing else {
             panic!("expected outgoing arguments");
         };
         operands.window(id).1

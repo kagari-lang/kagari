@@ -34,8 +34,11 @@ impl Slot {
 pub(crate) enum Outgoing {
     Unchanged,
     Move(Slot),
-    /// Index into the function's verified window descriptors.
-    Consume(u32),
+    /// Window descriptor and receiver adjustment for this exact consumer.
+    Consume {
+        id: u32,
+        ancestor: u16,
+    },
     LocalRefs(Range<u16>),
     Clean,
 }
@@ -99,7 +102,10 @@ impl Operands {
                         bases: inputs.bases,
                         counts: inputs.counts,
                     });
-                    Outgoing::Consume(id)
+                    Outgoing::Consume {
+                        id,
+                        ancestor: inputs.ancestor,
+                    }
                 }
             };
             operations.push(Operation {

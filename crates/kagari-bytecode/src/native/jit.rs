@@ -13,9 +13,9 @@ use super::{
     ssa::{definitions::Definitions, extent, roots},
 };
 use crate::{
-    program::{CompactFunction, CompactVTable, SwitchTable, TypedConstant},
+    program::{CompactFunction, SwitchTable, TypedConstant},
     verify::{
-        ReferenceFact, SelfTailCall, VerifiedCompactProgram,
+        ReferenceFact, SelfTailCall, Supplier, VerifiedCompactProgram,
         flow::VerifiedFlow,
         operands::{Operation, Outgoing, Slot},
     },
@@ -57,7 +57,7 @@ pub enum CallPolicy {
 #[derive(Default)]
 struct Targets<'a> {
     closures: HashMap<(&'a [Ty], &'a Ty), Vec<u32>>,
-    interfaces: HashMap<&'a Ty, Vec<(&'a CompactVTable, SlotBank)>>,
+    interfaces: HashMap<&'a Ty, Vec<Supplier<'a>>>,
 }
 
 const DISPATCH_LIMIT: usize = 8;
@@ -86,14 +86,15 @@ pub fn project_image(
                 }
             }
         }
-        for (table, abi) in program.interface_tables() {
+        for supplier in program.suppliers() {
             check(cancel)?;
-            // Aliases carry no targets. Their suppliers appear exactly once.
-            if abi.supplier.is_none() {
-                let group = targets.interfaces.entry(&abi.interface).or_default();
-                if group.len() <= DISPATCH_LIMIT {
-                    group.push((table, SlotBank::for_value(&abi.receiver)));
-                }
+            let Some(supplier) = supplier else { continue };
+            let group = targets
+                .interfaces
+                .entry(&supplier.abi.interface)
+                .or_default();
+            if group.len() <= DISPATCH_LIMIT {
+                group.push(supplier);
             }
         }
     }
@@ -331,7 +332,7 @@ impl Projection<'_> {
                         instructions.extend(self.definitions.stage(*slot, src));
                         continue;
                     }
-                    Outgoing::Consume(id) => {
+                    Outgoing::Consume { id, .. } => {
                         let (window, inputs) = self.flow.operands.window(*id);
                         self.definitions
                             .consume(&mut instructions, window, inputs, self.cancel)?
@@ -727,17 +728,13 @@ impl Projection<'_> {
                     receiver, contract, ..
                 },
             ) => {
-                let binding = &self.function.interface_calls[contract as usize];
-                let source = self.function.refs[receiver as usize].semantic_type();
-                // A supertrait call needs a view adjustment before its method
-                // ordinal can index the receiver's table.
-                let method =
-                    matches!(source.kind(), TyKind::Trait(view) if view == &binding.interface)
-                        .then_some(binding.method_slot);
+                let Outgoing::Consume { ancestor, .. } = operation.outgoing else {
+                    unreachable!("verified interface consumer");
+                };
                 call(CallTarget::Interface {
                     receiver,
-                    contract,
-                    method,
+                    ancestor,
+                    method: self.function.interface_calls[contract as usize].method_slot,
                 })
             }
             _ => {

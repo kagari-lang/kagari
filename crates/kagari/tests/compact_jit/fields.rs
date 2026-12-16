@@ -1,4 +1,4 @@
-use super::{compile, counted_entries, link_jit, opcode_pc, scratch_for};
+use super::{compile, counted_entries, link_jit, opcode_pc, scratch_for, warm_inline_call};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::project_evidence,
@@ -6,7 +6,10 @@ use kagari_bytecode::{
     word::{Opcode, Operands, encode},
 };
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
-use kagari_runtime::{compact::RuntimeLimits, error::RuntimeErrorKind};
+use kagari_runtime::{
+    compact::{Program, RuntimeLimits},
+    error::RuntimeErrorKind,
+};
 
 const SOURCE: &str = include_str!("../fixtures/embedding/jit/managed-inline.kgr");
 
@@ -58,11 +61,36 @@ fn admitted_private_store_precedes_a_later_trap_and_rejects_a_shallow_call() {
     assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
     let before = actor.jit_entries();
     assert_eq!(actor.call_with_cancel(apply, (-11, 5), &cancel).unwrap(), 3);
-    // The inherited method has the same ordinal in a different view.
+    // Both expansions select ordinal zero in different views.
     assert_eq!(
         actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 3 } else { 2 }
+        if EXECUTION_CANCELLATION { 3 } else { 1 }
     );
+    check_retained_parent(program, &cancel);
+}
+
+fn check_retained_parent(program: Program, cancel: &CancellationToken) {
+    let program = program.into_shared();
+    let saved = program.bind::<(), i32>("saved_step").unwrap();
+    let mut retained = program.runtime(Default::default());
+    assert_eq!(retained.call(saved, ()).unwrap(), 19);
+
+    // Neither new caller uses Base.bias. Only the retained closure still
+    // invokes that slot, with its original Step box and the new Base body.
+    let revised = SOURCE
+        .replace("view.bias()", "view.step(5)")
+        .replace("        19\n", "        self + 100\n");
+    let product = compile("memory:///managed-inline.kgr", &revised, cancel);
+    let update = program
+        .prepare_update(product.program().clone(), cancel)
+        .unwrap();
+    program.publish(update).unwrap();
+    let mut fresh = program.runtime(Default::default());
+    assert_eq!(fresh.call(saved, ()).unwrap(), 32);
+    warm_inline_call(&mut retained, saved, cancel, "saved_step", 137, 3);
+    let before = retained.jit_entries();
+    assert_eq!(retained.call(saved, ()).unwrap(), 137);
+    assert_eq!(retained.jit_entries() - before, counted_entries(2, 3));
 }
 
 #[test]

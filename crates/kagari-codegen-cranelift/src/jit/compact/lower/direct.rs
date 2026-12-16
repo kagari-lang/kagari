@@ -127,12 +127,12 @@ impl BodyLowering<'_> {
         let replay = |this: &mut Self| {
             this.replay(pc, site.args, site.scalar_result(), site.self_tail, cancel)
         };
-        let (receiver, ordinal) = match site.target {
+        let (receiver, ancestor, method) = match site.target {
             CallTarget::Interface {
                 receiver,
-                method: Some(ordinal),
-                ..
-            } if self.direct_heap && !EXECUTION_CANCELLATION => (receiver, ordinal),
+                ancestor,
+                method,
+            } if self.direct_heap && !EXECUTION_CANCELLATION => (receiver, ancestor, method),
             _ => {
                 self.prepare_outgoing()?;
                 return replay(self);
@@ -140,7 +140,7 @@ impl BodyLowering<'_> {
         };
         let miss = self.miss_block();
         let boxed = self.load_root(receiver)?;
-        let binding = self.method_binding(boxed, ordinal, miss)?;
+        let binding = self.method_binding(boxed, ancestor, method, miss)?;
         let receiver = self.prefix_word(boxed, 0);
         self.bound_leaf(
             LeafCall {
@@ -155,7 +155,7 @@ impl BodyLowering<'_> {
         self.recover(miss, replay)
     }
 
-    // Runtime admits all three tables together and pins every selected
+    // Runtime admits both tables together and pins every selected
     // leaf for this invocation. A nested caller spends its remaining credit.
     fn binding_table(&mut self, miss: ir::Block) -> Result<ir::Value, BackendCompileError> {
         let table = self.builder.ins().load(
@@ -179,6 +179,7 @@ impl BodyLowering<'_> {
     fn method_binding(
         &mut self,
         boxed: ir::Value,
+        ancestor: u16,
         ordinal: u32,
         miss: ir::Block,
     ) -> Result<ir::Value, BackendCompileError> {
@@ -195,26 +196,20 @@ impl BodyLowering<'_> {
                 .ins()
                 .load(types::I32, MemFlagsData::trusted(), boxed, heap::AUX as i32);
         let application = self.builder.ins().uextend(self.pointer, application);
-        let offset = self
-            .builder
-            .ins()
-            .imul_imm_u(application, size_of::<usize>() as i64);
-        let row = self.builder.ins().iadd(rows, offset);
-        let base = self.builder.ins().load(self.pointer, flags, row, 0);
-        let index = self.builder.ins().iadd_imm_u(base, i64::from(ordinal));
-        let offset = self
-            .builder
-            .ins()
-            .imul_imm_u(index, size_of::<u32>() as i64);
-        let methods = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.vmctx,
-            offset_of!(JitVmCtx, methods) as i32,
-        );
-        let method = self.builder.ins().iadd(methods, offset);
-        let slot = self.builder.ins().load(types::I32, flags, method, 0);
-        let slot = self.builder.ins().uextend(self.pointer, slot);
+        let mut word = |index, displacement: i64| {
+            let index = self.builder.ins().iadd_imm_u(index, displacement);
+            let offset = self
+                .builder
+                .ins()
+                .imul_imm_u(index, size_of::<usize>() as i64);
+            let address = self.builder.ins().iadd(rows, offset);
+            self.builder.ins().load(self.pointer, flags, address, 0)
+        };
+        let mut base = word(application, 0);
+        if ancestor != 0 {
+            base = word(base, -i64::from(ancestor));
+        }
+        let slot = word(base, i64::from(ordinal));
         let offset = self
             .builder
             .ins()
