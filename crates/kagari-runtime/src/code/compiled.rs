@@ -32,6 +32,13 @@ pub(crate) enum NativeTier {
     Aot,
 }
 
+/// A single publication lookup pins the metadata and code to the same batch.
+pub(crate) struct NativeEntry<'a> {
+    pub tier: NativeTier,
+    pub image: &'a JitImage,
+    pub entry: &'a JitEntry,
+}
+
 #[derive(Debug)]
 pub(crate) enum CompiledCode {
     Bytecode,
@@ -60,16 +67,18 @@ impl CompiledCode {
         matches!(self, Self::AotRequired(_) | Self::AotFallback(_))
     }
 
-    pub(crate) fn entry(&self, index: BodyIndex, epoch: u64) -> Option<(NativeTier, &JitEntry)> {
+    pub(crate) fn entry(&self, index: BodyIndex, epoch: u64) -> Option<NativeEntry<'_>> {
         let tier = match self {
             Self::Bytecode => return None,
             Self::Jit(_) | Self::Tiered(_) => NativeTier::Jit,
             Self::AotRequired(_) | Self::AotFallback(_) => NativeTier::Aot,
         };
-        Some((
+        let image = self.image(index, epoch)?;
+        Some(NativeEntry {
             tier,
-            self.image(index, epoch)?.entry(index.index() as usize)?,
-        ))
+            image,
+            entry: image.entry(index.index() as usize)?,
+        })
     }
 
     pub(crate) fn code_bytes(&self) -> usize {
@@ -89,7 +98,7 @@ impl CompiledCode {
         }
     }
 
-    pub(crate) fn image(&self, index: BodyIndex, epoch: u64) -> Option<&JitImage> {
+    fn image(&self, index: BodyIndex, epoch: u64) -> Option<&JitImage> {
         match self {
             Self::Bytecode => None,
             Self::Tiered(tiered) => tiered.image(index.index() as usize, epoch),

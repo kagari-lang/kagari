@@ -29,6 +29,15 @@ pub fn staged_repeat(spare: [i32], bump: i32, count: u64) -> [i32] {
     repeat_then_call(spare, 5, bump, count)
 }
 
+pub fn replace_repeat(seed: i32, count: u64) -> [i32] {
+    val only_here = [seed + 1];
+    val spare = [2];
+    val old = [seed; count];
+    val result = repeat_then_call(spare, 5, old[0], count);
+    result[0] += only_here[0] + spare[0];
+    result
+}
+
 fn middle(values: [i32], spare: [i32], divisor: i32) -> [i32] {
     val shift = if "{divisor}" == "" {
         0

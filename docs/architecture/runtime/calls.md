@@ -339,6 +339,20 @@ windows start at that same base even with captures. Read captures before
 filling the prefix. Initialize every child local, including unused ones,
 even beyond the current vector length in admitted spare capacity.
 
+The [native projection](../../../crates/kagari-bytecode/src/native/ssa/roots.rs)
+solves local reference liveness over the sealed reachable graph. At a
+pending call, remove the old destination before recording live locals
+and add the receiver read only when working back towards earlier sites.
+The [map](../../../crates/kagari-exec/src/jit/roots.rs) belongs to the
+selected compilation batch. A return may use the result slot immediately
+without keeping its previous value alive through the child.
+
+[Publication](../../../crates/kagari-runtime/src/vm/jit/direct.rs) resolves
+the receiver and admits the child before clearing dead parent locals.
+Use the original call word in the caller's map. The child already owns the
+arguments. Never extend this clear into its window. An unpublished return
+needs no map lookup. Without a map the whole initialized prefix stays rooted.
+
 The [verifier](../../../crates/kagari-bytecode/src/verify/flow.rs)
 intersects definite types and joins the **maximum possible staged
 reference index plus one** at incoming edges. A scalar move dirties the

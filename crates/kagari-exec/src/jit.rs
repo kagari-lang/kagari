@@ -1,5 +1,6 @@
 //! Verified projection and host ABI for synchronous Compact native entries.
 pub mod origins;
+pub mod roots;
 
 use kagari_types::arithmetic::OverflowPolicy;
 use std::{
@@ -74,6 +75,8 @@ pub enum Home {
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NativeSsa {
+    /// Recovery at the original call word after child argument handoff.
+    pub suspended: Option<Arc<roots::SuspendedRoots>>,
     /// A local declaration supplies a definition's type and recovery
     /// offset. For a window join only the type is relevant.
     pub homes: Box<[Home]>,
@@ -1163,6 +1166,7 @@ pub struct JitScalarBinding {
 pub struct JitEntry {
     general: JitCode,
     current: JitCode,
+    suspended: Option<Arc<roots::SuspendedRoots>>,
     imports: Box<[FunctionRef]>,
     scalar: Option<(JitScalarFn, usize)>,
     code_bytes: usize,
@@ -1191,6 +1195,7 @@ impl JitEntry {
         Self {
             general,
             current: general,
+            suspended: None,
             imports: Box::default(),
             scalar: None,
             code_bytes,
@@ -1225,14 +1230,23 @@ impl JitEntry {
     /// signatures. Null bindings preserve the original call. The export
     /// must implement [JitScalarFn] for this exact body with the supplied
     /// stack bound, no frame publication, literals or stateful transitions.
+    /// At each pending call the suspended map must cover all local roots
+    /// that can be read before a write on any continuation.
     pub unsafe fn with_linkage(
         mut self,
+        suspended: Option<Arc<roots::SuspendedRoots>>,
         imports: Box<[FunctionRef]>,
         scalar: Option<(JitScalarFn, usize)>,
     ) -> Self {
+        self.suspended = suspended;
         self.imports = imports;
         self.scalar = scalar;
         self
+    }
+
+    /// Absent for entries without precise pending call handoff.
+    pub fn suspended(&self) -> Option<&roots::SuspendedRoots> {
+        self.suspended.as_deref()
     }
 
     pub fn imports(&self) -> &[FunctionRef] {

@@ -186,8 +186,12 @@ initializes skipped slots and includes the youngest frame's full
 outgoing bank without overwriting any staged inputs. Consuming an
 operation retires the entire window logically, including unused inputs.
 The size of an inline clear alone cannot disqualify an unrelated call.
-Before any collection, reentry or
-error inspection, publish every pending frame in order. On success the
+Before any collection, reentry or error inspection, publish every
+pending frame in order. Protect the receiver through target selection
+and inputs through handoff. Once the child owns its arguments, the
+caller need only retain local roots readable before replacement on
+any continuation. Preserve independently rooted aliases, including
+Host loans and SDK roots. On success the
 verified terminal determines the result slot. A private caller may
 take a copy of the selected reference only while the child is pending.
 Protect the result before clearing its source. An internal return must

@@ -12,9 +12,9 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{JitTrapOrigin, ScalarTrap, ScalarWindow},
+    jit::{JitImage, JitTrapOrigin, ScalarTrap, ScalarWindow},
 };
-use std::{ffi::c_void, mem::MaybeUninit};
+use std::{ffi::c_void, mem::MaybeUninit, slice};
 
 const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 
@@ -33,6 +33,7 @@ pub(super) unsafe fn publish(
     count: usize,
     staged: *const u64,
     inputs: [ScalarWindow; 2],
+    image: Option<&JitImage>,
     e: &mut Execution<'_>,
 ) -> Result<(), Fault> {
     let scratch = &mut *e.scratch;
@@ -87,8 +88,28 @@ pub(super) unsafe fn publish(
         let (frame, next, skipped) = handoff
             .direct_frame(scratch, index, body, result, e.limits)
             .ok_or(Fault::InvalidEntry)?;
-        // Only skipped parent roots are dead. A child tail may already
-        // contain its running descendant's inputs.
+        // The receiver has selected the target and the child owns the
+        // inputs. Clear dead locals before the first possible collection.
+        // Never extend these masks into a descendant's overlapping bank.
+        if let Some(roots) = image
+            .and_then(|image| image.entry(caller.body.index() as usize))
+            .and_then(|entry| entry.suspended())
+        {
+            let start = caller.ref_base as usize;
+            let base = scratch.refs.as_mut_ptr().wrapping_add(start);
+            // SAFETY: the admitted caller initialized all local roots.
+            // A pending prefix can extend into spare storage. Publication
+            // owns it exclusively until the callback resumes generated code.
+            let locals = unsafe { slice::from_raw_parts_mut(base, from.local_refs) };
+            for (slots, live) in locals.chunks_mut(64).zip(roots.masks(pc)) {
+                for (bit, slot) in slots.iter_mut().enumerate() {
+                    if live & (1 << bit) == 0 {
+                        *slot = GcSlot::NULL;
+                    }
+                }
+            }
+        }
+        // A child tail may already contain its running descendant's inputs.
         for slot in skipped {
             // SAFETY: admission bounds the base and all preceding slots.
             unsafe { scratch.refs.as_mut_ptr().add(slot).write(GcSlot::NULL) };
@@ -270,6 +291,7 @@ mod tests {
             execution.enter(entry, &[]).unwrap();
             let caller = execution.scratch.frames[0];
             let mut state = Invocation {
+                image: None,
                 banks: execution.jit_banks(),
                 execution,
                 stopped: None,

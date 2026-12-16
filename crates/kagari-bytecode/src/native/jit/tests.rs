@@ -255,6 +255,68 @@ fn jit_projection_uses_owner_native_signature_without_losing_scalar_self_tail() 
 }
 
 #[test]
+fn pending_calls_preserve_loop_inputs_and_drop_replaced_destinations() {
+    let mut fixture = Fixture::new();
+    let text = Ty::builtin(String);
+    let boolean = Ty::builtin(Bool);
+    let mut caller = fixture.script(
+        0,
+        "caller",
+        vec![text.clone(), boolean.clone()],
+        text.clone(),
+    );
+    caller.refs = vec![SlotType::Value(text.clone()); 66];
+    caller.scalars = vec![SlotType::Value(boolean)];
+    caller.max_out_refs = 1;
+    let mut identity = fixture.script(0, "identity", vec![text.clone()], text.clone());
+    identity.refs = vec![SlotType::Value(text)];
+    identity.emit(Opcode::ReturnRef, Operands::A { a: 0 });
+
+    let call = |body: &mut CompactFunction, source, dest| {
+        body.emit(Opcode::MoveToOutRef, Operands::Ab { a: 66, b: source });
+        let pc = body.words.len() as u32;
+        body.emit(
+            Opcode::CallDirect,
+            Operands::CallDirect {
+                ref_base: 66,
+                scalar_base: 0,
+                result: ResultSlot::Ref(dest),
+                target: 1,
+            },
+        );
+        pc
+    };
+    caller.emit(Opcode::MoveRef, Operands::Ab { a: 64, b: 0 });
+    let head = caller.words.len();
+    let first = call(&mut caller, 64, 65);
+    let second = call(&mut caller, 0, 1);
+    caller.emit(
+        Opcode::JumpIfTrue,
+        Operands::Branch {
+            condition: 0,
+            offset: 2,
+        },
+    );
+    let offset = head as i64 - caller.words.len() as i64;
+    caller.emit(Opcode::JumpBack, Operands::Jump { offset });
+    let last = call(&mut caller, 65, 1);
+    caller.emit(Opcode::ReturnRef, Operands::A { a: 1 });
+    fixture.body(caller, vec![]);
+    fixture.body(identity, vec![]);
+    let cancel = CancellationToken::default();
+    let sealed = fixture.seal(&cancel);
+    let projected = project(&sealed, FunctionRef::new(0), CallPolicy::Canonical, &cancel)
+        .unwrap()
+        .unwrap();
+    let roots = projected.ssa.suspended.unwrap();
+    // Slot 64 survives only via the back edge. Slot 65 survives the
+    // second call via the exit edge. The final return reads the new 1.
+    assert_eq!(roots.masks(first).collect::<Vec<_>>(), [1, 1]);
+    assert_eq!(roots.masks(second).collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(roots.masks(last).collect::<Vec<_>>(), [0, 0]);
+}
+
+#[test]
 fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
     let [text, capture, arg] = [String, I32, I64].map(Ty::builtin);
     let mut fixture = Fixture::new();

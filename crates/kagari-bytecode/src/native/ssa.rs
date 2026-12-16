@@ -6,6 +6,7 @@ pub(super) mod definitions;
 pub(super) mod extent;
 mod joins;
 mod rename;
+pub(super) mod roots;
 
 use super::{check, scalar::ProjectionError};
 use crate::verify::{flow::VerifiedFlow, operands::Slot};

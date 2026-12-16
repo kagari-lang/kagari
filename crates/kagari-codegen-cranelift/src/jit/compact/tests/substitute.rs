@@ -53,6 +53,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
             inherited: false,
             // The second branch overwrites slot one before its call.
             ssa: NativeSsa {
+                suspended: None,
                 homes: Box::new([0, 1, 2, 0, 1, 0, 0].map(Scalar)),
                 operands: Box::new([0, 1, 2, 0, 4, 2]),
                 joins: Box::new([]),
@@ -271,6 +272,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         JitBody {
             inherited: false,
             ssa: NativeSsa {
+                suspended: None,
                 homes: if banked {
                     Box::new([Root(0), Scalar(0), Root(1)])
                 } else {
@@ -420,6 +422,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         Some(JitBody {
             inherited: false,
             ssa: NativeSsa {
+                suspended: None,
                 homes: vec![Scalar(0); instructions.len() + 1].into_boxed_slice(),
                 operands: if outgoing_scalars == 0 {
                     Box::new([])
@@ -774,6 +777,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     parameters.push(&mut joins, &predecessors, 3, [8, 0]);
     parameters.push(&mut joins, &predecessors, 4, [7, 2]);
     outer.ssa = NativeSsa {
+        suspended: None,
         homes: Box::new([
             Scalar(0),
             Scalar(1),
@@ -994,6 +998,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         [JitBody {
             inherited: false,
             ssa: NativeSsa {
+                suspended: None,
                 homes: Box::new([Scalar(0), Root(0), Root(32), Scalar(1)]),
                 operands: Box::new([0, 2]),
                 joins: Box::new([]),
@@ -1085,6 +1090,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
         [JitBody {
             inherited: false,
             ssa: NativeSsa {
+                suspended: None,
                 homes: Box::new([Scalar(0), Root(0), Root(1)]),
                 operands: Box::new([0, 1, 2]),
                 joins: Box::new([]),

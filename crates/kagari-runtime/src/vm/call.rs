@@ -142,7 +142,8 @@ impl Execution<'_> {
             .select_native_entry(lease, frame.body)
             // At least one legal implementation must fit. The drive
             // rechecks actual headroom before choosing its implementation.
-            .map(|(_, entry, private)| {
+            .map(|(selected, private)| {
+                let entry = selected.entry;
                 let general = entry.select(false).stack_bytes();
                 if private && frame.image == 0 {
                     general.min(entry.select(true).stack_bytes())
