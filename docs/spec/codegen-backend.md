@@ -34,6 +34,14 @@ selection. An unlinked static root read uses Runtime at its original
 PC until the supplier assigns the actor slot. The original effect also
 handles cold, initializing and failed cells.
 
+A [field access](../../crates/kagari-bytecode/src/native/jit/managed.rs)
+carries the declaring module's verified mutability for that field.
+An initialized tuple element or stored `val` stays fixed for the life
+of its receiver. A reference in the slot can point to mutable storage.
+Preserve identity, guard ordering and root lifetimes. A collector can
+reuse the address within a single invocation. Field stability alone
+cannot justify a function-wide readonly load or an earlier fault.
+
 A local identifies the exact value or cell payload through
 its function's typed bank. Runtime effect adapters publish scalar reads
 and recover scalar writes from these same roles.

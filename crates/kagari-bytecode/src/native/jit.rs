@@ -188,7 +188,7 @@ fn project_with(
         flow,
         targets,
         calls,
-        managed: Layouts::new(owner.index() as u32, program.layout(owner), function),
+        managed: Layouts::new(program, owner, function),
         program,
         code,
         constants,

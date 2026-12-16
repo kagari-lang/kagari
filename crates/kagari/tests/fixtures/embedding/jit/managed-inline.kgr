@@ -1,3 +1,5 @@
+use core::cmp::PartialOrd;
+
 mod records {
     use core::cmp::PartialOrd;
     pub struct Counter {
@@ -247,4 +249,32 @@ pub fn update_selected(second: bool) -> i32 {
     }
     cursor.current.number = 7;
     read_number(a) * 10 + b.number
+}
+
+struct Meter {
+    val sample: Sample,
+    var value: i32,
+}
+
+fn sum_fields(read: Meter, write: Meter, n: i32) -> i32 {
+    var current = read;
+    var i = 0;
+    var total = 0;
+    while i < n {
+        write.value = i;
+        total += read.sample.number + read.value + current.sample.number;
+        current = write;
+        i += 1;
+    }
+    total
+}
+
+pub fn mixed_fields(alias: bool, n: i32) -> i32 {
+    val first = Meter { sample: Sample { other: 13, number: 7 }, value: 1 };
+    val other = if alias {
+        first
+    } else {
+        Meter { sample: Sample { other: 13, number: 11 }, value: 1 }
+    };
+    sum_fields(first, other, n)
 }

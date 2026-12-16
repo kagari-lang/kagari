@@ -275,7 +275,7 @@ impl Projection<'_> {
         if receiver != 0
             || sources.len() != 1
             || args.inputs.scalars.count != 0
-            || layout.shape != FieldShape::Struct
+            || !matches!(layout.shape, FieldShape::Struct { .. })
             || layout.refs != 0
         {
             return None;
@@ -338,7 +338,7 @@ impl Projection<'_> {
         let start = self.program.flow(function).operations(0).start;
         let op = *code.get(start + usize::from(ordinal))?;
         let module = self.program.owner_module(function)?;
-        let mut layouts = Layouts::new(module.index() as u32, self.program.layout(module), callee);
+        let mut layouts = Layouts::new(self.program, module, callee);
         let JitInstruction::Field {
             receiver,
             layout,

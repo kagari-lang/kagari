@@ -15,6 +15,8 @@ pub struct RootFacts {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
     pub reads: u32,
+    /// Includes temporary definitions. Zero proves that an input home
+    /// is never reassigned, even on a backedge. GC can still refresh it.
     pub writes: u32,
     /// Live before and after a potentially stateful operation count independently.
     pub exposures: u32,

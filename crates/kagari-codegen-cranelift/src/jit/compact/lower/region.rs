@@ -154,7 +154,7 @@ impl<'a> BodyLowering<'a> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
         let refs = usize::from(site.extents[0]);
         let outgoing = root_window(body, self.pointer)?;
-        let mut root_vars = Vec::with_capacity(refs);
+        let mut root_bindings = Vec::with_capacity(refs);
         let mut lengths = BTreeMap::new();
         let order = path.and_then(|p| p.blocks(site));
         let region = Region {
@@ -173,13 +173,11 @@ impl<'a> BodyLowering<'a> {
         };
         let sources = site.args.deferred_roots(&self.flow.body.ssa.operands);
         for index in 0..refs {
-            let v = self.builder.declare_var(self.pointer);
-            if let Some(&word) = ref_prefix.get(index) {
-                self.builder.def_var(v, word);
+            let input = if let Some(&word) = ref_prefix.get(index) {
+                Some(word)
             } else if let Some(&src) = sources.get(index - ref_prefix.len()) {
                 let src = self.flow.root(src)?;
                 let word = self.load_root_at(src)?;
-                self.builder.def_var(v, word);
                 if let Some(&count) = self.array_lengths.get(&src) {
                     // Give each explicit parameter an independent length.
                     let length = self.builder.use_var(count);
@@ -187,8 +185,11 @@ impl<'a> BodyLowering<'a> {
                     self.builder.def_var(bound, length);
                     lengths.insert(index as u32, bound);
                 }
-            }
-            root_vars.push(Some(v));
+                Some(word)
+            } else {
+                None
+            };
+            root_bindings.push(self.private_root(body, index, input));
         }
         let flow = Flow::new(&mut self.builder, body, cancel)?;
         self.bind_scalars(site, body, &scalar_prefix, |builder, index, value| {
@@ -206,13 +207,13 @@ impl<'a> BodyLowering<'a> {
         };
         let parent = self.region.replace(region);
         let lengths = mem::replace(&mut self.array_lengths, lengths);
-        let root_vars = mem::replace(&mut self.root_vars, root_vars);
+        let root_bindings = mem::replace(&mut self.root_bindings, root_bindings);
         let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
         let flow = mem::replace(&mut self.flow, flow);
         self.region_body(body, failure, order, destination, defer_entry, cancel)?;
         self.region = parent;
         self.array_lengths = lengths;
-        self.root_vars = root_vars;
+        self.root_bindings = root_bindings;
         self.outgoing_refs = outgoing;
         self.flow = flow;
         if let Destination::Root(dst, var) = destination {

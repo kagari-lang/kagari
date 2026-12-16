@@ -10,29 +10,39 @@ use kagari_exec::{
         ArrayBounds, CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout,
         FieldShape, JitInstruction, TagStorage, Transfer,
     },
+    layout::StructLayout,
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
 
 use super::ProjectionError;
 use crate::{
-    program::CompactFunction,
-    verify::layout::{EnumStorage, ModuleLayout, TailPlan},
+    program::{CompactFunction, ModuleRef},
+    verify::{
+        VerifiedCompactProgram,
+        layout::{EnumStorage, ModuleLayout, TailPlan},
+    },
     word::{AggregateMember, DecodedInstruction, Opcode, Operands},
 };
 
 pub(super) struct Layouts<'a> {
     owner: u32,
     module: &'a ModuleLayout,
+    structures: &'a [StructLayout],
     function: &'a CompactFunction,
     tuples: HashMap<u32, TailPlan>,
 }
 
 impl<'a> Layouts<'a> {
-    pub(super) fn new(owner: u32, module: &'a ModuleLayout, function: &'a CompactFunction) -> Self {
+    pub(super) fn new(
+        program: &'a VerifiedCompactProgram,
+        owner: ModuleRef,
+        function: &'a CompactFunction,
+    ) -> Self {
         Self {
-            owner,
-            module,
+            owner: owner.index() as u32,
+            module: program.layout(owner),
+            structures: &program.program().modules[owner.index()].structures,
             function,
             tuples: HashMap::new(),
         }
@@ -272,34 +282,30 @@ impl<'a> Layouts<'a> {
                 Opcode::GetStructFieldScalar | Opcode::GetStructFieldRef,
                 Operands::AggregateRead {
                     receiver,
-                    dst,
+                    dst: local,
                     layout,
                     member: AggregateMember::Field(field),
                 },
-            ) => access(
-                op,
-                receiver,
-                &self.module.structures[layout as usize],
-                field,
-                dst,
-                FieldShape::Struct,
-            ),
-            (
+            )
+            | (
                 Opcode::SetStructFieldScalar | Opcode::SetStructFieldRef,
                 Operands::StructFieldWrite {
                     receiver,
-                    src,
+                    src: local,
                     layout,
                     field,
                 },
-            ) => access(
-                op,
-                receiver,
-                &self.module.structures[layout as usize],
-                field,
-                src,
-                FieldShape::Struct,
-            ),
+            ) => {
+                let mutable = self.structures[layout as usize].fields[field as usize].mutable;
+                access(
+                    op,
+                    receiver,
+                    &self.module.structures[layout as usize],
+                    field,
+                    local,
+                    FieldShape::Struct { mutable },
+                )
+            }
             (
                 Opcode::GetTupleFieldScalar | Opcode::GetTupleFieldRef,
                 Operands::TupleField {
