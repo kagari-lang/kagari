@@ -36,6 +36,10 @@ handles cold, initializing and failed cells.
 
 A [field access](../../crates/kagari-bytecode/src/native/jit/managed.rs)
 carries the declaring module's verified mutability for that field.
+For a getter shared by several interface suppliers, retain stability
+only if every supplier proves it. A mutable and an immutable field can
+share the same read at a common offset when all other layout and call
+facts agree. This rule grants no write permission.
 An initialized tuple element or stored `val` stays fixed for the life
 of its receiver. A reference in the slot can point to mutable storage.
 Preserve identity, guard ordering and root lifetimes. A collector can
