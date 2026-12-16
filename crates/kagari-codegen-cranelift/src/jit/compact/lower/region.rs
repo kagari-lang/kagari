@@ -9,7 +9,7 @@ use crate::{
     internal_error,
     jit::compact::{
         banks::root_window,
-        plan::{Path, block_order},
+        plan::{Path, Selection, block_order},
     },
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
@@ -146,6 +146,7 @@ impl<'a> BodyLowering<'a> {
     pub(super) fn expand_terminal(
         &mut self,
         site: &DirectCall,
+        selections: &[Selection],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let exit = self.builder.create_block();
@@ -156,7 +157,7 @@ impl<'a> BodyLowering<'a> {
             exit,
             caller_pc: site.pc,
         };
-        self.expand(site, failure, None, false, cancel)?;
+        self.expand(site, failure, None, false, selections, cancel)?;
         let next = self.builder.create_block();
         self.builder.ins().jump(next, &[]);
         self.builder.switch_to_block(exit);
@@ -179,17 +180,19 @@ impl<'a> BodyLowering<'a> {
         failure: Failure,
         path: Option<&'a Path>,
         defer_entry: bool,
+        mut selections: &[Selection],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let mut parents = Vec::new();
         let mut current = self.enter_region(site, failure, path, defer_entry, cancel)?;
         loop {
-            if let Some(child) = self.region_body(&mut current, failure, cancel)? {
+            if let Some(child) = self.region_body(&mut current, failure, &mut selections, cancel)? {
                 parents.push(current);
                 current = self.enter_region(child, failure, path, false, cancel)?;
             } else {
                 self.leave_region(current)?;
                 let Some(parent) = parents.pop() else {
+                    debug_assert!(selections.is_empty());
                     return Ok(());
                 };
                 current = parent;
@@ -325,6 +328,7 @@ impl<'a> BodyLowering<'a> {
         &mut self,
         scope: &mut Expansion<'a>,
         failure: Failure,
+        selections: &mut &[Selection],
         cancel: &CancellationToken,
     ) -> Result<Option<&'a DirectCall>, BackendCompileError> {
         let body = self.flow.body;
@@ -347,11 +351,21 @@ impl<'a> BodyLowering<'a> {
                 .enumerate()
                 .skip(scope.instruction)
             {
-                if let JitInstruction::Direct(child) = op {
-                    scope.instruction = position + 1;
-                    return Ok(Some(child));
-                }
-                self.instruction(op, cancel)?;
+                let child = match op {
+                    JitInstruction::Direct(child) => child.as_ref(),
+                    JitInstruction::Dispatch(group) => {
+                        let selected = selections.split_off_first().expect("qualified dispatch");
+                        let site = &group[selected.arm];
+                        debug_assert_eq!(selected.site, (site.pc, site.target));
+                        site
+                    }
+                    _ => {
+                        self.instruction(op, cancel)?;
+                        continue;
+                    }
+                };
+                scope.instruction = position + 1;
+                return Ok(Some(child));
             }
             scope.block += 1;
             scope.instruction = 0;

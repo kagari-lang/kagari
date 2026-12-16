@@ -5145,6 +5145,78 @@ Rechecked the affected fixture and selected SDK cases across ordinary,
 entry-count and cancellation builds. Fixture format and implementation
 gates passed. Full suites and platform matrices remain with CI.
 
+### NA05 closure arguments in complete expansions
+
+At word 7 of vec_each the installed allocator knows the generated
+body and the layout of its captured cell. The constructor result is
+the second argument at word 17. In for_each the same input reaches
+the dispatch at word 9. Summarizing all dispatches as unconditional
+Runtime transfers lost that evidence. The shared entry needs the tag
+branch and slow call for an arbitrary receiver. Its caller paid for
+another machine entry per cursor even with a known receiver.
+
+**From scratch** keep unresolved callbacks separate from unconditional
+effects. Go 1.27.3 [resolves during inlining](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/inline/interleaved/interleaved.go#L198-L224)
+and [follows static values](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/inline/inl.go#L920-L949)
+to generated functions subject to closure frame constraints. Kagari
+has live installation selection and explicit rooted capture prefixes.
+The [installed summary](../crates/kagari-codegen/src/compact/effects.rs)
+binds only exact argument definitions from generated allocations.
+Every dispatched body must itself qualify under the same growth
+budget. Record choices per occurrence in expansion order. Two visits
+to the same instruction can select different bodies. The lease owns
+the identity, the current receiver supplies every capture. Preserve
+the actual allocation, Host checks and general entry. Joins without
+an exact definition and unresolved targets keep dynamic selection.
+
+**Control.** Same checked M1 Max [Release protocol](#na05-enum-carriers-and-cursor-control).
+A separate hand-built SpeedAndSize CLIF loop uses eight i32 inputs,
+the packed Option join, Guard, revision, length and capacity checks
+and a checked addition stored through the captured cell on each
+callback. Median of eight alternating batches of 128 after two warmups,
+in µs. With cursor writes to a preallocated arena, checking the tag
+or knowing the receiver gave 143.50 / 139.66. Carrying the cursor
+in SSA gave 118.49 / 117.19. Both modes check 225,000, empty input,
+Guard denial, capacity failure and the last committed sum on overflow.
+This isolates a tag branch with a failing cold exit. No GC, dynamic
+lookup, stack admission or full error construction in this control.
+
+**SDK.** Four process pairs, identical KBC. vec_each took
+179.33 / 138.69 µs (0.775, range 0.758–0.786). The 1,460-byte
+caller became 1,368 bytes including the callback. The call at word
+17 and the inner tag branch disappeared. Direct entries fell from
+6,253 to three. Outer entries stayed at 103, allocations at 6,256
+and 200,192 bytes, collections at one. Five counted controls retained
+their counts. Summed preparation for eight images was 240.48 /
+241.11 ms, code size 410,076 / 410,120 bytes. Paired ratios were
+1.028 multi-argument reference, 1.006 capture cell, 1.000 Option,
+0.999 Result, 1.002 vec_get and 0.999 vec_index. Collection controls
+gave 0.996 reserved Vec and 0.993 full Map.
+
+**Regression.** vec_iter rose from 54.06 to 67.10 µs (1.246,
+1.198–1.300). Identical optimized IR and all 828 code bytes, but
+the start moved from page offset 0x1f70 to 0x1ee0. In a separate
+diagnostic build insert an unused anonymous function of 1–16 AArch64
+words immediately before the shared items core. Check actual addresses
+and byte equality after relocation. Four shuffled passes per size,
+fresh processes with the same KBC. At offsets 0x1ee4–0x1f08 medians
+were 66.58–68.65 µs, at 0x1f0c 60.79 and at 0x1f10–0x1f20
+55.19–55.48. An image prefix that left the core unmoved gave
+68.25–68.58. Placement alone can reproduce this spread. The specific
+hardware cause remains unknown. Keep the regression open, remove
+the surviving cursor and packed join work and repeat across layouts.
+No alignment policy or diagnostic padding in production.
+
+**Local checks.** A composed pair now sends different capture layouts
+to the same dispatch. Observed execution enters six bodies. Ordinary
+private execution enters one and retains the first store, the second
+division's source and successful reuse. Corrected the new test's
+starting value to follow the preceding array write and kept the prior
+collection assertion before those new mutations. Twenty-nine backend
+cases and 35 SDK cases in each ordinary, counted and cancellation
+build passed, including retained selection, Host reentry and GC.
+Fixture formatting and local implementation gates passed. CI pending.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

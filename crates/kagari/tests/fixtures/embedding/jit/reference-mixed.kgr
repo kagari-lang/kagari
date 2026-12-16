@@ -382,3 +382,18 @@ pub fn replace_capture(seed: i32, count: u64) -> i32 {
         5
     )
 }
+
+fn compose(first: fn(i32) -> i32, second: fn(i32) -> i32, value: i32) -> i32 {
+    through(second, through(first, value))
+}
+
+pub fn update_ratio(items: [i32], step: i32, divisor: i32) -> i32 {
+    compose(
+        |n| {
+            items[0] += n;
+            items[0]
+        },
+        |sum| sum / divisor,
+        step
+    )
+}
