@@ -70,10 +70,14 @@ bound. Never use a partially solved interval as a proof.
 An installed length intrinsic can use the same captured count.
 A [guarded access](../../crates/kagari-codegen/src/compact/bounds.rs)
 can omit its comparison when every incoming edge establishes the
-full unsigned bound for the same receiver and index after parameter
-binding. The proof belongs to the defining body under that installation.
-General entries retain their original call and checked access. Always
-obtain the current base and preserve store and retention requirements.
+full unsigned bound after parameter binding. For `i < a.len()` both
+the receiver and the index must match. For `i < 4` the array must
+have a proven extent of at least four. The same guard can independently
+prove that a constant step fits, for example `i + 1u64`. This says
+nothing about the next iteration until its guard succeeds.
+The proofs belong to the defining body under that installation.
+General entries retain their original call and checks. Always obtain
+the current base and preserve store and retention requirements.
 
 Capture declarations initialize entry values once. A backedge
 to the first executable word does not reload captures. Block numbers

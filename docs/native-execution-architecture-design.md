@@ -4692,6 +4692,57 @@ Host reentry, Buffer and String leaves, retained interfaces and
 tiered publication. Local implementation gates passed. Platform,
 full CI and final performance acceptance remain open.
 
+### NA05 guarded unsigned operations
+
+In [Storage](../benchmarks/suites/awfy/micro/storage.kgr) both the
+entry at word 131 and the backedge at 143 check the selected index
+against four. After the recursive call the hand loop above stores and
+advances directly. On `7a3305cde` the JIT compared the index against
+four again at 140 and checked carry on the unit step at 141. The
+[shared analysis](../crates/kagari-codegen/src/compact/bounds.rs)
+only transferred a bound supplied by an installed length.
+
+**From scratch** carry the strict upper bound through the same incoming
+SSA bindings. Go 1.27.3 [refines dominating branch facts](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L1542-L1575)
+and [checks arithmetic on bounds](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L202-L213).
+Here require agreement across every predecessor. For a constant limit
+use the exact array extent. For an installed length require the matching
+receiver. Independently prove the U64 addition fits using the maximum
+admitted index and the constant step. Physical lengths fit in 32 bits.
+Keep every unproven checked trap. A later iteration must pass its own
+guard. No loop cloning, assumption about progress or extra dynamic test.
+
+**Evidence.** Same M1 Max, toolchain, workspace Release SDK, full checked
+AWFY and preparation protocol as [private frame arguments](#na05-private-frame-arguments).
+All measured executions fully native. Word 138 now returns to a status
+test followed by address calculation, store, plain add and loop test.
+Recursive text shrank from 4,440 to 4,288 bytes at the same 112-byte
+frame. Counted routes, allocations, GC work and publication matched for
+Storage, Bounce and Permute. The latter two main bodies were byte-identical.
+Two alternating process pairs under macOS time -l, subtracting one from
+eight full samples after two warmups and dividing by seven, gave
+1,441–1,442 / 1,408–1,410 million retired instructions per Storage run.
+Cycles overlapped at 403–408 / 400–411 million. Four alternating timed
+pairs gave 127.67 / 124.29 ms for Storage (paired ratio 0.977, range
+0.952–1.001) and 23.53 / 22.93 ms for Bounce (0.988, 0.950–1.006).
+No stable timing win established. The gap to the hand tree remains open.
+
+| Input | Verify ms | Link ms | Paired link range | Native bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Bounce | 5.68 / 5.69 | 40.01 / 40.17 | 1.003–1.004 | 58,776 / 58,776 |
+| Storage | 0.44 / 0.44 | 4.78 / 4.75 | 0.994–1.047 | 9,996 / 9,844 |
+| CD | 24.33 / 24.26 | 115.72 / 115.57 | 0.996–1.001 | 180,920 / 180,920 |
+| Havlak | 12.94 / 12.94 | 92.57 / 92.77 | 1.000–1.003 | 155,436 / 155,436 |
+
+**Checks.** With an index below four, a three-element array and step
+MAX minus three require only the access check. Four elements and step
+MAX minus two require only the arithmetic check. Both proof cases and
+the missing-edge and changed-receiver controls passed. Local backend
+calls, origins, substitution, checked and loop tests passed. Fourteen
+SDK cases per ordinary, counted and cancellation build covered stripped
+wrapping, checked results and traps, completed writes, retained aliases,
+array faults and live roots. Implementation gates passed. CI pending.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

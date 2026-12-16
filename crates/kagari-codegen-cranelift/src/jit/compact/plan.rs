@@ -17,8 +17,8 @@ use kagari_codegen::{
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, Intrinsic,
-        JitBody, JitCapacity, JitInstruction, NativeEffect, ScalarTerminator, Transfer,
+        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
+        JitCapacity, JitInstruction, NativeEffect, ScalarTerminator, Transfer,
     },
 };
 use std::slice;
@@ -224,7 +224,6 @@ fn select_expansions<'a>(
 ) -> Result<Pending<'a>, BackendCompileError> {
     let mut remaining = REGION_BUDGET;
     let mut surviving = Vec::new();
-    let mut has_length = false;
     let mut indexed = false;
     for op in body.blocks.iter().flat_map(|b| &b.instructions) {
         check_cancel(cancel)?;
@@ -237,10 +236,9 @@ fn select_expansions<'a>(
             }
             // Only the current entry may assume the installed adapter.
             JitInstruction::Primitive {
-                kind: InstalledOp::Intrinsic(op, _),
+                kind: InstalledOp::Intrinsic(..),
                 ..
             } => {
-                has_length |= *op == Intrinsic::Length;
                 if plans[i].expansion == Expansion::None {
                     plans[i].expansion = Expansion::Acyclic;
                 }
@@ -305,7 +303,7 @@ fn select_expansions<'a>(
             }
         }
     }
-    if indexed && has_length {
+    if indexed {
         plans[i].bounds = Bounds::derive(body, cancel)
             .map_err(|_| internal_error("Compact native compilation cancelled"))?;
     }

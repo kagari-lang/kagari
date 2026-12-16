@@ -477,12 +477,7 @@ impl BodyLowering<'_> {
         let position = self.read_bits(index)?;
         let home = self.flow.root(receiver)?;
         let ptr = self.load_root_at(home)?;
-        // Each expansion uses its own checked graph and original word PCs.
-        let owner = self
-            .region
-            .as_ref()
-            .map_or(self.plan, |region| &self.compilation.plans[region.target]);
-        if bounds != ArrayBounds::InRange && !owner.bounds.contains(pc) {
+        if bounds != ArrayBounds::InRange && !self.operation_plan().bounds.in_range(pc) {
             let length = if let ArrayBounds::Exact(n) = bounds {
                 self.builder.ins().iconst(types::I64, i64::from(n))
             } else if let Some(&count) = self.array_lengths.get(&home) {

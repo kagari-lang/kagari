@@ -683,6 +683,7 @@ version = "0.1.0"
 dependencies = [
  "kagari-base",
  "kagari-exec",
+ "kagari-types",
 ]
 
 [[package]]

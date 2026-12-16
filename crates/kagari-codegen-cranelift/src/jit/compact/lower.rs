@@ -679,6 +679,13 @@ impl<'a> BodyLowering<'a> {
         edges.finish(self)
     }
 
+    // An expansion keeps its original graph, definition IDs and word PCs.
+    fn operation_plan(&self) -> &Plan {
+        self.region
+            .as_ref()
+            .map_or(self.plan, |region| &self.compilation.plans[region.target])
+    }
+
     // A private expansion can only recover at its original caller.
     fn guard_exit(&self, pc: usize) -> Exit {
         match self.region.as_ref().map(|region| region.failure) {
