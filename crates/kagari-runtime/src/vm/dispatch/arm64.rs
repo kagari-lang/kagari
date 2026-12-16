@@ -131,6 +131,7 @@ unsafe extern "C" fn run(
         MoveToOutScalar => scalar,
         AddI32 => add,
         SubI32 => sub,
+        MulI32 => mul,
         EqI32 => eq,
         LtI32 => lt,
         Jump => jump,
@@ -146,6 +147,7 @@ unsafe extern "C" fn run(
         ForLoopI32 => latch,
         AddI32Imm => add_imm,
         SubI32Imm => sub_imm,
+        MulI32Imm => mul_imm,
         GetStructFieldScalar => scalar_field,
         GetStructFieldRef => ref_field,
         GetEnumPayloadRef => enum_ref,
@@ -158,6 +160,7 @@ unsafe extern "C" fn run(
         SetStructFieldRef => set_ref,
         NumericConvert => cast,
         NumericBinary => binary,
+        RemI32Imm => rem_imm,
         NumericBinaryImm => binary_imm,
         JumpIfEqI32 => branch_eq,
         ;

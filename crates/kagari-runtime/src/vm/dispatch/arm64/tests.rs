@@ -131,3 +131,52 @@ fn counted_step_returns_before_a_polling_update_or_overflow() {
         Ok(Value::Scalar(bits)) if bits == i32::MAX as u64
     ));
 }
+
+#[test]
+fn signed_remainder_and_product_stop_before_an_overlapping_overflow() {
+    let mut program = calling_product(i32_constant(-65539), false);
+    let helper = &mut program.functions[1];
+    helper.words.clear();
+    helper.debug.origins.clear();
+    helper.scalars.resize(2, helper.scalars[0].clone());
+    emit(
+        helper,
+        Opcode::LoadConst,
+        Operands::Index { reg: 0, index: 0 },
+    );
+    emit(
+        helper,
+        Opcode::RemI32Imm,
+        Operands::AluImm {
+            dst: 1,
+            lhs: 0,
+            imm: -65536,
+        },
+    );
+    emit(
+        helper,
+        Opcode::MulI32Imm,
+        Operands::AluImm {
+            dst: 1,
+            lhs: 1,
+            imm: -7,
+        },
+    );
+    emit(helper, Opcode::MulI32, Operands::Abc { a: 0, b: 0, c: 1 });
+    let product = helper.words.len();
+    emit(helper, Opcode::MulI32, Operands::Abc { a: 0, b: 0, c: 0 });
+    emit(helper, Opcode::ReturnScalar, Operands::A { a: 0 });
+
+    let cancel = CancellationToken::default();
+    let image = StagedProgram::link(verify(program), &cancel).unwrap();
+    let body = image.image.function(FunctionRef::new(1)).unwrap();
+    let mut heap = GcHeap::new();
+    let mut registers = Registers {
+        scalars: &mut [0; 2],
+        refs: &mut [],
+    };
+    // SAFETY: the input-free helper has its entire verified scalar bank.
+    let rest = unsafe { advance(body, body.suffix(body.entry_pc), &mut registers, &mut heap) };
+    assert_eq!(body.word_pc(body.position(rest)), product);
+    assert_eq!(registers.scalars, &[(-65539_i64 * 21) as u64, 21]);
+}

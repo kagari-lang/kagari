@@ -5969,6 +5969,59 @@ pending root publication, guard cleanup, recursion and retained calls.
 Structure, formatting, workspace all-target Clippy and diff checks passed.
 Full workspace and other platform tests remain CI scope.
 
+### NA05 arithmetic in the interpreter segment
+
+**Diagnosis.** The [same bytes](#na05-active-call-admission) cover
+only part of vec_array. In checked Release each of 1000 iterations
+of the first loop leaves ARM64 at RemI32Imm. Each iteration of the
+second leaves at MulI32Imm. Those 2000 trips through the changing Rust
+dispatcher are separate from allocation, observation and actual faults.
+Use two independent controls, replacing i % 97 with i + 97 and the
+product by 3 with addition of 3, checking each sum. Six pairs of
+the standalone driver against 9b4e5a6b2 gave 0.996× with both additions,
+1.068× with just remainder, 1.037× with just multiplication and
+1.083× with both original operations. This localizes sensitivity to
+the transfers without assigning a microarchitectural cause.
+
+The [hand vector](../benchmarks/examples/raw_cranelift/kernels.rs)
+uses preallocated storage. At None with --collections --latch
+--overflow-checks=on, it and the generated vec_array (wire 154)
+use urem and smul_overflow, lowered to udiv/msub and smull with
+a sign extension comparison. Neither leaves native code per operation.
+Hand SpeedAndSize uses reciprocal multiplication. The 196 vs 472
+bytes at None include separate Kagari allocation, diagnostics and
+remaining array guards. Investigate the converted induction and extent
+at their shared proof owner.
+
+**Decision.** From scratch complete the existing segment's dedicated
+i32 arithmetic family. OpenJDK 25 [AArch64 templates](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/cpu/aarch64/templateTable_aarch64.cpp#L1260-L1321)
+perform arithmetic inside interpreter dispatch. Kagari has typed banks
+and different overflow semantics. Test a full signed product or quotient
+before committing. Leave the original PC and inputs on any exception
+for Rust to apply the body's policy. Keep the full signed remainder
+divisor, including zero and MIN % -1 errors in both policies. No
+workload recognition, new dispatch key, KBC change or new poll.
+The macOS ARM64 segment grew from 3676 to 3848 bytes.
+
+**Checks.** A verified overlapping product used to stop at word 1.
+It now commits the negative remainder and two products, stopping with
+the correct destination at the overflowing square at word 5. Seven
+focused arm64, control and numeric cases passed each with cancellation
+off and on. Structure, formatting, workspace all-target Clippy and diff
+checks passed. Other platforms and full suites remain CI scope.
+
+**Measurement.** Same M1 Max, Rust 1.100.0, default parallelism,
+normal GC, cancellation off, locked Release and warm sampling as
+[active admission](#na05-active-call-admission). Against d9b1c0134 the
+four standalone controls took 0.992/0.849/0.884/0.775× respectively.
+That diagnostic overlapped a cancellation test build. Six alternating
+script_collections pairs gave VM vec_array 21.21 → 16.46 µs, ratio
+0.782 (0.759–0.811), map_expanded full 105.71 → 83.75 µs, 0.794
+(0.765–0.816), map_chain full 0.948, map_std full 0.994 and vec_std
+reserved 0.986. JIT ratios 1.000/1.000/1.002/1.003/1.015.
+Against 9b4e5a6b2 the same five VM controls took
+0.836/0.830/0.942/0.971/0.958×. No claim for other CPUs or producers.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

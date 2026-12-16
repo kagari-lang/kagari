@@ -95,9 +95,15 @@ Lkg_immediate:
     ldr x11, [x2, x11, lsl #3]
 .endif
     ldr x10, [x2, x10, lsl #3]
+.ifc \op,smull
+    smull x12, w10, w11
+    cmp x12, w12, sxtw
+    b.ne Lkg_stop
+.else
     \op w12, w10, w11
     b.vs Lkg_stop
     sxtw x12, w12
+.endif
     str x12, [x2, x9, lsl #3]
     kg_next
 .endm
@@ -110,6 +116,25 @@ Lkg_sub:
     kg_int subs, 0
 Lkg_sub_imm:
     kg_int subs, 1
+Lkg_mul:
+    kg_int smull, 0
+Lkg_mul_imm:
+    kg_int smull, 1
+
+// The divisor occupies the full extension. Compute the quotient wide
+// so MIN % -1 still faults in both arithmetic modes, before any write.
+Lkg_rem_imm:
+    kg_ab
+    ldrsw x11, [x1]
+    cbz x11, Lkg_stop
+    ldr x10, [x2, x10, lsl #3]
+    sxtw x10, w10
+    sdiv x12, x10, x11
+    cmp x12, w12, sxtw
+    b.ne Lkg_stop
+    msub x12, x12, x11, x10
+    str x12, [x2, x9, lsl #3]
+    kg_next
 
 .macro kg_compare width, cond
     kg_abc
