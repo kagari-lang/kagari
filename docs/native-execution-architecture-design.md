@@ -6320,35 +6320,28 @@ with its rollback, reentry and quota rules.
 
 ### NA05 shared optimization and interpreter acceptance
 
-**Active, 2026-12-16.** Baseline `777a453cf`. Native expansion already supports
-[private struct results](#na05-scalar-replacement-after-expansion),
-[loop field placement](#na05-field-reads-in-expanded-loops) and
-[exact closure arguments](#na05-closure-arguments-in-complete-expansions).
-Continue checking field uses through forwarded arguments, including identity
-tests in nested callees. Collection and retained-call regressions remain open.
-
-**Priority update.** Start with the first [automated stability controls](#na05-optimization-stability)
-under E. Reproduce each P0 failure before its repair. The first architecture
-change is [tiered JIT publication](#na05-p0-tiered-jit-publication).
-The other P0 items are [MIR reachability](#na05-b-mir-value-and-loop-simplification)
-and [forwarded closures](#na05-c-shared-call-effects-and-binding). Close all
-three before accepting NA05. Run E for each change. Independent work on
-existing Host checks and NA06 can continue. The three primary controls now pass. Resource pressure and dynamic
-closure dispatch still require the measurements below.
+**Local integration, 2026-12-17.** Baseline `777a453cf`. The three P0
+repairs have reproductions and local controls. See [stability checks](#na05-optimization-stability)
+and the [integrated screen](#na05-e-workload-and-regression-acceptance)
+for the limits of that evidence. Native expansion retains [private struct
+results](#na05-scalar-replacement-after-expansion), [loop field placement](#na05-field-reads-in-expanded-loops)
+and [exact closure arguments](#na05-closure-arguments-in-complete-expansions).
+Keep the nested identity refusal and retained binding controls. Earlier
+retained entry costs, platform checks and final scorecard remain open.
 
 | Step | Status and next decision |
 | --- | --- |
-| [Tiered JIT](#na05-p0-tiered-jit-publication) | P0. Replace the lifetime batch cap with incremental publication and measured resource limits. Check mixed execution separately. |
-| [NA05-A](#na05-a-nonallocating-enum-construction) | Separate Host checks from dispatch eligibility before extending the VM segment to linked enum representations. |
-| [NA05-B](#na05-b-mir-value-and-loop-simplification) | P0 for reachability before promotion. Separate scalar reuse from memory invalidation. Retain comparison, enum and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | P0 for closure identity across calls. Extend shared range, recursive bound and field proofs with NA06. |
-| [NA05-D](#na05-d-guarded-vm-inlining) | Evaluate after A–C. Decide whether remaining call costs justify a bounded VM expansion. |
-| [NA05-E](#na05-e-workload-and-regression-acceptance) | Start now. Establish [stability controls and diagnostics](#na05-optimization-stability) for each repair. Repeat at integration. Include hash table hits and the string allocation decision. |
+| [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
+| [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
+| [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Forwarded binding controls landed. Shared range, field and recursive cutoff controls are in place. |
+| [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
+| [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
 Apply the [fast path review](#na05-fast-path-review) within A–E.
 Keep Compact as the only executable KBC representation. Reuse MIR,
-verified Compact facts and the existing native SSA projection. C defines the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
-Existing NA06 work can continue while D is evaluated.
+verified Compact facts and the existing native SSA projection. C defines
+the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
 
 **Why investigate.** In [Towers](../benchmarks/suites/awfy/micro/towers.kgr),
 `pop_disk_from` reads an option, updates the pile, clears the disk link and
@@ -6431,7 +6424,7 @@ Keep call selection and observation independent. Apply the existing
 [PEP 659](https://peps.python.org/pep-0659/) similarly limits a miss to
 one instruction. Kagari can use verified operations and activation state.
 
-**B/C. Recursive admission depends on operand encoding (open).**
+**B/C. Recursive admission depended on operand encoding (repaired below).**
 [Branch fusion](../crates/kagari-compiler/src/bytecode/compact_emit/fusion/branches.rs)
 turns `n <= 1` into an inverted register comparison against 1. Both
 `n < 2` and `2 > n` use `JumpIfLtI32Imm`. [Projection](../crates/kagari-bytecode/src/native/jit.rs)
@@ -6474,14 +6467,15 @@ Otherwise retire it once the general path meets the same correctness and
 [performance requirements](#scorecard). Record the decision before adding
 more worker patterns.
 
-**Other findings from inspection.** These costs have not been isolated.
+**Other findings from inspection.** See C/D for the field and guard
+controls and E for the measured selector decision.
 
 - C/D should test an independent instruction between field reads and an
   equivalent guard with reversed arms. [Field reuse](../crates/kagari-bytecode/src/verify/inline.rs)
   relies on adjacency apart from argument staging. The [VM conditional exit](../crates/kagari-runtime/src/code/control.rs)
   matches a four-record prefix. Prefer reuse from verified effects and
   reaching values. A partial exit proves nothing about the other arm.
-- E should vary a cold division or call and a second loop helper.
+- E varied a cold division or call and a second loop helper.
   [E-graph selection](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
   can reject a whole function on a division or remainder.
   [InlineLoop](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
@@ -6516,15 +6510,15 @@ handle workload, LLVM execution or other platform was measured here.
 
 #### NA05 optimization stability
 
-**Active under [NA05-E](#na05-e-workload-and-regression-acceptance).**
+**Integrated under [NA05-E](#na05-e-workload-and-regression-acceptance).**
 The [tiered test](../crates/kagari/tests/compact_jit/tiered.rs) first failed
 at `tick16` with the original code on `e804b5469` (docs only since
 `777a453cf`). It now checks all 17 results and actual native routes in
 both orders using one product, with distinct per-body addends. Existing
-Compact JIT CI runs it. Add the dead branch and forwarded closure pairs
-with their respective P0 repairs. Keep extending the same owner checks
-and [SDK budget test](../crates/kagari/tests/compact_jit/fields.rs) as
-A–D progress.
+Compact JIT CI runs it. The dead branch and forwarded closure pairs
+landed with their P0 repairs. Keep the owner checks and
+[SDK budget test](../crates/kagari/tests/compact_jit/fields.rs) alongside
+the transformations.
 
 **Design rules.** Resolve semantics and safety before choosing expansion
 or spending dispatch budget. Derive facts from typed operations and reaching
@@ -6728,8 +6722,55 @@ arrival evidence. Neither this simulation nor these local timings set
 a CI threshold. The immutable index holds only installed units and live
 binding directories. The COW control pins exactly one extra 64-slot page
 and a replaced directory across an update. The serial probe pins no old
-pages. Compiler-only peak memory, production queue distribution and the
-separate mixed-execution control remain open for E.
+pages. See the separate mixed-execution control below.
+
+**Pressure and compiler memory, 2026-12-17.** E machine, Release libraries
+at `4a5a968f9` with concurrent NA05 development, checked stripped inputs,
+single actor, one compiler worker, normal GC, cancellation off. Wrap the
+compiler in an optimized SDK driver. For each policy use four fresh serial
+processes in forward, reverse, reverse, forward order. In a wave, invoke
+each of 257 independent roots eight times with 10 and check 45. When
+revisiting continuously, all 257 publish in 117–119 waves, median 32.85 ms
+(32.35–33.54). Waiting after each admission took 33.87 ms. In a single wave
+followed by 50 ms idle, only nine published (one busy, eight waiting).
+Later samples recovered all remaining roots. A separate pass checked
+2398968 on every root with 257 native and zero interpreted entries.
+
+From just before the eighth call to compiler entry, p50/p95/p99 were
+16.74/31.06/32.20 ms under repeated pressure versus 4/8/30.5 µs serially.
+This includes retries and input selection. Median compilation took
+115/117 µs and foreground p95 for eight calls was 1.13/5.40 µs. These
+are medians of process statistics. The process RSS range under continuous
+pressure was 46.66–47.02 MiB.
+
+Separate serial memory probes in both orders used a thread-local Rust
+allocator counter scoped to `compile_jit` and executable region deltas
+from `mach_vm_region`. Compiler peak is net live Rust bytes over entry.
+It excludes prepared inputs, stack, non-Rust allocations, mappings and
+publication. All columns are bytes except the last.
+
+| Roots | Text | Installed tables | Input slice | Compiler peak | Executable KiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | 3060 | 8316 | 3128 | 70972 | 272 |
+| 65 | 11700 | 27868 | 11960 | 80572 | 1040 |
+| 257 | 46260 | 103996 | 47288 | 118972 | 4112 |
+
+Mappings returned to baseline after the final actor, binding and program
+dropped with the engine still alive. A 180-byte independent unit occupies
+a 16 KiB executable page here. The logical text budget cannot bound mapped
+bytes by itself. Account for page rounding before offering a physical
+memory limit. Mappings and resident memory measure different costs.
+
+Repeat with a 32 MiB actor, 128 calls, then 50 ms idle before observation.
+Four fresh processes per workload and four separate memory probes each.
+DeltaBlue `run(32)` produced eight batches, 72 entries and 111908/39728
+text/table bytes. The largest group had 63 entries. The slowest compile
+took 71.01 ms (70.89–71.52), with peak 3213422 Rust bytes and 240 KiB
+mapped in the run. Observe 22603 JIT and 35 VM entries. Towers `run(1)`
+produced eight entries in one batch, 9160/6176 bytes, 6.40 ms, 597002
+peak Rust bytes, 16 KiB mapped and 32782/0 entries. Both returned one.
+These short probes expose long non-preemptible jobs even with bounded
+waiting. They do not estimate production arrivals or measure eager AWFY.
 
 **Target architecture.** Keep one logical entry index per exact code lease.
 Separate publication from code ownership and keep each compiled unit immutable.
@@ -6904,8 +6945,8 @@ from 3.3 to 7.0 ms on the boxed case. Repeating after the build gave
 median times of 4.78 → 4.35 ms for `option_chain`, 5.01 → 4.41 ms for
 `result_chain` and 3.38 → 3.47 ms for `enum_construct_match`. The mixed
 scalar/reference enum still allocates on both arms. Earlier probing on
-every construction cost about 9% there. Carry the remaining boxed delta
-to E. Towers samples varied too widely for a timing conclusion.
+every construction cost about 9% there. Towers varied too widely in
+this run. See E for the same-binary control and remaining boxed delta.
 
 #### NA05-B MIR value and loop simplification
 
@@ -7389,6 +7430,190 @@ Run the [automated stability checks](#na05-optimization-stability) for
 each repair. The results below are diagnostic baselines. They do not
 establish automated coverage.
 
+**Integrated checked screen, 2026-12-17.** Run `uv run python scripts/bench.py run awfy --full --engines vm,jit,java-jit --overflow-checks on`
+at `f22aeb48f` (only documentation dirty). Same M1 Max and Release
+configuration as the baseline below, Zulu HotSpot 17.0.7 with `-Xss16m`,
+default GC, no cancellation or tracing. Reuse the Cargo build. All 14
+KBCs were cold, 1.57 s total precompilation with four workers. Exclude
+setup, probe and preparation from warmed timing. Two rounds of fresh
+single-threaded benchmark processes, rotated engine order, two warmups
+and three samples per process, full inputs and original checks. All
+14 eager JIT route probes were full-native. Report median of process
+medians in ms and their range. JIT/Java uses unrounded times.
+
+| Case | VM | JIT | HotSpot | JIT/Java |
+| --- | ---: | ---: | ---: | ---: |
+| sieve | 318.20 (316.09–320.31) | 34.26 (34.10–34.42) | 28.90 (28.86–28.93) | 1.186× |
+| mandelbrot | 190.93 (188.98–192.88) | 38.85 (38.82–38.88) | 39.05 (38.70–39.40) | 0.995× |
+| nbody | 356.51 (355.64–357.39) | 25.39 (25.31–25.46) | 15.33 (15.18–15.48) | 1.656× |
+| queens | 518.60 (517.59–519.61) | 23.17 (22.98–23.36) | 11.47 (11.39–11.55) | 2.020× |
+| permute | 633.69 (631.86–635.52) | 26.72 (26.58–26.86) | 17.67 (17.58–17.76) | 1.512× |
+| list | 568.43 (567.54–569.32) | 26.28 (26.27–26.29) | 17.79 (17.76–17.82) | 1.477× |
+| towers | 809.27 (801.22–817.33) | 30.02 (29.71–30.33) | 17.80 (17.77–17.82) | 1.687× |
+| bounce | 520.58 (518.03–523.14) | 24.51 (23.99–25.03) | 11.24 (11.14–11.34) | 2.180× |
+| storage | 760.80 (756.19–765.42) | 117.19 (115.05–119.33) | 77.40 (77.37–77.43) | 1.514× |
+| json | 669.51 (668.41–670.61) | 119.03 (118.22–119.85) | 55.62 (55.24–56.01) | 2.140× |
+| richards | 1434.80 (1429.22–1440.37) | 56.48 (56.20–56.75) | 74.17 (73.53–74.81) | 0.761× |
+| deltablue | 428.72 (428.09–429.34) | 36.15 (35.85–36.46) | 18.63 (18.58–18.68) | 1.941× |
+| cd | 1201.50 (1197.25–1205.74) | 69.09 (68.36–69.81) | 58.58 (56.06–61.10) | 1.179× |
+| havlak | 1847.26 (1826.62–1867.91) | 139.66 (136.95–142.36) | 30.23 (29.35–31.11) | 4.620× |
+
+Geometric means are 1.541× micro, 1.767× macro and 1.618× overall.
+Only the macro group is inside the [NA07 limits](#scorecard) on this
+screen. Havlak is the largest remaining relative gap, followed by Bounce,
+JSON and Queens. VM/JIT is 13.96× overall. No claim about wrapping,
+tiered startup, Windows, Linux, LLVM or final platform acceptance.
+
+The earlier unpaired VM and JIT runs at `5b6a5236d` with pending array
+work used the same workload digest (`3540ee5c7414` prefix), settings
+and host. Overall ratios to that historical screen were 0.994 VM and
+1.000 JIT. VM Towers fell 13.8%, Richards 8.3% and Storage 6.2%. VM
+DeltaBlue rose 2.7% and JSON 8.4%. JIT Towers rose 4.1% and Havlak fell
+6.0%. These differences select controls, without establishing attribution.
+
+Run `bench.py count awfy --only towers,deltablue,json --overflow-checks on`
+separately. Observation counts source operations even when the unobserved
+VM substitutes a call or stays inside a segment.
+
+- Towers still performs 14,762,400 enum constructions, 19,668,601
+  direct calls and over 68 million outgoing moves in 277,611,013
+  observed instructions. Its success path crosses blocks and still
+  reconstructs the value. B's same-block rule cannot claim this gain.
+- [DeltaBlue](../benchmarks/suites/awfy/macro/deltablue.kgr) traverses
+  constraints and executes plans through `for_each`. Of 97,193,565
+  instructions, 17,619,410 are field reads, 5,641,899 direct calls,
+  2,929,467 native calls and 1,992,233 closure calls. Only 1,236,747
+  construct an enum. Profile surviving collection calls and callback
+  transfers before further expansion. Counts alone cannot assign time.
+- JSON has 873,700 enum constructions, 11,380,707 string loads and
+  10,736,400 string comparisons in 136,771,034 instructions. Repeat
+  the original checked KBC with prebuilt Release drivers in forward
+  and reverse order, a separate route check, one warmup and five timed
+  samples. Median ms were 639.96 before the P0 repairs, 641.81 before
+  A's enum changes, 663.41 after them and 664.98 after dynamic binding.
+  All returned one with 6,895,004 interpreted entries observed. A second
+  pass already showed a change with only the portable prototype
+  (645.88 to 674.87), before adding ARM64 handlers.
+
+**Enum attribution.** With the final Release libraries, keep the binary
+and checked products fixed. In a local probe leave `MakeEnum` records
+at their default dispatch during linking, then allow normal specialization.
+Run off/on/on/off, one warmup and three full VM samples per process.
+Medians of process medians in ms were as follows.
+
+| Work | Default word | Linked enum | Ratio |
+| --- | ---: | ---: | ---: |
+| Towers | 946.30 | 799.91 | 0.845 |
+| DeltaBlue | 441.66 | 439.62 | 0.995 |
+| JSON | 674.61 | 672.86 | 0.997 |
+| Sieve | 317.07 | 316.31 | 0.998 |
+
+Keep linked execution. The observed JSON difference across builds did
+not reproduce by changing the linked route. Forcing the portable
+constructor out of line gave 0.998/0.994/1.024/0.981 on JSON, Towers,
+DeltaBlue and Sieve with the same protocol across two binaries. Discard
+that prototype and the link switch. The cross-build JSON cost and
+earlier boxed control remain unexplained. Check dispatch layout and
+string effects on stable hardware before changing enum eligibility.
+
+**Collection integration.** At `92ef4a3c1` on the same Release setup,
+run the `script_collections` example with `--only vec_reserved` or
+`--only hashmap_full` in forward then reverse order. With 1,000 items,
+three warmups and eleven samples, `vec_std` VM medians were 345.58
+and 361.25 µs, JIT 5.25 and 5.58 µs. For `map_std` VM took 2123.00
+and 2116.83 µs, JIT 233.71 and 236.21 µs. Separate checks returned
+141985 and 47995. The micro worker rejects `--kagari-only` with JIT.
+Run `kagari-bench --micro-ops --only=vec_iter,vec_each` with its default
+engines. One process, 50,000 items, three warmups, eleven samples,
+both checksums 225000. VM medians were 7708.63/10840.13 µs, JIT
+56.17/60.38 µs. VM link took 5.99/4.99 ms, native preparation
+59.40/55.64 ms. All four JIT probes had zero VM frames. These results
+only check integration. Use paired runs to judge a cost change.
+
+**Rejected loop-sensitive Cranelift selection, 2026-12-17.** On the E
+machine and Release setup, compile checked standalone functions with
+`kg build --release --overflow-checks on`. From zero to `n = 50003`
+exclusive sum `inc(i) + 1` with `inc(x) = x + 1`. When `n < 0` return
+`n`, `inc(n)` or `100 / n` before the loop. The reference answer for
+the timed path is 1250225009. The division is unreachable for this
+input only. Test its own path at −5 and check −20.
+
+A cold division raised JIT median time from 23.90 to 28.92 µs. A cold
+call or a second helper (`inc(inc(i))`) took 23.90/23.89 µs. VM took
+710.92/715.15 µs without and with the cold division, 712.79 with the cold call, 1246.12 with two helpers
+and 192.89 with plain `i + 2`. Keep the single-helper recovery rule.
+Observation reports 50005 and 100008 logical entries. Neither the JIT
+times nor observer counts establish a physical call per iteration.
+Six fresh processes per case in alternating orders, one warmup then
+five groups of twelve. Check routes separately. Exclude build,
+verification, link and first call.
+
+The [selector](../crates/kagari-codegen-cranelift/src/jit/compact/lower.rs)
+rejected the entire function on any surviving integer division or
+remainder. Temporarily suppressing that veto in the same binary took
+29.04 → 24.36 µs but regressed `inc(i) % 97` from 31.81 to 44.43 µs.
+The prototype kept the [reciprocal cost control](jit-v2-architecture-design.md#selective-cranelift-optimization)
+for divisions on a loop path. For otherwise eligible loops with division,
+it asked [Cranelift 0.137.1](https://docs.rs/cranelift-codegen/0.137.1/cranelift_codegen/loop_analysis/struct.LoopAnalysis.html)
+for natural loop membership in the emitted CFG, including expansion and
+recovery blocks. It reused the flow graph at pass entry. This is a cost
+estimate. It cannot discharge a trap or identify execution frequency.
+Non-loop and machine-call policy stayed unchanged. A temporary CLIF
+control failed first on an exit remainder and then distinguished the
+backedge. It tested the discarded policy and was removed with it.
+
+Repeat at `92ef4a3c1` with the candidate, identical KBC per pair, six
+fresh processes per version in balanced order, one warmup and five
+batches of 24. The baseline has a diagnostic switch at planning only,
+set to production policy. Medians include separate link plus eager
+compilation times. Measure text for the whole image.
+
+| Case | Warm µs before / after | Link ms before / after | Text bytes before / after |
+| --- | ---: | ---: | ---: |
+| One helper | 23.95 / 23.90 | 1.41 / 1.43 | 1060 / 1060 |
+| Cold division | 28.59 / 24.09 | 1.19 / 1.47 | 1368 / 1172 |
+| Cold call | 23.96 / 23.94 | 1.57 / 1.59 | 1276 / 1276 |
+| Two helpers | 24.30 / 23.99 | 1.51 / 1.48 | 1196 / 1196 |
+| Hot remainder | 31.22 / 31.21 | 1.00 / 1.05 | 1020 / 1020 |
+| Packed increment | 24.17 / 23.81 | 0.97 / 0.95 | 1148 / 1148 |
+| Packed helper | 24.08 / 23.83 | 1.43 / 1.78 | 1972 / 1784 |
+| Player, cold division | 37.30 / 67.67 | 1.64 / 1.83 | 1976 / 1728 |
+| Player, cold return | 67.69 / 67.76 | 1.74 / 1.69 | 1624 / 1624 |
+
+Use [array_i32_rw](../benchmarks/suites/matched/micro_ops/data.kgr)
+with the same cold division and iteration argument. Compare `+= 1` with
+`values[index] = inc(values[index])`. Both return 1366. For the independent
+game control, create a player with 2000000 HP. For the same loop and
+negative-input alternatives apply `player.hp -= calculate(i & 15)` where
+`calculate(d) = d * 3 + 2`. Require 774985. The cold division improved
+the scalar loop (28.47–29.04 to 23.87–25.27 µs), but the candidate
+slowed the game loop from 36.69–37.74 to 67.16–70.72 µs. A single
+alternating-order pass over the 14 checked AWFY products, both versions
+fully native, gave 1.003× warm geometric mean and 765596/765600 text
+bytes total. This aggregate hides the independent failure.
+
+**Decision.** Reject the filter. On the original backend, disassemble
+the expanded ARM64 entry with `jit-dump` separately from timing.
+The fast cold-division product runs 14 instructions from the mask
+through the backedge, loading HP after multiply-add. With the cold
+return, the optimized path loads HP first and rematerializes 50003
+inside the loop, 15 instructions. Both execute one field load, one
+checked subtraction, one store and no loop call. This isolates code
+generation sensitivity but does not establish a hardware stall cause.
+The next experiment belongs in the [JIT scorecard](#scorecard) work.
+Separate exit ordering and range cleanup from e-graph rewriting and
+measure loop-carried field dependencies, constant placement and cold
+costs independently. Require all three workloads. Do not encode a
+special case for HP or the immediate. Keep the original selector and
+the known cold-edge sensitivity pending that evidence.
+
+**Local validation.** The retained implementation passed the scoped
+checks recorded at each step, structure, formatting, workspace Clippy
+and diff checks. The discarded selector passed 13 lowering and four
+SDK cases but failed its cost control. Rebuilt the Release worker after
+removing the experiment. Full workspace tests and cross-platform
+matrices remain with CI. Do not infer stage acceptance from this screen.
+
 **Second review baseline, 2026-12-16.** The new tiered, MIR and closure
 controls above used `777a453cf` on M1 Max arm64, macOS 26.6.2, rustc
 1.100.0 and Cranelift 0.137.1. Release libraries, default Cargo parallelism,
@@ -7414,7 +7639,7 @@ value replacement and let reads consume a hit directly. [OpenJDK 25](https://git
 reuses the matched node. Preserve the original key, value admission,
 probe cleanup, revision rules and reentrant equality. Require no replacement
 on a Set hit and no extra hash or equality call on a miss. Check collisions,
-map replacement, reload and growth failure. Savings remain unmeasured.
+map replacement, reload and growth failure. See the hit measurements below.
 
 **Hash decision 2026-12-16.** Distinguish member insertion and value
 replacement inside the existing guarded search. A Set hit keeps the

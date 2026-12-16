@@ -432,13 +432,13 @@ interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
 landed independently. [NA05 is active](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance).
-NA05-E started with [automated stability checks](native-execution-architecture-design.md#na05-optimization-stability).
-Pair behavior and work assertions in CI with opt-in optimization diagnostics
-and periodic timing on dedicated hardware. Reproduce each P0 miss before
-fixing it, beginning with [tiered JIT publication](native-execution-architecture-design.md#na05-p0-tiered-jit-publication).
-Incremental publication and the 17-root order control are in place.
-Bounded waiting groups now prioritize resampled roots. Carry memory and
-representative pressure measurements into E.
+[Automated stability controls](native-execution-architecture-design.md#na05-optimization-stability)
+pair behavior and work assertions with opt-in MIR and JIT diagnostics.
+Keep elapsed-time comparisons on dedicated hardware.
+[Tiered JIT](native-execution-architecture-design.md#na05-p0-tiered-jit-publication)
+publishes incrementally and prioritizes resampled roots in bounded groups.
+The 17-root order control passed. Pressure probes covered 257 roots,
+compiler memory, executable mappings, DeltaBlue and Towers.
 MIR reachability before promotion (B) is in place. Exact forwarded
 closure identity now survives dispatch budgets (C). Guarded dynamic
 selection uses incoming arguments after SSA projection. Host and mixed eligibility are implemented.
@@ -452,9 +452,12 @@ assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
 nonallocating enum execution, MIR simplification and loop reads. NA05-C
 shares verified call effects and separates reusable proofs from backend
 expansion policy with NA06.
-Keep general VM inlining deferred. Apply
+Keep general VM inlining deferred.
 [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
-to every candidate while native expansion and retained binding work continue.
+records hash hit savings, the retained string array, the rejected
+Cranelift selector and the checked 14-case screen. On macOS ARM64 the
+JIT/HotSpot time ratio was 1.618× overall. Track the JSON VM cost across
+builds and cold-edge sensitivity in field update loops.
 Keep Compact as the sole KBC executable representation.
 Earlier retained-call, performance and platform gaps remain open. NA07 is a
 synchronous checkpoint. NA08 delivers [async native lowering](native-execution-architecture-design.md#async-native-lowering)
