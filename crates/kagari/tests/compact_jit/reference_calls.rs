@@ -87,12 +87,19 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
     for (mixed, bump, expected, spare_after) in [(false, 7, 52, 45), (true, 3, 51, 48)] {
         let values = actor.call_with_cancel(make, (10,), &cancel).unwrap();
         let spare = actor.call_with_cancel(make, (20,), &cancel).unwrap();
+        // A terminal trap takes the same private route as a return.
+        // The mixed route still crosses the formatting helper.
+        let entries = if mixed || EXECUTION_CANCELLATION {
+            2
+        } else {
+            1
+        };
         let before = actor.jit_entries();
         let Err(error) = actor.call_with_cancel(caller, (&values, &spare, 0, mixed), &cancel)
         else {
             panic!("expected a leaf division trap (mixed={mixed})");
         };
-        assert_eq!(actor.jit_entries() - before, 2, "mixed={mixed}");
+        assert_eq!(actor.jit_entries() - before, entries, "mixed={mixed}");
         assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
         assert_eq!(error.to_string(), "integer division by zero");
         let location = error.location().unwrap();
@@ -112,12 +119,13 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         );
 
         if !mixed {
-            // Retry with both windows already warm. A direct leaf must
-            // materialize its failing frame after the first store.
+            // Force the same failure through a physical leaf frame.
+            actor.start_backend_observation();
             let Err(error) = actor.call_with_cancel(caller, (&values, &spare, 0, false), &cancel)
             else {
-                panic!("warm leaf should trap");
+                panic!("physical leaf should trap");
             };
+            assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
             assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
             let at = error.location().unwrap();
             assert_eq!(at.function(), &leaf);
@@ -134,13 +142,6 @@ fn reference_calls_preserve_aliases_and_leaf_traps_across_both_routes() {
         let returned = actor
             .call_with_cancel(caller, (&values, &spare, 4, mixed), &cancel)
             .unwrap();
-        // The ordinary edge can read through its own staged array store.
-        // The mixed route still crosses the formatting helper.
-        let entries = if mixed || EXECUTION_CANCELLATION {
-            2
-        } else {
-            1
-        };
         assert_eq!(actor.jit_entries() - before, entries, "mixed={mixed}");
         assert_eq!(
             actor.call_with_cancel(read, (&returned,), &cancel).unwrap(),

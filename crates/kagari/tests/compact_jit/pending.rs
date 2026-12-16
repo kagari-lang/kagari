@@ -219,9 +219,8 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
 #[test]
 fn pending_caller_releases_dead_locals_before_child_collection() {
     let cancel = CancellationToken::default();
-    let product = compile(MIXED_URI, MIXED, &cancel);
-    let pc = opcode_pc(&product, "replace_repeat", Opcode::ArrayRepeatScalar);
-    let program = link_jit(product, &cancel);
+    let original = MIXED.replace("leaf([0; count], spare, divisor, bump)", "spare");
+    let program = link_jit(compile(MIXED_URI, &original, &cancel), &cancel).into_shared();
     let replace = program
         .bind::<(i32, u64), ArrayRoot<i32>>("replace_repeat")
         .unwrap();
@@ -232,6 +231,23 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
         max_heap_bytes: 12 * 1024,
         ..RuntimeLimits::default()
     });
+    // The original helper aliases spare without allocating. After
+    // adoption the same caller must publish only_here and spare while
+    // the replacement allocates, even on a previously expanded edge.
+    let before = actor.jit_entries();
+    let alias = actor.call(replace, (3, 1)).unwrap();
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 2 } else { 1 }
+    );
+    assert_eq!(actor.call(read, (&alias,)).unwrap(), 8);
+    drop(alias);
+    let product = compile(MIXED_URI, MIXED, &cancel);
+    let pc = opcode_pc(&product, "replace_repeat", Opcode::ArrayRepeatScalar);
+    let update = program
+        .prepare_update(product.program().clone(), &cancel)
+        .unwrap();
+    program.publish(update).unwrap();
     actor.start_backend_observation();
     let warm = actor.call(replace, (3, 1)).unwrap();
     let counts = actor.take_backend_observation().unwrap();

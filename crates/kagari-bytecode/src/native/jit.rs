@@ -35,7 +35,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
-        NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -349,7 +349,7 @@ impl Projection<'_> {
                 // Count the original call even if substitution removes its
                 // fast-path transfer. The miss can still run that operation.
                 if locals != 0 {
-                    transfers[index] = projected.requires_frame();
+                    transfers[index] = projected.effect() != NativeEffect::Local;
                 }
                 if let JitInstruction::Call(call) = projected {
                     projected = self.plan_call(index, call, &mut instructions, &mut budget);

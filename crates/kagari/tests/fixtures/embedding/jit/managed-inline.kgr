@@ -33,6 +33,9 @@ mod records {
             return;
         }
         slots[index] = other.value;
+        add_two(other);
+    }
+    fn add_two(other: Counter) {
         other.value += 2;
     }
     pub fn overlap(a: [i32], b: [i32], sign: [i8], c: Counter, put: u64, pick: u64) -> i32 {
@@ -69,7 +72,7 @@ mod records {
         first.value += 1;
         if extra {
             alias.value += 2;
-            add_eight(first);
+            add_eight(SAVED);
         }
         slots[index] = alias.value;
     }

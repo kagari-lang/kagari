@@ -1,10 +1,9 @@
 //! Native compilation boundary for independently checked Compact facts.
+pub mod effects;
+
 use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBody, JitImage, ScalarTerminator},
-};
+use kagari_exec::jit::{JitBody, JitImage};
 
 /// Compiles an image of verified Compact bodies for in-process execution.
 ///
@@ -58,22 +57,4 @@ pub enum FrameExposure {
     /// The frame must be recoverable throughout the call.
     #[default]
     DuringCall,
-}
-
-impl FrameExposure {
-    /// A poll may observe the full chain, even on an arithmetic-only loop.
-    pub fn terminator(&mut self, end: &ScalarTerminator) {
-        let exposed = match end {
-            ScalarTerminator::Jump { poll, .. } => EXECUTION_CANCELLATION && poll.is_some(),
-            ScalarTerminator::ForLoop { .. } => EXECUTION_CANCELLATION,
-            ScalarTerminator::Return { .. }
-            | ScalarTerminator::Branch { .. }
-            | ScalarTerminator::Switch { .. }
-            | ScalarTerminator::Select(_)
-            | ScalarTerminator::Trap { .. } => false,
-        };
-        if exposed {
-            *self = Self::DuringCall;
-        }
-    }
 }

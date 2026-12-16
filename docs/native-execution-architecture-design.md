@@ -4419,6 +4419,85 @@ still address repeated binding loads, closure and iterator escape,
 effects across publication and surviving private calls. The local
 sample does not cover the full feature, platform or CI matrices.
 
+### NA05 ordered writes in complete expansions
+
+[Ball.bounce](../benchmarks/suites/awfy/micro/bounce.kgr) moves x,
+then y, then tests the walls. MIR and Compact preserve this order.
+The verified projection knew the field shapes and the four calls to
+abs. The first loss was equating the physical frame requirement of
+a store with a possible recoverable transfer. The planner selected a
+speculative path. A collision recomputed both additions in a real
+call. The [hand CLIF control](#na04-consuming-the-linked-bitmap)
+committed both in place with the same checked additions.
+
+**From scratch** ask whether any exit can replay the call before
+deciding where to commit. Keep physical frame admission separate.
+[LLVM 18.1.8 FunctionAttrs](https://github.com/llvm/llvm-project/blob/llvmorg-18.1.8/llvm/lib/Transforms/IPO/FunctionAttrs.cpp#L243-L275)
+combines memory effects across a recursive group only with exact
+definitions. An overridable implementation cannot grant that proof.
+Kagari can bind an exact current image but may later adopt a different
+one. [Summarize](../crates/kagari-codegen/src/compact/effects.rs) its
+installed graph afresh, propagating stronger requirements back to
+callers until stable. No assumption crosses a change of binding.
+This first bound distinguishes local operations, visible writes and
+possible Runtime transfers. It grants no alias or retention proof.
+Unresolved bodies, capture guards and polls remain conservative.
+
+A complete expansion of exact fields and fixed arrays stores in
+program order. A fault preserves the prefix and reports the failing
+body and word through the outer call. A visible writer still needs
+a frame on private machine entry. Only speculative expansions stage
+writes and forward possible aliases. Even a nested writer inherits
+the outer recovery point. Existing growth and depth budgets apply.
+
+**Evidence against 947be89de.** Same M1 Max, locked Release,
+default parallelism, checked eager workers and four alternating
+AWFY pairs as [above](#na04-consuming-the-linked-bitmap). Two warmups,
+five samples, baseline cache hit, candidate miss, identical artifacts.
+For preparation repeat the separate seven-link protocol above.
+
+| Case | Execution ms | Paired ratio and range | Link ms | Text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Bounce | 27.62 / 23.73 | 0.854 (0.805–0.934) | 40.24 / 39.90 | 62,916 / 62,648 |
+| Storage | 136.69 / 142.76 | 1.036 (1.022–1.057) | 4.65 / 4.55 | 9,872 / 9,672 |
+| CD | 80.83 / 79.87 | 0.997 (0.973–1.007) | 110.99 / 110.25 | 175,832 / 175,672 |
+| Havlak | 145.39 / 146.67 | 1.011 (0.994–1.026) | 88.67 / 88.08 | 149,712 / 149,712 |
+
+A separate counted Bounce run dropped from 2,148,001 to 151,501
+direct entries, exactly 1,331 fewer per iteration over 1,500
+iterations. Same 153,000 objects, 32 collections and 3,391 published
+frames. In ordinary final code word 317 has no call. The private
+benchmark grew 36,288 to 36,648 bytes but lost a separate method
+core and shrank its frame from 160 to 112 bytes. Both axes still
+reload fields across joins. The length intrinsic loads the count
+again while indexing compares against the proven 100. Address the
+lost extent before changing any CLIF analysis budget.
+
+Storage still enters 5,462,001 private calls and allocates 5,462,001
+objects with 44,999 publications of pending chains. Random.next now
+branches to distinct terminal overflow exits. Its caller shrank
+4,456 to 4,256 bytes but saves an extra register pair on every visit
+(96 to 112 bytes). Two process differences gave 1,480–1,484 vs
+1,482–1,488 million instructions and 448–452 vs 444–450 million
+cycles. These do not establish a cause for the wall-time regression.
+Keep it open. Compare recursive argument and publication traffic
+against a matched hand control before tuning register pressure.
+
+**Local checks.** Extended the alias scenario with overflow in a
+nested writer after a successful outer increment and array store.
+Verified the exact fault word and surviving MAX. Forced physical
+leaf faults separately. A conditional read of a linked static keeps
+the partial-path test sensitive to real initializer recovery and
+shallow storage. Changed a pure identity helper into a collecting
+one on an existing actor. Three successive 8 KiB arrays under 12 KiB
+require releasing dead roots while preserving two live caller arrays.
+The held result still denies the next allocation, then dropping it
+restores progress. SDK ordinary, counted and cancellation samples,
+Cranelift calls, origins and substitution, projection arrays, fixture
+format and local implementation gates passed. CI matrices remain
+pending. Finer effects, loop proofs, scalar replacement and retained
+rebinding remain open in NA05.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

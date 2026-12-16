@@ -328,13 +328,25 @@ pub enum JitInstruction {
     },
 }
 
+/// Strongest requirement of an operation or complete expansion on a
+/// target with direct heap access. All three can report terminal traps.
+/// Ordered by inclusion so a join takes the more conservative bound.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum NativeEffect {
+    /// May read initialized storage. No visible write or Runtime transfer.
+    Local,
+    /// May modify the heap but has no recoverable miss or callback.
+    Store,
+    /// May need Runtime, including operations with unresolved guards.
+    #[default]
+    Runtime,
+}
+
 impl JitInstruction {
-    /// On a target with direct heap access, classify the selected operation.
-    /// A direct read of an initialized object needs no shadow slot.
-    /// A failed fixed-array read terminates at its own word. A variant
-    /// guard or text comparison can resume through Runtime. Keep writes out
-    /// of terminal expansions until their commit order is represented.
-    pub fn requires_frame(&self) -> bool {
+    /// Classify a single operation before eliminating any calls. A verified
+    /// array bounds failure terminates at its own word. A variant guard
+    /// can resume through Runtime even when it only reads a field.
+    pub fn effect(&self) -> NativeEffect {
         match self {
             Self::Primitive {
                 kind: InstalledOp::Intrinsic(..),
@@ -342,29 +354,28 @@ impl JitInstruction {
             }
             | Self::CopyRoot { .. }
             | Self::Equal { text: false, .. }
-            | Self::Field {
+            | Self::Constant { .. }
+            | Self::Copy { .. }
+            | Self::Numeric { .. }
+            | Self::Hash { .. } => NativeEffect::Local,
+            Self::Field {
                 layout:
                     FieldLayout {
                         shape: FieldShape::Struct { .. } | FieldShape::Tuple | FieldShape::Cell,
                         ..
                     },
-                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                transfer,
                 ..
             }
-            | Self::Array {
-                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
-                ..
-            }
-            | Self::Constant { .. }
-            | Self::Copy { .. }
-            | Self::Numeric { .. }
-            | Self::Hash { .. } => false,
+            | Self::Array { transfer, .. } => match transfer {
+                Transfer::ReadRoot(_) | Transfer::ReadScalar(_) => NativeEffect::Local,
+                Transfer::WriteRoot(_) | Transfer::WriteScalar(_) => NativeEffect::Store,
+            },
             Self::Enum { .. }
             | Self::Equal { .. }
             | Self::Literal { .. }
             | Self::StaticRoot { .. }
             | Self::BindArrayLength { .. }
-            | Self::Array { .. }
             | Self::Field { .. }
             | Self::StageRoot { .. }
             | Self::Call(_)
@@ -376,7 +387,7 @@ impl JitInstruction {
             | Self::Allocate(_)
             | Self::ArrayRepeat { .. }
             | Self::Concat { .. }
-            | Self::Effect { .. } => true,
+            | Self::Effect { .. } => NativeEffect::Runtime,
         }
     }
 }
