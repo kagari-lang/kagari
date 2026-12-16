@@ -348,13 +348,10 @@ impl JitInstruction {
     /// can resume through Runtime even when it only reads a field.
     pub fn effect(&self) -> NativeEffect {
         match self {
-            Self::Primitive {
-                kind: InstalledOp::Intrinsic(..),
-                ..
-            }
+            Self::Primitive { kind, .. } => kind.effect(),
             // Boxed construction has a separate allocation operation.
             // Only payload extraction can miss on the actual variant.
-            | Self::Enum {
+            Self::Enum {
                 operation: EnumOp::Construct { .. } | EnumOp::Tag { .. },
                 ..
             }
@@ -391,7 +388,6 @@ impl JitInstruction {
             | Self::Direct(_)
             | Self::Dispatch(_)
             | Self::Inline(_)
-            | Self::Primitive { .. }
             | Self::Construct(_)
             | Self::Allocate(_)
             | Self::ArrayRepeat { .. }
@@ -479,6 +475,18 @@ pub enum InstalledOp {
         slot: u32,
         dst: Option<u32>,
     },
+}
+
+impl InstalledOp {
+    /// A sealed element access has exact terminal faults. A new reference
+    /// edge can also require Runtime storage and parking checks.
+    pub fn effect(self) -> NativeEffect {
+        match self {
+            Self::Intrinsic(..) | Self::ReadScalar(..) | Self::ReadRoot(_) => NativeEffect::Local,
+            Self::Write(ArrayKind::Ref) | Self::NativeLeaf { .. } => NativeEffect::Runtime,
+            Self::Write(_) => NativeEffect::Store,
+        }
+    }
 }
 
 /// A total scalar operation under the selected installation. The

@@ -4813,6 +4813,63 @@ passed, including signed payloads, direct aliases, failed propagation,
 nested commits and pending collection. Implementation gates passed.
 Full suites and platforms remain in CI.
 
+### NA05 installed element failures
+
+The [hand loop](#na05-enum-carriers-and-cursor-control) checks capacity
+and can report failure directly. In buffer_read on `11af95b9b` every
+iteration checked current admission and could send both the full
+index and Buffer back through Runtime. The linker had already proved
+the exact [adapter](../crates/kagari-runtime/src/code/compiled.rs).
+[Buffer](../crates/kagari-runtime/src/vm/native/buffer.rs) and
+[scalar array](../crates/kagari-runtime/src/vm/native/array_access.rs)
+reads both check the entire index. Reading a vacant managed slot
+traps at that same word after the capacity check.
+
+**From scratch** keep terminal effects with the installed operation.
+Reads and scalar writes share the fixed-array fault mechanism.
+The enclosing general entry keeps its original Native call. Preserve
+replay before speculative commits. Reference writes can require Host
+storage and parking checks before the final bounds comparison, so a
+miss still sends the original arguments to the adapter. Cancellation
+retains the polled Native call. No change to KBC or provider selection.
+
+**Evidence.** Same checked Release, M1 Max and four-pair
+[protocol](#na05-enum-carriers-and-cursor-control). Native preparation
+summed over the seven micro images took 392.81 / 391.30 ms. Total
+code grew from 681,428 to 682,068 bytes including general entries.
+The active buffer_read implementation shrank from 704 to 484 bytes.
+The per-iteration admission branch disappeared. Both capacity checks
+remain, with two fewer indirect call sites. Separate counted runs
+matched routes, heap and collection counts for the six access and
+iterator controls. Full native execution. Median µs and paired ratios.
+
+| Input | Before / after | Ratio and range |
+| --- | ---: | ---: |
+| buffer_read | 37.75 / 31.92 | 0.845 (0.843–0.845) |
+| array_index | 25.56 / 24.08 | 0.981 (0.901–1.002) |
+| vec_iter | 152.60 / 153.35 | 1.002 (0.999–1.023) |
+| vec_each | 184.60 / 184.38 | 0.998 (0.980–1.006) |
+| vec_index | 50.00 / 49.94 | 0.999 (0.997–1.001) |
+| vec_get | 59.96 / 59.77 | 0.998 (0.987–0.999) |
+| vec_push_pop | 810.23 / 792.75 | 0.978 (0.977–0.981) |
+| map_std full | 241.08 / 228.21 | 0.946 (0.932–0.947) |
+| vec_std reserved | 5.48 / 5.60 | 1.011 (1.007–1.030) |
+
+Keep the reserved regression open. Only call displacements changed in
+the 2,584-byte caller and 864-byte push core. Check the deeper call
+chain and layout with subsequent effect changes. The collection image
+shrank from 142,356 to 141,252 bytes. vec_iter still has replay edges
+through check_read and check_revision and a material cursor.
+
+**Local checks.** Strengthened the [staged Buffer case](../crates/kagari-codegen-cranelift/src/jit/compact/tests/substitute.rs)
+with current and retained entries. Index 2^32 + 1 traps at word three
+without preparing a call on current code. Retained code transfers all
+bits. Only success retires the high root. Backend origin, substitution,
+loop and call tests passed. Nineteen SDK tests per ordinary, counted
+and cancellation build passed, covering error kinds and locations,
+publication, staged commits, Guard cleanup, aliases and reload.
+Implementation gates passed. Full suites and platforms remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

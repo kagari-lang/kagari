@@ -235,10 +235,7 @@ fn select_expansions<'a>(
                 continue;
             }
             // Only the current entry may assume the installed adapter.
-            JitInstruction::Primitive {
-                kind: InstalledOp::Intrinsic(..),
-                ..
-            } => {
+            JitInstruction::Primitive { kind, .. } if kind.effect() != NativeEffect::Runtime => {
                 if plans[i].expansion == Expansion::None {
                     plans[i].expansion = Expansion::Acyclic;
                 }
