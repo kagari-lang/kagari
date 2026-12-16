@@ -175,6 +175,62 @@ Compare direct syntax and a reused range with independent traversals.
 Inspect MIR, stripped Compact, VM counts and native output for eliminated
 cursor, tuple and interface work. Reuse B/C proofs for general loops.
 
+**W2 experiment and handoff, 2026-12-16.** Qualifying on the receiver alone
+would silently run the wrong body if a replacement changed
+`RangeStep::successor` to add two. [Replay](../crates/kagari/src/engine/source/inputs.rs)
+rejects foundation edits. [ReloadFacts](../crates/kagari-runtime/src/code/reload.rs)
+captures declaration contracts and exports. Ordinary [source records](../crates/kagari-exec/src/updates.rs)
+omit body tokens. The [source manifest](../crates/kagari-exec/src/source/manifest.rs)
+does not authenticate executable bodies. The missing fact belongs to
+installation and NA05-C. Keep shipping the protocol until the shared proof
+covers the actual methods and dependencies, including `cmp`, bounds,
+`range_cursor`, `next` and `successor`, across retained and new applications.
+If the fact arrives only after binding, specialize the bound loop there.
+Do not add a second implementation in source or change this language rule.
+
+In an isolated compiler at the W1 revision, use the exact bundled Core.
+For a directly constructed bounded integer range with matching item type,
+lower both expressions once, pass the index to the loop header, branch on
+`<` or `<=`, bind the pattern and target `continue` at the step. At a closed
+end exit on equality before adding one. Leave reused values on the protocol.
+Compile the unchanged full DeltaBlue via `awfy compile full 1 1 0 false deltablue 0 FILE`.
+Compare both KBCs using the same worker, `awfy count`, then `awfy jit full 2 5 0 false deltablue 0 FILE`.
+Record separate `jit-dump` diagnostics with `KAGARI_JIT_METRICS=1`,
+`KAGARI_JIT_DUMP` and one sample. This prototype has no production authority.
+
+| Checked DeltaBlue | Official | Counted experiment |
+| --- | ---: | ---: |
+| KBC bytes | 37,447 | 33,249 |
+| VM instructions | 97,229,568 | 95,027,062 |
+| Interface calls / tuples built | 60,162 / 60,160 | 0 / 0 |
+| Range construction / bound reads | 20 / 40 | 0 / 0 |
+| Outer JIT entries / managed objects | 72,261 / 840,748 | 12,080 / 780,528 |
+| Finalized diagnostic machine bytes including adapters | 186,591 | 159,920 |
+
+The first four pairs used the W3 protocol and yielded 49.74 → 30.87 ms
+(B/A 0.609, 0.498–0.726). A separate repeat gave 49.43 → 33.79 ms
+(0.678, 0.622–0.868). Prefer the repeat for attribution because other
+local probe preparation overlapped the start of the first series.
+On the repeat, median verification took 20.10 → 13.75 ms, remaining
+linking 3.76 → 2.87 ms and projection, specialization and eager JIT
+preparation 116.50 → 103.79 ms. These are fixed-image diagnostics only.
+The counted KBC SHA-256 is
+`c43c1411035f3b45fac8efd71e115b85ed36b32ebedb68d9636ed8170f599620`.
+
+Eleven projected bodies mentioned the cursor or step machinery before,
+zero after. The main difference is the number of transitions and objects,
+despite just 2.3% fewer VM instructions. Other costs remain, including
+108,247 Buffer creations. The [stripped round-trip test](../crates/kagari/tests/compact_composition/language.rs)
+now runs the [range fixture](../crates/kagari/tests/fixtures/language/array_operations/ordinary/range_values_iterate_lazily_and_preserve_integer_width.kgr).
+The old unbounded loop failed with E0304 as required. It now checks
+`RangeFrom` bounds. The closed loop records both endpoint effects and the
+body in order and continues at `u8::MAX`. The isolated VM and actual JIT
+also passed direct closed maxima for all eight widths, empty and reversed
+bounds, early return, break and two traversals of one range. When both
+endpoints faulted, the left division by zero won. A valid left endpoint
+exposed the right array bounds fault in both engines. Cancellation, trap
+cleanup and retained callers remain production gates.
+
 ## W3. Reduce allocation and page churn
 
 **Preserve identity.** Two calls to `Buffer::new(0u64)` for `Buffer<i32>`
