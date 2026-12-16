@@ -1,6 +1,7 @@
 //! Machine evidence for the offline scalar producer. Inputs must come
 //! from the same trusted LLVM invocation. These checks establish product
 //! correspondence, not the safety of arbitrary native code.
+mod text;
 mod unwind;
 
 use crate::{check, invalid};
@@ -8,12 +9,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{jit::JitBody, native_bundle::symbol};
 use object::{
-    Architecture, LittleEndian as LE, Object, ObjectKind, ObjectSection, ObjectSymbol,
-    RelocationFlags, RelocationTarget, SectionKind, pe,
-    read::{
-        coff::CoffFile,
-        pe::{ExportTarget, PeFile64},
-    },
+    Architecture, Object, ObjectKind, pe,
+    read::pe::{ExportTarget, PeFile64},
 };
 use std::{collections::BTreeMap, error::Error};
 
@@ -79,17 +76,11 @@ impl MachineOutput<'_> {
         }
         let mut sizes = stack_sizes(self.stack_sizes, cancel)?;
         let mut frames = unwind::frames(&image, cancel)?;
-        let helper = if let Some(data) = self.probe_object {
-            let mut symbols = functions(data, cancel)?;
-            let probe = symbols.remove("__chkstk").ok_or("missing stack probe")?;
-            if !symbols.is_empty() || probe.probe.is_some() {
-                return Err("expected a standalone stack probe".into());
-            }
-            Some(probe.code)
-        } else {
-            None
-        };
-        let mut functions = functions(self.object, cancel)?;
+        let helper = self
+            .probe_object
+            .map(|data| text::probe(data, cancel))
+            .transpose()?;
+        let mut functions = text::functions(self.object, cancel)?;
         let mut results = Vec::with_capacity(selected.len());
         for (index, body) in selected.iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;
@@ -102,9 +93,9 @@ impl MachineOutput<'_> {
             let start = exports.remove(name.as_str()).ok_or_else(missing)?;
             let size = sizes.remove(name.as_str()).ok_or_else(missing)?;
             let function = functions.remove(name.as_str()).ok_or_else(missing)?;
-            let code_bytes = u32::try_from(function.code.len())?;
+            let code_bytes = function.size()?;
             let end = start.checked_add(code_bytes).ok_or("invalid DLL extent")?;
-            function.check(&image, start, helper)?;
+            function.check(&image, start, helper, cancel)?;
             match frames.remove(&start) {
                 Some(frame) if frame.end == end && frame.size == size => {}
                 None if size == 0 => {}
@@ -145,99 +136,4 @@ fn stack_sizes<'a>(csv: &'a str, cancel: &CancellationToken) -> Inspection<BTree
         }
     }
     Ok(sizes)
-}
-
-struct Function<'a> {
-    code: &'a [u8],
-    probe: Option<usize>,
-}
-
-fn functions<'a>(
-    data: &'a [u8],
-    cancel: &CancellationToken,
-) -> Inspection<BTreeMap<&'a str, Function<'a>>> {
-    let file: CoffFile<'_> = CoffFile::parse(data)?;
-    if file.architecture() != Architecture::X86_64 {
-        return Err("expected AMD64 COFF".into());
-    }
-    let mut entries = BTreeMap::new();
-    for symbol in file.symbols().filter(|s| s.is_global()) {
-        cancel.check().map_err(|_| "cancelled")?;
-        let name = symbol.name()?;
-        if symbol.is_undefined() && name == "__chkstk" {
-            continue;
-        }
-        let section =
-            file.section_by_index(symbol.section_index().ok_or("unexpected external symbol")?)?;
-        if section.kind() != SectionKind::Text
-            || section.address() != symbol.address()
-            || section.size() == 0
-        {
-            return Err("expected one function per text section".into());
-        }
-        let code = section.data()?;
-        let mut probe = None;
-        for (offset, relocation) in section.relocations() {
-            let RelocationTarget::Symbol(index) = relocation.target() else {
-                return Err("unexpected text relocation target".into());
-            };
-            let offset = usize::try_from(offset)?;
-            if !matches!(
-                relocation.flags(),
-                RelocationFlags::Coff {
-                    typ: pe::IMAGE_REL_AMD64_REL32
-                }
-            ) || file.symbol_by_index(index)?.name()? != "__chkstk"
-                || probe.replace(offset).is_some()
-                || offset == 0
-                || code.get(offset - 1..offset + 4) != Some(b"\xe8\0\0\0\0")
-            {
-                return Err("unexpected scalar text relocation".into());
-            }
-        }
-        if entries.insert(name, Function { code, probe }).is_some() {
-            return Err("duplicate COFF function".into());
-        }
-    }
-    Ok(entries)
-}
-
-fn text_at<'a>(image: &PeFile64<'a>, start: u32, len: usize) -> Inspection<&'a [u8]> {
-    let section = image
-        .section_table()
-        .section_containing(start)
-        .ok_or("missing text")?;
-    if !section
-        .characteristics
-        .get(LE)
-        .contains(pe::IMAGE_SCN_MEM_EXECUTE)
-    {
-        return Err("non-executable function".into());
-    }
-    section
-        .pe_data_at(image.data(), start)
-        .and_then(|s| s.get(..len))
-        .ok_or_else(|| "truncated DLL function".into())
-}
-
-impl Function<'_> {
-    fn check(&self, image: &PeFile64<'_>, start: u32, helper: Option<&[u8]>) -> Inspection<()> {
-        let linked = text_at(image, start, self.code.len())?;
-        if let Some(offset) = self.probe {
-            let end = offset + 4;
-            let displacement = i32::from_le_bytes(linked[offset..end].try_into()?);
-            let target =
-                u32::try_from(i64::from(start) + i64::try_from(end)? + i64::from(displacement))?;
-            let probe = helper.ok_or("missing stack probe object")?;
-            if text_at(image, target, probe.len())? != probe {
-                return Err("wrong linked stack probe".into());
-            }
-            if self.code[..offset] == linked[..offset] && self.code[end..] == linked[end..] {
-                return Ok(());
-            }
-        } else if self.code == linked {
-            return Ok(());
-        }
-        Err("linked text differs from COFF".into())
-    }
 }

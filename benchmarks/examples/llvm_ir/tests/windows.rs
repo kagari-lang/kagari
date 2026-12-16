@@ -173,12 +173,16 @@ fn relocated_large_frame() {
         ],
     );
     let probe = fs::read(dir.join("probe.obj")).unwrap();
-    // Machine-only control. Escape an 8 KiB local and build two same-sized
-    // bodies with different constants. Never invoke either as a Kagari entry.
+    // Machine-only control. Escape an 8 KiB local and vary a code immediate
+    // and a constant pool entry independently. Never invoke as a Kagari entry.
     let ir = r#"target triple = "x86_64-pc-windows-msvc"
+@_fltused = constant i32 0
 define i32 @kagari_compact_1(ptr %callback, ptr %in, ptr %out) nounwind uwtable {
   %a = alloca [8192 x i8], align 16
-  %y = call i32 %callback(ptr %a)
+  %val = call double %callback(ptr %a)
+  %scaled = fmul double %val, 3.25
+  %raw = bitcast double %scaled to i64
+  %y = trunc i64 %raw to i32
   %z = add i32 %y, 71
   ret i32 %z
 }
@@ -210,16 +214,18 @@ define i32 @kagari_compact_1(ptr %callback, ptr %in, ptr %out) nounwind uwtable 
         .unwrap_err();
         assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
     }
-    assert_eq!(build(dir, &ir.replace("71", "72"), &args), sizes);
-    let other = fs::read(dir.join("scalar.dll")).unwrap();
-    let error = MachineOutput {
-        dll: &other,
-        ..output
+    for (changed, expected) in [
+        (ir.replace("71", "72"), "linked text differs"),
+        (ir.replace("3.25", "4.25"), "wrong linked relocation target"),
+    ] {
+        assert_eq!(build(dir, &changed, &args), sizes);
+        let other = fs::read(dir.join("scalar.dll")).unwrap();
+        let error = MachineOutput {
+            dll: &other,
+            ..output
+        }
+        .reconcile(&selected, &cancel)
+        .unwrap_err();
+        assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
     }
-    .reconcile(&selected, &cancel)
-    .unwrap_err();
-    assert!(
-        error.diagnostics[0].message.contains("linked text differs"),
-        "{error:?}"
-    );
 }

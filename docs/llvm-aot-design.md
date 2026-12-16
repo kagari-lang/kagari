@@ -450,7 +450,7 @@ defines signed overflow results and leaves both signed division and
 remainder undefined on zero and MIN with minus one. Branch to the
 original word-PC status before either instruction under both policies.
 Only success writes the scalar and actual return PC. A selected body
-outside the current i32 and Bool subset fails the module.
+outside the supported scalar subset fails the module.
 
 **Evidence.** Build the [fixture](../benchmarks/tests/fixtures/llvm/scalar.kgr)
 with kg build --release --overflow-checks on and off. Pass each stripped
@@ -530,7 +530,8 @@ storage. Frameless leaves may lack an unwind record. Report the fixed
 frame plus two return addresses for entry and a potential call into
 Runtime. The probe's transient return address fits this bound. This
 argument relies on the scalar emitter having only fixed storage, no
-native callees beyond the probe and no callback except Runtime poll.
+inter-body calls and only the probe, Runtime poll and noncollecting
+remainder leaves as external transfers.
 [Runtime admission](../crates/kagari-runtime/src/vm/jit.rs) separately
 reserves helper headroom. Revisit the call graph before LA03. This
 checks the trusted producer's outputs, without certifying arbitrary code.
@@ -552,7 +553,7 @@ remain open. No bundle is published by this prototype.
 ### LA01 projected integer domains
 
 **Decision.** From scratch, separate the script operation domain from
-the Compact carrier in [integer lowering](../crates/kagari-codegen-llvm/src/integer.rs).
+the Compact carrier in [integer lowering](../crates/kagari-codegen-llvm/src/numeric.rs).
 Use the projected IntegerType, its bounds and the shared builtin
 representation. A u8 add receives two I64 slots. Checking the slot add
 would accept 255 + 1. Truncate to i8, perform the applicable operation
@@ -565,7 +566,7 @@ poison for shifts by at least the operand width. Let the pinned reader
 materialize only the overloaded declarations referenced in this module.
 
 **Evidence.** The previous stripped execution and linked evidence command
-now includes [integer cases](../benchmarks/examples/llvm_ir/tests/integers.rs)
+now includes [integer cases](../benchmarks/examples/llvm_ir/tests/numeric.rs)
 using the existing [JIT fixture](../crates/kagari/tests/fixtures/embedding/jit/scalar-integers.kgr).
 Select the arithmetic bodies, omitting hash_widths. Sixteen calls per
 policy passed against the interpreter on M1 Max, including signed and
@@ -576,7 +577,39 @@ then the low byte. In shift_update, testq and js precede the mask by
 seven and shlb. A count of minus 2^32 reaches the original fault PC.
 The Windows machine evidence checks, cancellation loop regression,
 scoped graphs and local gates passed. The earlier sema graph issue,
-float semantics, further control flow, Windows execution and CI remain open.
+further control flow, Windows execution and CI remain open.
+
+### LA01 IEEE operations and constant references
+
+**Decision.** From scratch keep Compact floating bits through edges and
+[interpret them at the operation](../crates/kagari-codegen-llvm/src/numeric/float.rs).
+Use ordered comparisons except unordered-or-unequal for !=, no fast math,
+and one integer-to-float rounding. Use the destination width of
+[LLVM 22.1.8 saturating conversions](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/docs/LangRef.rst#L19793-L19873)
+for float-to-integer, including NaN to zero. For remainder, share the
+Compact context leaf with Cranelift. Avoid reconstructing a remainder
+from a rounded quotient or requiring a C math library in the DLL.
+
+The [pinned X86 printer](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/Target/X86/X86AsmPrinter.cpp#L990-L1007)
+requests _fltused for CRT x87 mode setup and formatted I/O support.
+A two-cast object failed /NODEFAULTLIB with that unresolved marker.
+Define it as constant data for the SSE2-only module using floating
+operations. No CRT entry or formatted I/O. LLVM also introduced RIP-relative
+references for saturation limits and sign masks. Match the actual
+[COFF relocation targets](../crates/kagari-codegen-llvm/src/win64/text.rs)
+using object 0.40's normalized displacement addends, comparing complete
+immutable sections without depending on LLVM's constant naming scheme.
+
+**Evidence.** With the linked evidence commands above, all five tests
+and the cancellation loop regression passed. The stripped
+[float fixture](../crates/kagari/tests/fixtures/embedding/jit/scalar-floats.kgr)
+covered signed zero, subnormal values, NaN comparisons, infinities, saturating
+casts and an unsigned integer just above an f32 midpoint. The Windows
+O2 object used cvtsi2ss directly and called rem_f32 via context offset 32.
+A stale constant pool in the large-frame control failed at the relocation
+target even though the stack report still matched. Scoped graphs and
+local gates passed. The earlier sema graph issue, control flow beyond
+branches and loops, Windows execution and CI remain open.
 
 ### Performance objectives
 

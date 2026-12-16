@@ -1,5 +1,5 @@
 //! Execute only this repository's fixed fixture, never a user-supplied module.
-mod integers;
+mod numeric;
 mod windows;
 
 use super::{CallPolicy, emit_ir, project_image};

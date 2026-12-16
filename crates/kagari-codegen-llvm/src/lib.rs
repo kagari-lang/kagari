@@ -1,6 +1,6 @@
 //! Offline LLVM lowering of independently verified Compact SSA.
 mod function;
-mod integer;
+mod numeric;
 pub mod win64;
 
 use function::Function;
@@ -28,12 +28,18 @@ pub fn emit_ir(
 target triple = "{TARGET}"
 "#
     );
+    let mut floats = false;
     for (index, body) in bodies.iter().enumerate() {
         check(cancel)?;
         if let Some(body) = body {
             let index = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
-            Function::emit(&mut ir, index, body, cancel)?;
+            floats |= Function::emit(&mut ir, index, body, cancel)?;
         }
+    }
+    // MSVC's CRT marker requests x87 setup and formatted I/O support.
+    // The standalone x64 SSE2 image has neither dependency.
+    if floats {
+        ir.push_str("\n@_fltused = constant i32 0\n");
     }
     Ok(ir)
 }
