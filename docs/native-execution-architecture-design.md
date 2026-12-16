@@ -6805,26 +6805,45 @@ when only the execution handler changes.
 
 #### NA05-B MIR value and loop simplification
 
-**P0. Preserve promotion after constant folding.** Start with i32
+**P0. Promotion after constant folding implemented, 2026-12-16.** Start with i32
 `total = 0` and `i = 0`. Insert `if 1 + 1 == 3 { total = 9; }` before
 a loop over `i < n` that constructs `Item { a: i, b: 2 }`, adds both
 fields to `total` and increments `i`. Call `sum(50003)`. Both return 1250225009. In the
-[current pass order](../crates/kagari-mir/src/passes.rs), folding leaves
+[original pass order](../crates/kagari-mir/src/passes.rs), folding left
 an unreachable block. [Promotion](../crates/kagari-mir/src/passes/promotion.rs)
-skips the entire function and [private field rewriting](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
-rolls back. Compact grows from 10 to 16 instructions. The loop regains
+skipped the entire function and [private field rewriting](../crates/kagari-mir/src/passes/memory/constructors/private.rs)
+rolled back. Compact grew from 10 to 16 instructions. The loop regained
 one `MakeStruct` and two field reads per trip. VM time went from 246.48
 to 1566.74 µs (6.36×), JIT from 23.92 to 168.88 µs (7.06×).
 
-Use reachability after folding to compact eligible dead blocks before
-promotion. Recompute affected predecessors and edge arguments. [Rust 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/simplify.rs#L301-L347)
-uses a reachable-block set. Kagari must preserve [closure, Future and native
-import evidence](../crates/kagari-mir/src/passes/dead.rs). Skip an unsafe
-rewrite if retained edges lack legal inputs. Never invent values. Compare
-MIR and Compact with and without the branch, require removal of the private
-object in both, and keep a genuinely escaping object and retained closure
-as controls. A scalar-only loop skipped promotion too but still emitted
-six instructions. Check actual work as well as pass selection.
+Release now reuses SCCP executable blocks after folding. It checks all
+retained successors, then compacts eligible dead blocks with the existing
+removal plan before rebuilding dominance for promotion. [Rust 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/simplify.rs#L301-L347)
+also uses reachable blocks. If any unproven edge or unreachable
+[closure, Future or native import evidence](../crates/kagari-mir/src/passes/dead.rs)
+remains, leave the function to the final mark pass. Never invent inputs.
+`KAGARI_DEV_MIR=folded` reports the rule, outcome, block count and work
+budget in a debug compiler. `main` shows the retained evidence and
+conservative promotion miss.
+
+The [paired fixture](../crates/kagari-compiler/tests/fixtures/folded-branch-promotion.kgr)
+failed before the fix with identical answers but one construction and
+two field reads only in the folded case. Both MIR and round-tripped
+Compact now have zero in both loops. Both functions emit 10 instructions
+and 12 words. Escape and capture controls retain their constructors.
+Twenty MIR cases, six compiler cases, fixture formatting, structure,
+formatting, workspace Clippy and diff checks passed locally. CI owns the
+full matrix.
+
+Repeat the original two standalone sources with `kg build --release
+--overflow-checks on` and `kg inspect`, calling `sum(50003)` from
+`main`. With the same local Release runtime as the queue checkpoint,
+normal GC and cancellation off, medians were 262.30/263.15 µs VM and
+25.44/25.43 µs JIT (baseline/folded). Both emitted 488 native bytes.
+Four fresh processes per variant in balanced order, one warmup and
+five timed batches of six calls, median of process medians. Check routes
+on a separate actor and exclude build, link and observation from timing.
+These measurements show parity for this pair only.
 
 **Checked scalar reuse.** For `q = x / y`, `t = add(q)` and `t + x / y`,
 Compact executes two divisions. Computing both quotients before the call

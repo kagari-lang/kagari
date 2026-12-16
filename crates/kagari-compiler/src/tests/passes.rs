@@ -11,8 +11,9 @@ use kagari_bytecode::{
     program::{CompactProgram, Origin},
     verify::VerifiedCompactProgram,
     wire,
+    word::Opcode,
 };
-use kagari_exec::operations::BinaryOp;
+use kagari_exec::{ids::FunctionRef, operations::BinaryOp};
 use kagari_mir::{
     instruction::{CallTarget, Constant, Instruction, Terminator},
     passes::{OptLevel, PassOptions, PassResult, optimize},
@@ -102,6 +103,66 @@ fn scalar_folding_removes_dead_paths_and_rebuilds_verified_metadata() {
         assert_eq!(block.instructions.len(), block.instruction_scopes.len());
     }
     assert_eq!(function.debug.source, original.functions[0].debug.source);
+}
+
+#[test]
+fn folded_branch_preserves_private_loop_promotion_and_capture_evidence() {
+    let input = common::program_ok(include_str!(
+        "../../tests/fixtures/folded-branch-promotion.kgr"
+    ));
+    let (module, verified) = compile(&input, OptLevel::Release);
+    let work = |name: &str| {
+        let function = module.functions.iter().find(|f| f.name == name).unwrap();
+        let index = verified
+            .program()
+            .functions
+            .iter()
+            .position(|body| body.identity == function.instance)
+            .unwrap();
+        let compact = verified.instructions(FunctionRef::new(index)).unwrap();
+        let mut mir_counts = [0; 3];
+        for op in function.blocks.iter().flat_map(|block| &block.instructions) {
+            match op {
+                Instruction::MakeStruct { .. } => mir_counts[0] += 1,
+                Instruction::ReadAggregateField { .. } => mir_counts[1] += 1,
+                Instruction::MakeClosure { .. } => mir_counts[2] += 1,
+                _ => {}
+            }
+        }
+        let compact_counts = [
+            Opcode::MakeStruct,
+            Opcode::GetStructFieldScalar,
+            Opcode::MakeClosure,
+        ]
+        .map(|opcode| compact.iter().filter(|op| op.opcode == opcode).count());
+        (mir_counts, compact_counts)
+    };
+    let baseline = work("sum");
+    let folded = work("folded");
+    let (escape, compact_escape) = work("escape");
+    let (entry, compact_entry) = work("main");
+    assert_eq!((escape[0], compact_escape[0]), (1, 1));
+    assert_eq!((entry[2], compact_entry[2]), (1, 1));
+
+    let cancel = CancellationToken::default();
+    let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
+    let mut runtime = linked.runtime(Default::default());
+    assert_eq!(runtime.run_entry(&cancel).unwrap().scalar::<i32>(), Some(9));
+    for name in ["sum", "folded"] {
+        let sum = linked.bind::<(i32,), i32>(name).unwrap();
+        for (n, expected) in [(0, 0), (50_003, 1_250_225_009)] {
+            assert_eq!(
+                runtime.call_with_cancel(sum, (n,), &cancel).unwrap(),
+                expected,
+                "{name}({n})"
+            );
+        }
+    }
+    assert_eq!(baseline, ([0; 3], [0; 3]));
+    assert_eq!(
+        folded, baseline,
+        "MIR and Compact [construct, read, capture]"
+    );
 }
 
 #[test]

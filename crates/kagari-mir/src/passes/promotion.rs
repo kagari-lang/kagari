@@ -85,6 +85,11 @@ fn prepare(function: &MirFunction, effort: &mut Effort<'_, '_>) -> Result<Plan, 
     // SCCP can leave unreachable evidence blocks with uninitialized inputs.
     // Edge arity applies even to those blocks; never invent a filler value.
     if tree.rpo().len() != function.blocks.len() {
+        #[cfg(debug_assertions)]
+        effort.work.decision(function, format_args!(
+            "stage=promotion rule=ssa outcome=missed reason=unreachable_predecessors reachable={} blocks={} planning_remaining={}",
+            tree.rpo().len(), function.blocks.len(), effort.remaining
+        ));
         return Err(Stop::Skip);
     }
     let mut plan = placement::place(function, &tree, effort)?;

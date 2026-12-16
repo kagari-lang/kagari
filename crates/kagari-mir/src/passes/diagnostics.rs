@@ -1,7 +1,7 @@
 //! Opt-in compiler diagnostics only. Passes visit a whole module; charge and
 //! time belong to that module, not to any one of the selected functions.
 
-use super::{PassOptions, PassStatistics};
+use super::{PassOptions, PassStatistics, Work};
 use crate::{
     analysis::{FunctionAnalysis, SlotSet},
     function::{MirFunction, MirModule},
@@ -10,11 +10,29 @@ use crate::{
     verify::VerifiedMirModule,
 };
 use std::{
-    env,
+    env, fmt,
     io::{self, Write},
     mem::size_of_val,
     time::Duration,
 };
+
+impl Work<'_> {
+    pub(super) fn decision(&self, function: &MirFunction, detail: fmt::Arguments<'_>) {
+        let Some(trace) = &self.trace else {
+            return;
+        };
+        if trace.selected.iter().any(|(id, _)| *id == function.id) {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "[mir] function={:?} mir_id={} {detail} module_work={} module_limit={}",
+                function.name,
+                function.id.index(),
+                self.used,
+                self.limit
+            );
+        }
+    }
+}
 
 pub(super) struct Trace {
     // Passes preserve function IDs. Compare Display text, not just counts:

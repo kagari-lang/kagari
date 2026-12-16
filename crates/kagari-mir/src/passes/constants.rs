@@ -9,7 +9,7 @@ use crate::{
     function::{BasicBlock, MirFunction, MirModule},
     ids::TempId,
     instruction::{Instruction, MirValue, Terminator},
-    passes::{PassStatistics, Work, scalar::Scalar},
+    passes::{PassStatistics, Work, compaction, dead::RemovalPlan, scalar::Scalar},
     verify::{MirVerificationError, constant_fits},
 };
 use kagari_types::{
@@ -27,8 +27,17 @@ pub(super) fn simplify(
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.charge(0)?;
-    for function in &mut module.functions {
-        Sccp::solve(function, work)?.rewrite(function, statistics, work)?;
+    let mut removals = RemovalPlan::default();
+    for (index, function) in module.functions.iter_mut().enumerate() {
+        let facts = Sccp::solve(function, work)?;
+        let folded = facts.rewrite(function, statistics, work)?;
+        if work.release && folded {
+            removals.after_fold(index, function, &facts.executable_blocks, work)?;
+        }
+    }
+    if !removals.is_empty() {
+        compaction::apply(&mut module.functions, &removals, work)?;
+        statistics.dead_operations_removed += removals.len();
     }
     Ok(())
 }
@@ -315,14 +324,15 @@ impl Sccp {
     }
 
     fn rewrite(
-        self,
+        &self,
         function: &mut MirFunction,
         statistics: &mut PassStatistics,
         work: &mut Work<'_>,
-    ) -> Result<(), MirVerificationError> {
+    ) -> Result<bool, MirVerificationError> {
+        let mut folded = false;
         for (index, block) in function.blocks.iter_mut().enumerate() {
             work.charge(1)?;
-            // Keep untouched dead blocks, including closure/Future construction evidence.
+            // The removal plan checks unreachable blocks for update evidence.
             if !self.executable_blocks[index] {
                 continue;
             }
@@ -349,10 +359,11 @@ impl Sccp {
                 && let Fact::Constant(Scalar::Bool(condition)) = self.facts[cond.temp.index()]
             {
                 select_arm(block, condition);
+                folded = true;
                 statistics.branches_simplified += 1;
             }
         }
-        Ok(())
+        Ok(folded)
     }
 }
 

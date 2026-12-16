@@ -109,6 +109,8 @@ pub(crate) fn optimize_with_budget(
         limit: options.max_work,
         release: options.level == OptLevel::Release,
         cancel,
+        #[cfg(debug_assertions)]
+        trace: None,
     };
     work.charge(0)?;
     let mut statistics = PassStatistics::default();
@@ -116,17 +118,19 @@ pub(crate) fn optimize_with_budget(
         return Ok(PassResult { module, statistics });
     }
     #[cfg(debug_assertions)]
-    let mut trace = Trace::begin(&module, options);
+    {
+        work.trace = Trace::begin(&module, options);
+    }
     let mut raw = module.into_unverified();
 
     // Keep a single pass sequence. In release builds this expands to just the call and `?`.
     macro_rules! pass {
         ($pass:ident::$run:ident($($arg:expr),*)) => {{
             #[cfg(debug_assertions)]
-            let timer = trace.as_mut().map(|trace| (trace, Instant::now()));
+            let timer = work.trace.as_ref().map(|_| Instant::now());
             let result = $pass::$run($($arg),*);
             #[cfg(debug_assertions)]
-            if let Some((trace, start)) = timer {
+            if let (Some(trace), Some(start)) = (work.trace.as_mut(), timer) {
                 trace.pass(stringify!($pass), start.elapsed(), work.used, result.is_ok(), &raw);
             }
             result?
@@ -162,7 +166,7 @@ pub(crate) fn optimize_with_budget(
         pass!(compaction::apply(&mut raw.functions, &removals, &mut work));
     }
     #[cfg(debug_assertions)]
-    let timer = trace.map(|trace| (trace, Instant::now()));
+    let timer = work.trace.take().map(|trace| (trace, Instant::now()));
     let module = verify_local_with_budget(raw, cancel, budget)?;
     #[cfg(debug_assertions)]
     if let Some((trace, start)) = timer {
@@ -177,6 +181,8 @@ struct Work<'a> {
     used: usize,
     limit: usize,
     cancel: &'a CancellationToken,
+    #[cfg(debug_assertions)]
+    trace: Option<Trace>,
 }
 
 impl<'a> Work<'a> {
@@ -188,6 +194,8 @@ impl<'a> Work<'a> {
             limit,
             used: 0,
             cancel,
+            #[cfg(debug_assertions)]
+            trace: None,
         }
     }
 

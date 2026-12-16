@@ -24,6 +24,65 @@ pub(super) struct RemovalPlan {
 }
 
 impl RemovalPlan {
+    /// Before promotion, remove only complete unreachable regions. If a dead
+    /// block owns update evidence, the final mark must trace its operands and
+    /// successors. Promotion cannot invent arguments for those incoming edges.
+    pub(super) fn after_fold(
+        &mut self,
+        index: usize,
+        function: &MirFunction,
+        executable: &[bool],
+        work: &mut Work<'_>,
+    ) -> Result<(), MirVerificationError> {
+        debug_assert_eq!(executable.len(), function.blocks.len());
+        let mut removed = 0;
+        let mut instructions = 0;
+        work.charge(executable.len())?;
+        let mut edits = Vec::with_capacity(executable.len());
+        for (id, block) in function.blocks.iter().enumerate() {
+            work.charge(1)?;
+            if executable[id] {
+                // An unresolved SCCP condition does not prove either successor dead.
+                for target in terminator(block).successors() {
+                    work.charge(1)?;
+                    if !executable[target.index()] {
+                        #[cfg(debug_assertions)]
+                        work.decision(function, format_args!(
+                            "stage=constants rule=prune outcome=missed reason=live_edge block={id} target={}", target.index()
+                        ));
+                        return Ok(());
+                    }
+                }
+                edits.push(BlockEdit::Keep {
+                    dead_parameters: Vec::new(),
+                });
+            } else {
+                for op in &block.instructions {
+                    work.charge(1)?;
+                    if carries_update_evidence(op) {
+                        #[cfg(debug_assertions)]
+                        work.decision(function, format_args!(
+                            "stage=constants rule=prune outcome=missed reason=update_evidence block={id}"
+                        ));
+                        return Ok(());
+                    }
+                }
+                edits.push(BlockEdit::Remove);
+                removed += 1;
+                instructions += block.instructions.len();
+            }
+        }
+        if removed != 0 {
+            #[cfg(debug_assertions)]
+            work.decision(function, format_args!(
+                "stage=constants rule=prune outcome=applied reason=unreachable blocks={removed} instructions={instructions}"
+            ));
+            self.blocks.push((index, edits));
+            self.instructions_in_removed_blocks += instructions;
+        }
+        Ok(())
+    }
+
     /// Number of instructions deleted, including those in discarded blocks.
     pub(super) fn len(&self) -> usize {
         self.instructions.len() + self.instructions_in_removed_blocks
@@ -41,7 +100,7 @@ pub(super) enum BlockEdit {
 }
 
 /// Plan removals on the optimizer's private SSA before rebuilding the seal.
-/// Earlier passes preserve block/slot indexing; only current reachability is needed.
+/// Use current block indices after folding and CFG simplification.
 pub(super) fn find(
     module: &MirModule,
     work: &mut Work<'_>,

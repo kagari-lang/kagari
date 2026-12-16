@@ -439,7 +439,7 @@ fixing it, beginning with [tiered JIT publication](native-execution-architecture
 Incremental publication and the 17-root order control are in place.
 Bounded waiting groups now prioritize resampled roots. Carry memory and
 representative pressure measurements into E.
-The other P0 items are MIR reachability before promotion (B) and forwarded
+MIR reachability before promotion (B) is in place. Next P0 is forwarded
 closure identity independent of dispatch budgets (C). The
 [fast path review](native-execution-architecture-design.md#na05-fast-path-review)
 assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
