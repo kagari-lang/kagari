@@ -706,7 +706,7 @@ impl Execution<'_> {
                 execution.limits,
             )?;
             scratch.refs.resize(refs, GcSlot::NULL);
-            scratch.scalars.resize(scalars, 0);
+            scratch.scalars.expose(scalars);
             execution.write_arguments(&linked.signature.params, arguments, bases)?;
             execution.invoke_native(linked, bases, None, |execution, returned| {
                 let slot = match returned {

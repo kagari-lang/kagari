@@ -119,8 +119,8 @@ impl ParkedChain {
         for value in &self.refs {
             scratch.refs[value.index] = value.slot;
         }
-        scratch.scalars.extend_from_slice(&self.scalars);
-        scratch.scalars.resize(self.top_ends[1], 0);
+        scratch.scalars.expose(self.top_ends[1]);
+        scratch.scalars[..self.scalars.len()].copy_from_slice(&self.scalars);
         for saved in &self.frames {
             let mut frame = saved.frame;
             frame.image = if Arc::ptr_eq(current, &saved.lease) {

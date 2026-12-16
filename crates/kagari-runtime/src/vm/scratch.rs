@@ -1,5 +1,9 @@
 use core::cell::Cell;
-use std::{mem, sync::Arc};
+use std::{
+    mem,
+    ops::{Deref, DerefMut},
+    sync::Arc,
+};
 
 use super::{CallFrame, ExecutionError, Fault, RuntimeLimits, native::guard::GuardScope};
 use crate::{code::CodeLease, heap::GcSlot};
@@ -7,7 +11,7 @@ use crate::{code::CodeLease, heap::GcSlot};
 #[derive(Default)]
 pub(super) struct Scratch {
     pub(super) refs: Vec<GcSlot>,
-    pub(super) scalars: Vec<u64>,
+    pub(super) scalars: ScalarBank,
     pub(super) frames: Vec<CallFrame>,
     /// Exact older frame images, in admission order. The active image
     /// is index zero and does not occupy a slot here.
@@ -20,6 +24,58 @@ pub(super) struct Scratch {
     pub(super) reentry_failure: Option<Arc<ExecutionError>>,
     #[cfg(test)]
     pub(super) fail_frame_growth: bool,
+}
+
+/// Initialized scalar storage and the current frame's visible end.
+/// Scalars are never roots. Verification proves every live read is
+/// preceded by ingress or a definition, including after a frame change.
+#[derive(Default)]
+pub(super) struct ScalarBank {
+    words: Vec<u64>,
+    end: usize,
+}
+
+impl ScalarBank {
+    pub(super) fn capacity(&self) -> usize {
+        self.words.len()
+    }
+
+    /// The raw stage can extend past the visible prefix. Derive its
+    /// pointer from the entire allocation without borrowing that prefix.
+    pub(super) fn as_mut_ptr(&mut self) -> *mut u64 {
+        self.words.as_mut_ptr()
+    }
+
+    #[inline]
+    pub(super) fn expose(&mut self, end: usize) {
+        debug_assert!(end <= self.words.len());
+        self.end = end;
+    }
+
+    fn reserve(&mut self, end: usize, headroom: &mut usize) -> Result<(), Fault> {
+        grow(&mut self.words, end, headroom)?;
+        self.words.resize(self.words.capacity(), 0);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn reserve_for_test(&mut self, additional: usize) {
+        self.reserve(self.end + additional, &mut 0).unwrap();
+    }
+}
+
+impl Deref for ScalarBank {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        &self.words[..self.end]
+    }
+}
+
+impl DerefMut for ScalarBank {
+    fn deref_mut(&mut self) -> &mut [u64] {
+        &mut self.words[..self.end]
+    }
 }
 
 const MAX_POOL_ENTRIES: usize = 8;
@@ -181,17 +237,6 @@ impl Scratch {
         }
     }
 
-    /// Set the scalar bank's length to `end`, zero-filling what it adds.
-    #[inline]
-    pub(super) fn set_scalar_end(&mut self, end: usize) {
-        // A callee's storage is a few words: element pushes stay inline where
-        // `Vec::resize` and `extend` are calls.
-        while self.scalars.len() < end {
-            self.scalars.push(0);
-        }
-        self.scalars.truncate(end);
-    }
-
     /// Reserve absolute physical bank ends and total frame/lease counts. Only
     /// spare capacity may change on failure; callers commit lengths afterward.
     #[inline]
@@ -230,7 +275,7 @@ impl Scratch {
         )?;
         let mut headroom = bytes.checked_sub(required).ok_or(Fault::StackOverflow)?;
         grow(&mut self.refs, refs, &mut headroom)?;
-        grow(&mut self.scalars, scalars, &mut headroom)?;
+        self.scalars.reserve(scalars, &mut headroom)?;
         #[cfg(test)]
         if frames > self.frames.capacity() && mem::take(&mut self.fail_frame_growth) {
             return Err(Fault::AllocationFailure);
@@ -263,7 +308,7 @@ impl Scratch {
     pub(super) fn clear(&mut self) {
         debug_assert!(self.guards.is_empty());
         self.refs.clear();
-        self.scalars.clear();
+        self.scalars.expose(0);
         self.frames.clear();
         self.images.clear();
         self.reentry_floor = 0;
@@ -430,8 +475,7 @@ mod tests {
         let scratch = vm.dedicated.as_mut().unwrap();
         scratch
             .scalars
-            .try_reserve_exact(REUSE_BYTES / size_of::<u64>() + 1)
-            .unwrap();
+            .reserve_for_test(REUSE_BYTES / size_of::<u64>() + 1);
         assert!(!scratch.reusable());
         assert!(matches!(vm.run(entry, &[], &cancel), Ok(Value::Unit)));
         assert!(vm.dedicated.as_ref().unwrap().reusable());
@@ -533,7 +577,7 @@ mod tests {
         };
         assert!(scratch.admits([1, 1], tight));
         // Even independently grown storage counts against the same limit.
-        scratch.scalars.try_reserve_exact(64).unwrap();
+        scratch.scalars.reserve_for_test(64);
         assert!(!scratch.admits([1, 1], tight));
         assert!(matches!(
             scratch.reserve(1, 1, false, tight),
@@ -544,7 +588,7 @@ mod tests {
     #[test]
     fn committed_headroom_is_checked_before_fallible_growth() {
         let mut scratch = Scratch::default();
-        scratch.scalars.try_reserve_exact(16).unwrap();
+        scratch.scalars.reserve_for_test(16);
         let limits = RuntimeLimits {
             bytes: 16 * size_of::<u64>(),
             ..RuntimeLimits::default()

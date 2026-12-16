@@ -783,7 +783,7 @@ impl<'a> Execution<'a> {
             arguments.len(),
         )?;
         self.scratch.refs.resize(refs, GcSlot::NULL);
-        self.scratch.scalars.resize(scalars, 0);
+        self.scratch.scalars.expose(scalars);
         let mut r = frame.ref_base as usize;
         let mut s = frame.scalar_base as usize;
         if let Some(closure) = closure {

@@ -223,7 +223,7 @@ impl Drop for Reentry<'_, '_> {
         scratch.reentry_floor = self.previous_floor;
         scratch.frames.truncate(self.frames);
         scratch.refs.truncate(self.refs);
-        scratch.scalars.truncate(self.scalars);
+        scratch.scalars.expose(self.scalars);
         scratch.images.truncate(self.images);
         scratch.reentry_depth -= 1;
     }

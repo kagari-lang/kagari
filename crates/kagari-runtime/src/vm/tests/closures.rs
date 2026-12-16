@@ -200,7 +200,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
             if op == Opcode::CallClosure {
                 assert!(
                     before
-                        .replace((frame, scratch.refs.clone(), scratch.scalars.clone()))
+                        .replace((frame, scratch.refs.clone(), scratch.scalars.to_vec()))
                         .is_none()
                 );
                 if cancelled {
@@ -248,7 +248,7 @@ fn closure_call_cancellation_and_reservation_failure_leave_staging_unmodified() 
         let after = (
             scratch.frames[0],
             scratch.refs.clone(),
-            scratch.scalars.clone(),
+            scratch.scalars.to_vec(),
         );
         drop(execution);
         assert_eq!(before.unwrap(), after);

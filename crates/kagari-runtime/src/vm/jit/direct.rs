@@ -5,7 +5,7 @@ use super::{Invocation, clear_dead, local_roots};
 use crate::jit_metrics;
 use crate::{
     heap::GcSlot,
-    vm::{CallFrame, Execution, Fault, call::CallHandoff},
+    vm::{CallFrame, Execution, Fault, call::CallHandoff, scratch::ScalarBank},
 };
 use kagari_bytecode::word::Opcode;
 use kagari_exec::{
@@ -13,7 +13,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{JitImage, JitTrap, ScalarWindow, roots::Point},
 };
-use std::{ffi::c_void, mem::MaybeUninit, slice};
+use std::{ffi::c_void, slice};
 
 const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 
@@ -142,7 +142,7 @@ pub(super) unsafe fn publish(
 /// than `base`. Its nonempty input ranges are initialized, ordered,
 /// disjoint and fit the admitted extent at both origins.
 unsafe fn publish_scalars(
-    scalars: &mut Vec<u64>,
+    scalars: &mut ScalarBank,
     staged: *const u64,
     inputs: [ScalarWindow; 2],
     base: usize,
@@ -162,17 +162,15 @@ unsafe fn publish_scalars(
         }
     }
     let len = scalars.len();
-    let added = &mut scalars.spare_capacity_mut()[..end.saturating_sub(len)];
+    scalars.expose(end);
+    let added = &mut scalars[len.min(end)..];
     let mut cursor = 0;
     for input in ranges {
         let start = base + usize::from(input.base);
-        added[cursor..start.saturating_sub(len)].fill(MaybeUninit::new(0));
+        added[cursor..start.saturating_sub(len)].fill(0);
         cursor = (start + usize::from(input.count)).saturating_sub(len);
     }
-    added[cursor..].fill(MaybeUninit::new(0));
-    // SAFETY: the retained prefix was initialized. Every new word was
-    // either copied from a live operand or initialized in a gap above.
-    unsafe { scalars.set_len(end) };
+    added[cursor..].fill(0);
 }
 
 /// Complete a previously materialized child or record an exact trap.
@@ -214,7 +212,7 @@ mod tests {
     use kagari_bytecode::word::{Opcode, Operands, encode};
     use kagari_exec::{abi::native_call::JIT_STATUS_ENGINE_FAULT, jit::JitTrapOrigin};
 
-    use super::{JitTrap, ScalarWindow, finish, publish_scalars};
+    use super::{JitTrap, ScalarBank, ScalarWindow, finish, publish_scalars};
     use crate::{
         code::{
             StagedProgram,
@@ -273,8 +271,12 @@ mod tests {
 
     #[test]
     fn publication_moves_overlapping_inputs_before_initializing_gaps() {
-        let mut scalars = Vec::with_capacity(46);
-        scalars.extend([71, 73]);
+        let mut scalars = ScalarBank::default();
+        scalars.reserve_for_test(46);
+        scalars.expose(46);
+        scalars.fill(99);
+        scalars.expose(2);
+        scalars.copy_from_slice(&[71, 73]);
         let stage = scalars.as_mut_ptr().wrapping_add(1);
         // The first destination is the second source. Neither the high
         // local inputs nor holes around them are in the visible prefix.
@@ -296,6 +298,6 @@ mod tests {
         let inputs = [ScalarWindow::default(), ScalarWindow { base: 0, count: 4 }];
         // SAFETY: all four input words are initialized and admitted.
         unsafe { publish_scalars(&mut scalars, stage, inputs, 3, 7) };
-        assert_eq!(scalars, [71, 11, 13, 11, 13, 17, 19]);
+        assert_eq!(scalars[..], [71, 11, 13, 11, 13, 17, 19]);
     }
 }

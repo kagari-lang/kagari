@@ -229,12 +229,14 @@ fn idle_publication_and_nested_actor_scratch_do_not_change_old_code() {
     assert!(matches!(shared.publish(candidate), Err(Fault::StaleImage)));
     drop(first);
     let mut outer = Loan::take(usize::MAX, [0, 0]);
-    outer.scratch().scalars.push(123);
+    outer.scratch().scalars.reserve_for_test(1);
+    outer.scratch().scalars.expose(1);
+    outer.scratch().scalars[0] = 123;
     assert!(matches!(
         actor.run_named(&helper, &[], &cancel).unwrap(),
         Value::Scalar(19)
     ));
-    assert_eq!(outer.scratch().scalars, [123]);
+    assert_eq!(outer.scratch().scalars[..], [123]);
     assert!(matches!(
         old.run_named(&helper, &[], &cancel).unwrap(),
         Value::Scalar(7)
@@ -499,7 +501,7 @@ fn ref_calls_restore_banks_and_return_roots_before_the_next_allocation() {
             (function, Opcode::LoadImmI) if function == leaf_body => {
                 // Both zero-parameter banks begin after caller locals, not at operand base 0.
                 assert_eq!(scratch.refs, [expected, null, null]);
-                assert_eq!(scratch.scalars, [71, 0]);
+                assert_eq!(scratch.scalars[..], [71, 0]);
             }
             (function, Opcode::MoveToOutScalar) if function == caller_body => {
                 let result = if moves == 0 { null } else { expected };
@@ -630,13 +632,13 @@ fn failed_call_reservations_keep_both_caller_banks_and_frame() {
     let slot = execution.scratch.refs[0];
     execution.scratch.refs[2..].fill(slot);
     execution.scratch.scalars.copy_from_slice(&[71, 0, 71]);
-    execution.scratch.scalars.try_reserve_exact(32).unwrap();
+    execution.scratch.scalars.reserve_for_test(32);
     let saved_refs = execution.scratch.refs.clone();
-    let saved_scalars = execution.scratch.scalars.clone();
+    let saved_scalars = execution.scratch.scalars.to_vec();
     let assert_unchanged = |scratch: &Scratch| {
         assert_eq!(scratch.frames, [frame]);
         assert_eq!(scratch.refs, saved_refs);
-        assert_eq!(scratch.scalars, saved_scalars);
+        assert_eq!(scratch.scalars[..], saved_scalars);
     };
     let call = |execution: &mut Execution<'_>| {
         execution.admit_script_call(
