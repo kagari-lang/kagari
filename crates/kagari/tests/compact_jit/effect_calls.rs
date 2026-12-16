@@ -60,6 +60,7 @@ use std::{
     },
 };
 
+const HOST_URI: &str = "memory:///j05-host-client.kgr";
 const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/j05-host-client.kgr");
 const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/j05-host-provider.kgr");
 const CLOSURE_V1: &str = include_str!("../fixtures/embedding/jit/j05-closure-v1.kgr");
@@ -227,13 +228,30 @@ impl NativeFn for CallerPc {
 
     fn call(ctx: &mut NativeCtx<'_, '_>, (): ()) -> Result<i32, NativeFault> {
         let trace = ctx.capture_backtrace()?;
-        let [child, parent, entry] = trace.frames() else {
-            panic!("expected three suspended script frames: {trace:?}");
+        assert_eq!(trace.omitted_frames(), 0);
+        let expected: &[_] = match trace.frames() {
+            [_, _, _] => &[
+                ("trace_child", "caller_pc()", false),
+                ("trace_parent", "trace_child(next)", false),
+                ("trace_entry", "trace_parent(1)", false),
+            ],
+            [_, _, _, _] => &[
+                ("trace_tail", "caller_pc()", true),
+                ("produce", "trace_tail(2)", false),
+                ("interpreted", "drive(driver, 0, seed)", false),
+                ("through_host", "interpreted(driver, seed)", false),
+            ],
+            _ => panic!("unexpected suspended script frames: {trace:?}"),
         };
-        assert_eq!(child.function().declaration.name(), Some("trace_child"));
-        assert_eq!(parent.function().declaration.name(), Some("trace_parent"));
-        assert_eq!(entry.function().declaration.name(), Some("trace_entry"));
-        Ok(parent.word_pc() as i32)
+        for (frame, &(name, call, elided)) in trace.frames().iter().zip(expected) {
+            assert_eq!(frame.function().declaration.name(), Some(name));
+            assert_eq!(frame.tail_calls_elided(), elided, "{name}");
+            assert_eq!(
+                source_expression(frame.source().unwrap(), HOST_URI, HOST_CLIENT),
+                call
+            );
+        }
+        Ok(trace.frames()[1].word_pc() as i32)
     }
 }
 
@@ -295,13 +313,14 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
     let product = compile_with_provider(
         SourceSession::core(None, &cancel).unwrap(),
         (&contract, HOST_PROVIDER),
-        ("memory:///j05-host-client.kgr", HOST_CLIENT),
+        (HOST_URI, HOST_CLIENT),
         &cancel,
     );
     opcode_pc(&product, "run", Opcode::CallNative);
     opcode_pc(&product, "produce", Opcode::CallNative);
     opcode_pc(&product, "interpreted", Opcode::FormatBuiltin);
     opcode_pc(&product, "produce", Opcode::MakeArrayScalar);
+    let producer_pc = opcode_pc(&product, "produce", Opcode::CallDirect) as i32;
     let second_pc = instructions(&product, "trace_parent")
         .iter()
         .filter(|op| op.opcode == Opcode::CallDirect)
@@ -495,10 +514,20 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         actor
             .call_with_cancel(through_host, (&root, 23), &cancel)
             .unwrap(),
-        24 + 4096 + 23 + 7
+        24 + 4096 + 23 + producer_pc + 7
     );
     let counts = actor.take_backend_observation().unwrap();
-    assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 2, 0));
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (1, 3, 0));
+    // Repeat without observation. The private child publishes at its
+    // first self-tail restart, then captures inside the reentered segment.
+    let before = actor.jit_entries();
+    assert_eq!(
+        actor
+            .call_with_cancel(through_host, (&root, 23), &cancel)
+            .unwrap(),
+        24 + 4096 + 23 + producer_pc + 8
+    );
+    assert_eq!(actor.jit_entries() - before, counted_entries(2, 3));
 }
 
 fn source_expression<'a>(site: &ErrorSource, uri: &str, text: &'a str) -> &'a str {

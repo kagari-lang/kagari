@@ -124,7 +124,11 @@ impl Execution<'_> {
         let mut origin = FaultOrigin::Instruction;
         let result = execution
             .enter_body(index, retained, receiver, arguments)
-            .and_then(|()| execution.run_from(suffix.frames, &mut origin));
+            .and_then(|()| {
+                #[cfg(feature = "jit-dump")]
+                execution.scratch.frames[suffix.frames].mark_reentry();
+                execution.run_from(suffix.frames, &mut origin)
+            });
         result.map_err(|fault| {
             let location = (execution.scratch.frames.len() > suffix.frames)
                 .then(|| execution.location(origin))

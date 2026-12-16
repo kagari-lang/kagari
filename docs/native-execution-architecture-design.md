@@ -3287,6 +3287,37 @@ trap cleanup. Structure, format, fixture format, workspace Clippy
 and diff passed. No performance claim. Mixed-stack diagnostics and
 platform CI remain open.
 
+### NA03 mixed segments at explicit capture
+
+From scratch walk the published script frames once. Preserve their
+actual entry paths for diagnostics. Looking up an installed function
+or a final return address cannot distinguish a private child from
+Runtime fallback at the same word. [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/runtime/traceback.go#L595-L615)
+uses a callback marker to join Go and C unwinding. Kagari needs no
+Rust unwinder. Mark the first admitted frame of each reentry and
+mark JIT or AOT admission and published private children independently.
+Only `jit-dump` writes or reads these markers. The [existing frame](../crates/kagari-runtime/src/vm.rs)
+stays 24 bytes. Both result registers and [linked static slots](../crates/kagari-runtime/src/code/statics.rs)
+fit the low 16 bits. No stack quota or public trace format changed.
+
+Extended the [Host test](../crates/kagari/tests/compact_jit/effect_calls.rs).
+At word 25 the Arm64 producer emits both a direct call and a Runtime
+transfer. After two collections the [diagnostic capture](architecture/runtime/calls.md#capturing-mixed-calls)
+showed a private frame at word 8, a reentered JIT caller at 25, an
+interpreted caller at 12 and the outer JIT frame at 6. With observation
+only the innermost route changed to a JIT entry from Runtime. Checked
+each source expression, elision on the innermost frame alone, zero
+omissions, the caller PC and continued access to an outer array.
+Retained Native capture reported the old closure at epoch 0 and
+its new caller at epoch 1 after publication.
+
+Four ordinary SDK cases, two polled cases and six diagnostic Runtime
+cases passed, including static failure, retained reentry and self-tail
+replacement. Structure, fixture and Rust format, diagnostic and workspace
+Clippy and diff passed. These markers describe synchronous script frames.
+They do not identify machine instruction ranges inside expansions.
+That mapping, AOT transitions and platform CI remain open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

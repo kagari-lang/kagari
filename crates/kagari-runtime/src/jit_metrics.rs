@@ -42,8 +42,14 @@ pub(crate) struct Counters {
 
 pub(crate) struct Scope;
 
+pub(crate) fn enabled() -> bool {
+    env::var_os("KAGARI_JIT_METRICS").is_some()
+}
+
 pub(crate) fn begin() -> Option<Scope> {
-    env::var_os("KAGARI_JIT_METRICS")?;
+    if !enabled() {
+        return None;
+    }
     ACTIVE
         .try_with(|state| {
             let mut current = state.try_borrow_mut().ok()?;

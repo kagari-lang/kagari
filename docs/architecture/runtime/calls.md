@@ -577,6 +577,22 @@ are final. Each invocation
 contains failures inside Rust callbacks. A stopped chain unwinds with
 status alone and its first failure wins.
 
+### Capturing mixed calls
+
+[Explicit capture](../../../crates/kagari-runtime/src/vm/backtrace.rs)
+reads the published script frames through the outermost caller, subject
+to the snapshot bound. The reentry floor limits cleanup. It cannot
+truncate a snapshot. Resolve each word using the frame's own lease.
+Keep only the symbols needed for lazy resolution after the call.
+
+With Runtime's `jit-dump` feature and `KAGARI_JIT_METRICS=1`, each
+explicit capture prints `JIT_STACK` and its innermost-first `JIT_FRAME`
+rows. A JIT or AOT entry marks the start of a segment. A private
+child belongs to its parent's segment. Record synchronous Rust
+reentry independently of the selected execution tier. These markers
+occupy spare bits above the verified result or linked static slot.
+They add no Rust frames to the script trace.
+
 ## Native call, prepared slots and mutable services
 
 An [installed Native leaf](../../../crates/kagari-runtime/src/code/compiled.rs)

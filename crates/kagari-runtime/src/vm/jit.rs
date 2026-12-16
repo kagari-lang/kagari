@@ -275,6 +275,12 @@ impl Execution<'_> {
             NativeTier::Aot => &mut state.aot_entries,
         };
         *total = total.saturating_add(1);
+        #[cfg(feature = "jit-dump")]
+        self.scratch
+            .frames
+            .last_mut()
+            .expect("native entry")
+            .mark_native(tier);
         if let Some(counts) = self.observation.as_deref_mut() {
             let count = match tier {
                 NativeTier::Jit => &mut counts.jit,
