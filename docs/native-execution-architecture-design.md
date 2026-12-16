@@ -3460,6 +3460,69 @@ including the retained case also under counting and cancellation.
 Fixture format, structure, Rust format, workspace Clippy and diff
 passed. Platform and full integration coverage remains in CI.
 
+### NA03 local references at transitions
+
+In the [pair control](#na03-managed-leaf-results) the general caller
+discarded the private result because its plan had no SSA mirrors.
+From scratch use one [placement per home](architecture/runtime/calls.md#same-image-machine-calls)
+for both entries. Merge the returned word with the callback's renewed
+definition. Publish only live writable SSA locals on actual transfers.
+Delete the slot budget and loop-copy exceptions. Keep the independent
+limit on duplicated expansions. [Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/regalloc.go#L41-L69)
+places a spill to dominate its restores, sharing storage across uses.
+Kagari must also expose initialized slots to Rust, which can replace
+their contents. Restore live results from the successful continuation
+map. A suspended caller excludes those results.
+
+Retested against `1de55a545` with the same M1 Max release protocol.
+Four alternating pairs, old 6.669 → 6.542 µs, fresh 2.629 → 2.633 µs.
+Still **2.49×**. Separate counters confirmed two Runtime entries,
+5,000 private calls and no publications or finishes. At 0x7c the
+caller now loads the field from x0 directly. The two binding loads and
+null branches inside the loop remain absent in hand CLIF. NA05 owns
+binding lifetime across the loop. This change does not close that gap.
+
+**Width counterexample.** Keeping every live root in SSA replicated
+earlier objects across each later constructor miss. For 42 distinct
+objects the general entry went from 219 to 1,980 CLIF stores. Reject
+that version. The [projector](../crates/kagari-bytecode/src/native/jit.rs)
+uses the same frame requirement as private admission before call
+substitution. Count exposure over compressed live intervals. Discard
+usage counts after compilation. This static estimate includes cold
+edges and excludes terminal scalar faults and polls. Only liveness
+determines which words must be valid at each transition.
+
+Recreated the JV101 rotation with SDK `run(n: i32)`. Allocate objects
+with mutable x from 1 to 42, add the first of two rotating references'
+fields via a getter, exchange through a temporary, then sum all getters.
+Check 750,903 at n = 500,000. Same machine, compiler, checked release
+and features. Six fresh process groups reversing order. Median of
+seven calls after two warmups. Time load of exported bytes separately
+from execution. Sum dumped machine bytes in a separate build.
+
+| Version | Load ms | Machine bytes | Call µs |
+| --- | ---: | ---: | ---: |
+| Previous | 17.91 | 26,176 | 763.85 |
+| All live in SSA, rejected | 42.06 | 80,732 | 372.31 |
+| By home | 12.88 | 17,312 | 238.98 |
+| Hand CLIF with prebuilt objects and no SDK | — | — | 233.48 |
+
+The previous latch repeatedly spilled the rotation to the machine
+stack. The new loop and control both have one field load, a checked
+add, an induction step and three register moves. The general entry
+now has 216 CLIF stores. For 42 and 84 local array repeats with a
+runtime length of two followed by summing element zero, code was
+5,976/11,856 B before and 5,968/11,860 B after. These effects require
+no outgoing window, so counting only consumers would miss them.
+
+Passed three projection cases including a live result above slot 63,
+15 backend cases and three polled cases including replacement of the
+loop copy in a new bank before restaging. Passed 21 SDK cases and a
+six-case sample under ordinary, counting and cancellation builds
+covering reentry, retention, pending collection and reference workloads.
+Structure, format, workspace Clippy and diff passed. Full integration
+and platform coverage remain in CI. Recheck whole workloads at NA07.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

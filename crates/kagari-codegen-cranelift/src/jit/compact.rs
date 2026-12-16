@@ -123,7 +123,11 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
                 let export = plan.core.filter(|c| body.inherited && !c.framed());
                 let imports = general.unwrap_or(plan).imports.into_boxed_slice();
-                linkage.push((imports, export, body.ssa.local_roots.clone()));
+                linkage.push((
+                    imports,
+                    export,
+                    body.ssa.local_roots.as_ref().map(|facts| facts.map.clone()),
+                ));
                 entries[i] = Some((current, base));
             } else {
                 linkage.push((Box::default(), None, None));

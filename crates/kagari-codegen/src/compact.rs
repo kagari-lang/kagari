@@ -3,10 +3,7 @@ use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    jit::{
-        ArrayBounds, FieldLayout, FieldShape, JitBody, JitImage, JitInstruction, ScalarTerminator,
-        Transfer,
-    },
+    jit::{JitBody, JitImage, ScalarTerminator},
 };
 
 /// Compiles an image of verified Compact bodies for in-process execution.
@@ -60,54 +57,6 @@ pub enum FrameExposure {
 }
 
 impl FrameExposure {
-    /// On a target with direct heap access, classify the selected operation.
-    /// A direct read of an initialized object needs no shadow slot.
-    /// Include every cold edge. A checked variant, text comparison or
-    /// unresolved array bound can transfer to Runtime. Keep writes out
-    /// of terminal expansions until their commit order is represented.
-    pub fn instruction(&mut self, op: &JitInstruction) {
-        match op {
-            JitInstruction::CopyRoot { .. }
-            | JitInstruction::Equal { text: false, .. }
-            | JitInstruction::Field {
-                layout:
-                    FieldLayout {
-                        shape: FieldShape::Struct | FieldShape::Tuple | FieldShape::Cell,
-                        ..
-                    },
-                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
-                ..
-            }
-            | JitInstruction::Array {
-                bounds: ArrayBounds::InRange,
-                transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
-                ..
-            }
-            | JitInstruction::Constant { .. }
-            | JitInstruction::Copy { .. }
-            | JitInstruction::Numeric { .. }
-            | JitInstruction::Hash { .. } => {}
-            JitInstruction::Enum { .. }
-            | JitInstruction::Equal { .. }
-            | JitInstruction::Literal { .. }
-            | JitInstruction::StaticRoot { .. }
-            | JitInstruction::BindArrayLength { .. }
-            | JitInstruction::Array { .. }
-            | JitInstruction::Field { .. }
-            | JitInstruction::StageRoot { .. }
-            | JitInstruction::Call(_)
-            | JitInstruction::Direct(_)
-            | JitInstruction::Dispatch(_)
-            | JitInstruction::Inline(_)
-            | JitInstruction::Primitive { .. }
-            | JitInstruction::Construct(_)
-            | JitInstruction::Allocate(_)
-            | JitInstruction::ArrayRepeat { .. }
-            | JitInstruction::Concat { .. }
-            | JitInstruction::Effect { .. } => *self = Self::DuringCall,
-        }
-    }
-
     /// A poll may observe the full chain, even on an arithmetic-only loop.
     pub fn terminator(&mut self, end: &ScalarTerminator) {
         let exposed = match end {

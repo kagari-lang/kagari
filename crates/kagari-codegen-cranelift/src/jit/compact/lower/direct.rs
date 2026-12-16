@@ -339,6 +339,7 @@ impl BodyLowering<'_> {
         let done = self.builder.create_block();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
         self.builder.switch_to_block(fault);
+        self.publish_roots(site.pc)?;
         self.prepare_outgoing()?;
         let origin = JitTrapOrigin::encode(site.target, site.pc)
             .ok_or_else(|| internal_error("invalid private trap origin"))?;
@@ -467,7 +468,7 @@ impl BodyLowering<'_> {
         }
         let mut inputs = abi::inputs(body, self.vmctx, credit);
         let parent_roots = if credit.is_some() {
-            self.publish_copies()?;
+            self.publish_roots(site.pc)?;
             let roots = self.roots();
             let top = self
                 .builder
@@ -595,6 +596,6 @@ impl BodyLowering<'_> {
             function,
             &[self.runtime, terminal, payload],
         );
-        self.resume(status)
+        self.resume(pc, status)
     }
 }

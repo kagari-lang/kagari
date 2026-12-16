@@ -15,8 +15,10 @@ use kagari_exec::{
         ScalarTerminator::Select,
         ScalarWindow, Selection,
         origins::{Part, Transition},
+        roots::{LocalRoots, Point, RootFacts, Run, Usage},
     },
 };
+use std::sync::Arc;
 
 #[test]
 fn a_private_caller_cannot_change_the_runtime_callback_abi() {
@@ -887,7 +889,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
     ]);
     // The sparse batch has no private entry for the exact target. Replay
     // both banks, including the deferred copy from the loop, at PC 12.
-    let missing = body(vec![
+    let mut missing = body(vec![
         Constant { dst: 7, bits: 31 },
         Direct(Box::new(DirectCall {
             slot: None,
@@ -902,6 +904,57 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             result: JitSlot::Scalar(8),
         })),
     ]);
+    // The trace also observes the three locals at each transfer.
+    // Unlike the unmapped Native call, keep the loop copy in SSA here.
+    // Its renewed value c must reach slot 5 before the overwrite by a.
+    missing.ssa.local_roots = Some(RootFacts {
+        map: Arc::new(LocalRoots {
+            locals: 4,
+            lanes: Box::new([Box::new([
+                Run {
+                    through: Point::before(9),
+                    live: 1,
+                },
+                Run {
+                    through: Point::after(9),
+                    live: 3,
+                },
+                Run {
+                    through: Point::before(12),
+                    live: 7,
+                },
+                Run {
+                    through: Point::before(13),
+                    live: 5,
+                },
+                Run {
+                    through: Point::before(14),
+                    live: 7,
+                },
+            ])]),
+        }),
+        usage: Box::new([
+            Usage {
+                reads: 2,
+                writes: 0,
+                exposures: 7,
+            },
+            Usage {
+                reads: 4,
+                writes: 2,
+                exposures: 4,
+            },
+            Usage {
+                reads: 4,
+                writes: 2,
+                exposures: 5,
+            },
+            Usage {
+                writes: 1,
+                ..Usage::default()
+            },
+        ]),
+    });
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(

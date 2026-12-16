@@ -180,11 +180,10 @@ fn project_with(
         id,
         cancel,
     };
-    let Some((blocks, mut ssa)) = projection.blocks()? else {
+    let Some((blocks, ssa)) = projection.blocks(function.refs.len())? else {
         return Ok(None);
     };
     check(cancel)?;
-    ssa.local_roots = roots::derive(flow, code, function.refs.len(), cancel)?;
     Ok(Some(JitBody {
         inherited: false,
         ssa,
@@ -260,7 +259,10 @@ impl Projection<'_> {
             .then_some(JitInstruction::BindArrayLength { root, length })
     }
 
-    fn blocks(mut self) -> Result<Option<(Vec<JitBlock>, NativeSsa)>, ProjectionError> {
+    fn blocks(
+        mut self,
+        locals: usize,
+    ) -> Result<Option<(Vec<JitBlock>, NativeSsa)>, ProjectionError> {
         let mut starts = BlockStarts {
             starts: vec![None; self.flow.len()],
             pending: VecDeque::new(),
@@ -269,6 +271,11 @@ impl Projection<'_> {
         starts.include(0);
         let mut blocks = Vec::new();
         let mut indexed = false;
+        let mut transfers = if locals == 0 {
+            Vec::new()
+        } else {
+            vec![false; self.code.len()]
+        };
         let mut budget = Budget::new();
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
@@ -317,6 +324,11 @@ impl Projection<'_> {
                 else {
                     return Ok(None);
                 };
+                // Count the original call even if substitution removes its
+                // fast-path transfer. The miss can still run that operation.
+                if locals != 0 {
+                    transfers[index] = projected.requires_frame();
+                }
                 if let JitInstruction::Call(call) = projected {
                     let (op, deferred) = self.plan_call(index, call, &instructions, &mut budget);
                     instructions.truncate(instructions.len() - deferred);
@@ -342,7 +354,8 @@ impl Projection<'_> {
                 terminator,
             });
         }
-        let ssa = self.definitions.finish(&mut blocks, self.cancel)?;
+        let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
+        ssa.local_roots = roots::derive(self.flow, self.code, locals, &transfers, self.cancel)?;
         if indexed && self.flow.creates_arrays {
             extent::derive(&mut blocks, &ssa, self.flow.work, self.cancel)?;
         }

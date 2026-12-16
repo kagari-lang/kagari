@@ -25,8 +25,7 @@ use std::{iter, mem, slice};
 pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
 
-// Bound CLIF variables allocated for a private region or mirrored locals.
-// A machine call needs neither an expanded region nor complete mirrors.
+// Bound duplicated variables when expanding a region.
 const REGION_VARIABLES: usize = 32;
 
 #[derive(Clone, Copy)]
@@ -61,11 +60,6 @@ pub(super) struct Plan {
     /// Stable slots referenced by the general implementation, in table order.
     pub(super) imports: Vec<FunctionRef>,
     pub(super) calls: Vec<(Site, Call)>,
-    /// Physical locals mirrored in SSA. Only the first `copies` entries
-    /// may defer a loop copy until the next observable transfer.
-    mirrors: Vec<u32>,
-    copies: usize,
-    first_reentry: usize,
     scalar_limit_exceeded: bool,
     literals: Option<u32>,
     local: FrameExposure,
@@ -184,77 +178,27 @@ impl Plan {
                 }
             }
         }
-        self.first_reentry = body.blocks.len();
-        for (index, block) in body.blocks.iter().enumerate() {
+        for block in &body.blocks {
             check_cancel(cancel)?;
-            // Before the first possible re-entry, keep all copies eager.
-            // No later block can deliver an unmaterialized root there.
-            let lowest = match block.terminator {
-                ScalarTerminator::Jump { target, .. } => target,
-                ScalarTerminator::Branch { yes, no, .. } => yes.min(no),
-                ScalarTerminator::ForLoop { back, exit, .. } => back.min(exit),
-                // Conservatively include the entire body for a jump table.
-                ScalarTerminator::Switch { .. } => 0,
-                ScalarTerminator::Select(ref select) => {
-                    tables.define(module, select, cancel)?;
-                    select.target.min(select.default)
-                }
-                ScalarTerminator::Return { .. } | ScalarTerminator::Trap { .. } => usize::MAX,
-            };
-            if lowest <= index {
-                self.first_reentry = self.first_reentry.min(lowest);
+            if let ScalarTerminator::Select(select) = &block.terminator {
+                tables.define(module, select, cancel)?;
             }
             self.local.terminator(&block.terminator);
-            let latch = abi::is_latch(&block.terminator);
             for op in &block.instructions {
                 check_cancel(cancel)?;
                 // Direct edges contribute their selected implementation's
                 // effects below. Dispatch always has a Runtime miss.
-                if !matches!(op, JitInstruction::Direct(_)) {
-                    self.local.instruction(op);
+                if !matches!(op, JitInstruction::Direct(_)) && op.requires_frame() {
+                    self.local = FrameExposure::DuringCall;
                 }
-                match op {
-                    JitInstruction::CopyRoot { dst, .. } if latch && !EXECUTION_CANCELLATION => {
-                        self.mirror(body, *dst);
-                    }
-                    // All verified literal indices in this body use one table.
-                    JitInstruction::Literal { owner, .. } => self.literals = Some(*owner),
-                    _ => {}
+                // All verified literal indices in this body use one table.
+                if let JitInstruction::Literal { owner, .. } = op {
+                    self.literals = Some(*owner);
                 }
             }
         }
         self.exposure = self.local;
-        self.copies = self.mirrors.len();
         Ok(())
-    }
-
-    fn mirror(&mut self, body: &JitBody, id: u32) {
-        if self.mirrors.len() < REGION_VARIABLES
-            && let Some(&Home::Root(home)) = body.ssa.homes.get(id as usize)
-            && !self.mirrors.contains(&u32::from(home))
-        {
-            self.mirrors.push(home.into());
-        }
-    }
-
-    // Keep a complete bounded bank for machine callees and acyclic
-    // entries. Loop callers prioritize carried copies, then arguments.
-    // Physical slot numbers do not affect the bound.
-    pub(super) fn mirror_roots(&self, body: &JitBody, mirror: impl FnMut(u32)) {
-        let whole = self.core.is_some() || self.first_reentry == body.blocks.len();
-        if whole && body.refs.len() <= REGION_VARIABLES {
-            (0..body.refs.len() as u32).for_each(mirror);
-        } else {
-            self.mirrors.iter().copied().for_each(mirror);
-        }
-    }
-
-    pub(super) fn delayed_copies(&self, index: usize) -> &[u32] {
-        if index < self.first_reentry {
-            &[]
-        } else {
-            &self.mirrors[..self.copies]
-        }
     }
 
     pub(super) fn route(&self, site: &DirectCall) -> Option<&Call> {
@@ -338,12 +282,7 @@ fn select_expansions<'a>(
 ) -> Result<Pending<'a>, BackendCompileError> {
     let mut remaining = REGION_BUDGET;
     let mut surviving = Vec::new();
-    let ops = body
-        .blocks
-        .iter()
-        .enumerate()
-        .flat_map(|(i, b)| b.instructions.iter().map(move |op| (i, op)));
-    for (index, op) in ops {
+    for op in body.blocks.iter().flat_map(|b| &b.instructions) {
         check_cancel(cancel)?;
         let (sites, dynamic) = match op {
             JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
@@ -392,13 +331,6 @@ fn select_expansions<'a>(
             } else {
                 plans[i].exposure = FrameExposure::DuringCall;
                 surviving.push((site, dynamic));
-            }
-            // Preserve an argument across the call guard, including
-            // partial expansions selected after this pass.
-            if index >= plans[i].first_reentry {
-                for &src in site.deferred_roots(&body.ssa.operands) {
-                    plans[i].mirror(body, src);
-                }
             }
         }
     }
