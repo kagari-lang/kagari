@@ -206,9 +206,6 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
                 ref_base: 2,
                 roots: 2,
             },
-            ends: [4, count.into()],
-            consumed: [4, count.into()],
-            extents: [2, count],
         })));
     let image = CraneliftBackend::for_host()
         .unwrap()
@@ -703,9 +700,6 @@ fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usi
                         count: 2,
                     },
                 },
-                ends: [1, 2],
-                consumed: [1, 2],
-                extents: [1, 2],
             }))],
             terminator: Return {
                 pc: 6,
@@ -960,9 +954,6 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                 deferred: true,
                 ..args
             },
-            ends: [2, 1],
-            consumed: [2, 1],
-            extents: [2, 1],
             result: JitSlot::Scalar(8),
         })),
     ]);

@@ -5760,6 +5760,44 @@ cases, alternate layouts, failures and alias writes passed in ordinary,
 counted and cancellation JIT. Focused backend tests, fixture formatting
 and local gates passed. Broader platform coverage remains CI.
 
+### NA05 selected frame layout and retained baseline
+
+**Decision.** From scratch keep the argument positions in the caller
+and the frame layout in the selected body. Changing a helper's locals
+or outgoing area need not change its signature. Copying both into every
+direct call would make rebinding that edge insufficient. As with the
+[entry adapter](#na05-entry-and-synchronous-return), selection precedes
+physical admission. Kagari must additionally reserve the child's full
+Scratch span but deduct only the displacement through its locals from
+descendant credit. Bytecode verification already bounds each complete
+bank. The Cranelift plan computes both amounts only for surviving framed
+calls. An unrepresentable demand still takes the original call. Expansions
+and root initialization use the selected body's actual root window.
+
+**Baseline at 595e55b25.** M1 Max, Rust 1.100.0, locked workspace
+Release, default parallelism and benchmark features, cancellation off.
+Run the kagari-bench examples `embedding_jit --reload` and
+`raw_cranelift speed_and_size --reload` in four fresh processes each,
+alternating `--reverse`. Take medians within each process after warmup,
+excluding preparation, then across processes. For 5,000 checked calls
+with the same final addition, retained and fresh closures took 8051 and
+2588 ns, paired ratio 3.11 (3.02–3.11), above 1.20. Entry alone cost
+268 and 149 ns. The hand inline, direct and indirect loops took 3828,
+6219 and 6228 ns. These diagnose call costs, not an identical entry ABI.
+Separate `jit-dump` builds with `--check` show the retained loop testing
+bindings and credit and loading the slot before each indirect call.
+The hand indirect loop uses an already selected address. Fresh code
+expands the helper. The retained path does not interpret each iteration.
+Keep the general route and address lost expansion at binding time.
+This layout change alone makes no speed claim.
+
+Nine bytecode projection and fifteen private call, origin and substitution
+tests passed, plus five cancellation-enabled backend cases and five SDK
+entry-count cases including a retained closure trapping in a current
+helper. Wide roots and the 32770-word scalar span remain covered.
+Structure, formatting, workspace all-target Clippy and diff checks passed.
+Full suites and platform matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

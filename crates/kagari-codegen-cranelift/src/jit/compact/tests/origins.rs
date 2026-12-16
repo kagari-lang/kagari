@@ -79,7 +79,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             }],
         })
     };
-    let call = |pc, target, words| {
+    let call = |pc, target| {
         Direct(Box::new(DirectCall {
             scalar_receiver: false,
             slot: (target == 1).then(|| FunctionRef::new(0)),
@@ -97,15 +97,12 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                     count: 1,
                 },
             },
-            ends: [0, words],
-            consumed: [0, 1],
-            extents: [0, words as u16],
         }))
     };
     // Both calls use the original argument after overwriting its home.
-    let caller = |pc, target, words| {
+    let caller = |pc, target| {
         body(
-            vec![Constant { dst: 1, bits: 0 }, call(pc, target, words)],
+            vec![Constant { dst: 1, bits: 0 }, call(pc, target)],
             1,
             pc + 2,
         )
@@ -137,7 +134,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     ];
     let outgoing = usize::from(!EXECUTION_CANCELLATION);
     if !EXECUTION_CANCELLATION {
-        leaf.extend([call(14, 3, 2), Copy { src: 1, dst: 3 }]);
+        leaf.extend([call(14, 3), Copy { src: 1, dst: 3 }]);
         probes.extend([
             (i32::MAX - 1, Route::Current),
             (i32::MAX - 2, Route::Retained),
@@ -147,20 +144,20 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     let leaf = body(leaf, outgoing, 17 + REGION_BUDGET);
     // Forward the original argument over two additional calls. The
     // deepest trap must include each suspended expansion in order.
-    let inner = body(vec![add(21, 2), call(22, 4, 2)], 1, 24);
+    let inner = body(vec![add(21, 2), call(22, 4)], 1, 24);
     let deepest = body(vec![add(31, 3)], 0, 32);
-    let mut middle = caller(8, 2, 1 + outgoing as u32);
+    let mut middle = caller(8, 2);
     middle.as_mut().unwrap().export_leaf = Some(0);
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
             &[
-                caller(3, 1, 2),
+                caller(3, 1),
                 middle,
                 leaf,
                 inner,
-                caller(25, 5, 2),
-                caller(27, 6, 1),
+                caller(25, 5),
+                caller(27, 6),
                 deepest,
             ],
             &CancellationToken::default(),
@@ -332,9 +329,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         }
     }
 
-    let call = |pc, target, bases: [u16; 2], locals: u16, outgoing: u16| {
-        let words = locals + outgoing;
-        let scalars = u16::from(matches!(target, 3 | 6));
+    let call = |pc, target, bases: [u16; 2]| {
         Direct(Box::new(DirectCall {
             scalar_receiver: false,
             slot: None,
@@ -352,9 +347,6 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
                     count: 0,
                 },
             },
-            ends: [u32::from(words), scalars.into()],
-            consumed: [u32::from(locals), scalars.into()],
-            extents: [words, scalars],
         }))
     };
     let body = |local_refs, outgoing_refs, instructions, terminator| {
@@ -447,7 +439,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             JitBlock {
                 parameters: Default::default(),
                 staged_entry: 33,
-                instructions: vec![call(15, 6, [2, 1], 0, 0)],
+                instructions: vec![call(15, 6, [2, 1])],
                 terminator: done(),
             },
             JitBlock {
@@ -500,7 +492,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         instructions: vec![],
         terminator: done(),
     });
-    let mut outer = body(33, 1, vec![call(3, 1, [33, 2], 1, 2)], done()).unwrap();
+    let mut outer = body(33, 1, vec![call(3, 1, [33, 2])], done()).unwrap();
     outer.slots = vec![I32; 2];
     // The second iteration must copy the new root through the same header
     // that carries the index. Only the first iteration sees the ingress tag.
@@ -555,12 +547,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     );
     let bodies = [
         Some(outer),
-        body(
-            1,
-            2,
-            vec![call(5, 2, [1, 0], 40, 0), call(8, 3, [1, 0], 2, 38)],
-            done(),
-        ),
+        body(1, 2, vec![call(5, 2, [1, 0]), call(8, 3, [1, 0])], done()),
         Some(dirty),
         Some(trapping),
         // Enter the same kind of core via C. The first effect relocates
@@ -574,11 +561,11 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
                     inputs: [JitSlot::Empty; 3],
                     output: JitSlot::Empty,
                 },
-                call(4, 2, [1, 0], 40, 0),
+                call(4, 2, [1, 0]),
             ],
             done(),
         ),
-        body(0, 0, vec![call(2, 4, [0, 0], 1, 40)], done()),
+        body(0, 0, vec![call(2, 4, [0, 0])], done()),
         nested,
     ];
     let image = CraneliftBackend::for_host()
