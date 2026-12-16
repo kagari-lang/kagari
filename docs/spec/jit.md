@@ -195,9 +195,10 @@ Host loans and SDK roots. The executing operation retains its inputs
 through their last reads, including any receiver and local array run.
 Protect intermediate roots across further allocations by the same
 operation. On success the verified terminal determines the result slot.
-A private caller may
-take a copy of the selected reference only while the child is pending.
-Protect the result before clearing its source. An internal return must
+A private caller may take a copy of a framed child's selected
+reference only while the child is pending. An unframed leaf can pass
+the selected word directly. Protect the result before clearing its
+source or allowing another transition. An internal return must
 leave the outer entry's sentinel untouched. A materialized child returns
 via Runtime, which resolves references by the actual verified return PC.
 Neither path exposes a reference through the C scalar output.
@@ -212,8 +213,8 @@ establish which edge ran in a different build.
 Backend observation selects the ordinary route. Use it to check
 coverage independently of unobserved execution and timing.
 
-A private read-only leaf without shared staging, reference results,
-polls or stateful transfers needs no additional Scratch frame or bank
+A private read-only leaf without shared staging, polls or stateful
+transfers needs no additional Scratch frame or bank
 space. It can receive opaque references directly. No root word may
 outlive the noncollecting interval without a protected home. Its machine call leaves
 the pending chain and root base untouched. On a terminal trap, publish

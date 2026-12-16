@@ -855,14 +855,6 @@ impl<'a> BodyLowering<'a> {
         self.builder.switch_to_block(next);
     }
 
-    fn result_word(&mut self, slot: JitSlot) -> Result<ir::Value, BackendCompileError> {
-        match slot {
-            JitSlot::Empty => Ok(self.builder.ins().iconst(types::I64, 0)),
-            JitSlot::Scalar(src) => self.read_bits(src),
-            JitSlot::Root(src) => self.load_root(src),
-        }
-    }
-
     // A successful poll preserves the activation. A stateful continuation
     // may have a different bank and new local results even on the cold edge.
     fn resume(&mut self, status: ir::Value) -> Result<(), BackendCompileError> {
@@ -883,8 +875,20 @@ impl<'a> BodyLowering<'a> {
             let pc = self.builder.ins().iconst(self.pointer, pc as i64);
             abi::publish(&mut self.builder, self.vmctx, pc);
         } else {
-            let bits = self.result_word(slot)?;
-            let code = self.builder.ins().iconst(types::I64, pc as i64);
+            let mut control = pc as i64;
+            let bits = match slot {
+                JitSlot::Empty => self.builder.ins().iconst(types::I64, 0),
+                JitSlot::Scalar(src) => self.read_bits(src)?,
+                JitSlot::Root(src) => {
+                    let home = self.flow.root(src)?;
+                    if self.root_base.is_none() {
+                        // The C adapter alone needs the physical destination.
+                        control |= i64::from(home) << 32;
+                    }
+                    self.load_root_at(home)?
+                }
+            };
+            let code = self.builder.ins().iconst(types::I64, control);
             self.builder.ins().return_(&[bits, code]);
         }
         Ok(())

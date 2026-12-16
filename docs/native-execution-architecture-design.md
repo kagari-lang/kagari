@@ -3424,6 +3424,42 @@ cases and 22 SDK cases including replay, GC and Host interaction.
 Fixture format, structure, Rust format, workspace Clippy and diff
 passed. Full platform and integration coverage stays in CI.
 
+### NA03 managed leaf results
+
+From scratch let the selected exit supply its result and home.
+The only failure in a leaf is a [negative status](../crates/kagari-exec/src/jit.rs).
+In its two-word result keep the low control half for the PC. The
+high half can hold a u16 source home on reference success. No extra
+argument, PC search or alternate signature. The [public adapter](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+writes only that slot. Runtime still validates the exact PC, opcode
+and external escape. A private caller takes the word directly. No
+transfer can intervene. Framed code preserves all positive and
+negative statuses. Rebuild private code together.
+
+Repeated the [input experiment](#na03-managed-leaf-inputs) against
+`f34b3222c` with a captured pair containing two cards. Switch
+`pick(pair)` from returning the first card to the second and add
+the selected value outside the call. Same host, toolchain, protocol
+and 35,000 checksum. Old 519.73 → 6.72 µs, fresh 2.68 → 2.69 µs.
+Old/fresh **2.50× (2.49–2.53)**. Hand CLIF with an extra load in
+the caller 4.80 µs. Before, the general caller staged the pair,
+called Runtime at 0x64 and renewed the bank 5,000 times. After,
+two Runtime entries and 5,000 private calls with zero publications
+or finishes. The leaf matches the control's load and return plus
+one movk for the adapter's home. The hot caller still has the
+binding checks and a store/load at 0x78/0x7c. The CLIF join with
+the Runtime miss identifies its result by a bank address, losing
+the returned definition. Revisit reference ownership there before
+adding any local optimization.
+
+Checked [distinct source homes](../crates/kagari-codegen-cranelift/src/jit/compact/tests/origins.rs)
+and unchanged C output. In the retained-key case a stale choice
+adds 1 and a stale getter 17. Only the adopted pair preserves zero.
+Passed 15 backend cases, three polled backend cases and 21 SDK cases,
+including the retained case also under counting and cancellation.
+Fixture format, structure, Rust format, workspace Clippy and diff
+passed. Platform and full integration coverage remains in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

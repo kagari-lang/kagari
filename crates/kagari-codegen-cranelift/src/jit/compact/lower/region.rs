@@ -1,5 +1,5 @@
 //! Substitute bounded control flow before emitting any call protocol.
-//! Speculative misses rejoin the uncommitted call. Complete scalar
+//! Speculative misses rejoin the uncommitted call. Complete read-only
 //! regions instead retain the exact source of a terminal failure.
 use super::{
     BodyLowering,
@@ -254,7 +254,7 @@ impl<'a> BodyLowering<'a> {
                     debug_assert!(yes == next || no == next);
                     let cond = self.condition(condition)?;
                     let Failure::Replay(miss) = failure else {
-                        return Err(internal_error("partial path in scalar expansion"));
+                        return Err(internal_error("partial path in terminal expansion"));
                     };
                     let miss = Edge::plain(miss);
                     let (yes, no) = if yes == next {

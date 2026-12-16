@@ -1149,8 +1149,11 @@ pub struct JitCode {
 /// The host platform register convention takes the context, reference
 /// parameters as opaque i64 carriers in bank order, then
 /// scalar parameters in bank order (Unit and Bool i8, Char i32, other
-/// numerics at slot width). Results are two i64s, payload and control,
-/// as for an unframed same-image call.
+/// numerics at slot width). Results are two i64s, payload and control.
+/// Negative control carries a scalar trap status in its upper half.
+/// Success carries the word PC below and the u16 source slot above
+/// for a reference (zero otherwise). Protect a returned reference
+/// before any stateful transfer.
 pub type JitLeafFn = unsafe extern "C" fn();
 
 /// One selected ordinary target. A missing entry preserves the original

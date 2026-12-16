@@ -16,8 +16,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, Home, InlineBody, InlineCall,
-        InstalledOp, JitBody, JitCapacity, JitInstruction, JitSlot, ScalarPrimitive,
-        ScalarTerminator, Transfer,
+        InstalledOp, JitBody, JitCapacity, JitInstruction, ScalarPrimitive, ScalarTerminator,
+        Transfer,
     },
 };
 use std::{iter, mem, slice};
@@ -351,10 +351,7 @@ fn select_expansions<'a>(
             _ => continue,
         };
         for site in sites {
-            if !EXECUTION_CANCELLATION
-                && let Some(slot) = site.slot
-                && !matches!(site.result, JitSlot::Root(_))
-            {
+            if !EXECUTION_CANCELLATION && let Some(slot) = site.slot {
                 plans[i].imports.push(slot);
             }
             // Untagged arms use the original call. A proven Direct
