@@ -1,4 +1,5 @@
 //! Native compilation boundary for independently checked Compact facts.
+pub mod bounds;
 pub mod effects;
 
 use crate::diagnostic::BackendCompileError;

@@ -22,9 +22,8 @@ use self::{
 };
 use super::{
     abi, banks, check_cancel,
-    column::Tables,
     origins::{Maps, Output},
-    plan::{self, Expansion, InlineLoop, Plan},
+    plan::{self, Compilation, Expansion, InlineLoop, Plan},
 };
 use crate::internal_error;
 use cranelift_codegen::{
@@ -67,7 +66,7 @@ pub(crate) fn define(
         cancel,
         &plan,
         &[],
-        &Tables::default(),
+        &Compilation::default(),
     )?;
     Ok((code.id, code.bounds))
 }
@@ -86,7 +85,7 @@ pub(super) fn define_linked(
     cancel: &CancellationToken,
     plan: &Plan,
     bodies: &[Option<JitBody>],
-    tables: &Tables,
+    compilation: &Compilation,
 ) -> Result<Definition, BackendCompileError> {
     if body.param_count > body.slots.len() || body.ref_count > body.refs.len() {
         return Err(internal_error("Compact JIT parameters exceed slot count"));
@@ -170,7 +169,7 @@ pub(super) fn define_linked(
             .then(Vec::new),
         bodies,
         module,
-        tables,
+        compilation,
         out,
         error,
     };
@@ -328,7 +327,7 @@ struct BodyLowering<'a> {
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
     module: &'a dyn Module,
-    tables: &'a Tables,
+    compilation: &'a Compilation,
     out: Option<ir::Value>,
     error: ir::Block,
 }
@@ -549,7 +548,7 @@ impl<'a> BodyLowering<'a> {
                 let key = self.read_as(select.slot, ValueType::I32)?;
                 let mut edges = SwitchEdges::default();
                 let default = edges.target(self, from, select.default)?;
-                let value = self.tables.read(
+                let value = self.compilation.tables.read(
                     self.module,
                     &mut self.builder,
                     select,

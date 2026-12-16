@@ -56,13 +56,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let module = &mut unsafe { Recording::new(module) }
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
-        let Compilation {
-            plans,
-            tables,
-            stack_order,
-        } = plan::prepare(module, bodies, cancel)?;
+        let compilation = plan::prepare(module, bodies, cancel)?;
         let mut maps = Maps::default();
-        for (i, (body, plan)) in bodies.iter().zip(&plans).enumerate() {
+        for (i, (body, plan)) in bodies.iter().zip(&compilation.plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
                 #[cfg(feature = "jit-dump")]
@@ -91,7 +87,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     cancel,
                     plan,
                     bodies,
-                    &tables,
+                    &compilation,
                 )?;
                 let base = general
                     .then(|| {
@@ -103,7 +99,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                             cancel,
                             &Plan::new(plan.direct_heap),
                             bodies,
-                            &tables,
+                            &compilation,
                         )
                     })
                     .transpose()?;
@@ -121,6 +117,9 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 entries[i] = Some((current, base));
             }
         }
+        let Compilation {
+            plans, stack_order, ..
+        } = compilation;
         let reservations = stack_order
             .into_iter()
             .map(|i| (i, plans[i].reserved_children()));

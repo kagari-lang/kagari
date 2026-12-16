@@ -4498,6 +4498,63 @@ format and local implementation gates passed. CI matrices remain
 pending. Finer effects, loop proofs, scalar replacement and retained
 rebinding remain open in NA05.
 
+### NA05 array guards across joins
+
+The [ordered Bounce loop](#na05-ordered-writes-in-complete-expansions)
+computes a length once, tests the entry and tests the incremented
+index on the backedge. In the 344-byte hand CLIF loop the entry
+and backedge share one unsigned test. Kagari's projection already
+binds the count 100 to definition 102 and records Exact(100) at word
+315. Only installation identifies word 306 as a total length operation.
+Its lowering read the header anyway. Restoring that fact alone still
+left two comparisons with 100 on each trip, both in CLIF and arm64.
+The [bounded CLIF analysis](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+already sees over 11,000 value IDs after lowering 100 constructor
+calls. No change to its 8,192 limit.
+
+**From scratch** keep the full-width comparison linked to both SSA
+operands. [Go 1.27.3 prove](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L1573-L1632)
+relates lengths to their receivers and scopes restrictions to
+[dominating outcomes](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/prove.go#L2261-L2301).
+Here neither branch alone dominates the use. The [shared analysis](../crates/kagari-codegen/src/compact/bounds.rs)
+carries the pair over jumps and renames it simultaneously on entry.
+The two edges supply 105 and 111 to parameter 116. Both compare
+against the length of 102. No assumption about the increment,
+trip count, physical pointer or absence of GC is needed. A missing
+proof on any input retains the checked operation. Only the current
+compilation and the exact defining body can use the resulting PCs.
+A general entry still invokes the original Native adapter.
+
+Same host and checked Release workers as above, baseline df9fae84a,
+warm and cold artifact caches with identical bytes. Four alternating
+Bounce pairs each, three warmups and nine samples, unobserved.
+Reusing only the count regressed 23.34 to 25.01 ms, ratio 1.059
+(1.023–1.133). Same hot operations apart from constant operands and
+the outer entry test, different layout and register assignment.
+Two process differences of 40 vs one sample after two warmups
+gave 372.4 to 371.9 million instructions but 73–75 to 78–82 million
+cycles. The timing cause remains uncertain. With the guard proof
+only the latch compares against 100. The private body shrank
+36,648 to 35,416 bytes. Paired runs 23.28 to 22.90 ms, 0.984
+(0.941–1.036), 372.3 to 356.9 million instructions and overlapping
+cycle ranges. No stable speedup claimed. Same direct entries, objects,
+collections and publications in a separate counted run. Seven-link
+protocol as above, 39.91 to 39.77 ms and 62,648 to 61,416 bytes.
+Storage, CD and Havlak kept their text sizes and median paired
+link ratios within 0.5 percent of parity.
+
+**Checks.** At the proof owner a loop selects both receiver and index.
+Changing only the backedge to test the old receiver or admitting both
+outcomes invalidates the proof. In the SDK a repeated allocation's
+length remains 512 after the count slot reaches 513. Retained the
+out-of-bounds expression check. Ordinary, counted and cancellation
+samples for arrays, Buffer, aliases, publication, pending roots and
+retained calls passed, as did Cranelift columns, substitution, calls
+and origins, fixture format and implementation gates. CI pending.
+Storage compares its index with a constant four and repeats that
+check after a recursive call. Investigate the whole recursive edge
+and the remaining same-home root traffic before adding more proofs.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
