@@ -6818,6 +6818,12 @@ closures and interfaces, debugger, exclusions and cancellation controls.
 Structure, formatting, workspace Clippy and diff checks passed. CI owns
 other targets and the full feature matrix.
 
+**Feature follow-up.** The SDK `compact_jit` test failed to compile with
+`--no-default-features --features source,jit` (E0432). Only the unused
+Host fixture needs the `stdlib` test module. Scope its import and check
+accordingly. The shallow caller and publication test passed with and
+without `stdlib`.
+
 #### NA05-A Nonallocating enum construction
 
 First isolate [Host eligibility](#na05-fast-path-review) on the existing

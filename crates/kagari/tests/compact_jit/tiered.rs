@@ -1,11 +1,8 @@
 //! Keep real Cranelift output suspended across publication. The channels
 //! control ordering independently of compiler speed and machine load.
+use super::{AFTER, BEFORE, URI, compile, counted_entries, opcode_pc, scratch_for};
 #[cfg(feature = "stdlib")]
-use super::release_lowering;
-use super::{
-    AFTER, BEFORE, URI, compile, counted_entries, effect_calls::unused_host_engine, opcode_pc,
-    scratch_for,
-};
+use super::{effect_calls::unused_host_engine, release_lowering};
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::{prepare, standard};
 use kagari::engine::{core_engine, with_tiered_jit};
@@ -449,6 +446,7 @@ fn unrelated_publication_keeps_interpreted_calls_in_their_caller() {
     );
     let cases = [("direct", 42), ("indirect", 41), ("captured", 43)];
     let limits = cases.map(|(name, _)| scratch_for(&product, &[name]));
+    #[cfg(feature = "stdlib")]
     let host = unused_host_engine(&cancel)
         .link(
             VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap(),
@@ -486,6 +484,7 @@ fn unrelated_publication_keeps_interpreted_calls_in_their_caller() {
         }
     };
     check(&program);
+    #[cfg(feature = "stdlib")]
     check(&host);
     publish("unrelated", 40, 1);
     check(&program);
