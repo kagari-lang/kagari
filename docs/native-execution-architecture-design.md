@@ -5533,6 +5533,50 @@ preparation 250.31 / 252.33 ms. Against `9b4e5a6b2` directly, replace
 JIT/VM 1.056/1.016, full 1.022/1.028, clustered 1.018/0.994.
 Keep the residuals open, especially the native first-hit loads.
 
+### NA05 ordinary exits and native load placement
+
+**Decision.** From scratch distinguish permission to move a load from
+work done on a successful path. In the [hand Chain control](#na05-projected-edges-and-expansion-work)
+the branch at 0x60 skips both links loads at 0x64 and 0x68. Kagari
+moved them before the comparison because every backedge needs links.
+That is insufficient on a head hit. Compare
+[LLVM 21.1 MustExecute](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Analysis/MustExecute.cpp#L219-L241)
+which checks whether control can leave before reaching an instruction
+on the first iteration. Here the receiver is independently safe.
+For profitability, include all backedge sources and non-cold exits
+in a common dominator during loop effect analysis. An edge may leave
+several loops. A later load must dominate this point as well as meet
+the existing representation, address, alias and collection rules.
+Cold successors never prove safety. Keep entry evaluation guarded.
+
+**Measurement.** Same [four-pair protocol](#na05-block-arguments-before-first-results)
+against `b3b0963c8`. All 157 collection projections matched. At
+0x6a4 the new hit branches to 0x6e0 past the two loads at 0x6a8 and
+0x6b0. A collision can now reread links. map_chain 4424 → 4344 bytes,
+image 138012 → 137928 bytes. The keys length still has a zero extension
+at 0x68c for the full-width check.
+
+| JIT | Median µs | Paired ratio and range |
+| --- | ---: | ---: |
+| replace | 1.958 / 1.875 | 0.958 (0.957–1.000) |
+| full | 9.625 / 9.458 | 0.985 (0.978–0.987) |
+| clustered | 16.125 / 15.271 | 0.987 (0.908–0.990) |
+| full map_std | 223.35 / 224.48 | 1.006 (0.997–1.031) |
+| reserved vec_std | 5.333 / 5.438 | 1.024 (0.947–1.048) |
+
+Against `9b4e5a6b2`, map_chain replace, full and clustered JIT/VM
+ratios were 1.011/1.041, 1.000/1.026 and 0.997/1.001. The VM cost
+remains open. Eight identical micro inputs, JIT ratios 0.999–1.001,
+native preparation 251.19 / 251.23 ms, 422036 → 422152 bytes.
+vec_iter remains near 66 µs. No general win for deep probes claimed.
+
+**Checks.** The same tagged receiver graph now tests an ordinary
+bypass as well as a cold exit with and without alias writes. Focused
+placement, range and origin tests passed. Counted and cancellation
+SDK cases passed for actual native paths, field stability, writes,
+variant checks, captured cells, bounds, roots and loop exits. Local
+gates passed. CI retains broader suites and other targets.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

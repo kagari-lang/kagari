@@ -24,33 +24,74 @@ pub(super) struct Load {
 
 /// Only a call-free loop preserves the receiver's lifetime. Its header
 /// executes on entry. Later loads additionally need a receiver known
-/// valid before the loop and must participate in every full iteration.
+/// valid before the loop and must run on every ordinary path through it.
 pub(super) fn place(context: &mut Context, loads: &[Load]) {
     if loads.is_empty() {
         return;
     }
-    let effects = loop_effects(context);
+    let facts = loop_facts(context);
     // A moved reference can be the receiver of the next load.
     for load in loads {
-        if let Some(edge) = load.placement(context, &effects) {
+        if let Some(edge) = load.placement(context, &facts) {
             context.func.layout.remove_inst(load.inst);
             context.func.layout.insert_inst(load.inst, edge);
         }
     }
 }
 
+#[derive(Clone, Copy)]
+struct LoopFacts {
+    effect: NativeEffect,
+    // Common dominator of backedge sources and ordinary exit sources.
+    required: Option<Block>,
+}
+
+impl LoopFacts {
+    fn include(&mut self, context: &Context, block: Block) {
+        let dom = &context.domtree;
+        let mut common = self.required.unwrap_or(block);
+        while !dom.block_dominates(common, block) {
+            common = dom.idom(common).expect("reachable blocks share entry");
+        }
+        self.required = Some(common);
+    }
+}
+
 // Classify the emitted loop, including nested loops, after expansion
 // and scalar replacement. A surviving call can end an object's lifetime.
 // Every physical store is a possible alias of a mutable field.
-fn loop_effects(context: &Context) -> SecondaryMap<Loop, NativeEffect> {
+fn loop_facts(context: &Context) -> SecondaryMap<Loop, LoopFacts> {
     let func = &context.func;
     let loops = &context.loop_analysis;
-    let mut effects = SecondaryMap::with_default(NativeEffect::Local);
+    let mut facts = SecondaryMap::with_default(LoopFacts {
+        effect: NativeEffect::Local,
+        required: None,
+    });
     for &block in context.domtree.cfg_rpo() {
         let Some(mut lp) = loops.innermost_loop(block) else {
             continue;
         };
-        let mut effect = effects[lp];
+        // A successful early return can avoid even an admitted, stable
+        // load. Cold failure edges affect profitability only. Safety still
+        // requires the receiver proof and the effect checks on all paths.
+        for next in context.cfg.succ_iter(block) {
+            let mut current = lp;
+            loop {
+                if next == loops.loop_header(current) {
+                    facts[current].include(context, block);
+                    break;
+                }
+                if func.layout.is_cold(next) || loops.is_in_loop(next, current) {
+                    break;
+                }
+                facts[current].include(context, block);
+                let Some(parent) = loops.loop_parent(current) else {
+                    break;
+                };
+                current = parent;
+            }
+        }
+        let mut effect = facts[lp].effect;
         if effect == NativeEffect::Runtime {
             continue;
         }
@@ -64,29 +105,25 @@ fn loop_effects(context: &Context) -> SecondaryMap<Loop, NativeEffect> {
                 effect = NativeEffect::Store;
             }
         }
-        while effect > effects[lp] {
-            effects[lp] = effect;
+        while effect > facts[lp].effect {
+            facts[lp].effect = effect;
             let Some(parent) = loops.loop_parent(lp) else {
                 break;
             };
             lp = parent;
         }
     }
-    effects
+    facts
 }
 
 impl Load {
-    fn placement(
-        &self,
-        context: &Context,
-        effects: &SecondaryMap<Loop, NativeEffect>,
-    ) -> Option<Inst> {
+    fn placement(&self, context: &Context, facts: &SecondaryMap<Loop, LoopFacts>) -> Option<Inst> {
         let func = &context.func;
         let dom = &context.domtree;
         let loops = &context.loop_analysis;
         let block = func.layout.inst_block(self.inst)?;
         let lp = loops.innermost_loop(block)?;
-        match effects[lp] {
+        match facts[lp].effect {
             NativeEffect::Local => {}
             NativeEffect::Store if self.stable => {}
             NativeEffect::Store | NativeEffect::Runtime => return None,
@@ -100,7 +137,7 @@ impl Load {
             if !dom.is_reachable(at) || !dom.block_dominates(at, entry) {
                 return None;
             }
-            if !dom.block_dominates(block, latch(context, header, entry)?) {
+            if !dom.block_dominates(block, facts[lp].required?) {
                 return None;
             }
         }
