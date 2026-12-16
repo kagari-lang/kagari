@@ -12,6 +12,35 @@ actors, and `Program::into_shared` provisions a live installation whose actors
 observe compatible publication. Each actor owns its heap, Host capabilities,
 static cells, tasks and limits. Import resolution performs no initialization.
 
+## Reload scope
+
+**Decision for live installations.** The installation fixes the official
+Core, Alloc and Std definitions and implementations, Rust Native providers,
+Host registrations and Rust layouts. Upgrading this infrastructure requires
+a new installation. Host state can still change and capabilities can expire.
+Every other script package, including third-party dependencies and shared
+business libraries, follows the same compatible publication rules. There is
+no package annotation, manifest switch or per-dependency opt-out.
+
+This boundary applies to source, package graphs, applications and native
+successors. Interpreter and JIT actors follow their installation. Static AOT
+rejects all successors. Reloadable AOT uses the same boundary subject to
+[entry requirements](aot.md#build-load-and-publication). Execution tier,
+fallback and the availability of source files do not change eligibility.
+
+An update may demand a new application of a fixed generic, such as
+`Vec<NewPlayer>`, without changing its definition. Preserve previously
+required applications. A fixed generic can still invoke replaceable user
+code. In `players.iter().for_each(action)`, a closure created as `action`
+before publication keeps its body and captures. After adoption its ordinary
+`damage()` call selects the new business implementation.
+
+**Enforcement status.** Source edits already exclude packaged foundation
+documents. Uniform verification of fixed implementations across complete
+artifact replacements remains [pending](../native-execution-architecture-design.md#fixed-infrastructure-across-updates).
+Until that check lands, code generation must independently justify any
+assumption that survives a change of image.
+
 ## Live installations and call selection
 
 One linked program establishes the installation identity. `SharedProgram`
@@ -56,6 +85,7 @@ remains deferred; releasing final actual owners is not proof that R13 is impleme
 
 ## Compatible declaration changes
 
+The following changes apply to [reloadable script packages](#reload-scope).
 Compatibility preserves every existing named declaration contract, including private,
 unused and generic declarations, while admitting checked additions. It is not whole
 artifact equality, public ABI equality alone or a test of currently live values.

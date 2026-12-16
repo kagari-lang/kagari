@@ -8,6 +8,7 @@ use kagari_stdlib::portable;
 use std::{fs, path::Path};
 
 const FIXTURES: &[&str] = &[
+    "array_operations/ordinary/range_values_iterate_lazily_and_preserve_integer_width.kgr",
     "associated_constants/defaults_overrides_and_generic_static_access_share_the_const_evaluator.kgr",
     "associated_constants/generic_impls_and_all_scalar_constant_types_execute.kgr",
     "associated_constants/inherited_constants_are_static_only.kgr",

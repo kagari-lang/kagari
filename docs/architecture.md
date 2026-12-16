@@ -44,10 +44,11 @@ Its default `source` feature enables virtual-source compilation, while an
 independent no-default-features product loads validated `.kbc` or `.kapp` without frontend
 or native/AOT dependencies. SDK `web` is an independent platform capability,
 forwarding the browser measurement clock without changing deterministic script
-inputs. Both source and artifact-only Web products explicitly enable `cancellation`
-on Runtime and Std, and on the SDK when present; this is not the default policy
-for independent native consumers. Unsupported native loading reports an explicit
-capability error. See the [Web feature manifest](../crates/kagari-web/Cargo.toml).
+inputs. The [Web manifest](../crates/kagari-web/Cargo.toml) leaves automatic
+execution cancellation off by default for both products. Its opt-in feature
+forwards to Runtime, Std and the SDK when present. Other dependencies can still
+enable the [shared execution policy](spec/execution.md#opt-in-execution-cancellation).
+Unsupported native loading reports an explicit capability error.
 
 Script integer identities are fixed width on every host. Standard lengths,
 indices and logical counters use `u64`; actual Rust storage positions remain

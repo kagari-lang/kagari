@@ -2851,8 +2851,9 @@ second allocation, nor evidence that GC dominates the chains.
 scalar, use `ReturnScalar` and test the tag in the caller. This removes the
 value from the root set. It may not reduce frame bytes or execution time: both
 carriers are already one word and the interpreter still dispatches operations.
-Test [the scalar ABI candidate](enum-layout-design.md#stage-3-candidate-compiler-owned-scalar-enum-abi)
-before adding a wider carrier or general niche machinery.
+Measure [scalar transport](value-layout-design.md#one-word-values-and-niches)
+independently of wider values. The [active sequence](value-layout-design.md#delivery-sequence)
+starts with direct managed payloads.
 
 1. **P0:** freeze Stage 2 as the baseline. Pair identical sources and call graphs
    under the same pinned procedure. Separate local construct/match from a real

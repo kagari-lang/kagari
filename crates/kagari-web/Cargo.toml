@@ -10,13 +10,18 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["source"]
 source = ["dep:kagari", "kagari/source", "kagari/stdlib", "dep:kagari-source"]
+cancellation = [
+    "kagari?/cancellation",
+    "kagari-runtime/cancellation",
+    "kagari-stdlib/cancellation",
+]
 
 [dependencies]
 kagari-base.workspace = true
 kagari-bytecode.workspace = true
-kagari-stdlib = { workspace = true, features = ["cancellation"] }
-kagari = { workspace = true, default-features = false, optional = true, features = ["cancellation"] }
-kagari-runtime = { workspace = true, features = ["cancellation"] }
+kagari-stdlib.workspace = true
+kagari = { workspace = true, default-features = false, optional = true }
+kagari-runtime.workspace = true
 kagari-types.workspace = true
 kagari-source = { workspace = true, optional = true }
 serde.workspace = true

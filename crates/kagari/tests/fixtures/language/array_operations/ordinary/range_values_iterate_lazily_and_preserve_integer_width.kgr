@@ -10,6 +10,11 @@ fn upper<R: RangeBounds<u64>>(range: R) -> Bound<u64> {
     range.end_bound()
 }
 
+fn endpoint(trace: [i32], digit: i32, value: u8) -> u8 {
+    trace[0] = trace[0] * 10 + digit;
+    value
+}
+
 fn main() -> i32 {
     val qualified: foundation::Range<u8> = identity(1u8..4u8);
     val bound: foundation::Bound<u8> = qualified.start_bound();
@@ -39,11 +44,16 @@ fn main() -> i32 {
     }
     var count = 0u64;
     var maximum = 0u8;
-    for n in 254u8..=255u8 {
+    val trace = [0];
+    for n in endpoint(trace, 1, 254u8)..=endpoint(trace, 2, 255u8) {
         count += 1;
         maximum = n;
+        if n == 255u8 {
+            continue;
+        }
+        trace[0] = trace[0] * 10 + 3;
     }
-    if count != 2u64 || maximum != 255u8 {
+    if count != 2u64 || maximum != 255u8 || trace[0] != 123 {
         return 0;
     }
     var wide = 0u64;
@@ -56,14 +66,8 @@ fn main() -> i32 {
     if wide != 2u64 {
         return 0;
     }
-    var open = 0i16;
-    for n in 10i16..{
-        open = n;
-        if n == 11i16 {
-            break;
-        }
-    }
-    if open != 11i16 {
+    val open = 10i16..;
+    if open.start_bound() != Bound::Included(10i16) || open.end_bound() != Bound::Unbounded {
         return 0;
     }
     42

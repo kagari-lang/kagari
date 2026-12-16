@@ -175,6 +175,13 @@ verified Compact fallback, installed Host contracts and retained generations.
 
 ## Call selection and live updates
 
+Apply the [installation boundary](spec/module-activation.md#reload-scope)
+to native and bytecode successors alike. Static and Reloadable remain the
+only update modes. A fixed library definition permits reuse only for proven
+dependencies. An inlined user callback or trait method still depends on its
+selected body. Validate those dependencies before using specialized code.
+Keep admission independent of source and compiler availability.
+
 | Operation | Static AOT | Reloadable AOT |
 | --- | --- | --- |
 | Ordinary script call | Direct call or inline when the target and type environment are proven fixed. | Select from the actor's adopted image. Use an embedded target only while its assumptions hold. |
@@ -274,6 +281,13 @@ reordering. Benchmark the policy change separately from backend gains.
 ## Runtime and optimization boundaries
 
 ### Entry, calls and faults
+
+Follow [general value layout](value-layout-design.md#frames-calls-and-returns)
+as each signature is enabled. Preserve logical components, active roots and
+the distinction between an `Err` payload and a failed execution status.
+Use the protected result area at shared boundaries. Choose private LLVM
+returns within an exact native contract. Verify the layout dependency in
+the image and loader. Keep the scalar bring-up independent of wider results.
 
 Reuse the [native entry ABI](spec/jit.md#runtime-abi-and-safepoints).
 Every public entry accepts the scoped execution context and scalar arguments,

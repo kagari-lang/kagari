@@ -1,9 +1,10 @@
-// Package main runs local Go ports of the AWFY micro cases at official sizes.
+// Package main runs local Go ports of the AWFY cases at official sizes.
 package main
 
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"time"
@@ -70,6 +71,11 @@ func main() {
 		"bounce":       {1500, runBounce},
 		"storage":      {1000, runStorage},
 		"storage-refs": {1000, runRefs},
+		"json":         {100, runJSON},
+		"richards":     {100, runRichards},
+		"deltablue":    {12000, runDeltaBlue},
+		"cd":           {250, runCD},
+		"havlak":       {1500, runHavlak},
 	}
 	if coldWidth != 0 {
 		cases = map[string]benchmark{"storage-refs": {200, runRefs}}
@@ -77,6 +83,17 @@ func main() {
 	b, ok := cases[name]
 	if !ok || b.input != size {
 		panic("unknown case or wrong input")
+	}
+	if name == "json" {
+		exe, err := os.Executable()
+		if err != nil {
+			panic(err)
+		}
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "rap.json"))
+		if err != nil {
+			panic(err)
+		}
+		rapInput = string(data)
 	}
 	invoke := func() {
 		if !b.run(size) {

@@ -694,11 +694,13 @@ new build-fingerprint framework.
 
 **Validation plan:** regenerate Core then Std because old images contain Poll;
 exercise small, distinct allocation/GC-root and native return scenarios. Verify
-both default and opt-in cancellation execution using isolated consumers to avoid
-Cargo feature unification by the Web dependency. Web explicitly enables
-cancellation for source and artifact-only modes. Native lowering checks must
-prove default loop/return code has no cancellation helper calls and both modes
-preserve exact fault/result PCs. AOT rejects mode mismatches before loading.
+both default and opt-in execution using isolated consumers. Check Web source
+and artifact-only graphs with cancellation off by default and explicitly on.
+Require Runtime, Exec and Std in all four graphs and the SDK only with source.
+Check actual resolved features and keep artifact-only builds frontend-free.
+Verify that default loop and return code contains no cancellation helpers.
+Both modes must preserve the exact fault and result PCs. AOT rejects mode
+mismatches before loading.
 Run focused tests plus workspace Clippy, structure, formatting and diff checks;
 full workspace and exhaustive backend/platform matrices remain CI-only. No
 speedup is claimed without a separate matched measurement.
@@ -2319,7 +2321,7 @@ generation and storage checks. Keep dynamic protections intact.
 **Propagation and diagnostics.** Option (6.60×) and Result (18.74×) both
 constructed 175,010 enums and made 175,011 direct calls. Option construction
 via construct_tail covered 788/4,004 samples. Measure temporary control
-flow values and calls separately from diagnostic work. [Enum layout](enum-layout-design.md#result-error-origin-ownership)
+flow values and calls separately from diagnostic work. [General value layout](value-layout-design.md#result-propagation-and-adapters)
 owns any representation migration.
 
 In 50,003 iterations, 25,001 failures produced 75,003 MakeResultErr,
@@ -3051,7 +3053,7 @@ numeric conversion and actual Try carrier allocation still cost time.
 The measured 41.38 to 20.98 ms Result reduction preserves the original
 stack. It does not justify removing checked conversions or suppressing
 diagnostics for handled values. Dedicated enum representation work
-remains with [enum layout](enum-layout-design.md). No Native, Vec/Map,
+remains with [general value layout](value-layout-design.md). No Native, Vec/Map,
 machine backend or language-wide performance conclusion follows.
 
 Final integration sampling with runtime cancellation enabled passed

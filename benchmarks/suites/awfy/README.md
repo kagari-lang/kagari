@@ -164,10 +164,12 @@ not a final report. No checkpoint publishes a freeze or refreshes a reference.
 
 ## Local Go comparison
 
-The [Go controls](go/README.md) cover the nine micro cases at their
-official sizes and check the same results in fresh processes. Report
-them separately from the 14-case suite. The pointer-slot Storage layout
-and its untaken branch experiment have separate invocations and scores.
+The [Go controls](go/README.md) cover all nine micro and five macro
+cases at official sizes. Add `--java` to the local Go driver to rotate
+Go, HotSpot and a checked JIT worker in fresh processes. Report these
+local ports separately from the official Lua-relative score. The
+pointer-slot Storage layout and its untaken branch experiment have
+separate invocations and scores.
 
 ## Native transfers and managed storage
 
