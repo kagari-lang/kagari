@@ -1,6 +1,6 @@
 mod aliases;
 
-use super::{PassStatistics, Work, apply};
+use super::{Layouts, PassStatistics, Work, apply};
 use crate::{
     debug::{MirFunctionDebugMetadata, MirLexicalScope},
     function::{BasicBlock, MirCarrier, MirFunction, MirModule, MirTemp},
@@ -142,7 +142,8 @@ fn transform(module: MirModule) -> (MirModule, PassStatistics) {
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
     let mut statistics = PassStatistics::default();
     let mut work = Work::checked(&cancel, true, 10_000);
-    apply(&mut module, &mut statistics, &mut work).unwrap();
+    let layouts = Layouts::new(&module.structures, &module.enumerations, &mut work).unwrap();
+    apply(&mut module.functions, &layouts, &mut statistics, &mut work).unwrap();
     (
         verify_mir(module, &cancel).unwrap().into_unverified(),
         statistics,

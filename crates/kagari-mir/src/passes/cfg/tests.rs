@@ -144,7 +144,11 @@ fn module(blocks: Vec<BasicBlock>, types: &[ValueType], return_type: ValueType) 
 fn run(raw: MirModule) -> VerifiedMirModule {
     let cancel = CancellationToken::default();
     let mut raw = verify_mir(raw, &cancel).unwrap().into_unverified();
-    apply(&mut raw, &mut Work::checked(&cancel, true, 10_000)).unwrap();
+    apply(
+        &mut raw.functions,
+        &mut Work::checked(&cancel, true, 10_000),
+    )
+    .unwrap();
     verify_mir(raw, &cancel).unwrap()
 }
 
@@ -153,7 +157,7 @@ fn sweep(checked: VerifiedMirModule) -> VerifiedMirModule {
     let mut work = Work::checked(&cancel, true, 10_000);
     let removals = dead::find(&checked, &mut work).unwrap();
     let mut raw = checked.into_unverified();
-    compaction::apply(&mut raw, &removals, &mut work).unwrap();
+    compaction::apply(&mut raw.functions, &removals, &mut work).unwrap();
     verify_mir(raw, &cancel).unwrap()
 }
 
@@ -232,6 +236,15 @@ fn threads_both_same_target_arms_through_a_parameter_permutation() {
     assert_eq!(checked.functions[0].blocks.len(), 3);
     assert_eq!(checked.functions[0].entry, BlockId::new(2));
 
+    let threaded = &checked.functions[0].blocks;
+    assert_eq!(
+        threaded[2].edge_arguments,
+        [vec![int(2), int(2), int(1)], vec![int(2), int(1), int(2)]]
+    );
+    assert_eq!(threaded[1].parameters, [int(8), int(9), int(10)]);
+
+    // The sweep forwards the common first argument, keeping the
+    // permutation and the exact use of the eliminated parameter.
     let checked = sweep(checked);
     let body = &checked.functions[0];
     assert_eq!(body.blocks.len(), 2);
@@ -244,9 +257,13 @@ fn threads_both_same_target_arms_through_a_parameter_permutation() {
     assert_eq!(entry.terminator_span, Some(Span::new(20, 24)));
     assert_eq!(
         entry.edge_arguments,
-        [vec![int(2), int(2), int(1)], vec![int(2), int(1), int(2)]]
+        [vec![int(2), int(1)], vec![int(1), int(2)]]
     );
-    assert_eq!(body.blocks[0].parameters, [int(8), int(9), int(10)]);
+    assert_eq!(body.blocks[0].parameters, [int(9), int(10)]);
+    assert!(matches!(
+        body.blocks[0].instructions[0],
+        I::Binary { op: BinaryOp::Add, lhs, rhs, .. } if lhs == int(2) && rhs == int(9)
+    ));
 }
 
 #[test]

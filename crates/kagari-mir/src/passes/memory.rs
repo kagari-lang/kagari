@@ -1,14 +1,14 @@
 //! Forward successful evaluations without moving their checks or effects.
 use super::{PassStatistics, Work, compaction, constants};
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule, dominance::BlockDominance},
+    function::{BasicBlock, MirFunction, dominance::BlockDominance},
     ids::TempId,
     instruction::{AggregateFieldRef, Constant, Instruction, MirValue, Reuse, Terminator},
     verify::MirVerificationError,
 };
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
-    layout::{EnumVariantLayout, StructFieldLayout},
+    layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
     operations::BinaryOp,
     slots::SemanticSlots,
 };
@@ -26,12 +26,39 @@ mod tests;
 type LayoutKey<'a> = (&'a DefinitionId, &'a [Ty]);
 
 #[derive(Default)]
-struct Layouts<'a> {
+pub(super) struct Layouts<'a> {
     enums: HashMap<LayoutKey<'a>, &'a [EnumVariantLayout]>,
     structs: HashMap<LayoutKey<'a>, (usize, &'a [StructFieldLayout])>,
 }
 
-impl Layouts<'_> {
+impl<'a> Layouts<'a> {
+    pub(super) fn new(
+        structures: &'a [StructLayout],
+        enumerations: &'a [EnumLayout],
+        work: &mut Work<'_>,
+    ) -> Result<Self, MirVerificationError> {
+        let mut layouts = Layouts::default();
+        for layout in enumerations {
+            work.charge(1)?;
+            layouts
+                .enums
+                .entry((&layout.declaration, &layout.arguments))
+                .or_insert(&layout.variants);
+        }
+        for (index, layout) in structures.iter().enumerate() {
+            work.charge(1)?;
+            layouts
+                .structs
+                .entry((&layout.declaration, &layout.arguments))
+                .or_insert((index, &layout.fields));
+        }
+        Ok(layouts)
+    }
+
+    pub(super) fn stable(&self, field: &AggregateFieldRef) -> bool {
+        self.field(field).is_some_and(|(_, layout)| !layout.mutable)
+    }
+
     fn field(&self, field: &AggregateFieldRef) -> Option<(Location, &StructFieldLayout)> {
         let (owner, fields) = self
             .structs
@@ -43,31 +70,17 @@ impl Layouts<'_> {
 /// Rewrite previously verified SSA. Reverify before publishing the result, and
 /// discard the edited module if work accounting or cancellation fails.
 pub(super) fn apply(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
+    layouts: &Layouts<'_>,
     statistics: &mut PassStatistics,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    let mut layouts = Layouts::default();
-    for layout in &module.enumerations {
-        work.charge(1)?;
-        layouts
-            .enums
-            .entry((&layout.declaration, &layout.arguments))
-            .or_insert(&layout.variants);
-    }
-    for (index, layout) in module.structures.iter().enumerate() {
-        work.charge(1)?;
-        layouts
-            .structs
-            .entry((&layout.declaration, &layout.arguments))
-            .or_insert((index, &layout.fields));
-    }
     // Edits preserve instruction positions until constructor compaction.
-    let removals = constructors::apply(&mut module.functions, &layouts, statistics, work)?;
-    for function in &mut module.functions {
-        forward(function, &layouts, statistics, work)?;
+    let removals = constructors::apply(functions, layouts, statistics, work)?;
+    for function in &mut *functions {
+        forward(function, layouts, statistics, work)?;
     }
-    compaction::apply(module, &removals, work)?;
+    compaction::apply(functions, &removals, work)?;
     statistics.dead_operations_removed += removals.len();
     Ok(())
 }

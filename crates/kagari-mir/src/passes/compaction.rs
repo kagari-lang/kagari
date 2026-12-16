@@ -1,6 +1,6 @@
 //! Stable, aligned deletion of instructions, parameters and blocks.
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule},
+    function::{BasicBlock, MirFunction},
     ids::BlockId,
     instruction::{MirValue, Terminator},
     passes::{
@@ -13,24 +13,24 @@ use crate::{
 /// Mutate only unpublished MIR, using the exact grouped output of `dead::find`.
 /// Errors may leave raw blocks partially compacted; the caller must discard them.
 pub(super) fn apply(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
     removals: &RemovalPlan,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
-    apply_instructions(module, &removals.instructions, work)?;
+    apply_instructions(functions, &removals.instructions, work)?;
     for (index, edits) in &removals.blocks {
-        compact_cfg(&mut module.functions[*index], edits, work)?;
+        compact_cfg(&mut functions[*index], edits, work)?;
     }
     // Only surviving operands need rewriting. Block IDs may change, but SSA IDs do not.
     for (index, aliases) in &removals.rewrites {
-        copies::rewrite(&mut module.functions[*index], aliases, work)?;
+        copies::rewrite(&mut functions[*index], aliases, work)?;
     }
     Ok(())
 }
 
 // Consume existing groups directly without sorting or per-block scratch.
 fn apply_instructions(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
     mut removals: &[(usize, usize, usize)],
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
@@ -41,7 +41,7 @@ fn apply_instructions(
             end += 1;
         }
         compact_block(
-            &mut module.functions[function].blocks[block],
+            &mut functions[function].blocks[block],
             removals[..end].iter().rev().map(|&(_, _, index)| index),
             work,
         )?;

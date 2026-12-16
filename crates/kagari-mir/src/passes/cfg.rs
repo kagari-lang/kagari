@@ -1,6 +1,6 @@
 //! Simplify verified SSA edges while preserving entry and loop boundaries.
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule},
+    function::{BasicBlock, MirFunction},
     ids::BlockId,
     instruction::{MirValue, Terminator},
     passes::{
@@ -19,17 +19,17 @@ mod tests;
 /// blocks whose bodies were moved. The caller must verify the edited module
 /// before using its facts or planning the ordinary, evidence-aware dead sweep.
 pub(super) fn apply(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.charge(0)?;
     let mut removals = RemovalPlan::default();
-    for (index, function) in module.functions.iter_mut().enumerate() {
+    for (index, function) in functions.iter_mut().enumerate() {
         if let Some(edits) = simplify(function, work)? {
             removals.blocks.push((index, edits));
         }
     }
-    compaction::apply(module, &removals, work)
+    compaction::apply(functions, &removals, work)
 }
 
 fn simplify(

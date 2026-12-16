@@ -1,11 +1,13 @@
-//! Hoist unobservable scalar literals into existing natural-loop preheaders.
-use super::Work;
+//! Hoist scalar literals and guaranteed stable reads out of natural loops.
+use super::{Work, memory::Layouts};
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule},
+    function::{BasicBlock, MirFunction},
+    ids::BlockId,
     instruction::{Constant, Instruction, Terminator},
     verify::MirVerificationError,
 };
 use kagari_base::span::Span;
+use std::{collections::HashSet, mem};
 
 #[cfg(test)]
 mod tests;
@@ -13,17 +15,22 @@ mod tests;
 /// Edit previously verified SSA. The caller must discard it on error and
 /// reverify it before consuming any execution, liveness or debug facts.
 pub(super) fn apply(
-    module: &mut MirModule,
+    functions: &mut [MirFunction],
+    layouts: &Layouts<'_>,
     work: &mut Work<'_>,
 ) -> Result<(), MirVerificationError> {
     work.charge(0)?;
-    for function in &mut module.functions {
-        hoist(function, work)?;
+    for function in functions {
+        hoist(function, layouts, work)?;
     }
     Ok(())
 }
 
-fn hoist(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerificationError> {
+fn hoist(
+    function: &mut MirFunction,
+    layouts: &Layouts<'_>,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
     let search = LoopSearch::new(function, work)?;
     if search.candidates.is_empty() {
         return Ok(());
@@ -45,17 +52,20 @@ fn hoist(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerif
     for &(header, preheader) in &search.candidates {
         work.charge(1)?;
         let destination = &function.blocks[preheader];
-        // Rotation can leave a guarded entry to a single-block loop.
-        // Its only other predecessor is itself. Release may speculate
-        // literals across the guard without extending them across a nest.
-        match terminator(destination) {
-            Terminator::Jump(target) if target.index() == header => {}
-            Terminator::Branch { .. }
-                if work.release
-                    && predecessors[header].len() == 2
-                    && predecessors[header].contains(&header) => {}
+        // Literal speculation across a guard should not extend a
+        // literal's lifetime over a nested loop. Guaranteed reads stay
+        // on the taken edge and need no speculation.
+        let literals = match terminator(destination) {
+            Terminator::Jump(target) if target.index() == header => true,
+            Terminator::Branch {
+                then_block,
+                else_block,
+                ..
+            } if work.release && then_block != else_block => {
+                predecessors[header].len() == 2 && predecessors[header].contains(&header)
+            }
             _ => continue,
-        }
+        };
         // The emitter takes the function-entry point's span from the first op.
         if preheader == entry
             && destination.instructions.is_empty()
@@ -74,13 +84,21 @@ fn hoist(function: &mut MirFunction, work: &mut Work<'_>) -> Result<(), MirVerif
         )? {
             continue;
         }
-        for &source in &members.blocks {
-            work.charge(1)?;
-            let [source, destination] = function
-                .blocks
-                .get_disjoint_mut([source, preheader])
-                .expect("preheader is outside the loop");
-            hoist_block(source, destination, scope, work)?;
+        if literals {
+            for &source in &members.blocks {
+                work.charge(1)?;
+                let [source, destination] = function
+                    .blocks
+                    .get_disjoint_mut([source, preheader])
+                    .expect("preheader is outside the loop");
+                hoist_block(source, destination, scope, work)?;
+            }
+        }
+        if work.release {
+            let count = members.stable_prefix(function, layouts, work)?;
+            if count != 0 {
+                move_prefix(function, header, preheader, count, work)?;
+            }
         }
     }
     Ok(())
@@ -163,6 +181,59 @@ struct LoopMembers {
 }
 
 impl LoopMembers {
+    // The only loop-defined inputs available at header entry are
+    // its block parameters. Later inputs can also name an earlier
+    // result in the prefix. A frame home needs a separate write check.
+    fn stable_prefix(
+        &self,
+        function: &MirFunction,
+        layouts: &Layouts<'_>,
+        work: &mut Work<'_>,
+    ) -> Result<usize, MirVerificationError> {
+        let header = &function.blocks[self.blocks[0]];
+        let mut end = 0;
+        for (i, op) in header.instructions.iter().enumerate() {
+            work.charge(1)?;
+            match op {
+                Instruction::LoadLocal { .. } => {}
+                Instruction::ReadAggregateField { field, .. } if layouts.stable(field) => {
+                    end = i + 1
+                }
+                _ => break,
+            }
+        }
+        if end == 0 {
+            return Ok(0);
+        }
+        let mut written = HashSet::new();
+        for &index in &self.blocks {
+            work.charge(1)?;
+            for op in &function.blocks[index].instructions {
+                work.charge(1)?;
+                if let Instruction::StoreLocal { local, .. } = op {
+                    written.insert(*local);
+                }
+            }
+        }
+        let mut varying = HashSet::new();
+        for parameter in &header.parameters {
+            work.charge(1)?;
+            varying.insert(parameter.temp);
+        }
+        let mut count = 0;
+        for (i, op) in header.instructions[..end].iter().enumerate() {
+            work.charge(1)?;
+            match op {
+                Instruction::LoadLocal { local, .. } if !written.contains(local) => {}
+                Instruction::ReadAggregateField { base, .. } if !varying.contains(&base.temp) => {
+                    count = i + 1
+                }
+                _ => break,
+            }
+        }
+        Ok(count)
+    }
+
     fn collect(
         &mut self,
         header: usize,
@@ -203,6 +274,64 @@ impl LoopMembers {
 
 fn terminator(block: &BasicBlock) -> &Terminator {
     block.terminator.as_ref().expect("verified terminator")
+}
+
+// Split only the edge that enters the loop. Preserve the header's
+// incoming tuple, the checked reads' spans and scopes, and every latch.
+// New blocks contain no writes and are never candidates for this sweep.
+fn move_prefix(
+    function: &mut MirFunction,
+    header: usize,
+    preheader: usize,
+    count: usize,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    let blocks = &mut function.blocks;
+    work.charge(3 * blocks[header].instructions.len() + 1)?;
+    let next = BlockId::new(blocks.len());
+    let from = &mut blocks[preheader];
+    let destination = if let Some(Terminator::Branch {
+        then_block,
+        else_block,
+        ..
+    }) = &mut from.terminator
+    {
+        let (edge, target) = if then_block.index() == header {
+            (0, then_block)
+        } else {
+            (1, else_block)
+        };
+        debug_assert_eq!(target.index(), header);
+        let jump = Terminator::Jump(mem::replace(target, next));
+        let args = mem::take(&mut from.edge_arguments[edge]);
+        let scope = from.terminator_scope;
+        blocks.push(BasicBlock {
+            parameters: Vec::new(),
+            edge_arguments: [args, Vec::new()],
+            instructions: Vec::new(),
+            instruction_spans: Vec::new(),
+            instruction_scopes: Vec::new(),
+            terminator: Some(jump),
+            terminator_span: None,
+            terminator_scope: scope,
+        });
+        next.index()
+    } else {
+        preheader
+    };
+    let [source, destination] = blocks
+        .get_disjoint_mut([header, destination])
+        .expect("distinct loop entry");
+    destination
+        .instructions
+        .extend(source.instructions.drain(..count));
+    destination
+        .instruction_spans
+        .extend(source.instruction_spans.drain(..count));
+    destination
+        .instruction_scopes
+        .extend(source.instruction_scopes.drain(..count));
+    Ok(())
 }
 
 fn hoist_block(
