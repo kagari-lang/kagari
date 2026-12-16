@@ -149,7 +149,7 @@ impl Execution<'_> {
         let [ref_count, scalar_count] = future_input_counts(body);
         let upcoming = self.heap.upcoming_future_bytes(ref_count, scalar_count)?;
         // SAFETY: the capture window and all active frame edges remain in Scratch.
-        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
+        unsafe { self.poll_heap(upcoming) }?;
         let refs = &self.scratch.refs[r..r + ref_count];
         let scalars = &self.scratch.scalars[s..s + scalar_count];
         self.check_parkable(refs, false)?;
@@ -378,7 +378,7 @@ impl Execution<'_> {
         let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: the running (possibly just restored) banks hold all live
             // frame edges. The Rust text and builder do not borrow the heap.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
+            unsafe { self.poll_heap(upcoming_bytes) }
         })
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,

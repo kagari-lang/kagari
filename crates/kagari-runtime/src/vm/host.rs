@@ -190,7 +190,7 @@ impl Execution<'_> {
         let upcoming = self.heap.upcoming_host_handle_bytes();
         // SAFETY: all live managed inputs are in the active banks or registered
         // roots. The validated capability does not borrow the managed heap.
-        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
+        unsafe { self.poll_heap(upcoming) }?;
         Ok(self.heap.alloc_host_handle(handle)?)
     }
 
@@ -254,7 +254,7 @@ impl Execution<'_> {
         let mut builder = StringBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: all live managed operands are in the active banks; the
             // returned String and its pending builder are both Rust-owned.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
+            unsafe { self.poll_heap(upcoming_bytes) }
         })
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,

@@ -5,37 +5,28 @@ use crate::jit_metrics;
 use std::ffi::c_void;
 
 use kagari_bytecode::word::Opcode;
-use kagari_exec::{abi::native_call::JIT_STATUS_OK, jit::JitImage, roots::Point};
+use kagari_exec::abi::native_call::JIT_STATUS_OK;
 
 use crate::vm::{
-    Execution, Fault, FaultOrigin, dispatch::FrameEffect, jit::Invocation, roots::ShadowRoots,
+    Execution, Fault, FaultOrigin, dispatch::FrameEffect, jit::Invocation, roots::RootSite,
 };
 
 pub(super) unsafe extern "C" fn native_effect(runtime: *mut c_void, pc: usize) -> i32 {
     // SAFETY: this entry owns the activation. Generated code has published
     // all input slots and released borrowed addresses before the callback.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    let image = state.image;
     state.helper(|execution, origin| {
-        execution.run_jit_effect(image, pc, origin)?;
+        execution.run_jit_effect(pc, origin)?;
         Ok(JIT_STATUS_OK)
     })
 }
 
 impl Execution<'_> {
-    fn run_jit_effect(
-        &mut self,
-        image: Option<&JitImage>,
-        pc: usize,
-        origin: &mut FaultOrigin,
-    ) -> Result<(), Fault> {
+    fn run_jit_effect(&mut self, pc: usize, origin: &mut FaultOrigin) -> Result<(), Fault> {
         let frame = *self.scratch.frames.last().expect("native effect frame");
         let lease = self.frame_lease(frame).clone();
         let body = lease.body(frame.body).expect("admitted native effect body");
-        let frame = self.publish_pc(body.exec_pc(pc));
-        // Only at entry. A multi-stage effect can publish new roots of
-        // its own before collecting again, e.g. concatenation parts.
-        ShadowRoots::native(image, frame, Point::before(pc as u32)).apply(self.scratch);
+        let frame = self.publish_site(body.exec_pc(pc), RootSite::Inputs);
         let instruction = *body.record(frame.pc);
         #[cfg(feature = "jit-dump")]
         jit_metrics::helper(

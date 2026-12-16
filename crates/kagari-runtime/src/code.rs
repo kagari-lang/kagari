@@ -595,7 +595,7 @@ impl StagedProgram {
             .and_then(|slot| slots.stable_to_body[slot.index()])
             .map(|body| FunctionRef::new(body.index() as usize));
         let mut projected = code.project(&product, cancel)?;
-        let mut call_roots = code.call_roots(&product, &projected, cancel)?;
+        let mut local_roots = code.local_roots(&product, &projected, cancel)?;
         let VerifiedCompactParts {
             mut program,
             layouts,
@@ -691,7 +691,7 @@ impl StagedProgram {
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
                     parks,
-                    roots: call_roots[i].take(),
+                    roots: local_roots[i].take(),
                     tail_calls: &self_tail_calls[i],
                 },
                 BodyLink {
@@ -969,7 +969,7 @@ pub(super) struct ClosureSite {
 pub(super) struct PreparedFunc {
     pub(super) inline_action: Option<InlineAction>,
     pub(super) local_refs: usize,
-    pub(super) call_roots: Option<Arc<LocalRoots>>,
+    pub(super) local_roots: Option<Arc<LocalRoots>>,
     pub(super) local_scalars: usize,
     /// Physical reference and scalar spans, including outgoing storage.
     /// Each is the sum of a verified local count and a u16 outgoing count.
@@ -1012,7 +1012,7 @@ impl PreparedFunc {
     ) -> Result<Self, LinkError> {
         let wire = facts.wire;
         let inline_target = facts.inline_target.take();
-        let call_roots = facts.roots.take();
+        let local_roots = facts.roots.take();
         let closure = facts.closure;
         let entry_pc = closure.map_or(0, |entry| entry.entry_pc());
         let mut aggregate_sites = Vec::new();
@@ -1207,7 +1207,7 @@ impl PreparedFunc {
                 }
             }),
             local_refs: body.refs.len(),
-            call_roots,
+            local_roots,
             local_scalars: body.scalars.len(),
             bank_extents: [
                 body.refs.len() + usize::from(body.max_out_refs),

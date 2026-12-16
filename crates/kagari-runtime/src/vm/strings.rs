@@ -7,7 +7,7 @@ use std::fmt::{self, Write};
 use crate::heap::{GcError, GcHeap, GcSlot, storage::StringBuilder};
 
 use super::{
-    CallFrame, Execution, Fault, check_execution_cancel, poll_heap,
+    CallFrame, Execution, Fault, check_execution_cancel,
     text::{compare_utf8, write_debug_string, write_scalar},
 };
 
@@ -77,7 +77,7 @@ impl Execution<'_> {
             // SAFETY: every input stays in the verified frame; formatting has
             // finished its heap loans and the output is still Rust-owned.
             // Even a zero budget must check whether collection is due.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
+            unsafe { self.poll_heap(upcoming_bytes) }
         })
     }
 
@@ -158,11 +158,15 @@ impl Execution<'_> {
             parts,
             separator,
             count,
-            roots: &self.scratch.refs,
             cancel: self.cancel,
         };
-        if let Some(class) = self.heap.page_string_class(len) {
-            input.poll_allocation(self.heap, class.bytes)?;
+        let class = self.heap.page_string_class(len);
+        let mut poll = |bytes| {
+            // SAFETY: the verified inputs and complete banks remain live throughout the join.
+            unsafe { self.poll_heap(bytes) }
+        };
+        if let Some(class) = class {
+            poll(class.bytes)?;
             // SAFETY: the inputs remain rooted after admission. Filling only
             // borrows the heap and cannot collect the reserved output slot.
             return unsafe {
@@ -171,12 +175,10 @@ impl Execution<'_> {
                 })
             };
         }
-        let mut builder =
-            StringBuilder::new_with_poll(len, |bytes| input.poll_allocation(self.heap, bytes))
-                .map_err(|fault| match fault {
-                    Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
-                    fault => fault,
-                })?;
+        let mut builder = StringBuilder::new_with_poll(len, poll).map_err(|fault| match fault {
+            Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
+            fault => fault,
+        })?;
         input.fill(self.heap, |text| builder.push(text))?;
         Ok(self.heap.finish_string(builder)?)
     }
@@ -198,17 +200,10 @@ struct StringJoin<'a> {
     parts: GcSlot,
     separator: Option<GcSlot>,
     count: usize,
-    roots: &'a [GcSlot],
     cancel: &'a CancellationToken,
 }
 
 impl StringJoin<'_> {
-    fn poll_allocation(&self, heap: &mut GcHeap, upcoming_bytes: usize) -> Result<(), Fault> {
-        // SAFETY: verified live locals include the parts and separator, and
-        // the root bank covers all other execution edges.
-        unsafe { poll_heap(heap, self.roots, upcoming_bytes) }
-    }
-
     fn fill(&self, heap: &GcHeap, mut push: impl FnMut(&str)) -> Result<(), Fault> {
         for index in 0..self.count {
             if index != 0 {
@@ -344,12 +339,13 @@ mod tests {
             )
         }
         .unwrap();
-        let roots = [parts];
+        let image = StagedProgram::link(verify(empty_product("join_copy")), &cancel).unwrap();
+        let mut scratch = Scratch::default();
+        scratch.refs.push(parts);
         let input = super::StringJoin {
             parts,
             separator: Some(separator.slot()),
             count,
-            roots: &roots,
             cancel: &cancel,
         };
         let expected = vec![text.as_str(); count].join("|");
@@ -361,7 +357,8 @@ mod tests {
         assert!(heap.fail_mark_growth, "copying must not attempt collection");
         assert_eq!(heap.live_bytes(), before);
         assert!(matches!(
-            input.poll_allocation(&mut heap, 0),
+            // SAFETY: the bank holds the only managed input, parts.
+            unsafe { scratch.poll_heap(&mut heap, &image.image.code, 0) },
             Err(Fault::Heap(GcError::AllocationFailure))
         ));
         assert!(!heap.fail_mark_growth);

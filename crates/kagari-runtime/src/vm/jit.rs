@@ -34,8 +34,8 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitImage, JitTrap,
-        JitTrapOrigin, JitVmCtx, PollSite,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitTrap, JitTrapOrigin,
+        JitVmCtx, PollSite,
     },
 };
 use kagari_types::{
@@ -276,7 +276,6 @@ impl Execution<'_> {
         let slots = cap(self.scratch.scalars.capacity()) - outgoing_base;
         let refs = cap(self.scratch.refs.capacity()) - ref_out;
         let mut state = Invocation {
-            image: Some(image),
             banks: self.jit_banks(),
             execution: self,
             stopped: None,
@@ -589,8 +588,6 @@ impl Execution<'_> {
 #[repr(C)]
 struct Invocation<'run, 'vm> {
     banks: JitBanks,
-    // All active and pending maps belong to this exact compilation batch.
-    image: Option<&'run JitImage>,
     execution: &'run mut Execution<'vm>,
     stopped: Option<Stopped>,
 }
@@ -630,7 +627,6 @@ impl Invocation<'_, '_> {
                             count,
                             self.banks.staged,
                             inputs,
-                            self.image,
                             self.execution,
                         )?;
                     }
@@ -798,10 +794,9 @@ unsafe extern "C" fn native_call(
     // SAFETY: as for `native_poll`. The caller retains its own native stack
     // window and out pointer without exposing either to a nested call.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
-    let image = state.image;
     state.helper(|execution, origin| {
         // SAFETY: this PC identifies the verified caller's live scalar window.
-        match unsafe { execution.call_from_jit(image, pc, args, origin) }? {
+        match unsafe { execution.call_from_jit(pc, args, origin) }? {
             None => Ok(JIT_STATUS_TAIL),
             Some(Returned::Unit | Returned::Ref(_)) => Ok(JIT_STATUS_OK),
             Some(Returned::Scalar(bits)) => {
@@ -816,7 +811,6 @@ unsafe extern "C" fn native_call(
 #[cfg(test)]
 pub(super) fn invoke_poll_for_test(execution: &mut Execution<'_>, site: PollSite) -> i32 {
     let mut state = Invocation {
-        image: None,
         banks: execution.jit_banks(),
         execution,
         stopped: None,
@@ -861,7 +855,6 @@ pub(super) unsafe fn invoke_effect_for_test(
     // SAFETY: the test admits the scalar input in the active frame.
     unsafe { scalars.add(usize::from(slot)).write(value) };
     let mut state = Invocation {
-        image: None,
         banks,
         execution,
         stopped: None,

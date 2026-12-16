@@ -92,6 +92,11 @@ fn fixture() -> (CompactProgram, [u32; 2], usize) {
                 target: target as u32,
             },
         );
+        // The same replacement is live only in the middle frame.
+        // Both original call sites must use their own continuation.
+        if index == caller {
+            emit(body, Opcode::MoveToOutRef, Operands::Ab { a: 2, b: 0 });
+        }
         emit(body, Opcode::ReturnRef, Operands::A { a: 1 });
         pc
     });
@@ -192,15 +197,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         let array = execution.scratch.refs[6];
         assert_eq!(
             execution.scratch.refs,
-            [
-                replacement,
-                null,
-                replacement,
-                null,
-                null,
-                input_slot,
-                array
-            ]
+            [null, null, replacement, null, null, input_slot, array]
         );
         let scalars = &execution.scratch.scalars;
         assert_eq!(&scalars[..4], [COUNT, COUNT, 0, COUNT]);
@@ -215,7 +212,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             .unwrap();
         assert_eq!(
             execution.scratch.refs,
-            [replacement, null, replacement, array, null, null]
+            [null, null, replacement, array, null, null]
         );
         assert_eq!(execution.heap.scoped_base(), scope + 1);
         assert_eq!(execution.heap.scoped_slot(scope), owner);
@@ -227,7 +224,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         assert_eq!(unsafe { execution.heap.scalars(owner) }.unwrap(), [0]);
         assert_eq!(
             execution.scratch.refs,
-            [replacement, array, null, null, null, null, null, null]
+            [null, array, null, null, null, null, null, null]
         );
         assert_eq!(execution.scratch.scalars[..], [COUNT, COUNT]);
     });

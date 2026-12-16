@@ -4,7 +4,6 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
     verify::VerifiedCompactProgram,
-    word::Opcode,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -142,9 +141,9 @@ impl CodePreparation<'_> {
         bodies.map_err(|error| LinkError::Jit(JitPreparationError::Compile(error.to_string())))
     }
 
-    /// The suspended caller owns the map, regardless of the selected
-    /// child. Native preparation already derived it for the same body.
-    pub(super) fn call_roots(
+    /// Each synchronous body owns one map for every engine. Borrow the
+    /// projection's or mounted entry's map when already available.
+    pub(super) fn local_roots(
         &self,
         product: &VerifiedCompactProgram,
         projected: &[Option<JitBody>],
@@ -154,14 +153,7 @@ impl CodePreparation<'_> {
         for (i, body) in product.program().functions.iter().enumerate() {
             poll(cancel)?;
             let wire = FunctionRef::new(i);
-            if body.refs.is_empty()
-                || body.is_async
-                || !product
-                    .instructions(wire)
-                    .expect("verified body")
-                    .iter()
-                    .any(|op| op.opcode == Opcode::CallDirect)
-            {
+            if body.refs.is_empty() || body.is_async {
                 maps.push(None);
                 continue;
             }

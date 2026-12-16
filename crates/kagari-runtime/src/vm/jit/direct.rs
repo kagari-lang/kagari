@@ -5,21 +5,15 @@ use super::Invocation;
 use crate::jit_metrics;
 use crate::{
     heap::GcSlot,
-    vm::{
-        CallFrame, Execution, Fault,
-        call::CallHandoff,
-        roots::{clear_dead, local_roots},
-        scratch::ScalarBank,
-    },
+    vm::{CallFrame, Execution, Fault, call::CallHandoff, roots::RootSite, scratch::ScalarBank},
 };
 use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{JitImage, JitTrap, ScalarWindow},
-    roots::Point,
+    jit::{JitTrap, ScalarWindow},
 };
-use std::{ffi::c_void, slice};
+use std::ffi::c_void;
 
 const _: () = assert!(align_of::<CallFrame>() >= align_of::<u32>());
 
@@ -38,7 +32,6 @@ pub(super) unsafe fn publish(
     count: usize,
     staged: *const u64,
     inputs: [ScalarWindow; 2],
-    image: Option<&JitImage>,
     e: &mut Execution<'_>,
 ) -> Result<(), Fault> {
     let scratch = &mut *e.scratch;
@@ -56,7 +49,7 @@ pub(super) unsafe fn publish(
         // written at the low end leaves at least one word at the high
         // end per remaining spare slot, preserving all unread PCs.
         let pc = unsafe { sites.add(i).read() };
-        caller.pc = from.exec_pc(pc as usize);
+        caller.publish(from.exec_pc(pc as usize), RootSite::Suspended);
         let op = from.record(caller.pc);
         let (index, bases, result) = match op.opcode() {
             Opcode::CallDirect => {
@@ -93,18 +86,6 @@ pub(super) unsafe fn publish(
         let (frame, next, skipped) = handoff
             .direct_frame(scratch, index, body, result)
             .ok_or(Fault::InvalidEntry)?;
-        // The receiver has selected the target and the child owns the
-        // inputs. Clear dead locals before the first possible collection.
-        // Never extend these masks into a descendant's overlapping bank.
-        if let Some(roots) = local_roots(image, caller.body) {
-            let start = caller.ref_base as usize;
-            let base = scratch.refs.as_mut_ptr().wrapping_add(start);
-            // SAFETY: the admitted caller initialized all local roots.
-            // A pending prefix can extend into spare storage. Publication
-            // owns it exclusively until the callback resumes generated code.
-            let locals = unsafe { slice::from_raw_parts_mut(base, from.local_refs) };
-            clear_dead(locals, roots, Point::suspended(pc));
-        }
         // A child tail may already contain its running descendant's inputs.
         for slot in skipped {
             // SAFETY: admission bounds the base and all preceding slots.
@@ -250,7 +231,6 @@ mod tests {
             execution.enter(entry, &[]).unwrap();
             let caller = execution.scratch.frames[0];
             let mut state = Invocation {
-                image: None,
                 banks: execution.jit_banks(),
                 execution,
                 stopped: None,

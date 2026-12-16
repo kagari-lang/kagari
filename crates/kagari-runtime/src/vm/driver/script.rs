@@ -118,7 +118,7 @@ impl Execution<'_> {
         // SAFETY: the complete running banks retain the scope and cold Future.
         // Admit Task + Ok as a bounded batch; admission and publication below
         // must not collect between either allocation and its root registration.
-        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
+        unsafe { self.poll_heap(upcoming) }?;
         let runtime = self.tasks.as_deref_mut().expect("validated scope runtime");
         runtime.admit_script(
             self.heap,

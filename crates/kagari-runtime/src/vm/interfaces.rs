@@ -10,9 +10,8 @@ use crate::{
 };
 
 use super::{
-    CallFrame, Execution, Fault, Scratch,
+    CallFrame, Execution, Fault,
     call::{CallPrefix, ScriptCall},
-    roots::ShadowRoots,
 };
 
 pub(super) enum InterfaceDispatch {
@@ -21,19 +20,11 @@ pub(super) enum InterfaceDispatch {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum InterfaceMode<'a> {
+pub(super) enum InterfaceMode {
     /// Interpreter in the active image, with no observers or native tier.
     Batch,
     Interpreter,
-    Native(ShadowRoots<'a>),
-}
-
-impl InterfaceMode<'_> {
-    fn transferred(self, scratch: &mut Scratch) {
-        if let Self::Native(roots) = self {
-            roots.apply(scratch);
-        }
-    }
+    Native,
 }
 
 impl Execution<'_> {
@@ -149,7 +140,7 @@ impl Execution<'_> {
         &mut self,
         caller: CallFrame,
         instruction: &PreparedInstruction,
-        mode: InterfaceMode<'_>,
+        mode: InterfaceMode,
     ) -> Result<InterfaceDispatch, Fault> {
         self.check_cancel()?;
         let receiver = instruction.a();
@@ -192,7 +183,6 @@ impl Execution<'_> {
                     linked.argument_counts,
                     self.limits,
                 )?;
-                mode.transferred(self.scratch);
                 self.call_linked_native(caller, result, linked, handoff)?;
                 return Ok(InterfaceDispatch::CompletedNative(result));
             }
@@ -216,10 +206,9 @@ impl Execution<'_> {
                 self.call_handoff(caller, bases),
                 script(),
                 result,
-                matches!(mode, InterfaceMode::Native(_)),
+                matches!(mode, InterfaceMode::Native),
             )?;
         }
-        mode.transferred(self.scratch);
         Ok(InterfaceDispatch::Script)
     }
 }

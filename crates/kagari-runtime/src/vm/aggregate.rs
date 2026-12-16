@@ -19,7 +19,7 @@ use crate::{
 
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
-    poll_heap, scratch::Registers, valid_scalar,
+    scratch::Registers, valid_scalar,
 };
 
 /// A checked reflection failure; actor, bounds and cancellation errors retain
@@ -257,7 +257,7 @@ impl Execution<'_> {
     pub(super) fn poll_tail(&mut self, [refs, scalars]: [usize; 2]) -> Result<(), Fault> {
         let upcoming = self.heap.upcoming_tail_bytes(refs, scalars)?;
         // SAFETY: the entire outgoing window is still rooted until publication.
-        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }
+        unsafe { self.poll_heap(upcoming) }
     }
 
     pub(super) fn construct_tail(

@@ -98,6 +98,13 @@ impl Execution<'_> {
                 self.join_strings(frame, instruction.a(), instruction.b(), instruction.c())?
             }
             Opcode::StrConcatN => {
+                // The first allocation installs a temporary that must survive
+                // the second poll even if the first did not need a collection.
+                self.scratch
+                    .frames
+                    .last_mut()
+                    .expect("concat frame")
+                    .retire(body, &mut self.scratch.refs);
                 self.concat_strings(
                     frame,
                     instruction.a(),

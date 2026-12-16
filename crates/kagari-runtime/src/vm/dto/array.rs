@@ -8,7 +8,7 @@ use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
     heap::{GcError, arrays::ArrayInit, roots::Root},
-    vm::{Fault, Returned, TypedRoot, poll_heap},
+    vm::{Fault, Returned, TypedRoot},
 };
 
 use super::{DtoAncestor, DtoMember, DtoValue, at_member, types::Conversion};
@@ -71,7 +71,11 @@ impl Conversion<'_, '_> {
                 .alloc_array(kind, count, |heap, bytes| {
                     // SAFETY: the live argument banks and conversion roots cover
                     // every edge at this allocation safepoint.
-                    unsafe { poll_heap(heap, &execution.scratch.refs, bytes) }
+                    unsafe {
+                        execution
+                            .scratch
+                            .poll_heap(heap, &execution.image.code, bytes)
+                    }
                 })
                 .map_err(allocation_error)?;
             // SAFETY: no safepoint separates allocation from rooting.
@@ -117,7 +121,9 @@ impl Conversion<'_, '_> {
             let array = execution
                 .heap
                 .init_array(ArrayInit::Refs(&slots), |heap, bytes| {
-                    poll_heap(heap, &execution.scratch.refs, bytes)
+                    execution
+                        .scratch
+                        .poll_heap(heap, &execution.image.code, bytes)
                 })
                 .map_err(allocation_error)?;
             Ok(execution.heap.root(array)?)

@@ -416,34 +416,35 @@ body. Prepared interpreter frames and native entries can share it. A
 return may use the result slot immediately without keeping its previous
 value alive through the child.
 
-On an unobserved synchronous interpreter direct call, [retire dead
-locals](../../../crates/kagari-runtime/src/vm/roots.rs) once the callee
-owns the arguments. Resolve the original word from the suspended caller's
-own body, including on a retained lease. Clear only the local prefix.
-A debugger can still inspect additional locals. Inlined calls do not
-install a child frame.
+Each synchronous body owns this map across the interpreter, JIT and
+AOT. [Frame publication](../../../crates/kagari-runtime/src/vm/roots.rs)
+records the original operation's position and the phase of its roots.
+Observed execution keeps the full initialized bank. Async frames retain
+their independent park and watch policy.
 
-[Publication](../../../crates/kagari-runtime/src/vm/jit/direct.rs) resolves
-the receiver and admits the child before clearing dead parent locals.
-Use the original call word in the caller's map. The child already owns the
-arguments. Never extend this clear into its window. An unpublished return
-needs no map lookup. Without a map the whole initialized prefix stays rooted.
+* [Calls through Runtime](../../../crates/kagari-runtime/src/vm/jit/call.rs)
+  publish the suspended site. Admission, capture copying and receiver
+  transfer cannot collect. Before the first possible collection the
+  child or Native window owns its inputs, including the unboxed
+  [interface receiver](../../../crates/kagari-runtime/src/vm/interfaces.rs).
+* [Private chains](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
+  resolve each receiver, publish the same site and initialize gaps before
+  exposing the bank to Runtime. An unpublished return needs no map lookup.
+* [Active effects](../../../crates/kagari-runtime/src/vm/jit/effect.rs)
+  publish their inputs. A fused concatenation consumes that mask before
+  constructing its temporary array. The join can then collect even if
+  the constructor did not. Reapplying the original mask could discard
+  the new array.
 
-The [active effect](../../../crates/kagari-runtime/src/vm/jit/effect.rs)
-uses the input mask once, after publication and before executing the
-operation. A fused string concatenation can allocate an array of parts
-and then collect again. Its newly written temporary must survive the
-second allocation. Poll failures and completion of published returns
-do not restart an operation. All partially staged arguments stay rooted
-independently of whether their source declarations are still live.
-
-[Calls through Runtime](../../../crates/kagari-runtime/src/vm/jit/call.rs)
-use the same handoff position as private calls. Keep the caller's map
-and base index through admission. Reacquire the bank after a possible
-resize. Enter the Script frame, including its captures or unboxed
-receiver, before retiring caller locals. A Native target owns a staged
-window instead. An [interface](../../../crates/kagari-runtime/src/vm/interfaces.rs)
-must transfer the receiver into that window before retiring its box.
+When allocation pressure requires collection, resolve each pending site
+through its frame's exact lease, including retained code. Clear dead
+homes once in the local prefix before tracing the initialized bank.
+Never extend this clear into an overlapping child or outgoing window.
+Partially staged arguments remain rooted even after their source locals
+die. If a later site replaces a publication before collection, its own
+verified mask describes all locals then required. No bank pointer needs
+to survive a resize. Poll failures and completed returns cannot replay
+the operation.
 
 The [verifier](../../../crates/kagari-bytecode/src/verify/flow.rs)
 intersects definite types and joins the **maximum possible staged

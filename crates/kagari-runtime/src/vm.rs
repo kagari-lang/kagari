@@ -53,6 +53,7 @@ use self::{
     futures::PendingAwait,
     jit::ActorNative,
     publication::{SharedProgram, Subscription},
+    roots::RootSite,
     scratch::{Loan, Scratch},
     statics::{StaticCells, StaticFailure, abandoned_initializer, initializer_failure},
 };
@@ -863,11 +864,7 @@ impl<'a> Execution<'a> {
     }
 
     fn frame_lease(&self, frame: CallFrame) -> &Arc<CodeLease> {
-        if frame.image == 0 {
-            &self.image.code
-        } else {
-            &self.scratch.images[frame.image as usize - 1]
-        }
+        frame.lease(&self.image.code, &self.scratch.images)
     }
 
     fn body(&self, frame: CallFrame) -> &PreparedFunc {
@@ -884,12 +881,17 @@ impl<'a> Execution<'a> {
 
     #[inline]
     fn publish_pc(&mut self, pc: ExecPc) -> CallFrame {
+        self.publish_site(pc, RootSite::All)
+    }
+
+    #[inline]
+    fn publish_site(&mut self, pc: ExecPc, site: RootSite) -> CallFrame {
         let frame = self
             .scratch
             .frames
             .last_mut()
             .expect("active compact frame");
-        frame.pc = pc;
+        frame.publish(pc, site);
         *frame
     }
 
@@ -952,9 +954,20 @@ pub(super) unsafe fn poll_heap(
     roots: &[GcSlot],
     upcoming_bytes: usize,
 ) -> Result<(), Fault> {
+    // SAFETY: the caller supplied the complete initialized root set.
+    unsafe { poll_with(heap, upcoming_bytes, || roots) }
+}
+
+/// # Safety
+/// The callback must produce the complete initialized root set at this safepoint.
+unsafe fn poll_with<'a>(
+    heap: &mut GcHeap,
+    upcoming_bytes: usize,
+    roots: impl FnOnce() -> &'a [GcSlot],
+) -> Result<(), Fault> {
     if heap.collection_due_for(upcoming_bytes) {
         // SAFETY: the caller established that this is a valid safepoint.
-        unsafe { heap.collect(roots) }?;
+        unsafe { heap.collect(roots()) }?;
     }
     if upcoming_bytes != 0 {
         heap.check_allocation(upcoming_bytes)?;

@@ -33,7 +33,7 @@ use super::{
     debug::DebugDispatch,
     futures::PendingAwait,
     interfaces::{InterfaceDispatch, InterfaceMode},
-    roots::ShadowRoots,
+    roots::RootSite,
 };
 use crate::code::ExecPc;
 
@@ -109,6 +109,11 @@ impl Execution<'_> {
         native_enabled: bool,
     ) -> Result<RunOutcome<Returned>, Fault> {
         let observing = self.observation.is_some();
+        let (call, effect) = if debug.is_some() {
+            (RootSite::All, RootSite::All)
+        } else {
+            (RootSite::Suspended, RootSite::Inputs)
+        };
         let batch = {
             let eligible = debug.is_none() && self.host.is_none();
             #[cfg(test)]
@@ -375,7 +380,7 @@ impl Execution<'_> {
                         continue;
                     }
                     Dispatch::InlineCall | Dispatch::InlineCallAndCopy | Word(CallDirect) => {
-                        let caller = self.publish_pc(pc);
+                        let caller = self.publish_site(pc, call);
                         poll!({});
                         let slot =
                             FunctionRef::new(instruction.extension().function_target() as usize);
@@ -444,9 +449,6 @@ impl Execution<'_> {
                             if let Some(entered) =
                                 handoff.try_enter_direct(self.scratch, target.index, callee, result)
                             {
-                                if debug.is_none() {
-                                    ShadowRoots::suspend(caller, body, self.scratch);
-                                }
                                 if observing {
                                     self.observe_interpreted();
                                 }
@@ -454,16 +456,13 @@ impl Execution<'_> {
                             }
                         }
                         let entered = self.admit_script_call(handoff, target, result, false)?;
-                        if debug.is_none() {
-                            ShadowRoots::suspend(caller, body, self.scratch);
-                        }
                         if !native_enabled && !observing {
                             resume!(entered, entered.pc, callee);
                         }
                         break 'dispatch;
                     }
                     Word(Opcode::CallInterface) => {
-                        let caller = self.publish_pc(pc);
+                        let caller = self.publish_site(pc, call);
                         let mode = if batch && !observing && !native_enabled && caller.image == 0 {
                             InterfaceMode::Batch
                         } else {
@@ -483,7 +482,7 @@ impl Execution<'_> {
                         }
                     }
                     Word(Opcode::CallClosure) => {
-                        self.publish_pc(pc);
+                        self.publish_site(pc, call);
                         poll!({});
                         if batch
                             && !observing
@@ -569,7 +568,7 @@ impl Execution<'_> {
 
                     // The current image selects the adapter.
                     Word(Opcode::CallNative) => {
-                        let caller = self.publish_pc(pc);
+                        let caller = self.publish_site(pc, call);
                         self.call_native(caller, body, instruction)?;
                         registers = self.scratch.registers(frame);
                     }
@@ -592,7 +591,7 @@ impl Execution<'_> {
                     Word(Opcode::EnumTag | Opcode::TestEnumVariant)
                         if registers.try_enum_tag(instruction, self.heap) => {}
                     Word(_) => {
-                        let current = self.publish_pc(pc);
+                        let current = self.publish_site(pc, effect);
                         match self.execute_effect(current, body, instruction)? {
                             FrameEffect::Continue => {
                                 registers = self.scratch.registers(frame);

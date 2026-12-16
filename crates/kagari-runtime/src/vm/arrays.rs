@@ -13,7 +13,7 @@ use crate::{
 use super::{
     Argument, CallFrame, Execution, Fault, Returned, TypedRoot, Value, Vm,
     aggregate::{ReflectionAccessError, check_reflection_type, read_field},
-    check_execution_cancel, poll_heap,
+    check_execution_cancel, poll_with,
     scratch::Registers,
 };
 
@@ -199,12 +199,12 @@ impl Execution<'_> {
             SlotBank::Scalar => {
                 let start = frame.scalar_base as usize + base as usize;
                 let kind = self.body(frame).array_kind(dst);
-                let init = ArrayInit::Scalars(kind, &self.scratch.scalars[start..start + count]);
+                let (roots, scalars) = self.scratch.roots_and_scalars(&self.image.code);
+                let init = ArrayInit::Scalars(kind, &scalars[start..start + count]);
                 // SAFETY: the outgoing banks retain all inputs until publication.
                 unsafe {
-                    self.heap.init_array(init, |heap, bytes| {
-                        poll_heap(heap, &self.scratch.refs, bytes)
-                    })
+                    self.heap
+                        .init_array(init, |heap, bytes| poll_with(heap, bytes, roots))
                 }?
             }
         };
@@ -240,7 +240,7 @@ impl Execution<'_> {
         // and the literal pool establish the edge's ownership.
         let object = unsafe {
             self.heap.init_array(value, |heap, bytes| {
-                poll_heap(heap, &self.scratch.refs, bytes)
+                self.scratch.poll_heap(heap, &self.image.code, bytes)
             })
         }
         .map_err(|fault| match fault {

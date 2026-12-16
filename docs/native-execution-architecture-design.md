@@ -6119,6 +6119,73 @@ Local SDK, projected loop and staging, JIT handoff, Runtime collection,
 park and watch, loader-only build, scoped graphs and local gates passed.
 Windows execution and broader CI coverage remain open.
 
+### NA06 resolve frame liveness when collecting
+
+**Diagnosis.** For a checked loop calling `step(p) { p.hp += 1; }`,
+keep N other freshly constructed players outside the loop and add their
+zero hp fields to the result afterwards. N = 0, 8, 64, 256 leaves 1, 1,
+21, 213 physical local reference slots after Release optimization.
+At N = 64 the JIT's before and after CLIF and emitted bytes for run
+agree across 7627c3d45, dc00ba8bb and this change. Compare the recurrent
+body with hand Cranelift 0.137.1 SpeedAndSize taking a player pointer
+and i32 count, skipping nonpositive trips, loading the word at +8,
+adding one with overflow, sign extending and storing before advancing
+the bounded counter. Both have one field read and write, an overflow
+exit and a backedge. Kagari reloads the player from its home and uses
+a compare against MAX-1 for overflow. The control takes the pointer
+directly and uses adds and a flag test. Neither walks roots. The
+interpreter in dc00ba8bb called clear_dead on every admission, with
+a variable shift and bit test for every slot even without collection.
+
+**Decision.** From scratch use the frame and code lease for all engines.
+Follow the collection-time lookup in the [Go and HotSpot comparison](#na06-local-roots-across-mixed-direct-calls).
+[Publish](../crates/kagari-runtime/src/vm/roots.rs) an operation and phase
+in the existing 24 bytes. The VM, JIT and LLVM can share the verified
+map for a synchronous body. Remove the direct-op search, per-invocation
+image for root lookup and eager clearing of private chains in spare
+capacity. Complete transfer before any collection. Resolve pending
+masks when tracing becomes necessary. The collector still accepts a
+fully initialized slice. Consume the input mask before a fused concat
+creates its intermediate array, since the first collection can occur
+after creation. See [call ownership](architecture/runtime/calls.md#same-image-machine-calls).
+A simulated native chain formerly ran without any map and expected two
+dead replacements to survive. Give the middle frame a continuation
+use and require the identical outer value to disappear while the
+innermost argument and guard survive.
+
+**Measurement.** Apple M1 Max, Rust 1.100.0, locked Release kagari-bench
+dependencies with kagari-codegen-cranelift/jit-dump, default build
+parallelism, automatic cancellation off, normal GC. Load identical
+checked Release KBC in core_engine with and without with_jit. Ten
+sequential process triples reversing order, warm filesystem, fresh
+engine and actor, verify and link once. Assert zero and one trip then
+4096 trips per call. Median of nine batches of eight after three warmup
+batches, then median by process. Numbers include construction and
+final summation amortized per step.
+
+| N | VM ns 7627c3d45 | VM ns dc00ba8bb | VM ns here | VM link µs in the same order |
+| --- | ---: | ---: | ---: | --- |
+| 0 | 28.91 | 31.88 | 28.82 | 75 / 84 / 79 |
+| 8 | 28.77 | 32.14 | 28.70 | 74 / 81 / 82 |
+| 64 | 29.17 | 54.88 | 28.99 | 86 / 98 / 91 |
+| 256 | 30.27 | 196.36 | 30.26 | 180 / 210 / 200 |
+
+At N = 256, paired VM ratios 0.154 (0.153–0.159) vs eager and
+1.001 (0.988–1.009) vs pre-fix. Decode and verify 1.207 / 1.202 /
+1.201 ms, peak RSS 14.63 / 14.82 / 14.84 MB. VM preparation still
+pays for the map. JIT N = 0 and 64 held at 1.57 and 2.47 ns across
+all three, current link including compilation 1.03 and 4.97 ms.
+This isolates calls without managed allocation in the loop. Collection
+cost and preparation at scale need separate evidence.
+
+**Checks.** Sixteen focused Runtime cases including root windows,
+reentry, both interpolation forms and parked watches, twelve compact
+JIT cases with stdlib including collection, retention and Host,
+four SDK AOT cases, the [local full and sparse arm64 diagnostic](#na06-local-roots-across-mixed-direct-calls),
+loader-only check, scoped dependency graphs, structure, formatting,
+workspace all-target Clippy and diff checks passed. Actual Windows
+execution, other targets and full suites remain CI scope.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

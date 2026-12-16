@@ -9,7 +9,6 @@ use crate::{
     vm::{
         Execution, Fault, Returned,
         arrays::{array_fault, tail_index},
-        poll_heap,
     },
 };
 
@@ -105,7 +104,7 @@ impl Execution<'_> {
         self.heap
             .alloc_array(kind, count, |heap, bytes| {
                 // SAFETY: the complete outgoing window is live until publication.
-                unsafe { poll_heap(heap, &self.scratch.refs, bytes) }
+                unsafe { self.scratch.poll_heap(heap, &self.image.code, bytes) }
             })
             .map_err(|error| match error {
                 Fault::Heap(GcError::LayoutOverflow) => Fault::ArrayTooLong,

@@ -59,7 +59,7 @@ use super::{
         element::Types,
         types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
     },
-    poll_heap, valid_scalar,
+    valid_scalar,
 };
 
 impl Vm {
@@ -160,7 +160,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
                 };
                 let upcoming = execution.heap.upcoming_future_bytes(2, 0)?;
                 // SAFETY: both inputs and every live frame edge remain in Scratch.
-                unsafe { poll_heap(execution.heap, &execution.scratch.refs, upcoming) }?;
+                unsafe { execution.poll_heap(upcoming) }?;
                 // SAFETY: the exact linked constructor operands remain rooted
                 // in the outgoing window, with no collection before rooting.
                 let root = unsafe {
@@ -232,7 +232,7 @@ impl<'call, 'vm> NativeCtx<'call, 'vm> {
         let result = T::pending_type(types).ok_or(Fault::InvalidCompletion)?;
         let upcoming = self.execution.heap.upcoming_future_bytes(0, 0)?;
         // SAFETY: the Native input banks and registered roots remain live.
-        unsafe { poll_heap(self.execution.heap, &self.execution.scratch.refs, upcoming) }?;
+        unsafe { self.execution.poll_heap(upcoming) }?;
         let producer = CancellationToken::default();
         let cancellation = producer.clone();
         let start = move |endpoint| {
@@ -515,7 +515,7 @@ impl Execution<'_> {
         let upcoming = self.heap.upcoming_native_bytes::<T>();
         // SAFETY: live VM edges are in Scratch or registered roots, including
         // the children already encoded by an enclosing DTO conversion.
-        unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming) }?;
+        unsafe { self.poll_heap(upcoming) }?;
         let slot = self.heap.alloc_native(tag, payload)?;
         // SAFETY: allocation does not collect and this is the fresh slot.
         Ok(unsafe { self.heap.root(slot) }?)
@@ -935,7 +935,7 @@ impl Execution<'_> {
         StringBuilder::new_with_poll(len, |upcoming_bytes| {
             // SAFETY: active banks root all live edges. No input loan survives
             // this collection; the builder allocates only after admission.
-            unsafe { poll_heap(self.heap, &self.scratch.refs, upcoming_bytes) }
+            unsafe { self.poll_heap(upcoming_bytes) }
         })
         .map_err(|fault| match fault {
             Fault::Heap(GcError::LayoutOverflow) => Fault::StringTooLong,
