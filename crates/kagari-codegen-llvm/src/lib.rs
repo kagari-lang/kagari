@@ -45,15 +45,19 @@ pub fn emit_ir(
         r#"target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "{TARGET}"
 
-!0 = !{{!"Kagari heap"}}
+!0 = !{{!"Kagari storage"}}
 !1 = !{{!"array length", !0}}
 !2 = !{{!"field", !0}}
 !3 = !{{!"reference element", !0}}
 !4 = !{{!"scalar element", !0}}
+!5 = !{{!"bank base", !0}}
+!6 = !{{!"frame word", !0}}
 !11 = !{{!1, !1, i64 0}}
 !12 = !{{!2, !2, i64 0}}
 !13 = !{{!3, !3, i64 0}}
 !14 = !{{!4, !4, i64 0}}
+!15 = !{{!5, !5, i64 0}}
+!16 = !{{!6, !6, i64 0}}
 "#
     );
     let mut selected = vec![false; bodies.len()];

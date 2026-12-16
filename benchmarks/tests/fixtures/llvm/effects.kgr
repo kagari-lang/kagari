@@ -1,0 +1,11 @@
+static var OFFSET: i32 = 7;
+
+pub struct Record {
+    pub val values: [i32],
+    pub val bias: i32,
+}
+
+pub fn make(seed: i32, count: u64, index: u64) -> Record {
+    val values = [seed + 1; count];
+    Record { values, bias: OFFSET + values[index] }
+}

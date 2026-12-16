@@ -4,19 +4,19 @@ use super::Function;
 use crate::{invalid, plan::Convention};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
-use kagari_exec::jit::{CallArgs, Home, JitBanks};
+use kagari_exec::jit::{CallArgs, Home, JitBanks, JitSlot};
 use std::{fmt::Write, mem::offset_of};
 
 impl Function<'_> {
-    // Name each use independently. LLVM can merge loads until the next
-    // transfer, without making a bank pointer live across it.
+    // A frame word cannot overwrite the invocation's bank descriptors.
+    // The unannotated callbacks can replace both bases and all words.
     fn bank(&mut self, offset: usize) -> usize {
         let n = self.bank_uses;
         self.bank_uses += 1;
         writeln!(
             self.ir,
             "  %base{n} = getelementptr i8, ptr %runtime, i64 {offset}
-  %bank{n} = load ptr, ptr %base{n}"
+  %bank{n} = load ptr, ptr %base{n}, !tbaa !15"
         )
         .unwrap();
         n
@@ -40,7 +40,7 @@ impl Function<'_> {
             writeln!(
                 self.ir,
                 "  %input{slot} = getelementptr ptr, ptr %bank{bank}, i64 {slot}
-  %v{id} = load ptr, ptr %input{slot}"
+  %v{id} = load ptr, ptr %input{slot}, !tbaa !16"
             )
             .unwrap();
         }
@@ -62,7 +62,7 @@ impl Function<'_> {
         writeln!(
             self.ir,
             "  %from{n} = getelementptr ptr, ptr %bank{n}, i64 {src}
-  %root{n} = load ptr, ptr %from{n}"
+  %root{n} = load ptr, ptr %from{n}, !tbaa !16"
         )
         .unwrap();
         Ok(format!("%root{n}"))
@@ -82,9 +82,56 @@ impl Function<'_> {
         writeln!(
             self.ir,
             "  %to{n} = getelementptr ptr, ptr %bank{n}, i64 {dst}
-  store ptr {value}, ptr %to{n}"
+  store ptr {value}, ptr %to{n}, !tbaa !16"
         )
         .unwrap();
+    }
+
+    pub(super) fn window_effect(
+        &mut self,
+        pc: usize,
+        args: CallArgs,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        self.stage_window(pc, args, cancel)?;
+        self.effect(pc);
+        Ok(())
+    }
+
+    /// This invocation already has a physical frame. Publish only local
+    /// scalar reads, leaving partially staged arguments and roots in place.
+    pub(super) fn local_effect(
+        &mut self,
+        pc: usize,
+        inputs: &[JitSlot],
+        output: JitSlot,
+    ) -> Result<(), BackendCompileError> {
+        for (i, &slot) in inputs.iter().enumerate() {
+            if let JitSlot::Scalar(id) = slot {
+                let home = self.scalar_home(id)?;
+                let value = self.pack(id, &format!("%input{pc}_{i}"))?;
+                let n = self.bank(offset_of!(JitBanks, scalars));
+                writeln!(
+                    self.ir,
+                    "  %operand{n} = getelementptr i64, ptr %bank{n}, i64 {home}
+  store i64 {value}, ptr %operand{n}, !tbaa !16"
+                )
+                .unwrap();
+            }
+        }
+        self.effect(pc);
+        if let JitSlot::Scalar(id) = output {
+            let home = self.scalar_home(id)?;
+            let n = self.bank(offset_of!(JitBanks, scalars));
+            writeln!(
+                self.ir,
+                "  %reply{n} = getelementptr i64, ptr %bank{n}, i64 {home}
+  %payload{pc} = load i64, ptr %reply{n}, !tbaa !16"
+            )
+            .unwrap();
+            self.unpack_result(pc, output)?;
+        }
+        Ok(())
     }
 
     pub(super) fn stage_window(
@@ -132,7 +179,7 @@ impl Function<'_> {
             writeln!(
                 self.ir,
                 "  %slot{pc}_{index} = getelementptr i64, ptr {base}, i64 {slot}
-  store i64 {value}, ptr %slot{pc}_{index}"
+  store i64 {value}, ptr %slot{pc}_{index}, !tbaa !16"
             )
             .unwrap();
         }

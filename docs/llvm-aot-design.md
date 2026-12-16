@@ -962,6 +962,43 @@ scoped graphs and local gates passed. Windows execution remains in CI.
 Construction, variant guards and real collection through the DLL remain
 open.
 
+### LA04 effect handoff in published frames
+
+**Decision.** From scratch, keep one owner for construction, storage
+admission, static initialization and collection. LLVM names the original
+operation by word PC. Its [bank lowering](../crates/kagari-codegen-llvm/src/function/banks.rs)
+materializes the argument window for constructors and concatenation.
+Local effects publish just their scalar operands and preserve staged
+arguments. Runtime already owns every root on this path. Its
+[effect callback](../crates/kagari-runtime/src/vm/jit/effect.rs) applies
+the live map before dispatch and refreshes both banks on success.
+Read a scalar result only from the refreshed base. Failure returns the
+original status without resuming or replaying the operation.
+
+In [make](../benchmarks/tests/fixtures/llvm/effects.kgr), repeat uses
+the computed element and count. The static read may relocate the banks
+before indexing and constructing the record. Keep the count attached to
+the array definition across both calls. Under the same controls as
+[direct access](#la04-direct-field-and-array-access), a handwritten
+Cranelift 0.137.1 fastcall implementation loaded the scalar base once
+before repeat and once after the read. LLVM IR and x64 loaded it four
+times because stores to frame words could alias the bank descriptors.
+Express their distinct physical classes in the same alias tree. Leave
+callbacks unconstrained. LLVM 22.1.8 O2 now emits two scalar base loads,
+the original three calls at words 1, 2 and 7 and the unsigned check
+against the original count at word 3. No timing claim.
+
+**Evidence.** The stripped host execution test replaces both banks on
+each success, checks the negative element and constructor words and
+stops at a failed static read. The SDK now publishes a full package and
+a deliberately partial one from the same KBC. The test omits main and
+grow before planning to keep both mixed call directions independent of
+operation coverage. Both packages passed cross-link and verification.
+The llvm_ir suite, selected cancellation cases, unchanged standalone
+controls, scoped graphs and local gates passed. Executing both DLLs
+under their respective entry policies remains in Windows CI. Real
+collection, reentry and actor reuse through LLVM remain open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

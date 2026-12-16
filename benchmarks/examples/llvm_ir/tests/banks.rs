@@ -53,14 +53,35 @@ impl Storage {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Reply {
+    Root(usize, *mut c_void),
+    Scalar(usize, u64),
+}
+
 #[repr(C)]
 struct Invocation {
     banks: JitBanks,
     current: Storage,
     retired: Vec<Storage>,
-    replies: Vec<(usize, usize, *mut c_void)>,
+    replies: Vec<(usize, Reply)>,
     calls: Vec<usize>,
     fail: bool,
+}
+
+unsafe extern "C" fn child(runtime: *mut c_void, pc: usize, args: *const u64, _: *mut u64) -> i32 {
+    // SAFETY: only the test entry below can call this hook. Its bank
+    // pointers are borrowed only between callbacks.
+    let state = unsafe { &mut *runtime.cast::<Invocation>() };
+    if !args.is_null() {
+        return JIT_STATUS_ENGINE_FAULT;
+    }
+    state.respond(pc)
+}
+
+unsafe extern "C" fn effect(runtime: *mut c_void, pc: usize) -> i32 {
+    // SAFETY: make lends the invocation exclusively to each effect.
+    unsafe { &mut *runtime.cast::<Invocation>() }.respond(pc)
 }
 
 impl Invocation {
@@ -68,32 +89,34 @@ impl Invocation {
         self.banks.roots = self.current.roots.as_mut_ptr();
         self.banks.scalars = self.current.scalars.as_mut_ptr();
     }
-}
 
-unsafe extern "C" fn child(runtime: *mut c_void, pc: usize, args: *const u64, _: *mut u64) -> i32 {
-    // SAFETY: only the test entry below can call this hook. Its bank
-    // pointers are borrowed only between callbacks.
-    let state = unsafe { &mut *runtime.cast::<Invocation>() };
-    let Some(&(expected, dst, value)) = state.replies.get(state.calls.len()) else {
-        return JIT_STATUS_ENGINE_FAULT;
-    };
-    if pc != expected || !args.is_null() {
-        return JIT_STATUS_ENGINE_FAULT;
+    fn respond(&mut self, pc: usize) -> i32 {
+        let Some(&(expected, reply)) = self.replies.get(self.calls.len()) else {
+            return JIT_STATUS_ENGINE_FAULT;
+        };
+        if pc != expected {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        self.calls.push(pc);
+        if self.fail && self.calls.len() == 2 {
+            return JIT_STATUS_ENGINE_FAULT;
+        }
+        // Keep old addresses allocated so an incorrect stale read or write
+        // is observable without relying on allocator reuse.
+        let mut next = self.current.clone();
+        next.scalars.fill(UNTOUCHED);
+        match reply {
+            Reply::Root(dst, value) => {
+                // The input roots are dead on these constructor and call edges.
+                next.roots.fill(ptr::null_mut());
+                next.roots[dst] = value;
+            }
+            Reply::Scalar(dst, value) => next.scalars[dst] = value,
+        }
+        self.retired.push(mem::replace(&mut self.current, next));
+        self.refresh();
+        JIT_STATUS_OK
     }
-    state.calls.push(pc);
-    if state.fail && state.calls.len() == 2 {
-        return JIT_STATUS_ENGINE_FAULT;
-    }
-    // Keep old addresses allocated so an incorrect stale read or write
-    // is observable without relying on allocator reuse.
-    let mut next = state.current.clone();
-    // Both calls consume the last use of their input.
-    next.roots.fill(ptr::null_mut());
-    next.roots[dst] = value;
-    next.scalars.fill(UNTOUCHED);
-    state.retired.push(mem::replace(&mut state.current, next));
-    state.refresh();
-    JIT_STATUS_OK
 }
 
 fn stripped(text: &'static str, cancel: &CancellationToken) -> VerifiedCompactProgram {
@@ -175,7 +198,10 @@ fn rooted_calls_refresh_both_banks() {
             banks: JitBanks::default(),
             current: Storage::new(body),
             retired: Vec::new(),
-            replies: vec![(first.0, first.3, middle), (second.0, second.3, output)],
+            replies: vec![
+                (first.0, Reply::Root(first.3, middle)),
+                (second.0, Reply::Root(second.3, output)),
+            ],
             calls: Vec::new(),
             fail,
         };
@@ -342,4 +368,105 @@ fn checked_heap_access() {
 
 unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _: *mut u64) -> i32 {
     JIT_STATUS_ENGINE_FAULT
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn effects_renew_local_results_and_constructor_arguments() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../tests/fixtures/llvm/effects.kgr"),
+        &cancel,
+    );
+    let wire = verified
+        .program()
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("make"))
+        .unwrap();
+    let ops = verified.instructions(FunctionRef::new(wire)).unwrap();
+    let op = |opcode| ops.iter().find(|op| op.opcode == opcode).unwrap();
+    let repeat = op(Opcode::ArrayRepeatScalar);
+    let load = op(Opcode::LoadStaticScalar);
+    let make = op(Opcode::MakeStruct);
+    let ret = op(Opcode::ReturnRef);
+    let (
+        Operands::Abc {
+            a: array,
+            b: value,
+            c: count,
+        },
+        Operands::Index { reg, .. },
+        Operands::Construct {
+            ref_base,
+            scalar_base,
+            dst,
+            ..
+        },
+        Operands::A { a: result },
+    ) = (repeat.operands, load.operands, make.operands, ret.operands)
+    else {
+        panic!("expected repeat, static read, construction and return")
+    };
+    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let body = bodies[wire].as_ref().unwrap();
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    // SAFETY: this symbol implements the verified make entry.
+    let entry = unsafe {
+        library
+            .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+            .unwrap()
+    };
+    for fail in [false, true] {
+        let mut data = Array::new(ArrayKind::I32, [-10i32; 3]);
+        let values = ptr::from_mut(&mut data).cast();
+        let mut marker = 0u64;
+        let record = ptr::from_mut(&mut marker).cast();
+        let mut state = Invocation {
+            banks: JitBanks::default(),
+            current: Storage::new(body),
+            retired: Vec::new(),
+            replies: vec![
+                (repeat.start_pc, Reply::Root(array as usize, values)),
+                (load.start_pc, Reply::Scalar(reg as usize, 7)),
+                (make.start_pc, Reply::Root(dst as usize, record)),
+            ],
+            calls: Vec::new(),
+            fail,
+        };
+        state.current.scalars[..3].copy_from_slice(&[(-11i32) as u64, 3, 1]);
+        state.refresh();
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut state).cast(),
+            unexpected_effect,
+            unexpected_call,
+            effect,
+        );
+        let mut out = UNTOUCHED;
+        // SAFETY: the test keeps all banks and the populated array live.
+        // The opaque record is only moved to the return slot.
+        let status = unsafe { entry(&mut ctx, state.banks.scalars, &mut out) };
+        assert_eq!(out, UNTOUCHED);
+        let inputs = &state.retired[0].scalars;
+        assert_eq!(
+            (inputs[value as usize], inputs[count as usize]),
+            ((-10i32) as u64, 3)
+        );
+        if fail {
+            assert_eq!(state.calls, [repeat.start_pc, load.start_pc]);
+            assert_eq!(
+                (status, ctx.return_pc),
+                (JIT_STATUS_ENGINE_FAULT, usize::MAX)
+            );
+        } else {
+            assert_eq!(state.calls, [repeat.start_pc, load.start_pc, make.start_pc]);
+            let window = &state.retired[2];
+            assert_eq!(window.roots[ref_base as usize], values);
+            assert_eq!(window.scalars[scalar_base as usize], (-3i32) as u64);
+            assert_eq!((status, ctx.return_pc), (JIT_STATUS_OK, ret.start_pc));
+            assert_eq!(state.current.roots[result as usize], record);
+        }
+    }
 }

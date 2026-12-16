@@ -73,7 +73,7 @@ fn backend_error(error: BackendCompileError) -> AotError {
 }
 
 impl AotBuild {
-    /// Prepare a baseline object or a scalar LLVM module for a verified package.
+    /// Prepare a baseline object or an LLVM module for a verified package.
     /// Returns `None` when there is no body to emit. A library needs no `main`.
     pub fn prepare(
         artifact: CompactArtifact,
@@ -85,7 +85,6 @@ impl AotBuild {
             return Err(AotError("AOT bundle requires a bytecode package".into()));
         }
         let program = artifact.program();
-        let draft = program.program();
         let projected = project_image(program, CallPolicy::Canonical, cancel)
             .map_err(|error| AotError(error.to_string()))?;
         if projected.iter().all(Option::is_none) {
@@ -115,6 +114,16 @@ impl AotBuild {
             ),
         };
         drop(projected);
+        Self::from_product(&artifact, product, cancel)
+    }
+
+    fn from_product(
+        artifact: &CompactArtifact,
+        product: Product,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Self>, AotError> {
+        let program = artifact.program();
+        let draft = program.program();
         let mut exports = Vec::new();
         let mut has_normal_entry = false;
         for (index, body) in draft.functions.iter().enumerate() {

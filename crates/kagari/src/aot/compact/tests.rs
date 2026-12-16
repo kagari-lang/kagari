@@ -229,9 +229,17 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     let bytes = compile(&cancel).to_bytes(&cancel).unwrap();
     let stripped = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
     assert!(stripped.source_package().is_none());
-    let build = AotBuild::prepare(stripped, AotBackend::Llvm, &cancel)
+    let build = AotBuild::partial_llvm(&stripped, &["main", "grow"], &cancel);
+    let full = AotBuild::prepare(stripped, AotBackend::Llvm, &cancel)
         .unwrap()
         .unwrap();
+    assert!(full.has_normal_entry());
+    let complete = directory.0.join("complete");
+    full.publish(&complete, &cancel).unwrap();
+    let all = verify_deployment(&complete, &cancel).unwrap();
+    assert_eq!(all.updates, UpdateMode::Static);
+    assert_eq!(all.bodies.len(), 4);
+    assert_eq!(fs::read(complete.join(BYTECODE_FILE)).unwrap(), bytes);
     assert!(!build.has_normal_entry());
     build.publish(&output, &cancel).unwrap();
     assert_eq!(fs::read_dir(&output).unwrap().count(), 3);
@@ -304,33 +312,57 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         target_os = "windows",
         target_env = "msvc"
     )) {
-        // SAFETY: this private, immutable directory was produced above using
-        // the trusted pinned tools and this test's exact verified fixture.
+        // SAFETY: both immutable directories were produced above with
+        // the trusted pinned tools and this exact verified fixture.
         let bundle = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap();
         let entry = bundle
             .image
             .entry(managed.metadata.function as usize)
             .unwrap();
         assert_eq!(entry.local_roots(), managed.local_roots.as_deref());
-        let program = bundle
-            .link(&Engine::default(), AotPolicy::AllowFallback, &cancel)
-            .unwrap()
-            .into_shared();
-        assert!(matches!(
-            program.prepare_update_with::<LinkError>(&cancel, |_, _| panic!("static successor")),
-            Err(LinkError::StaticAotUpdate)
-        ));
-        let mut actor = program.runtime(Default::default());
-        actor.start_backend_observation();
-        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
-        assert_eq!(
-            actor.take_backend_observation(),
-            Some(BackendCounts {
-                // main -> adjust -> grow twice, then answer(40) -> answer(39).
+        // main -> adjust -> grow twice, then answer(40) -> answer(39).
+        run_package(
+            bundle,
+            AotPolicy::AllowFallback,
+            BackendCounts {
                 aot: 3,
                 interpreted: 3,
-                jit: 0
-            })
+                jit: 0,
+            },
+            &cancel,
+        );
+        // SAFETY: as above. This image includes both allocating bodies.
+        let full = unsafe { super::AotBundle::load(&complete, &cancel) }.unwrap();
+        run_package(
+            full,
+            AotPolicy::RequireEntry,
+            BackendCounts {
+                aot: 6,
+                interpreted: 0,
+                jit: 0,
+            },
+            &cancel,
         );
     }
+}
+
+#[cfg(feature = "aot-build")]
+fn run_package(
+    bundle: super::AotBundle,
+    policy: AotPolicy,
+    expected: BackendCounts,
+    cancel: &CancellationToken,
+) {
+    let program = bundle
+        .link(&Engine::default(), policy, cancel)
+        .unwrap()
+        .into_shared();
+    assert!(matches!(
+        program.prepare_update_with::<LinkError>(cancel, |_, _| panic!("static successor")),
+        Err(LinkError::StaticAotUpdate)
+    ));
+    let mut actor = program.runtime(Default::default());
+    actor.start_backend_observation();
+    assert_eq!(actor.run_entry(cancel).unwrap().scalar::<i32>(), Some(42));
+    assert_eq!(actor.take_backend_observation(), Some(expected));
 }

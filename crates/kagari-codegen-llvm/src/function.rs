@@ -17,7 +17,7 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        BlockParams, Home, JitBody, JitInstruction, JitTrap, JitVmCtx, JumpKind, PollSite,
+        BlockParams, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx, JumpKind, PollSite,
         ScalarCondition, ScalarOperand, ScalarTerminator,
     },
     operations::LoopPredicate,
@@ -25,6 +25,7 @@ use kagari_exec::{
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use runtime::Frame;
 use std::{
+    collections::BTreeMap,
     fmt::{Display, Write},
     mem::offset_of,
 };
@@ -39,6 +40,7 @@ pub(crate) struct Function<'a> {
     scalar_result: bool,
     frame: Frame<'a>,
     bank_uses: usize,
+    lengths: BTreeMap<u32, ScalarOperand>,
 }
 
 impl<'a> Function<'a> {
@@ -61,6 +63,7 @@ impl<'a> Function<'a> {
             scalar_result: false,
             frame: Frame::default(),
             bank_uses: 0,
+            lengths: BTreeMap::new(),
         };
         if convention == Convention::Core {
             f.begin_core(index, cancel)?;
@@ -121,10 +124,15 @@ impl<'a> Function<'a> {
         Ok(f.floats)
     }
 
-    fn carrier(&self, id: u32) -> Result<ValueType, BackendCompileError> {
+    fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         let Some(&Home::Scalar(home)) = self.body.ssa.homes.get(id as usize) else {
             return Err(invalid("expected a scalar SSA definition"));
         };
+        Ok(home)
+    }
+
+    fn carrier(&self, id: u32) -> Result<ValueType, BackendCompileError> {
+        let home = self.scalar_home(id)?;
         self.body
             .slots
             .get(home as usize)
@@ -154,6 +162,26 @@ impl<'a> Function<'a> {
                 rhs,
             } => {
                 self.numeric(pc, op, dst, lhs, rhs)?;
+            }
+            JitInstruction::Literal { pc, .. } | JitInstruction::StaticRoot { pc, .. } => {
+                self.effect(pc);
+            }
+            JitInstruction::Construct(site) => {
+                self.window_effect(site.pc as usize, site.args, cancel)?;
+            }
+            JitInstruction::Concat { pc, args, .. } => self.window_effect(pc, args, cancel)?,
+            JitInstruction::Effect { pc, inputs, output } => {
+                self.local_effect(pc as usize, &inputs, output)?;
+            }
+            JitInstruction::ArrayRepeat {
+                pc, value, count, ..
+            } => {
+                self.local_effect(pc, &[value, JitSlot::Scalar(count)], JitSlot::Empty)?;
+            }
+            JitInstruction::BindArrayLength { root, length } => {
+                // The binding names the reaching definition. Its count
+                // survives collection even when the physical root moves.
+                self.lengths.insert(root, length);
             }
             JitInstruction::Field {
                 pc,
@@ -305,8 +333,14 @@ impl<'a> Function<'a> {
     }
 
     fn poll(&mut self, n: impl Display, site: PollSite) {
-        let offset = offset_of!(JitVmCtx, poll);
-        let site = site.encode();
+        self.site_callback(n, offset_of!(JitVmCtx, poll), site.encode());
+    }
+
+    fn effect(&mut self, pc: usize) {
+        self.site_callback(format_args!("effect{pc}"), offset_of!(JitVmCtx, effect), pc);
+    }
+
+    fn site_callback(&mut self, n: impl Display, offset: usize, site: usize) {
         writeln!(
             self.ir,
             "  %addr{n} = getelementptr i8, ptr %ctx, i64 {offset}

@@ -1,9 +1,38 @@
 use super::{AotBuild, AotError, Export, Product};
 use crate::aot::TestDirectory;
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    native::jit::{CallPolicy, project_image},
+};
 use kagari_codegen::object::{NativeObjectProduct, ObjectBody};
+use kagari_codegen_llvm::{Unsupported, emit_ir};
 use kagari_exec::native_bundle::IMAGE_FILE;
 use std::fs;
+
+impl AotBuild {
+    // Keep mixed deployments independent of which operations LLVM can lower.
+    // Remove bodies before planning, so private edges cannot bypass admission.
+    pub(crate) fn partial_llvm(
+        artifact: &CompactArtifact,
+        omitted: &[&str],
+        cancel: &CancellationToken,
+    ) -> Self {
+        let program = artifact.program();
+        let mut bodies = project_image(program, CallPolicy::Canonical, cancel).unwrap();
+        for (function, body) in program.program().functions.iter().zip(&mut bodies) {
+            if let Some(name) = function.identity.declaration.name()
+                && omitted.contains(&name)
+            {
+                assert!(body.take().is_some());
+            }
+        }
+        let module = emit_ir(&bodies, Unsupported::Reject, cancel).unwrap();
+        Self::from_product(artifact, Product::Llvm(module), cancel)
+            .unwrap()
+            .unwrap()
+    }
+}
 
 fn build() -> AotBuild {
     let body = |code_bytes| {

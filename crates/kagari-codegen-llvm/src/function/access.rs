@@ -5,7 +5,7 @@ use crate::{invalid, numeric::cast};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap::{self, ArrayKind},
-    jit::{ArrayBounds, FieldLayout, FieldShape, JitTrap, Transfer},
+    jit::{ArrayBounds, FieldLayout, FieldShape, JitTrap, ScalarOperand, Transfer},
 };
 use std::fmt::Write;
 
@@ -50,6 +50,11 @@ impl Function<'_> {
         if bounds != ArrayBounds::InRange && !self.guards.in_range(pc) {
             let limit = if let ArrayBounds::Exact(count) = bounds {
                 count.to_string()
+            } else if let Some(&length) = self.lengths.get(&receiver) {
+                match length {
+                    ScalarOperand::Slot(id) => self.pack(id, &format!("%limit{pc}"))?,
+                    ScalarOperand::Immediate(n) => n.to_string(),
+                }
             } else {
                 writeln!(
                     self.ir,
