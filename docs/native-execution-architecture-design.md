@@ -7450,6 +7450,39 @@ once-only Display order, observable array reads, allocation failure, GC
 between phases, cancellation and [interpolation tests](../crates/kagari-runtime/src/vm/tests/interpolation.rs).
 Close this review with a measured decision. No format change is implied.
 
+**String decision 2026-12-16.** Retain the materialized array. Render
+two or 17 copies of one ASCII String argument, separated by a single
+colon, via checked Release interpolation. Pass a 3 or 1,024 byte literal
+and sum the output lengths. Check `kg inspect` for 3 or 33 fragments.
+With the test-profile diagnostic VM on the E machine, cancellation off,
+a new actor per sample and normal collection, zero iterations allocate
+nothing. One and 1,000 iterations allocate two objects per join. The
+copy column counts output UTF-8 bytes from the checked lengths. It
+excludes the separate array copy of 8-byte references. Display aliases
+its immutable inputs.
+
+| Fragments | Argument bytes | Copied output per join | Charged bytes per join | GC cycles in 1,000 |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 3 | 7 | 48 | 0 |
+| 3 | 1024 | 2049 | 2092 | 7 |
+| 33 | 3 | 67 | 640 | 2 |
+| 33 | 1024 | 17424 | 17944 | 71 |
+
+The temporary matters most with many short parts. A future change needs
+a distinct verified operation without a readable array result, retaining
+staged roots across both phases and polls. Require matching compiler,
+verifier, VM and native coverage before revisiting. Do not silently
+elide the published local or its allocation failure in `StrConcatN`.
+
+Six compiler tests cover evaluation order, failure and origins. The
+cancellation configuration of the [VM test](../crates/kagari-runtime/src/vm/tests/interpolation.rs)
+failed on a stale 4,095-byte expectation. Since `243a39447`, Display
+checks cancellation on every size after the format limit. Exercise
+short Display and the actual join independently. Both configurations
+now pass, including exact locations, GC between allocations and cleanup.
+No runtime change. Structure, formatting, workspace Clippy and diff checks
+passed locally.
+
 For every candidate select an independent workload and a counterexample
 before tuning. Select operations by verified semantics and cost. Reject
 rules keyed to benchmark names, source paths or constants and instruction

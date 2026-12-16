@@ -236,11 +236,18 @@ fn formatter_poll_and_limit_precede_the_join() {
         let (image, render) = render(level);
         let (construct, ..) = join_phase(&image, render);
         let body = image.function(render).unwrap();
+        // Display validates the limit, polls and aliases the input even
+        // for short strings. Interrupt the join separately after formatting.
+        let join = if construct == Opcode::StrConcatN {
+            construct
+        } else {
+            Opcode::StringPartsJoin
+        };
         for (bytes, interrupt) in [
-            (4095, true),
-            (4096, true),
-            (1_048_576, false),
-            (1_048_577, true),
+            (4095, Some(Opcode::DisplayString)),
+            (4096, Some(join)),
+            (1_048_576, None),
+            (1_048_577, Some(Opcode::DisplayString)),
         ] {
             let cancel = CancellationToken::default();
             let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
@@ -249,7 +256,7 @@ fn formatter_poll_and_limit_precede_the_join() {
             let right = root_string(&mut vm, "");
             let mut scratch = Scratch::default();
             let mut observe = |_: &mut GcHeap, _: &mut Scratch, _: CallFrame, opcode| {
-                if opcode == Opcode::DisplayString && interrupt {
+                if Some(opcode) == interrupt {
                     cancel.cancel();
                 }
             };
@@ -269,8 +276,8 @@ fn formatter_poll_and_limit_precede_the_join() {
             }
             .run(render, &[Argument::Ref(&left), Argument::Ref(&right)]);
             assert_idle(&scratch);
-            assert_eq!(cancel.check().is_err(), interrupt);
-            if !interrupt || !EXECUTION_CANCELLATION && bytes <= 1_048_576 {
+            assert_eq!(cancel.check().is_err(), interrupt.is_some());
+            if interrupt.is_none() || !EXECUTION_CANCELLATION && bytes <= 1_048_576 {
                 let Value::Ref(value) = result.unwrap() else {
                     panic!("expected String output")
                 };
@@ -289,14 +296,7 @@ fn formatter_poll_and_limit_precede_the_join() {
                     _ => matches!(error.fault, Fault::Cancelled),
                 });
                 let pc = error.location.unwrap().pc;
-                assert_eq!(
-                    body.instruction(pc).opcode(),
-                    if bytes == 4095 {
-                        construct
-                    } else {
-                        Opcode::DisplayString
-                    }
-                );
+                assert_eq!(Some(body.instruction(pc).opcode()), interrupt);
             }
         }
     }
