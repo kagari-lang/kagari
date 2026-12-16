@@ -7157,6 +7157,39 @@ the correct distinct cutoffs and equal eligibility at equal recursion
 depth. A conflicting definition at a join or a skipped effect must still
 force ordinary execution.
 
+**Recursive cutoff checkpoint 2026-12-16.** Keep the existing private
+worker. Before changing recognition, disable only worker preparation
+in a diagnostic Release build. On the exact same stripped strict inputs,
+with unchanged expansion budgets and the Host checkpoint setup, six
+processes per arm in balanced order, medians of five warm groups of 24
+after one warmup gave the following. Link includes JIT after verification.
+Physical entries include the outer call and use a separate unobserved
+`jit-entry-counts` build. Baseline counts use the equivalent rejected
+register forms. Observation always sees the full call tree.
+
+| Input | Ordinary / worker µs | Link µs | Text bytes | Physical entries |
+| --- | ---: | ---: | ---: | ---: |
+| fib(23) | 694.07 / 71.55 | 1174 / 1678 | 1644 / 2400 | 92736 / 24648 |
+| leaves(32) | 93.58 / 11.85 | 1229 / 1823 | 1644 / 2244 | 11684 / 3906 |
+
+This benefit holds on both recurrences at a cost in preparation and
+space. The diagnostic switch was removed. Interpret constants and
+copies reaching the comparison, normalize branch polarity and reject
+entry joins, effects and an unrepresentable successor. No new worker
+shape. Before repair the reversed comparison exceeded the one-frame
+limit. After repair repeat the original stripped controls without MIR
+normalization. Six fresh processes per case gave 75.43/76.25 µs for
+Fibonacci and 11.78/11.81 µs for leaves. The 127/128 cases now take
+11.80/11.82 µs. Both pairs have the same respective physical entry
+counts as the worker above. These are local diagnostics.
+
+The stripped recurrence control rebuilds the entry independently of
+MIR. It covers signed cutoffs, a preceding remainder trap at PC 0,
+the caller overflow and the stack limit. With counting, equal-depth
+cases take 17 entries. With cancellation they take 31. Signed extremes,
+a copy and an entry join passed the backend test. Structure, formatting,
+workspace Clippy and diff checks passed locally.
+
 The existing [field reuse analysis](../crates/kagari-bytecode/src/verify/inline.rs)
 recognizes a narrow read/call/read sequence. First establish what the
 interpreter already skips on a hit. Extend that analysis only for demonstrated

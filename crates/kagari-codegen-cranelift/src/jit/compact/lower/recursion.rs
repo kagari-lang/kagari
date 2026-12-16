@@ -24,8 +24,9 @@ use kagari_codegen::{diagnostic::BackendCompileError, object::ObjectBody};
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
     jit::{
-        COUNT_PRIVATE_ENTRIES, Home, JitBody, JitCapacity, JitInstruction as Op, JitSlot, JitVmCtx,
-        JumpKind, ScalarCondition, ScalarOperand as Arg, ScalarTerminator as End, origins::Part,
+        BlockParams, COUNT_PRIVATE_ENTRIES, Home, JitBlock, JitBody, JitCapacity,
+        JitInstruction as Op, JitSlot, JitVmCtx, JumpKind, ScalarCondition, ScalarOperand as Arg,
+        ScalarTerminator as End, origins::Part,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
@@ -91,6 +92,41 @@ fn arm(body: &JitBody, index: usize) -> Option<(&[Op], u32, usize)> {
     Some((&block.instructions, incoming(body, 0, index, slot), pc))
 }
 
+// Normalize the signed predicate to (exclusive cutoff, below, at or above).
+// The worker replaces the whole entry. Even an unused operation must be
+// safe to skip. An entry join could select a different value on a restart.
+fn cutoff(entry: &JitBlock) -> Option<(i32, usize, usize)> {
+    let End::Branch {
+        condition: ScalarCondition::LessI32 { lhs, rhs },
+        yes,
+        no,
+    } = entry.terminator
+    else {
+        return None;
+    };
+    if entry.parameters != BlockParams::default() {
+        return None;
+    }
+    let mut operands = [Arg::Slot(lhs), rhs];
+    for op in entry.instructions.iter().rev() {
+        let (dst, source) = match *op {
+            Op::Constant { dst, bits } => (dst, Arg::Immediate(i32::try_from(bits as i64).ok()?)),
+            Op::Copy { dst, src } => (dst, Arg::Slot(src)),
+            _ => return None,
+        };
+        for operand in &mut operands {
+            if *operand == Arg::Slot(dst) {
+                *operand = source;
+            }
+        }
+    }
+    match operands {
+        [Arg::Slot(0), Arg::Immediate(k)] => Some((k, yes, no)),
+        [Arg::Immediate(k), Arg::Slot(0)] => Some((k.checked_add(1)?, no, yes)),
+        _ => None,
+    }
+}
+
 fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission)> {
     let owner = plan.core?.id;
     if EXECUTION_CANCELLATION
@@ -107,25 +143,15 @@ fn prove<'a>(body: &'a JitBody, plan: &Plan) -> Option<(Tree<'a>, Admission)> {
     {
         return None;
     }
-    let entry = body.blocks.first()?;
-    let End::Branch { condition, yes, no } = entry.terminator else {
-        return None;
-    };
-    let cut = match condition {
-        ScalarCondition::LessI32 {
-            lhs: 0,
-            rhs: Arg::Immediate(k),
-        } if entry.instructions.is_empty() => k,
-        _ => return None,
-    };
-    let (base, result, _) = arm(body, yes)?;
+    let (cut, below, branch) = cutoff(body.blocks.first()?)?;
+    let (base, result, _) = arm(body, below)?;
     let leaf = match base {
         [] if result == 0 => None,
         [Op::Copy { src: 0, dst }] if *dst == result => None,
         [Op::Constant { bits, dst }] if *dst == result => Some(*bits as i32),
         _ => return None,
     };
-    let (ops, slot, pc) = arm(body, no)?;
+    let (ops, slot, pc) = arm(body, branch)?;
     // Only the predicate, live leaf constants and branch operations emit instructions.
     let mut cost = 1 + usize::from(leaf.is_some()) + ops.len();
     if cost > REGION_BUDGET {
@@ -449,5 +475,42 @@ impl BodyLowering<'_> {
         self.return_value(proof.pc, JitSlot::Scalar(proof.slot))?;
         self.builder.switch_to_block(ordinary);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inverted_cutoff_requires_one_representable_successor() {
+        let constant = |n: i32| Op::Constant {
+            dst: 1,
+            bits: i64::from(n) as u64,
+        };
+        let mut entry = JitBlock {
+            parameters: BlockParams::default(),
+            staged_entry: 0,
+            instructions: vec![constant(i32::MIN), Op::Copy { dst: 2, src: 1 }],
+            terminator: End::Branch {
+                condition: ScalarCondition::LessI32 {
+                    lhs: 2,
+                    rhs: Arg::Slot(0),
+                },
+                yes: 1,
+                no: 2,
+            },
+        };
+        assert_eq!(cutoff(&entry), Some((i32::MIN + 1, 2, 1)));
+        entry.instructions[0] = constant(i32::MAX);
+        assert_eq!(cutoff(&entry), None);
+
+        // A restart can supply a different definition from the ABI input.
+        let mut joins = Vec::new();
+        entry
+            .parameters
+            .push(&mut joins, &[1, BlockParams::ENTRY], 1, [3, 0]);
+        entry.instructions.remove(0);
+        assert_eq!(cutoff(&entry), None);
     }
 }

@@ -9,8 +9,10 @@ use kagari::engine::{
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    artifact::CompactArtifact,
+    evidence::project_evidence,
     verify::{VerifiedCompactProgram, inline::InlineTarget},
-    word::{Opcode, Operands},
+    word::{Opcode, Operands, encode},
 };
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
 use kagari_runtime::{
@@ -486,6 +488,139 @@ fn certified_self_tail_call_reuses_one_native_frame() {
         assert_eq!(location.tail_calls_elided(), elided);
     }
     assert_eq!(actor.jit_entries(), 3);
+}
+
+#[test]
+fn stripped_recursive_cutoffs_ignore_encoding_but_preserve_entry_effects() {
+    let cancel = CancellationToken::default();
+    let template = compile("memory:///jit-cutoffs.kgr", MIXED, &cancel);
+    let id = function_ref(&template, "amplify");
+    let first = instructions(&template, "amplify")[0];
+    let Operands::CompareBranchImm {
+        lhs: 0,
+        invert,
+        offset,
+        ..
+    } = first.operands
+    else {
+        panic!("expected a signed comparison against the parameter")
+    };
+    // Keep the verified recurrence and replace only its predicate. Construct
+    // the register forms after MIR so source normalization cannot hide them.
+    let variant = |cut: i32, left: bool, trap: bool| {
+        let mut draft = template.program().clone();
+        let body = &mut draft.functions[id.index()];
+        let mut prefix = Vec::new();
+        if trap {
+            let rem = encode(
+                Opcode::RemI32Imm,
+                Operands::AluImm {
+                    dst: 1,
+                    lhs: 0,
+                    imm: 0,
+                },
+            )
+            .unwrap();
+            prefix.extend_from_slice(rem.as_words());
+        }
+        let branch = if left || i8::try_from(cut).is_err() {
+            let load = encode(
+                Opcode::LoadImmI,
+                Operands::Imm {
+                    dst: 1,
+                    imm: if left { cut - 1 } else { cut },
+                },
+            )
+            .unwrap();
+            prefix.extend_from_slice(load.as_words());
+            let (lhs, rhs) = if left { (1, 0) } else { (0, 1) };
+            encode(
+                Opcode::JumpIfLtI32,
+                Operands::CompareBranch {
+                    lhs,
+                    rhs,
+                    invert: invert ^ left,
+                    offset,
+                },
+            )
+        } else {
+            encode(
+                Opcode::JumpIfLtI32Imm,
+                Operands::CompareBranchImm {
+                    lhs: 0,
+                    imm: cut,
+                    invert,
+                    offset,
+                },
+            )
+        }
+        .unwrap();
+        assert_eq!(branch.as_words().len(), first.next_pc);
+        for origin in &mut body.debug.origins {
+            origin.pc += prefix.len() as u32;
+        }
+        if trap {
+            let mut origin = body.debug.origins[0].clone();
+            origin.pc = 0;
+            body.debug.origins.insert(0, origin);
+        }
+        for local in &mut body.debug.locals {
+            local.pcs.start += prefix.len() as u32;
+            local.pcs.end += prefix.len() as u32;
+        }
+        prefix.extend_from_slice(branch.as_words());
+        body.words.splice(..first.next_pc, prefix);
+        project_evidence(&mut draft, &cancel).unwrap();
+        let product = VerifiedCompactProgram::new(draft, &cancel).unwrap();
+        let bytes = CompactArtifact::from_verified(product, &cancel)
+            .unwrap()
+            .to_bytes(&cancel)
+            .unwrap();
+        CompactArtifact::from_bytes(&bytes, &cancel)
+            .unwrap()
+            .into_parts()
+            .0
+    };
+    for (cut, left) in [
+        (2, false),
+        (2, true),
+        (127, false),
+        (128, false),
+        (-2, true),
+    ] {
+        let product = variant(cut, left, false);
+        let limits = if EXECUTION_CANCELLATION {
+            RuntimeLimits::default()
+        } else {
+            scratch_for(&product, &["amplify"])
+        };
+        let program = link_jit(product, &cancel);
+        let tree = program.bind::<(i32,), i32>("amplify").unwrap();
+        let mut actor = program.runtime(limits);
+        assert_eq!(actor.call(tree, (cut - 1,)).unwrap(), 100_000_000);
+        let before = actor.jit_entries();
+        assert_eq!(
+            actor.call(tree, (cut + 3,)).unwrap(),
+            1_600_000_000,
+            "cut={cut}, left={left}"
+        );
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION {
+                31
+            } else {
+                counted_entries(1, 17)
+            }
+        );
+    }
+    let program = link_jit(variant(2, true, true), &cancel);
+    let tree = program.bind::<(i32,), i32>("amplify").unwrap();
+    let mut actor = program.runtime(Default::default());
+    let error = actor.call(tree, (5,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(error.to_string(), "integer remainder by zero");
+    assert_eq!(error.location().unwrap().word_pc(), 0);
+    assert_eq!(actor.jit_entries(), 1);
 }
 
 #[test]
