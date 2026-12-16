@@ -29,8 +29,8 @@ use kagari_exec::{
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, Home, JitBody, JitInstruction, JitSlot, ScalarCondition,
-        ScalarOperand, ScalarSnapshot, ScalarTerminator,
+        CallArgs, CallSite, CallTarget, Home, JitBody, JitInstruction, JitSlot, JumpKind,
+        ScalarCondition, ScalarOperand, ScalarSnapshot, ScalarTerminator,
     },
     numeric_exec::{
         NumericConversion,
@@ -645,7 +645,7 @@ fn jit_projection_uses_only_certified_self_tail_sites_and_keeps_the_return() {
         recursive.terminator,
         ScalarTerminator::Jump {
             target: 1,
-            poll: None
+            kind: JumpKind::Fallthrough
         }
     ));
     let ScalarTerminator::Return {
@@ -942,7 +942,7 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
         entry.terminator,
         ScalarTerminator::Jump {
             target: 1,
-            poll: None
+            kind: JumpKind::Forward
         }
     );
     let [
@@ -999,7 +999,7 @@ fn jit_projection_compacts_raw_branches_and_skips_an_unreachable_effect() {
         back.terminator,
         ScalarTerminator::Jump {
             target: 1,
-            poll: Some(14)
+            kind: JumpKind::BackEdge(14)
         }
     ));
     let ScalarTerminator::ForLoop {
@@ -1109,7 +1109,7 @@ fn jit_projection_keeps_wide_loop_step_pc_and_splits_an_implicit_fallthrough() {
         entry.terminator,
         ScalarTerminator::Jump {
             target: 1,
-            poll: None
+            kind: JumpKind::Fallthrough
         }
     );
     let [

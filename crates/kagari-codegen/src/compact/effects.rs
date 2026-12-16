@@ -3,7 +3,7 @@ use super::guards::Guards;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    jit::{ConstructorKind, DirectCall, JitBody, JitInstruction, NativeEffect, ScalarTerminator},
+    jit::{ConstructorKind, DirectCall, JitBody, JitInstruction, NativeEffect},
 };
 use std::collections::BTreeMap;
 
@@ -138,12 +138,7 @@ fn local(
     required.unconditional = NativeEffect::Local;
     for block in &body.blocks {
         cancel.check()?;
-        if EXECUTION_CANCELLATION
-            && matches!(
-                block.terminator,
-                ScalarTerminator::Jump { poll: Some(_), .. } | ScalarTerminator::ForLoop { .. }
-            )
-        {
+        if EXECUTION_CANCELLATION && block.terminator.is_latch() {
             required.unconditional = NativeEffect::Runtime;
             return Ok(());
         }

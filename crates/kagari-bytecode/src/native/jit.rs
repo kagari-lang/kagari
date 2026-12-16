@@ -35,7 +35,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
-        NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        JumpKind, NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator,
+        Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -364,7 +365,7 @@ impl Projection<'_> {
             }
             let mut terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
                 target: starts.include(edges[0] as usize),
-                poll: None,
+                kind: JumpKind::Fallthrough,
             });
             self.definitions.terminator(&mut terminator);
             blocks.push(JitBlock {
@@ -405,7 +406,11 @@ impl Projection<'_> {
                 let back = matches!(instruction.opcode, Opcode::JumpBack | Opcode::JumpBackLong);
                 ScalarTerminator::Jump {
                     target: starts.include(edges[0] as usize),
-                    poll: back.then_some(pc),
+                    kind: if back {
+                        JumpKind::BackEdge(pc)
+                    } else {
+                        JumpKind::Forward
+                    },
                 }
             }
             (
@@ -613,7 +618,7 @@ impl Projection<'_> {
         } else if parallel {
             Some(ScalarTerminator::Jump {
                 target: default,
-                poll: None,
+                kind: JumpKind::Forward,
             })
         } else {
             None

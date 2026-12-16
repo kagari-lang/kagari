@@ -57,6 +57,11 @@ pub struct JitBody {
 }
 
 impl JitBody {
+    /// Whether any reachable block carries a verified backedge.
+    pub fn has_loop(&self) -> bool {
+        self.blocks.iter().any(|block| block.terminator.is_latch())
+    }
+
     /// Runtime borrows the caller's banks when the body has any roots.
     /// Root-free calls can instead supply a private scalar snapshot.
     pub fn banked(&self) -> bool {
@@ -837,12 +842,23 @@ pub struct Selection {
     pub values: Box<[i32]>,
 }
 
+/// Origin of a projected unconditional edge, independent of block order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JumpKind {
+    /// A straight-line instruction ended a block at a join.
+    Fallthrough,
+    /// Explicit transfer, including a residual switch edge.
+    Forward,
+    /// A Compact loop poll at the given word PC.
+    BackEdge(usize),
+}
+
 /// Targets index `JitBody::blocks`. PCs identify the original verified instruction.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ScalarTerminator {
     Jump {
         target: usize,
-        poll: Option<usize>,
+        kind: JumpKind,
     },
     Branch {
         condition: ScalarCondition,
@@ -883,6 +899,17 @@ pub enum ScalarTerminator {
 }
 
 impl ScalarTerminator {
+    /// Whether this terminator owns a loop cancellation point.
+    pub fn is_latch(&self) -> bool {
+        matches!(
+            self,
+            Self::Jump {
+                kind: JumpKind::BackEdge(_),
+                ..
+            } | Self::ForLoop { .. }
+        )
+    }
+
     /// Whether the block ends without a successful continuation.
     pub fn traps(&self) -> bool {
         matches!(self, Self::Trap { .. } | Self::NativeFailure { .. })

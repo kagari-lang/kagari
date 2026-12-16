@@ -33,7 +33,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         BlockParams, CallArgs, CallSite, CallTarget, ClosureInputs, Constructor, ConstructorKind,
-        DirectCall, Home, InlineArgs, JitBody, JitInstruction, JitSlot, ScalarCondition,
+        DirectCall, Home, InlineArgs, JitBody, JitInstruction, JitSlot, JumpKind, ScalarCondition,
         ScalarOperand, ScalarSnapshot, ScalarTerminator, roots::Point,
     },
     native_import::NativeImport,
@@ -607,7 +607,7 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
         back.terminator,
         ScalarTerminator::Jump {
             target: 0,
-            poll: Some(5)
+            kind: JumpKind::BackEdge(5)
         }
     );
     assert_eq!(
@@ -863,7 +863,11 @@ fn projection_keeps_partial_root_staging_at_a_join_until_consumption() {
         (2, 0, 0)
     );
     assert!(call.args.root_values(&args.operands).is_empty());
-    let ScalarTerminator::Jump { target: left, .. } = blocks[ready].terminator else {
+    let ScalarTerminator::Jump {
+        target: left,
+        kind: JumpKind::Forward,
+    } = blocks[ready].terminator
+    else {
         panic!("missing jump")
     };
     let a = call.scalar_result().unwrap();

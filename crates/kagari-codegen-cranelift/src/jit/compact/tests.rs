@@ -25,7 +25,7 @@ use kagari_exec::{
         Home::{Root, Scalar},
         JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StageRoot, StaticRoot},
-        JitSlot, JitTrap, JitVmCtx, Join, NativeSsa, PollSite,
+        JitSlot, JitTrap, JitVmCtx, Join, JumpKind, NativeSsa, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
         ScalarSnapshot,
@@ -764,7 +764,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     }],
                     terminator: Jump {
                         target: 0,
-                        poll: Some(32),
+                        kind: JumpKind::BackEdge(32),
                     },
                 },
                 JitBlock {
@@ -782,7 +782,7 @@ fn compact_jit_explicit_loop_merges_slot_state_and_polls_only_on_jump_back() {
                     instructions: vec![],
                     terminator: Jump {
                         target: 3,
-                        poll: None,
+                        kind: JumpKind::Forward,
                     },
                 },
             ],

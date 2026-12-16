@@ -343,7 +343,7 @@ mod tests {
     use super::*;
     use kagari_exec::{
         heap::ArrayKind,
-        jit::{BlockParams, CallArgs, JitBlock, JitSlot, NativeSsa, Transfer},
+        jit::{BlockParams, CallArgs, JitBlock, JitSlot, JumpKind, NativeSsa, Transfer},
     };
 
     fn guarded_loop() -> JitBody {
@@ -424,7 +424,7 @@ mod tests {
                     vec![],
                     ScalarTerminator::Jump {
                         target: 1,
-                        poll: Some(11),
+                        kind: JumpKind::BackEdge(11),
                     },
                 ),
                 block(
