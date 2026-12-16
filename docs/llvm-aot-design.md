@@ -549,6 +549,35 @@ Scoped backend and SDK graphs and all local gates passed. The existing
 sema graph failure remains. SDK orchestration, Windows execution and CI
 remain open. No bundle is published by this prototype.
 
+### LA01 projected integer domains
+
+**Decision.** From scratch, separate the script operation domain from
+the Compact carrier in [integer lowering](../crates/kagari-codegen-llvm/src/integer.rs).
+Use the projected IntegerType, its bounds and the shared builtin
+representation. A u8 add receives two I64 slots. Checking the slot add
+would accept 255 + 1. Truncate to i8, perform the applicable operation
+and extend the successful result to its carrier. The signed narrow
+domains use sign extension. Keep comparisons in the projected comparison
+domain. Test the whole signed shift count before resizing and masking.
+The [LLVM 22.1.8 reference](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/docs/LangRef.rst)
+defines width-specific signed and unsigned overflow intrinsics and
+poison for shifts by at least the operand width. Let the pinned reader
+materialize only the overloaded declarations referenced in this module.
+
+**Evidence.** The previous stripped execution and linked evidence command
+now includes [integer cases](../benchmarks/examples/llvm_ir/tests/integers.rs)
+using the existing [JIT fixture](../crates/kagari/tests/fixtures/embedding/jit/scalar-integers.kgr).
+Select the arithmetic bodies, omitting hash_widths. Sixteen calls per
+policy passed against the interpreter on M1 Max, including signed and
+unsigned wide division or remainder, narrowing, checked and wrapping
+narrow arithmetic, mixed-width shifts and result extension. The Windows
+O2 checked byte add uses addb and a carry branch. Wrapping uses addl
+then the low byte. In shift_update, testq and js precede the mask by
+seven and shlb. A count of minus 2^32 reaches the original fault PC.
+The Windows machine evidence checks, cancellation loop regression,
+scoped graphs and local gates passed. The earlier sema graph issue,
+float semantics, further control flow, Windows execution and CI remain open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

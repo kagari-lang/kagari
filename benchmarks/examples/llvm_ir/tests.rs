@@ -1,4 +1,5 @@
 //! Execute only this repository's fixed fixture, never a user-supplied module.
+mod integers;
 mod windows;
 
 use super::{CallPolicy, emit_ir, project_image};
@@ -14,7 +15,7 @@ use kagari_exec::{
     jit::{JitBody, JitEntryFn, JitTrap, JitVmCtx, PollSite},
     native_bundle::symbol,
 };
-use kagari_runtime::error::RuntimeErrorKind;
+use kagari_runtime::{compact::ExecutionError, error::RuntimeErrorKind};
 use kagari_source::source::SourceFile;
 use kagari_types::arithmetic::OverflowPolicy;
 use libloading::Library;
@@ -49,12 +50,23 @@ unsafe extern "C" fn unexpected_effect(_: *mut c_void, _: usize) -> i32 {
 
 const UNTOUCHED: u64 = 0xfeed_face_beef_cafe;
 
-fn invoke(
-    library: &Library,
-    wire: usize,
-    args: (i32, i32),
-    probe: &mut Probe,
-) -> (i32, u64, usize) {
+fn assert_fault(error: ExecutionError, status: i32, output: u64, pc: usize) {
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    let trap = match error.to_string().as_str() {
+        "integer overflow" => JitTrap::Overflow,
+        "integer division by zero" => JitTrap::DivideByZero,
+        "integer remainder by zero" => JitTrap::RemainderByZero,
+        "integer shift out of range" => JitTrap::ShiftOutOfRange,
+        _ => panic!("{error}"),
+    };
+    assert_eq!(
+        JitTrap::from_status(status),
+        Some((trap, error.location().unwrap().word_pc()))
+    );
+    assert_eq!((output, pc), (UNTOUCHED, usize::MAX));
+}
+
+fn invoke(library: &Library, wire: usize, words: &[u64], probe: &mut Probe) -> (i32, u64, usize) {
     let mut ctx = JitVmCtx::new(
         ptr::from_mut(probe).cast(),
         poll,
@@ -62,9 +74,8 @@ fn invoke(
         unexpected_effect,
     );
     let mut output = UNTOUCHED;
-    let words = [args.0 as u64, args.1 as u64];
-    // SAFETY: every fixture export uses the Compact entry ABI, two i32
-    // arguments and one scalar result. All storage outlives the call.
+    // SAFETY: each fixed fixture supplies its exact scalar ingress and
+    // one result word to the Compact entry. Storage outlives the call.
     let status = unsafe {
         let entry = library
             .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
@@ -119,7 +130,9 @@ fn stripped_scalar_execution() {
         let artifact = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
         let selected = project_image(artifact.program(), CallPolicy::Canonical, &cancel).unwrap();
-        let library = windows::compile(dir.path(), &selected, &cancel);
+        let (library, bounds) = windows::compile(dir.path(), &selected, &cancel);
+        assert_eq!(bounds[0].unwrap() > 16, EXECUTION_CANCELLATION);
+        assert_eq!(&bounds[1..], &[Some(16), Some(16)]);
         let (verified, text) = artifact.into_parts();
         assert!(text.is_none());
         let oracles = ["compute", "ratio", "remain"].map(|name| {
@@ -160,7 +173,8 @@ fn stripped_scalar_execution() {
             };
             for &args in cases {
                 let mut probe = Probe::default();
-                let (status, output, pc) = invoke(&library, wire, args, &mut probe);
+                let (status, output, pc) =
+                    invoke(&library, wire, &[args.0 as u64, args.1 as u64], &mut probe);
                 match actor.call(handle, args) {
                     Ok(value) => {
                         let last = name == "compute" && args.0 >= 0;
@@ -169,20 +183,7 @@ fn stripped_scalar_execution() {
                             (JIT_STATUS_OK, value as u64, returns[usize::from(last)])
                         );
                     }
-                    Err(error) => {
-                        assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
-                        let trap = match error.to_string().as_str() {
-                            "integer overflow" => JitTrap::Overflow,
-                            "integer division by zero" => JitTrap::DivideByZero,
-                            "integer remainder by zero" => JitTrap::RemainderByZero,
-                            _ => panic!("{error}"),
-                        };
-                        assert_eq!(
-                            JitTrap::from_status(status),
-                            Some((trap, error.location().unwrap().word_pc()))
-                        );
-                        assert_eq!((output, pc), (UNTOUCHED, usize::MAX));
-                    }
+                    Err(error) => assert_fault(error, status, output, pc),
                 }
                 let taken = if name == "compute" && EXECUTION_CANCELLATION {
                     (args.0 - 1).max(0) as usize
@@ -197,7 +198,7 @@ fn stripped_scalar_execution() {
                     ..Default::default()
                 };
                 assert_eq!(
-                    invoke(&library, wire, (2, i32::MAX), &mut probe),
+                    invoke(&library, wire, &[2, i32::MAX as u64], &mut probe),
                     (JIT_STATUS_CANCELLED, UNTOUCHED, usize::MAX)
                 );
                 assert_eq!(probe.count, 1);
