@@ -137,28 +137,12 @@ impl Projection<'_> {
         };
         let id = FunctionRef::new(target as usize);
         let callee = self.program.function(id)?;
-        // A machine edge shares one compiled target. Expansion and tier
-        // selection charge the actual projected work at their own boundaries.
-        let ref_count = callee.refs.len() + usize::from(callee.max_out_refs);
-        let scalar_count = callee.scalars.len() + usize::from(callee.max_out_scalars);
         if callee.is_async {
             return None;
         }
         let mut args = call.args;
-        let (r, rend) = placement(
-            args.roots,
-            args.ref_base,
-            self.function.refs.len(),
-            ref_count as u32,
-        )?;
-        let (s, send) = placement(
-            args.scalars.count,
-            args.scalars.base,
-            self.slots.len(),
-            scalar_count as u32,
-        )?;
-        args.ref_base = r;
-        args.scalars.base = s;
+        args.ref_base = placement(args.roots, args.ref_base, self.function.refs.len())?;
+        args.scalars.base = placement(args.scalars.count, args.scalars.base, self.slots.len())?;
         if captures.is_some() && args.roots != 0 && !args.deferred {
             return None;
         }
@@ -170,12 +154,6 @@ impl Projection<'_> {
             pc: call.pc as usize,
             target: target as usize,
             result: call.result,
-            ends: [rend, send],
-            consumed: [
-                rend - u32::from(callee.max_out_refs),
-                send - u32::from(callee.max_out_scalars),
-            ],
-            extents: [ref_count.try_into().ok()?, scalar_count.try_into().ok()?],
         })
     }
 
@@ -496,13 +474,12 @@ fn getter_mutability(site: &mut InlineCall) -> Option<&mut bool> {
 }
 
 /// A user window with no arguments starts at the first outgoing word,
-/// even when the callee has a hidden prefix. The end is relative to that
-/// same caller boundary. Keep the original bases for replay of banked calls.
-fn placement(users: u16, wire: u16, locals: usize, extent: u32) -> Option<(u16, u32)> {
+/// even when the callee has a hidden prefix. Preserve nonempty bases
+/// for replay of banked calls.
+fn placement(users: u16, wire: u16, locals: usize) -> Option<u16> {
     let locals = u16::try_from(locals).ok()?;
     let base = if users == 0 { locals } else { wire };
-    let end = u32::from(base.checked_sub(locals)?).checked_add(extent)?;
-    Some((base, end))
+    (base >= locals).then_some(base)
 }
 
 /// Both calls require the active installation. On a fast getter

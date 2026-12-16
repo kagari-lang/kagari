@@ -53,9 +53,7 @@ impl BodyLowering<'_> {
         ) -> Result<(), BackendCompileError>,
     ) -> Result<(), BackendCompileError> {
         let operands = self.arguments(site.args.scalars)?;
-        if captures.len() + operands.len() != body.param_count
-            || body.param_count > usize::from(site.extents[1])
-        {
+        if captures.len() + operands.len() != body.param_count {
             return Err(internal_error("inconsistent direct scalar arity"));
         }
         let params = body

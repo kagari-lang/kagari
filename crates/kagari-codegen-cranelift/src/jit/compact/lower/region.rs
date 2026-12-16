@@ -228,8 +228,8 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<Expansion<'a>, BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
-        let refs = usize::from(site.extents[0]);
         let outgoing = root_window(body, self.pointer)?;
+        let refs = outgoing.end as usize;
         let mut root_bindings = Vec::with_capacity(refs);
         let mut lengths = BTreeMap::new();
         let order = path.and_then(|p| p.blocks(site));

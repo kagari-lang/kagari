@@ -617,7 +617,8 @@ impl CallSite {
     }
 }
 
-/// Verified placement of a synchronous call. Read live captures before
+/// Verified caller inputs. The selected body owns its frame layout.
+/// Read live captures before
 /// user parameters, including when constructing a private native frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectCall {
@@ -631,10 +632,6 @@ pub struct DirectCall {
     pub target: usize,
     pub result: JitSlot,
     pub args: CallArgs,
-    pub ends: [u32; 2],
-    pub consumed: [u32; 2],
-    /// Complete admitted windows, independent of the number of user arguments.
-    pub extents: [u16; 2],
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.

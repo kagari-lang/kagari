@@ -105,6 +105,18 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
     }
     let cancel = CancellationToken::default();
     let sealed = fixture.seal(&cancel);
+    for (target, extent) in [(1, 2), (2, 32770)] {
+        let body = project(
+            &sealed,
+            FunctionRef::new(target),
+            CallPolicy::Canonical,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(body.slots.len() + body.outgoing_scalars, extent);
+        assert!(!body.banked());
+    }
     for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
         let projected = project(&sealed, FunctionRef::new(0), policy, &cancel)
             .unwrap()
@@ -134,7 +146,6 @@ fn jit_projection_preserves_exact_targets_across_expansion_and_placement_limits(
                     assert_eq!(site.pc, i * 4 + 2);
                     assert!(!site.args.deferred);
                     assert!(site.args.deferred_roots(&args.operands).is_empty());
-                    assert_eq!(site.ends, [0, if i == 256 { 32770 } else { 2 }]);
                     assert_eq!(site.result, JitSlot::Scalar(i as u32 + 2));
                     assert_eq!(
                         site.args,
@@ -557,9 +568,6 @@ fn jit_projection_banks_native_and_closure_calls_and_loads_capture_prefix() {
                         count: 1
                     }
                 },
-                ends: [1, 2],
-                consumed: [1, 2],
-                extents: [1, 2],
                 result: JitSlot::Scalar(result),
             })),
         ]

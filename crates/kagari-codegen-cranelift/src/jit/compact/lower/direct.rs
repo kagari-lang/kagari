@@ -397,12 +397,18 @@ impl BodyLowering<'_> {
         };
         let function = self.direct_calls.imports[&target.id];
         let flags = MemFlagsData::trusted();
-        if let Admission::Check(need) = demand {
+        let credit = if let Admission::Check { need, cost } = demand {
             let available = self.calls.credit()?;
             let ready = capacity(&mut self.builder, available, need);
             self.require(ready, miss);
-        } else if target.framed() || target.literals.is_some() {
-            return Err(internal_error("reserved target can require publication"));
+            cost.map(|cost| self.builder.ins().iadd_imm_s(available, -(cost as i64)))
+        } else {
+            None
+        };
+        if target.framed() != credit.is_some()
+            || (matches!(demand, Admission::Reserved) && target.literals.is_some())
+        {
+            return Err(internal_error("inconsistent private frame admission"));
         }
         // A literal-free intermediate can cross modules without switching
         // tables. Compare with the actual outer table even for local calls.
@@ -419,14 +425,6 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
             self.require(same, miss);
         }
-        let credit = if target.framed() {
-            let available = self.calls.credit()?;
-            let cost = JitCapacity::demand(1, 1, site.consumed)
-                .ok_or_else(|| internal_error("invalid child displacement"))?;
-            Some(self.builder.ins().iadd_imm_s(available, -(cost as i64)))
-        } else {
-            None
-        };
         let inputs = self.child_inputs(site, credit, cancel)?;
         let call = self.builder.ins().call(function, &inputs);
         self.mark_call(call, Transition::Private(site.pc as u32));
@@ -601,7 +599,7 @@ impl BodyLowering<'_> {
                 .ins()
                 .iadd_imm_s(roots, i64::from(site.args.ref_base) * 8);
             let root_count = if EXECUTION_CANCELLATION {
-                usize::from(site.extents[0])
+                body.refs.len() + body.outgoing_refs
             } else {
                 body.refs.len()
             };
@@ -660,7 +658,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let users = usize::from(site.args.roots);
         let args = users + captures.len();
-        if args > roots || roots > usize::from(site.extents[0]) {
+        if args > roots {
             return Err(internal_error("invalid direct root window"));
         }
         // Roots already in place need no moves. A capture prefix shifts

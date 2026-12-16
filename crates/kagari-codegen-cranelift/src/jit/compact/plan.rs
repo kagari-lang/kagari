@@ -41,7 +41,39 @@ const REGION_VARIABLES: usize = 32;
 pub(super) enum Admission {
     /// The caller's final bound includes this terminal machine call.
     Reserved,
-    Check(u64),
+    Check {
+        need: u64,
+        cost: Option<u64>,
+    },
+}
+
+impl Admission {
+    fn framed(caller: &JitBody, site: &DirectCall, child: &JitBody) -> Option<Self> {
+        // Only the selected child's locals displace its descendants.
+        // Its outgoing windows must fit but remain available to them.
+        let bank = |base: u16, locals: usize, prefix: usize, outgoing: usize| {
+            let start = usize::from(base).checked_sub(locals)?;
+            let used = start.checked_add(prefix)?;
+            let end = used.checked_add(outgoing)?;
+            Some((u32::try_from(used).ok()?, u32::try_from(end).ok()?))
+        };
+        let (refs, rend) = bank(
+            site.args.ref_base,
+            caller.refs.len(),
+            child.refs.len(),
+            child.outgoing_refs,
+        )?;
+        let (scalars, send) = bank(
+            site.args.scalars.base,
+            caller.slots.len(),
+            child.slots.len(),
+            child.outgoing_scalars,
+        )?;
+        Some(Self::Check {
+            need: JitCapacity::demand(1, 1, [rend, send])?,
+            cost: Some(JitCapacity::demand(1, 1, [refs, scalars])?),
+        })
+    }
 }
 
 pub(super) enum Call {
@@ -436,15 +468,16 @@ fn link_calls(
         let child = bodies[site.target].as_ref().expect("available target");
         let need = match plans[site.target].exposure {
             FrameExposure::Never if !EXECUTION_CANCELLATION => Admission::Reserved,
-            exposure => {
-                // With cancellation enabled, zero machine credit makes
-                // the original call own the poll even for a scalar leaf.
-                let demand = match exposure {
-                    FrameExposure::Never => JitCapacity::demand(0, 1, [0, 0]),
-                    FrameExposure::DuringCall => JitCapacity::demand(1, 1, site.ends),
+            // Zero machine credit makes the original call own the poll.
+            FrameExposure::Never => Admission::Check {
+                need: JitCapacity::demand(0, 1, [0, 0]).expect("one machine frame"),
+                cost: None,
+            },
+            FrameExposure::DuringCall => {
+                let Some(admission) = Admission::framed(body, site, child) else {
+                    continue;
                 };
-                let Some(need) = demand else { continue };
-                Admission::Check(need)
+                admission
             }
         };
         if !dynamic && !EXECUTION_CANCELLATION {
@@ -774,7 +807,7 @@ impl Qualification<'_, '_> {
         let body = self.bodies.get(site.target)?.as_ref()?;
         // Each expansion declares one variable per scalar definition.
         // Scalar arguments already name the caller's evaluated definitions.
-        if usize::from(site.extents[0]) > REGION_VARIABLES
+        if body.refs.len().checked_add(body.outgoing_refs)? > REGION_VARIABLES
             || self.plans[site.target].scalar_limit_exceeded
         {
             return None;

@@ -246,9 +246,6 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
                 count: 1,
             },
         },
-        ends: [1, 1],
-        consumed: [1, 1],
-        extents: [1, 1],
     };
     let parent = |banked| {
         let mut site = site.clone();
