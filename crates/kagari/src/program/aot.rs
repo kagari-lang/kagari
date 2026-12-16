@@ -6,7 +6,7 @@ use kagari_bytecode::{
     artifact::CompactArtifact,
     native::{
         bundle,
-        jit::{CallPolicy, project},
+        jit::{CallPolicy, project_image},
     },
     verify::ClosureEntry,
 };
@@ -48,16 +48,7 @@ impl AotBuild {
             CraneliftBackend::for_aot().map_err(|error| AotError(format!("{error:?}")))?;
         let program = artifact.program();
         let draft = program.program();
-        let projected = (0..draft.functions.len())
-            .map(|index| {
-                project(
-                    program,
-                    FunctionRef::new(index),
-                    CallPolicy::Canonical,
-                    cancel,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()
+        let projected = project_image(program, CallPolicy::Canonical, cancel)
             .map_err(|error| AotError(error.to_string()))?;
         if projected.iter().all(Option::is_none) {
             return Ok(None);

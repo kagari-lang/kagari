@@ -8,10 +8,11 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, ResultSlot, encode},
 };
+use kagari_codegen::compact::effects;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
-    jit::{JitInstruction, Transfer},
+    jit::{CallTarget, JitInstruction, Transfer},
 };
 use kagari_runtime::{
     compact::{ExecutionError, Program, RuntimeLimits},
@@ -762,4 +763,104 @@ fn field_reuse_requires_the_live_value_and_the_same_receiver() {
         assert_eq!(actor.call(run, (false, 2)).unwrap(), expected);
         assert_ne!(actor.jit_entries(), 0);
     }
+}
+
+#[test]
+fn checked_uses_survive_the_call_expansion_budget() {
+    // Each pair has one poll-aware scalar leaf and one terminal store.
+    // The two policies can pick different bodies without changing the uses.
+    let source = format!(
+        "use core::cmp::PartialOrd;
+         use core::option::{{Option, None, Some}};
+         struct Cell {{ var n: i32 }}
+         fn store(c: Cell, n: i32) {{ c.n = n; }}
+         fn step(n: i32) -> i32 {{ n + 1 }}
+         pub fn run(index: u64, present: bool) -> i32 {{
+             val c = Cell {{ n: 0 }};
+             val levels = [1, 2, 3, 4];
+             val bonus: Option<i32> = if present {{ Some(7) }} else {{ None }};
+             {}
+             if index < 4u64 {{
+                 val v = levels[index];
+                 return match bonus {{ Some(n) => n + c.n + v, None => v, }};
+             }}
+             levels[index]
+         }}",
+        "store(c, step(c.n));\n".repeat(129),
+    );
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///budget.kgr", &source, &cancel);
+    let id = function_ref(&product, "run");
+    let expected = product
+        .instructions(id)
+        .unwrap()
+        .iter()
+        .filter_map(|op| {
+            let Operands::CallDirect { target, .. } = op.operands else {
+                return None;
+            };
+            Some((op.start_pc, CallTarget::Current(target)))
+        })
+        .collect::<Vec<_>>();
+    let payload = opcode_pc(&product, "run", Opcode::GetEnumPayloadScalar);
+    let reads = product
+        .instructions(id)
+        .unwrap()
+        .iter()
+        .filter(|op| op.opcode == Opcode::ArrayGetScalar)
+        .map(|op| op.start_pc)
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 258);
+    let &[guarded, unguarded] = reads.as_slice() else {
+        panic!("two indexed reads")
+    };
+    for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
+        let image = jit::project_image(&product, policy, &cancel).unwrap();
+        let body = image[id.index()].as_ref().unwrap();
+        let mut expanded = 0;
+        let calls = body
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instructions)
+            .filter_map(|op| match op {
+                JitInstruction::Direct(call) => {
+                    Some((call.pc, CallTarget::Current(call.target as u32)))
+                }
+                JitInstruction::Inline(call) => {
+                    expanded += 1;
+                    Some((call.pc as usize, call.target))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(calls, expected);
+        match policy {
+            CallPolicy::Canonical => assert_eq!(expanded, 0),
+            CallPolicy::Inline => assert!((1..129).contains(&expanded)),
+        }
+        let summaries = effects::summarize(&image, &cancel).unwrap();
+        let guards = &summaries[id.index()].guards;
+        assert!(guards.in_range(guarded));
+        assert!(!guards.in_range(unguarded));
+        assert!(guards.selected(payload));
+    }
+    let program = link_jit(product, &cancel);
+    let run = program.bind::<(u64, bool), i32>("run").unwrap();
+    let mut actor = program.runtime(Default::default());
+    actor.start_backend_observation();
+    assert_eq!(actor.call(run, (3, true)).unwrap(), 140);
+    let seen = actor.take_backend_observation().unwrap();
+    assert_eq!((seen.jit, seen.interpreted), (259, 0));
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(run, (3, true)).unwrap(), 140);
+    // The graph planner can still expand the surviving direct edge.
+    // With polls, all stores and the last step retain their own entries.
+    assert_eq!(
+        actor.jit_entries() - before,
+        if EXECUTION_CANCELLATION { 131 } else { 1 }
+    );
+    assert_eq!(actor.call(run, (1, false)).unwrap(), 2);
+    let err = actor.call(run, (4, false)).unwrap_err();
+    assert_eq!(err.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    assert_eq!(err.location().unwrap().word_pc(), unguarded);
 }

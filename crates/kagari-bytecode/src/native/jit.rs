@@ -676,8 +676,8 @@ impl Projection<'_> {
             (Opcode::MoveScalar, Operands::Ab { a, b }) => JitInstruction::Copy { dst: a, src: b },
             (Opcode::HashValue, Operands::Abc { a: dst, b: src, c }) => {
                 let input = HashInput::decode(c).ok_or(ProjectionError::Function(self.id))?;
-                if self.calls == CallPolicy::Inline
-                    && !EXECUTION_CANCELLATION
+                // Only the execution contract selects the polling adapter.
+                if !EXECUTION_CANCELLATION
                     && let HashInput::Scalar(ty) = input
                     && let Some(kind) = ScalarHash::for_slot(builtin_representation(ty))
                 {
