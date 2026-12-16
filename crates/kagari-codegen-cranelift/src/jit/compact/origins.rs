@@ -3,16 +3,22 @@
 use crate::internal_error;
 use cranelift_codegen::{
     CompiledCode, MachDebugTagPos,
-    ir::{self, DebugTag},
+    ir::{self, DebugTag, SourceLoc},
 };
 use cranelift_module::FuncId;
 use kagari_codegen::diagnostic::BackendCompileError;
-use kagari_exec::jit::origins::{Function, Part, ReturnSite, Transition};
+use kagari_exec::jit::{
+    ScalarTrap,
+    origins::{FaultRange, Function, Part, Position, ReturnSite, Transition},
+};
+use std::mem;
 
 #[derive(Default)]
 pub(super) struct Maps {
     pub(super) body: u32,
     tags: Vec<Transition>,
+    positions: Vec<Position>,
+    faults: Vec<(ScalarTrap, u32)>,
     functions: Vec<(FuncId, Function)>,
 }
 
@@ -21,6 +27,41 @@ impl Maps {
         let index = self.tags.len() as u32;
         self.tags.push(site);
         f.debug_tags.set(call, [DebugTag::User(index)]);
+    }
+
+    pub(super) fn position(&mut self, position: Position) -> u32 {
+        let index = self.positions.len() as u32;
+        self.positions.push(position);
+        index
+    }
+
+    /// Function-local source labels are independent of return-address tags.
+    /// Allocate in emission order so the first source location is zero.
+    pub(super) fn fault(&mut self, trap: ScalarTrap, position: u32) -> SourceLoc {
+        let index = self.faults.len() as u32;
+        self.faults.push((trap, position));
+        SourceLoc::new(index)
+    }
+
+    fn fault_ranges(&self, code: &CompiledCode) -> Result<Box<[FaultRange]>, BackendCompileError> {
+        let mut ranges = Vec::new();
+        for span in code.buffer.get_srclocs_sorted() {
+            let loc = span.loc.as_abs();
+            if loc.is_default() {
+                continue;
+            }
+            let &(trap, position) = self
+                .faults
+                .get(loc.bits() as usize)
+                .ok_or_else(|| internal_error("unknown Compact fault origin"))?;
+            ranges.push(FaultRange {
+                start: span.start,
+                end: span.end,
+                trap,
+                position,
+            });
+        }
+        Ok(ranges.into_boxed_slice())
     }
 
     fn record(
@@ -56,7 +97,12 @@ impl Maps {
                 assert!(calls.any(|call| call.ret_addr == site.offset));
             }
         }
+        let faults = self.fault_ranges(code)?;
         self.tags.clear();
+        self.faults.clear();
+        if faults.is_empty() {
+            self.positions.clear();
+        }
         self.functions.push((
             id,
             Function {
@@ -65,6 +111,8 @@ impl Maps {
                 body: self.body,
                 part,
                 returns: returns.into_boxed_slice(),
+                faults,
+                positions: mem::take(&mut self.positions).into_boxed_slice(),
             },
         ));
         Ok(())

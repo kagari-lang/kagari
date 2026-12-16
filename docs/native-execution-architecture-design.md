@@ -3318,6 +3318,39 @@ Clippy and diff passed. These markers describe synchronous script frames.
 They do not identify machine instruction ranges inside expansions.
 That mapping, AOT transitions and platform CI remain open.
 
+### NA03 expanded fault positions
+
+From scratch keep a sparse parent chain in the defining image.
+[Go 1.27.3](https://github.com/golang/go/blob/go1.27.3/src/runtime/symtabinl.go#L12-L46)
+walks from a PC to the inline tree via parent PCs. Kagari already
+has verified body indices and parent call words. Carry these through
+[expansion](../crates/kagari-codegen-cranelift/src/jit/compact/lower/region.rs)
+and label only terminal guards and their cold exits. A replay miss
+still belongs to the original uncommitted call. Use local
+[Cranelift 0.137.1 source labels](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/sourceloc.rs#L8-L18)
+and take the [emitted ranges](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/machinst/buffer.rs#L966-L982)
+after branch removal. Exact call return addresses remain independent.
+
+With three checked adds on the same input, the last overflow maps
+to body 4 word 31 via body 3 word 22 and body 2 word 14. The physical
+caller still recovers word 8. Checked both ends of each attributed
+range and gaps, each overflow, success and machine exhaustion. The
+[map](architecture/runtime/calls.md#capturing-mixed-calls) cannot
+reconstruct arbitrary machine stacks or prove a guard failed.
+External producers of JIT function records must supply both tables.
+No status ABI or captured frame changed.
+
+Passed 14 call and expansion tests, four with polling enabled and
+eight SDK tests including retained failure and Host reentry.
+The release reload check without counters matched all 24 rows and
+193 relocated functions (26,684 bytes) across six images against
+`e14158c79`. No timing or metadata size claim. Moved the two recovery
+cases to [their owner](../crates/kagari-codegen-cranelift/src/jit/compact/tests/origins.rs)
+after the structure check flagged file size. Fixed the misplaced
+source label import and reran the affected tests. Structure, format,
+workspace Clippy and diff passed. Platform checks and the full suite
+remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
