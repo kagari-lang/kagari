@@ -1,0 +1,168 @@
+"""LA00 Windows x64 machine controls. Inspect generated files without loading them."""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = "22.1.8"
+TRIPLE = "x86_64-pc-windows-msvc"
+LAYOUT = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+
+
+def controls() -> dict[str, str]:
+    # Volatile outputs force every input to survive the call. Reducing
+    # them to a sum would let O2 keep just one partial result live.
+    loads = "\n".join(f"  %v{i} = load volatile i64, ptr %in" for i in range(32))
+    stores = "\n".join(f"  store volatile i64 %v{i}, ptr %out" for i in range(32))
+    return {
+        "leaf": """  %x = load i64, ptr %in
+  %y = add i64 %x, 34""",
+        "outgoing": """  %fp = load ptr, ptr %c
+  %x = load i64, ptr %in
+  %y = call i64 %fp(i64 %x, i64 %x, i64 %x, i64 %x, i64 %x, i64 %x)""",
+        "spill": f"""  %fp = load ptr, ptr %c
+{loads}
+  %y = call i64 %fp()
+{stores}""",
+        "large": """  %fp = load ptr, ptr %c
+  %a = alloca [8192 x i8], align 16
+  %y = call i64 %fp(ptr %a)""",
+    }
+
+
+def run(*args: Path | str) -> str:
+    return subprocess.run(args, text=True, check=True, stdout=subprocess.PIPE).stdout
+
+
+def capture(pattern: str, text: str) -> str:
+    matches = re.findall(pattern, text, re.MULTILINE)
+    if len(matches) != 1:
+        raise ValueError(f"expected one {pattern!r}, got {matches!r}")
+    return matches[0]
+
+
+def machine_code(text: str) -> bytes:
+    # Each control is a single straight-line function with one final ret.
+    chunks = re.findall(r"^\s*[0-9a-f]+: ((?:[0-9a-f]{2} )+).*", text, re.MULTILINE)
+    code = bytes.fromhex("".join(chunks))
+    assert code.endswith(b"\xc3") and text.count("retq") == 1
+    return code
+
+
+def frame(assembly: str, info: str, large: bool) -> int:
+    # Independent oracle for these four controls only. Do not use this
+    # instruction subset as a general-purpose stack verifier.
+    saves = re.findall(r"pushq\s+%(\w+)", assembly)
+    assert re.findall(r"popq\s+%(\w+)", assembly) == saves[::-1]
+    amount = r"movl\s+\$(0x\w+), %eax" if large else r"subq\s+\$(0x\w+), %rsp"
+    allocation = int(capture(amount, assembly), 16) if "subq" in assembly else 0
+    if large:
+        assert re.search(r"subq\s+%rax, %rsp", assembly) and allocation > 4096
+    if allocation:
+        assert int(capture(r"addq\s+\$(0x\w+), %rsp", assembly), 16) == allocation
+    if not saves and not allocation:
+        assert "RuntimeFunction {" not in info and "%rsp" not in assembly
+        return 0
+    assert info.count("RuntimeFunction {") == 1
+    assert [s.lower() for s in re.findall(r"PUSH_NONVOL reg=(\w+)", info)] == saves[::-1]
+    assert int(capture(r"ALLOC_(?:SMALL|LARGE) size=(\d+)", info)) == allocation
+    return len(saves) * 8 + allocation
+
+
+def inspect(tools: dict[str, Path], folder: Path, level: int, name: str, body: str) -> None:
+    source = folder / f"{name}.ll"
+    optimized = source.with_suffix(".opt.ll")
+    obj = source.with_suffix(".obj")
+    report = source.with_suffix(".yaml")
+    dll = source.with_suffix(".dll")
+    source.write_text(f'''target datalayout = "{LAYOUT}"
+target triple = "{TRIPLE}"
+define i32 @{name}(ptr %c, ptr %in, ptr %out) nounwind uwtable {{
+{body}
+  store i64 %y, ptr %out
+  ret i32 0
+}}
+''', encoding="ascii")
+    start = time.perf_counter()
+    run(tools["opt"], "-S", "-verify-each", f"-passes=default<O{level}>", source, "-o", optimized)
+    run(tools["llc"], f"-O{level}", f"-mtriple={TRIPLE}", "-mcpu=x86-64", "-mattr=+sse2",
+        "-function-sections", "-filetype=obj", f"-pass-remarks-output={report}",
+        "-pass-remarks-filter=prologepilog", optimized, "-o", obj)
+    elapsed = time.perf_counter() - start
+    remarks = report.read_text()
+    assert capture(r"^Function:\s+(\w+)$", remarks) == name
+    assert capture(r"^Name:\s+(\w+)$", remarks) == "StackSize"
+    stack = int(capture(r"NumStackBytes:\s+'(\d+)'", remarks))
+    asm = run(tools["llvm-objdump"], "-dr", obj)
+    headers = run(tools["llvm-readobj"], "--symbols", "--unwind", obj)
+    code = machine_code(asm)
+    text_sizes = re.findall(r"Name: \.text\n[^}]+?Length: (\d+)", headers)
+    assert [int(n) for n in text_sizes if int(n)] == [len(code)]
+    large = name == "large"
+    assert frame(asm, headers, large) == stack
+    assert asm.count("callq") == {"leaf": 0, "outgoing": 1, "spill": 1, "large": 2}[name]
+    if stack:
+        extent = capture(rf"EndAddress: {name} \+(0x\w+)", headers)
+        assert int(extent, 16) == len(code)
+    if name == "spill":
+        assert stack >= 32 * 8
+    if name == "outgoing":
+        assert stack >= 48
+    exports = source.with_suffix(".def")
+    exports.write_text(f"EXPORTS\n{name}\n", encoding="ascii")
+    link = subprocess.run([tools["lld-link"], "/dll", "/noentry", "/nodefaultlib", "/machine:x64",
+                           "/noimplib", f"/out:{dll}", f"/def:{exports}", obj],
+                          capture_output=True, text=True)
+    print(f"O{level} {name} frame={stack} text={len(code)} opt+llc={elapsed * 1000:.1f} ms", end=" ")
+    if large:
+        assert re.search(r"IMAGE_REL_AMD64_REL32\s+__chkstk", asm)
+        assert link.returncode and "undefined symbol: __chkstk" in link.stderr + link.stdout
+        assert not dll.exists()
+        print("unresolved probe rejected")
+        return
+    assert "IMAGE_REL_" not in asm
+    if link.returncode:
+        raise RuntimeError(link.stdout + link.stderr)
+    image = run(tools["llvm-readobj"], "--file-headers", "--unwind", "--coff-exports", dll)
+    assert int(capture(r"AddressOfEntryPoint: (0x\w+)", image), 16) == 0
+    assert int(capture(r"\bImportTableRVA: (0x\w+)", image), 16) == 0
+    assert capture(r"^  Name: (\w+)$", image) == name
+    address = int(capture(r"ImageBase: (0x\w+)", image), 16) + int(capture(r"^  RVA: (0x\w+)$", image), 16)
+    linked = run(tools["llvm-objdump"], "-d", dll)
+    assert int(capture(rf"^([0-9a-f]+) <{name}>:", linked), 16) == address
+    assert machine_code(linked) == code and frame(linked, image, False) == stack
+    if stack:
+        assert int(capture(r"StartAddress: \((0x\w+)\)", image), 16) == address
+        assert int(capture(r"EndAddress: \((0x\w+)\)", image), 16) == address + len(code)
+    print("linked bytes match")
+
+
+def main() -> None:
+    if not __debug__:
+        raise RuntimeError("The frame controls require Python assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--llvm-bin", type=Path, required=True)
+    parser.add_argument("--lld-link", type=Path, required=True)
+    args = parser.parse_args()
+    names = ["opt", "llc", "llvm-readobj", "llvm-objdump"]
+    tools = {name: args.llvm_bin / name for name in names}
+    tools["lld-link"] = args.lld_link
+    for path in tools.values():
+        version = run(path, "--version").splitlines()[0]
+        if VERSION not in version.split():
+            raise ValueError(f"{path} needs {VERSION}, got {version}")
+    print(f"LLVM and LLD {VERSION}, {TRIPLE}, x86-64 +sse2")
+    (ROOT / "target").mkdir(exist_ok=True)
+    for level in (0, 2):
+        with tempfile.TemporaryDirectory(dir=ROOT / "target") as folder:
+            for name, body in controls().items():
+                inspect(tools, Path(folder), level, name, body)
+
+
+if __name__ == "__main__":
+    main()

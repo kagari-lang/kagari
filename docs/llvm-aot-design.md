@@ -373,9 +373,9 @@ alongside deployment results. Both are required for final acceptance.
 
 ## Implementation and evidence
 
-All phases are pending. LA00–LA02 establish a deployable scalar slice.
-They can proceed independently of the JIT redesign. Keep source-free verification, the interpreter and existing
-deployment operational throughout.
+LA00 is active. LA00–LA02 establish a deployable scalar slice.
+These can proceed independently of the JIT redesign. Keep source-free
+verification, the interpreter and existing deployment operational throughout.
 
 | Phase | Scope | Evidence before advancing |
 | --- | --- | --- |
@@ -396,6 +396,47 @@ independent oracles and inspect actual native entry counts. A successful
 answer alone can hide fallback. Record observed coverage separately from
 unobserved timed runs. Run focused tests locally. CI owns exhaustive
 feature, backend and platform matrices.
+
+### LA00 Windows machine controls
+
+**Active, 2026-12-16.** Pin LLVM and LLD 22.1.8 for the prototype.
+On M1 Max macOS, use the Homebrew llvm@22 and lld@22 distributions.
+Run [the independent controls](../scripts/check_llvm_frames.py) with
+`uv run python scripts/check_llvm_frames.py --llvm-bin /opt/homebrew/opt/llvm@22/bin --lld-link /opt/homebrew/opt/lld@22/bin/lld-link`.
+The script records the MSVC triple and data layout in IR, selects
+x86-64 with SSE2, verifies each pass, emits separate function sections
+and checks the exported bytes under /DLL /NOENTRY /NODEFAULTLIB.
+
+**Decision.** From scratch derive evidence after machine lowering.
+On this COFF target -stack-size-section produced no stack-size table.
+LLVM's [prologepilog remark](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/lib/CodeGen/PrologEpilogInserter.cpp#L269-L315)
+reports the actual fixed frame after spills. Cross-check pushes and
+allocations against the [Windows unwind operations](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170)
+and disassembly. Use function sections for exact text size even on
+frameless leaves without unwind records. A frame alone excludes return
+addresses and the remaining call chain. Before publication require
+the bound for each whole route, including outgoing linkage and probes.
+The script's instruction checks are independent oracles for these
+straight-line controls only.
+
+| Control | O0 frame / text bytes | O2 frame / text bytes | Linked outcome |
+| --- | ---: | ---: | --- |
+| Leaf | 0 / 13 | 0 / 13 | Bytes match |
+| Six argument indirect call | 56 / 54 | 56 / 46 | Bytes and unwind match |
+| 32 values live across a call | 312 / 591 | 296 / 569 | Bytes and unwind match |
+| Escaping 8192-byte local | 8248 / 46 | 8232 / 41 | Missing __chkstk rejected |
+
+The spill case uses ordered volatile stores. A sum let O2 accumulate
+before the call and showed only 56 bytes. The large frame requires
+[a probe](https://learn.microsoft.com/en-us/cpp/build/prolog-and-epilog?view=msvc-170).
+The inline-asm probe attribute produced an external symbol literally
+named inline-asm. Keep the unresolved dependency negative test and
+provide a compatible probe before admitting such objects. No increase
+to the probe threshold. One sequential warm run, opt plus llc including
+process launch, took 27–31 ms per control. No execution timing.
+All eight controls and local repository gates passed. Still needed
+in LA00 are real projected bodies, production evidence and large-frame
+linkage. Windows execution and platform coverage remain open.
 
 ### Performance objectives
 
