@@ -70,7 +70,11 @@ pub(super) fn intervals(
             continue;
         }
         let facts = analysis.block(BlockId::new(index)).expect("sealed block");
-        let head = cursor;
+        // Edge copies define the parameters together, before the first
+        // operation. Let them claim expired incoming slots before that
+        // operation's result competes for the same coordinates.
+        let boundary = cursor;
+        let head = boundary + 1;
         let tail = facts.terminator();
         let end = head + block.instructions.len();
         cursor = end + 1;
@@ -78,12 +82,12 @@ pub(super) fn intervals(
         // its destinations at once without overwriting live-through values.
         for parameter in &block.parameters {
             check_cancel(cancel)?;
-            temps[parameter.temp.index()].touch(2 * head);
+            temps[parameter.temp.index()].touch(2 * boundary);
         }
         if facts.reachable() {
             let entry = facts.instruction(0).unwrap_or(tail);
 
-            for (point, position) in [(entry, head), (tail, end)] {
+            for (point, position) in [(entry, boundary), (tail, end)] {
                 for temp in point.live().temps() {
                     check_cancel(cancel)?;
                     temps[temp.index()].extend(2 * position);

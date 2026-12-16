@@ -5494,6 +5494,45 @@ and internal scoped returns followed by rejected external escape.
 Local structure, formatting, workspace Clippy and diff checks passed.
 Broader suites and platform matrices remain with CI.
 
+### NA05 block arguments before first results
+
+**Decision.** From scratch keep the order of edge assignment and
+instruction results in Compact intervals. In Chain.insert the preheader
+for keys forwards row t8 in scalar 3 to t55. Both t55 and the first
+array result t15 started at point 28. Sorting by ID gave t15 slot 3,
+forcing a copy to 4 before the lookup even on a first hit. The verifier
+already knows live-ins and the emitter already knows edge affinities.
+Give the parallel assignment a distinct point before instruction zero,
+including for an empty block. Intersect all parameters with live-through
+values, including unused destinations. Keep the existing exact-type pools
+and late writes. Compare [LLVM 21.1 SlotIndex](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/include/llvm/CodeGen/SlotIndexes.h#L63-L79)
+which gives PHI definitions a block boundary distinct from register
+writes. Compact needs no physical-register constraints or tie breaker
+specific to loops.
+
+**Checks.** The [guarded reads fixture](../crates/kagari-compiler/tests/fixtures/compact-loop-reads.kgr)
+now exercises an incoming row still needed after the first read. Check
+the emitted entry without a scalar move, plus head hit, linked hit and
+exhaustion. Cycle, parallel overwrite, induction, shared switch, exact
+windows, watch and async tests passed. Counted SDK joins, pending roots
+and reference workloads passed. Fixture format and local gates passed.
+CI retains the broader platform, backend and workspace suites.
+
+**Evidence.** Same [entry protocol](#na05-entry-and-synchronous-return)
+against `70a751a6d`. Strip maps.kgr to the constants, Chain, CHAIN and
+map_chain. Checked Release MIR unchanged. Payload 9105 → 9060 bytes.
+Both copies at word 11 disappear. Insert 32 → 31 instructions with
+the same 3 reference and 5 scalar locals. The collection image keeps
+238 functions and 138012 bytes. The map_chain machine code differs in
+cold fault PCs, with no change to the hot load order. Four alternating
+pairs, VM replace 52.08 → 49.50 µs (0.950, range 0.930–0.957), full
+0.967 and clustered 0.971. JIT ratios 1.000, 1.002 and 1.005.
+Four Vec micro inputs changed KBC, execution ratios 0.998–1.006 across
+VM and JIT. All eight native images total 422036 bytes on both sides,
+preparation 250.31 / 252.33 ms. Against `9b4e5a6b2` directly, replace
+JIT/VM 1.056/1.016, full 1.022/1.028, clustered 1.018/0.994.
+Keep the residuals open, especially the native first-hit loads.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

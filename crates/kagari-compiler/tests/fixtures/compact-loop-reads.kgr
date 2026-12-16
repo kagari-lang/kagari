@@ -53,3 +53,23 @@ pub fn replace() -> i32 {
     val next = Player { cfg: Config { damage: 11 }, hp: 5 };
     changing(first, next, first)
 }
+
+struct Chain {
+    val keys: [i32],
+    val links: [i32]
+}
+
+fn find(chain: Chain, head: i32, key: i32) -> i32 {
+    var row = head - 1;
+    while row >= 0 {
+        if chain.keys[row] == key {
+            return row;
+        }
+        row = chain.links[row] - 1;
+    }
+    -1
+}
+
+pub fn lookup(head: i32, key: i32) -> i32 {
+    find(Chain { keys: [7, 9], links: [0, 1] }, head, key)
+}
