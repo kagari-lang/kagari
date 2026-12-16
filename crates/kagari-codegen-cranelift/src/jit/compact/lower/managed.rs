@@ -477,7 +477,7 @@ impl BodyLowering<'_> {
         let position = self.read_bits(index)?;
         let home = self.flow.root(receiver)?;
         let ptr = self.load_root_at(home)?;
-        if bounds != ArrayBounds::InRange && !self.operation_plan().bounds.in_range(pc) {
+        if bounds != ArrayBounds::InRange && !self.operation_plan().summary.guards.in_range(pc) {
             let length = if let ArrayBounds::Exact(n) = bounds {
                 self.builder.ins().iconst(types::I64, i64::from(n))
             } else if let Some(&count) = self.array_lengths.get(&home) {

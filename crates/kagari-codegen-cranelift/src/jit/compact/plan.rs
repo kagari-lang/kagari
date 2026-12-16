@@ -11,7 +11,10 @@ use cranelift_codegen::ir::Endianness;
 use cranelift_module::Module;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::{FrameExposure, bounds::Bounds, effects},
+    compact::{
+        FrameExposure,
+        effects::{self, Summary},
+    },
     diagnostic::BackendCompileError,
 };
 use kagari_exec::{
@@ -59,7 +62,7 @@ pub(super) struct Plan {
     /// Only a linked current entry can receive a reservation callback.
     pub(super) may_reserve: bool,
     pub(super) expansion: Expansion,
-    pub(super) bounds: Bounds,
+    pub(super) summary: Summary,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
     scalar_limit_exceeded: bool,
@@ -190,14 +193,17 @@ pub(super) fn prepare(
     // can depend on a later body, including across a recursive cycle.
     let summaries = effects::summarize(bodies, cancel)
         .map_err(|_| internal_error("Compact native compilation cancelled"))?;
+    for (plan, summary) in plans.iter_mut().zip(summaries) {
+        plan.summary = summary;
+    }
     let mut pending = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
         let Some(body) = body else { continue };
-        if summaries[i] == NativeEffect::Local {
+        if plans[i].summary.effect == NativeEffect::Local {
             plans[i].exposure = FrameExposure::Never;
         }
-        let calls = select_expansions(i, body, bodies, &summaries, &mut plans, cancel)?;
+        let calls = select_expansions(i, body, bodies, &mut plans, cancel)?;
         pending.push((i, body, calls));
     }
     let stack_order = resolve_exposure(&pending, &mut plans, cancel)?;
@@ -222,22 +228,16 @@ fn select_expansions<'a>(
     i: usize,
     body: &'a JitBody,
     bodies: &[Option<JitBody>],
-    summaries: &[NativeEffect],
     plans: &mut [Plan],
     cancel: &CancellationToken,
 ) -> Result<Pending<'a>, BackendCompileError> {
     let mut remaining = REGION_BUDGET;
     let mut surviving = Vec::new();
-    let mut indexed = false;
     for op in body.blocks.iter().flat_map(|b| &b.instructions) {
         check_cancel(cancel)?;
         let (sites, dynamic) = match op {
             JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
             JitInstruction::Dispatch(group) => (group.as_ref(), true),
-            JitInstruction::Array { .. } => {
-                indexed = true;
-                continue;
-            }
             // Only the current entry may assume the installed adapter.
             JitInstruction::Primitive { kind, .. } if kind.effect() != NativeEffect::Runtime => {
                 if plans[i].expansion == Expansion::None {
@@ -268,7 +268,7 @@ fn select_expansions<'a>(
             let mut budget = remaining + 1;
             let commit = if !dynamic
                 && site.captures.is_none()
-                && summaries[site.target] != NativeEffect::Runtime
+                && plans[site.target].summary.effect != NativeEffect::Runtime
             {
                 Commit::InOrder
             } else {
@@ -303,10 +303,6 @@ fn select_expansions<'a>(
                 surviving.push((site, dynamic));
             }
         }
-    }
-    if indexed {
-        plans[i].bounds = Bounds::derive(body, cancel)
-            .map_err(|_| internal_error("Compact native compilation cancelled"))?;
     }
     Ok(Pending {
         remaining,

@@ -69,21 +69,27 @@ impl BodyLowering<'_> {
                 return self.write(dst, ValueType::I64, ordinal);
             }
             EnumOp::Direct { receiver } => {
-                let miss = self.miss_block();
+                let miss =
+                    (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
                 let object = self.load_root(receiver)?;
                 // The exact layout has a sole nonempty variant. An empty
                 // immediate here is a genuine wrong-variant fault.
-                let direct = self.is_direct(object);
-                self.require(direct, miss);
+                if let Some(miss) = miss {
+                    let direct = self.is_direct(object);
+                    self.require(direct, miss);
+                }
                 self.store_root(dst, object)?;
                 (miss, None)
             }
             EnumOp::Scalar { receiver, tag } => {
-                let miss = self.miss_block();
+                let miss =
+                    (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
                 let word = self.load_root(receiver)?;
                 // The selected ordinal has exactly one scalar payload.
-                let valid = self.has_tag(word, TagStorage::Immediate, tag);
-                self.require(valid, miss);
+                if let Some(miss) = miss {
+                    let valid = self.has_tag(word, TagStorage::Immediate, tag);
+                    self.require(valid, miss);
+                }
                 let bits = self
                     .builder
                     .ins()
@@ -92,7 +98,10 @@ impl BodyLowering<'_> {
                 (miss, Some(dst))
             }
         };
-        self.recover(miss, |this| this.effect(pc, [None, None], output))
+        if let Some(miss) = miss {
+            self.recover(miss, |this| this.effect(pc, [None, None], output))?;
+        }
+        Ok(())
     }
 
     fn is_direct(&mut self, word: ir::Value) -> ir::Value {

@@ -1,11 +1,9 @@
-//! Transfer strict unsigned bounds to array accesses and arithmetic.
-//! A positive unsigned comparison already checks the full index, even
-//! when the loop has a non-unit step or the preceding addition wrapped.
+//! Transfer positive branch facts across all inputs of a checked SSA block.
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     jit::{
-        ArrayBounds, InstalledOp, Intrinsic, JitBody, JitInstruction, ScalarCondition,
-        ScalarOperand, ScalarTerminator,
+        ArrayBounds, EnumOp, InstalledOp, Intrinsic, JitBody, JitInstruction, NativeEffect,
+        ScalarCondition, ScalarOperand, ScalarTerminator, TagStorage,
     },
     numeric_exec::payload::{
         comparison::{Comparison, ComparisonDomain},
@@ -13,14 +11,18 @@ use kagari_exec::{
     },
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Proven operations in a single checked graph. A length supplied by
 /// an installed intrinsic is valid only for the current image.
 #[derive(Default)]
-pub struct Bounds {
-    indexed: BTreeSet<usize>,
-    arithmetic: BTreeSet<usize>,
+pub struct Guards(BTreeMap<usize, Proof>);
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Proof {
+    InRange,
+    Fits,
+    Selected,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -30,9 +32,16 @@ enum Limit {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
+enum Fact {
+    Below(Limit),
+    Scalar(u16),
+    Direct,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct Guard {
-    limit: Limit,
-    index: u32,
+    subject: u32,
+    fact: Fact,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -41,22 +50,61 @@ struct Incoming {
     common: Option<Guard>,
 }
 
-impl Bounds {
+impl Guards {
     /// Whether the original array access at this word needs no bounds branch.
     pub fn in_range(&self, pc: usize) -> bool {
-        self.indexed.contains(&pc)
+        self.0.get(&pc) == Some(&Proof::InRange)
     }
 
     /// The exact arithmetic at this word fits its declared domain.
     pub fn fits(&self, pc: usize) -> bool {
-        self.arithmetic.contains(&pc)
+        self.0.get(&pc) == Some(&Proof::Fits)
     }
 
-    /// Join strict unsigned comparisons after simultaneous edge renaming.
+    /// Every incoming edge selected this exact enum payload.
+    pub fn selected(&self, pc: usize) -> bool {
+        self.0.get(&pc) == Some(&Proof::Selected)
+    }
+
+    /// Effect at an original operation after applying its checked guards.
+    pub fn effect(&self, op: &JitInstruction) -> NativeEffect {
+        if let JitInstruction::Enum {
+            pc,
+            operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. },
+            ..
+        } = op
+            && self.selected(*pc)
+        {
+            return NativeEffect::Local;
+        }
+        op.effect()
+    }
+
+    /// Join branch predicates after simultaneous edge renaming.
     /// A missing predecessor proof leaves the original checked access.
     pub fn derive(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        for block in &body.blocks {
+            cancel.check()?;
+            for op in &block.instructions {
+                cancel.check()?;
+                if matches!(
+                    op,
+                    JitInstruction::Array { .. }
+                        | JitInstruction::Enum {
+                            operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. },
+                            ..
+                        }
+                ) {
+                    return Self::solve(body, cancel);
+                }
+            }
+        }
+        Ok(Self::default())
+    }
+
+    fn solve(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
         let mut limits = BTreeMap::new();
-        let mut comparisons = BTreeMap::new();
+        let mut tests = BTreeMap::new();
         let mut incoming = vec![Incoming::default(); body.blocks.len()];
         for block in &body.blocks {
             cancel.check()?;
@@ -80,17 +128,16 @@ impl Bounds {
                         }
                     }
                     JitInstruction::Numeric {
-                        op:
-                            ScalarOperation::Compare {
-                                domain: ComparisonDomain::U64,
-                                condition: Comparison::Lt,
-                            },
+                        op: ScalarOperation::Compare { .. },
                         dst,
-                        lhs: ScalarOperand::Slot(index),
-                        rhs: Some(limit),
+                        ..
+                    }
+                    | JitInstruction::Enum {
+                        operation: EnumOp::Tag { .. },
+                        dst,
                         ..
                     } => {
-                        comparisons.insert(dst, (index, limit));
+                        tests.insert(dst, op);
                     }
                     _ => {}
                 }
@@ -105,10 +152,10 @@ impl Bounds {
                 yes,
                 ..
             } = block.terminator
-                && let Some(&(index, limit)) = comparisons.get(&id)
-                && let Some(limit) = resolve(limit, &limits)
+                && let Some(test) = tests.get(&id)
+                && let Some(guard) = Guard::positive(test, &limits)
             {
-                edges.push((from, yes, Guard { limit, index }));
+                edges.push((from, yes, guard));
             }
         }
 
@@ -152,8 +199,11 @@ impl Bounds {
                 index,
                 bounds,
                 ..
-            } if guard.index == index && guard.limit.covers(receiver, bounds) => {
-                self.indexed.insert(pc);
+            } if guard.subject == index
+                && let Fact::Below(limit) = guard.fact
+                && limit.covers(receiver, bounds) =>
+            {
+                self.0.insert(pc, Proof::InRange);
             }
             JitInstruction::Numeric {
                 pc,
@@ -165,11 +215,15 @@ impl Bounds {
                 lhs: ScalarOperand::Slot(lhs),
                 rhs: Some(rhs),
                 ..
-            } if lhs == guard.index
+            } if lhs == guard.subject
+                && let Fact::Below(limit) = guard.fact
                 && let Some(Limit::Constant(step)) = resolve(rhs, limits)
-                && guard.limit.permits_add(step) =>
+                && limit.permits_add(step) =>
             {
-                self.arithmetic.insert(pc);
+                self.0.insert(pc, Proof::Fits);
+            }
+            JitInstruction::Enum { pc, operation, .. } if guard.selects(operation) => {
+                self.0.insert(pc, Proof::Selected);
             }
             _ => {}
         }
@@ -205,6 +259,55 @@ impl Limit {
 }
 
 impl Guard {
+    fn positive(test: &JitInstruction, limits: &BTreeMap<u32, Limit>) -> Option<Self> {
+        match *test {
+            JitInstruction::Numeric {
+                op:
+                    ScalarOperation::Compare {
+                        domain: ComparisonDomain::U64,
+                        condition: Comparison::Lt,
+                    },
+                lhs: ScalarOperand::Slot(subject),
+                rhs: Some(limit),
+                ..
+            } => Some(Self {
+                subject,
+                fact: Fact::Below(resolve(limit, limits)?),
+            }),
+            JitInstruction::Enum {
+                operation:
+                    EnumOp::Tag {
+                        receiver,
+                        storage,
+                        expected: Some(tag),
+                    },
+                ..
+            } => {
+                let fact = match storage {
+                    TagStorage::Immediate => Fact::Scalar(tag),
+                    // Only one variant carries the forwarded reference.
+                    TagStorage::Direct(payload) if tag == payload => Fact::Direct,
+                    _ => return None,
+                };
+                Some(Self {
+                    subject: receiver,
+                    fact,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn selects(self, op: EnumOp) -> bool {
+        match op {
+            EnumOp::Scalar { receiver, tag } => {
+                self.subject == receiver && self.fact == Fact::Scalar(tag)
+            }
+            EnumOp::Direct { receiver } => self.subject == receiver && self.fact == Fact::Direct,
+            _ => false,
+        }
+    }
+
     fn rename(
         self,
         body: &JitBody,
@@ -223,11 +326,11 @@ impl Guard {
             cancel.check()?;
             // A loop can overwrite the very parameter tested last time.
             // Compare against both original IDs, never a partially renamed pair.
-            if self.limit == Limit::Length(value) {
-                next.limit = Limit::Length(param);
-            } else if value == self.index {
-                next.index = param;
-            } else if self.limit == Limit::Length(param) || param == self.index {
+            if self.fact == Fact::Below(Limit::Length(value)) {
+                next.fact = Fact::Below(Limit::Length(param));
+            } else if value == self.subject {
+                next.subject = param;
+            } else if self.fact == Fact::Below(Limit::Length(param)) || param == self.subject {
                 return Ok(None);
             }
         }
@@ -336,10 +439,58 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_payload_must_follow_the_tested_value_on_every_edge() {
+        let mut body = guarded_loop();
+        let cancel = CancellationToken::default();
+        let tag = |receiver, dst, storage, expected| JitInstruction::Enum {
+            pc: dst as usize,
+            dst,
+            operation: EnumOp::Tag {
+                receiver,
+                storage,
+                expected: Some(expected),
+            },
+        };
+        let read = |operation| JitInstruction::Enum {
+            pc: 10,
+            dst: 10,
+            operation,
+        };
+        body.blocks[0].instructions = vec![tag(0, 5, TagStorage::Immediate, 0)];
+        body.blocks[1].instructions = vec![
+            read(EnumOp::Scalar {
+                receiver: 8,
+                tag: 0,
+            }),
+            tag(1, 7, TagStorage::Immediate, 0),
+        ];
+        let effect = |body: &JitBody| {
+            Guards::derive(body, &cancel)
+                .unwrap()
+                .effect(&body.blocks[1].instructions[0])
+        };
+        assert_eq!(effect(&body), NativeEffect::Local);
+        body.blocks[1].instructions[1] = tag(8, 7, TagStorage::Immediate, 0);
+        assert_eq!(effect(&body), NativeEffect::Runtime);
+        body.blocks[1].instructions[1] = tag(1, 7, TagStorage::Immediate, 1);
+        assert_eq!(effect(&body), NativeEffect::Runtime);
+
+        // Matching an empty variant cannot authorize a reference load.
+        let storage = TagStorage::Direct(1);
+        body.blocks[1].instructions =
+            vec![read(EnumOp::Direct { receiver: 8 }), tag(1, 7, storage, 0)];
+        body.blocks[0].instructions[0] = tag(0, 5, storage, 0);
+        assert_eq!(effect(&body), NativeEffect::Runtime);
+        body.blocks[0].instructions[0] = tag(0, 5, storage, 1);
+        body.blocks[1].instructions[1] = tag(1, 7, storage, 1);
+        assert_eq!(effect(&body), NativeEffect::Local);
+    }
+
+    #[test]
     fn every_input_must_check_the_selected_pair() {
         let mut body = guarded_loop();
         let cancel = CancellationToken::default();
-        let proven = |body: &JitBody| Bounds::derive(body, &cancel).unwrap().in_range(10);
+        let proven = |body: &JitBody| Guards::derive(body, &cancel).unwrap().in_range(10);
         assert!(proven(&body));
 
         // Testing the old array on the last edge gives no bound on b.
@@ -386,7 +537,7 @@ mod tests {
             },
         ]);
         set_extent(&mut body, 3);
-        let narrow = Bounds::derive(&body, &cancel).unwrap();
+        let narrow = Guards::derive(&body, &cancel).unwrap();
         assert!(!narrow.in_range(10));
         assert!(narrow.fits(13));
 
@@ -395,7 +546,7 @@ mod tests {
             dst: 11,
             bits: u64::MAX - 2,
         };
-        let wide = Bounds::derive(&body, &cancel).unwrap();
+        let wide = Guards::derive(&body, &cancel).unwrap();
         assert!(wide.in_range(10));
         assert!(!wide.fits(13));
     }
