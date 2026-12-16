@@ -913,8 +913,9 @@ lanes restrict a private admission and fall back to full admission.
 A 16-slot unroll budget restricts emitted instructions but cannot
 establish call eligibility. Audit other shared heuristics separately.
 Projection spends a 128-unit substitution budget across discovered
-blocks. A different 128-unit region budget and depth three bound
-nested replay. A 32-lane direct bank cap also dimensions scalar staging
+blocks. A separate 128-unit region budget bounds
+[nested expansion](native-execution-architecture-design.md#na05-iterative-native-expansion).
+A 32-lane direct bank cap also dimensions scalar staging
 and limits some mirrors. Whole-body managed staging is selected by any
 reference local or reserved reference output. Record why an operation
 declined and scope the fallback to its actual dependency. Preserve

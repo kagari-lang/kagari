@@ -105,7 +105,7 @@ fn a_returning_constructor_preserves_the_outer_write_on_both_routes() {
     assert_eq!(actor.call(run, (&items, 2)).unwrap(), 10);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 4);
 
-    // The two constructors can expand. The division could fail after
+    // Saving into history requires a real object. Division can fail after
     // allocation, so divide_saved must keep its own continuation.
     let before = actor.jit_entries();
     assert_eq!(actor.call(run, (&items, 3)).unwrap(), 7);

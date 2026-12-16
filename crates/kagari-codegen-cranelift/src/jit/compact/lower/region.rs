@@ -18,9 +18,9 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{DirectCall, JitBody, JitSlot, ScalarTerminator},
+    jit::{DirectCall, JitInstruction, JitSlot, ScalarTerminator},
 };
-use std::{collections::BTreeMap, mem};
+use std::{collections::BTreeMap, mem, ops::Range};
 
 // Successful exits define the caller's typed variable directly. A root
 // stays private until the caller's root window has been restored.
@@ -29,7 +29,7 @@ enum Destination {
     Unit,
     Scalar(ValueType, Variable),
     Root(u32, Variable),
-    Fields(usize),
+    Fields(u32, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -38,14 +38,30 @@ pub(super) enum Failure {
     Trap { exit: ir::Block, caller_pc: usize },
 }
 
-pub(super) struct Region<'a> {
+pub(super) struct Region {
     pub(super) failure: Failure,
     pub(super) target: usize,
     pub(super) caller: Option<u32>,
-    pub(super) path: Option<&'a Path>,
     // Compile-time only. Values and guards are emitted in program order.
     // Writes commit in order before a return or a proven infallible suffix.
     writes: Vec<(ir::Value, i32, ir::Value)>,
+}
+
+// Suspend emission at a nested call without recursing on the compiler
+// stack. The enclosing body owns its bindings and uncommitted stores.
+struct Expansion<'a> {
+    parent: Option<Region>,
+    lengths: BTreeMap<u32, Variable>,
+    root_bindings: Vec<Root>,
+    outgoing: Range<u32>,
+    flow: Flow<'a>,
+    destination: Destination,
+    join: ir::Block,
+    order: Option<&'a [usize]>,
+    defer_entry: bool,
+    prefix: usize,
+    block: usize,
+    instruction: usize,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -165,6 +181,30 @@ impl<'a> BodyLowering<'a> {
         defer_entry: bool,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        let mut parents = Vec::new();
+        let mut current = self.enter_region(site, failure, path, defer_entry, cancel)?;
+        loop {
+            if let Some(child) = self.region_body(&mut current, failure, cancel)? {
+                parents.push(current);
+                current = self.enter_region(child, failure, path, false, cancel)?;
+            } else {
+                self.leave_region(current)?;
+                let Some(parent) = parents.pop() else {
+                    return Ok(());
+                };
+                current = parent;
+            }
+        }
+    }
+
+    fn enter_region(
+        &mut self,
+        site: &DirectCall,
+        failure: Failure,
+        path: Option<&'a Path>,
+        defer_entry: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Expansion<'a>, BackendCompileError> {
         let body = self.bodies[site.target].as_ref().expect("qualified body");
         let refs = usize::from(site.extents[0]);
         let outgoing = root_window(body, self.pointer)?;
@@ -172,7 +212,6 @@ impl<'a> BodyLowering<'a> {
         let mut lengths = BTreeMap::new();
         let order = path.and_then(|p| p.blocks(site));
         let region = Region {
-            path,
             writes: Vec::new(),
             failure,
             target: site.target,
@@ -238,29 +277,41 @@ impl<'a> BodyLowering<'a> {
                         return Err(internal_error("missing expanded object result"));
                     };
                     root_bindings[flow.root(src)? as usize] = Root::Fields(group);
-                    Destination::Fields(group)
+                    Destination::Fields(dst, group)
                 } else {
                     Destination::Root(dst, self.builder.declare_var(self.pointer))
                 }
             }
         };
-        let parent = self.region.replace(region);
-        let lengths = mem::replace(&mut self.array_lengths, lengths);
-        let root_bindings = mem::replace(&mut self.root_bindings, root_bindings);
-        let outgoing = mem::replace(&mut self.outgoing_refs, outgoing);
-        let flow = mem::replace(&mut self.flow, flow);
-        self.region_body(body, failure, order, destination, defer_entry, cancel)?;
-        self.region = parent;
-        self.array_lengths = lengths;
-        self.root_bindings = root_bindings;
-        self.outgoing_refs = outgoing;
-        self.flow = flow;
-        if let Destination::Root(dst, var) = destination {
+        let expansion = Expansion {
+            parent: self.region.replace(region),
+            lengths: mem::replace(&mut self.array_lengths, lengths),
+            root_bindings: mem::replace(&mut self.root_bindings, root_bindings),
+            outgoing: mem::replace(&mut self.outgoing_refs, outgoing),
+            flow: mem::replace(&mut self.flow, flow),
+            join: self.builder.create_block(),
+            destination,
+            order,
+            defer_entry,
+            prefix: 0,
+            block: 0,
+            instruction: 0,
+        };
+        self.entry()?;
+        Ok(expansion)
+    }
+
+    fn leave_region(&mut self, scope: Expansion<'a>) -> Result<(), BackendCompileError> {
+        self.builder.switch_to_block(scope.join);
+        self.region = scope.parent;
+        self.array_lengths = scope.lengths;
+        self.root_bindings = scope.root_bindings;
+        self.outgoing_refs = scope.outgoing;
+        self.flow = scope.flow;
+        if let Destination::Root(dst, var) = scope.destination {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
-        } else if let Destination::Fields(_) = destination
-            && let JitSlot::Root(dst) = site.result
-        {
+        } else if let Destination::Fields(dst, _) = scope.destination {
             // The private reference fields are initialized on this edge
             // and the field-use proof excludes later reference stores.
             self.flow.set_admission(dst, self.builder.current_block());
@@ -268,31 +319,42 @@ impl<'a> BodyLowering<'a> {
         self.retire_staged()
     }
 
+    // Resume at the instruction after the child. Its successful join
+    // already selected the physical block and bound the return value.
     fn region_body(
         &mut self,
-        body: &JitBody,
+        scope: &mut Expansion<'a>,
         failure: Failure,
-        order: Option<&[usize]>,
-        destination: Destination,
-        defer_entry: bool,
         cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
-        let join = self.builder.create_block();
-        let mut prefix = 0;
-        self.entry()?;
-        for (index, successor) in block_order(body, order) {
+    ) -> Result<Option<&'a DirectCall>, BackendCompileError> {
+        let body = self.flow.body;
+        for (index, successor) in block_order(body, scope.order).skip(scope.block) {
             let block = &body.blocks[index];
-            self.flow
-                .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
-            if let Failure::Replay(miss) = failure
-                && block.terminator.traps()
-            {
-                self.builder.ins().jump(miss, &[]);
-                continue;
+            if scope.instruction == 0 {
+                self.flow
+                    .enter(&mut self.builder, index, self.flow.blocks[index], cancel)?;
+                if let Failure::Replay(miss) = failure
+                    && block.terminator.traps()
+                {
+                    self.builder.ins().jump(miss, &[]);
+                    scope.block += 1;
+                    continue;
+                }
             }
-            for op in &block.instructions {
+            for (position, op) in block
+                .instructions
+                .iter()
+                .enumerate()
+                .skip(scope.instruction)
+            {
+                if let JitInstruction::Direct(child) = op {
+                    scope.instruction = position + 1;
+                    return Ok(Some(child));
+                }
                 self.instruction(op, cancel)?;
             }
+            scope.block += 1;
+            scope.instruction = 0;
             // All selected blocks have one incoming edge. Only a return
             // can commit their shared sequence of staged writes.
             if let Some(next) = successor {
@@ -316,10 +378,10 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let region = self.region.as_mut().expect("active region");
-            if defer_entry && index == 0 {
-                prefix = region.writes.len();
+            if scope.defer_entry && index == 0 {
+                scope.prefix = region.writes.len();
             }
-            if !defer_entry || matches!(block.terminator, ScalarTerminator::Return { .. }) {
+            if !scope.defer_entry || matches!(block.terminator, ScalarTerminator::Return { .. }) {
                 for &(base, offset, bits) in &region.writes {
                     self.builder
                         .ins()
@@ -327,18 +389,18 @@ impl<'a> BodyLowering<'a> {
                 }
                 // Only the entry dominates the other exits. Remove all
                 // local writes before emitting another block.
-                region.writes.truncate(prefix);
+                region.writes.truncate(scope.prefix);
             } else {
-                debug_assert_eq!(region.writes.len(), prefix);
+                debug_assert_eq!(region.writes.len(), scope.prefix);
             }
             if let ScalarTerminator::Return { value, .. } = block.terminator {
-                match (destination, value) {
+                match (scope.destination, value) {
                     (Destination::Unit, JitSlot::Empty) => {}
                     (Destination::Scalar(ty, var), JitSlot::Scalar(src)) => {
                         let value = self.read_as(src, ty)?;
                         self.builder.def_var(var, value);
                     }
-                    (Destination::Fields(group), JitSlot::Root(src))
+                    (Destination::Fields(_, group), JitSlot::Root(src))
                         if self.field_group(src)? == Some(group) => {}
                     (Destination::Root(_, var), JitSlot::Root(src)) => {
                         let value = self.load_root(src)?;
@@ -346,12 +408,11 @@ impl<'a> BodyLowering<'a> {
                     }
                     _ => return Err(internal_error("mismatched expanded return slot")),
                 }
-                self.builder.ins().jump(join, &[]);
+                self.builder.ins().jump(scope.join, &[]);
             } else {
                 self.terminator(index, &block.terminator, cancel)?;
             }
         }
-        self.builder.switch_to_block(join);
-        Ok(())
+        Ok(None)
     }
 }

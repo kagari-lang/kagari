@@ -5103,6 +5103,48 @@ twenty-six SDK cases in each ordinary, counted and cancellation build
 passed, including live captures, aliases, invalid indices and pending
 collection. Implementation gates passed. CI pending.
 
+### NA05 iterative native expansion
+
+The ordinary edge in vec_each reaches for_each, next, check_revision
+and Guard.check_read. A three-level cutoff would leave a machine
+boundary even with an exact callback and enough space for the entire
+chain. The former recursive qualification and emission also tied
+compiler stack usage to the number of forwarding layers.
+
+**From scratch** budget the copied graph once. LLVM 21.1
+[queues call sites](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Transforms/IPO/Inliner.cpp#L205-L239)
+and orders visits within recursive groups to limit growth as bodies
+change. Our installed bodies stay immutable. A candidate succeeds as
+a unit, with each nested call charging at least its own instruction
+against the existing growth budget. Even a self edge exhausts that
+budget. Qualification keeps pending calls and their commit constraints.
+Emission suspends the enclosing bindings, pending stores and instruction
+position until each child has returned. Keep the separate partial path
+search and recursive kernel policies under review.
+
+**Evidence.** Same M1 Max checked Release [protocol](#na05-enum-carriers-and-cursor-control).
+Seven images (vec_iter, vec_each, both propagation chains, capture
+cell, multi-argument reference and tail recursion) retained 226,260
+bytes. Four pairs gave 143.61 / 152.48 ms preparation and vec_iter
+and vec_each execution ratios of 1.086 and 1.008. Four more pairs
+with worker roles reversed gave 141.62 / 143.46 ms and ratios of
+1.017 and 0.997 in the original direction. No execution gain claimed.
+Both iterator dumps have byte-identical machine code across all 217
+functions. All six counted controls preserved transfers, allocations
+and GC. The generic callback still has its tag branch and slow call.
+Remaining work includes carrying the actual constructor through the
+call and checking cursor uses in nested expansions.
+
+**Local checks.** Eighteen backend cases passed, including a deepened
+overflow origin with no intervening machine entries. The ordinary
+SDK quota case initially succeeded at 47 bytes on both this build and
+the previous checkpoint. Scalar replacement had removed its allocation.
+Storing Saved in an array now forces a material object. The same quota,
+failure location, prior write and subsequent reuse assertions pass.
+Rechecked the affected fixture and selected SDK cases across ordinary,
+entry-count and cancellation builds. Fixture format and implementation
+gates passed. Full suites and platform matrices remain with CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

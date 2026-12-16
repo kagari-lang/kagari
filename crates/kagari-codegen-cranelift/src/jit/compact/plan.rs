@@ -283,8 +283,7 @@ fn select_expansions<'a>(
             // Runtime grants no private machine credit with cancellation.
             // An expansion takes no machine credit and would skip its poll.
             if !EXECUTION_CANCELLATION
-                && let Some(effects) =
-                    qualify(bodies, plans, site, MAX_LEVELS, commit, &mut budget, None)
+                && let Some(effects) = qualify(bodies, plans, site, commit, &mut budget, None)
             {
                 remaining = remaining.min(budget);
                 let plan = &mut plans[i];
@@ -459,7 +458,6 @@ fn link_calls(
                 bodies,
                 plans,
                 site,
-                MAX_LEVELS,
                 Commit::OnReturn,
                 &mut budget,
                 Some(&path),
@@ -679,209 +677,238 @@ struct RegionEffects {
     prefix: usize,
 }
 
+// Every nested edge costs at least its direct instruction. A cycle
+// therefore exhausts the same growth budget as any other expansion.
+// Walk pending bodies explicitly so compiler stack space is independent
+// of the number of forwarding layers.
 fn qualify(
     bodies: &[Option<JitBody>],
     plans: &[Plan],
     site: &DirectCall,
-    levels: usize,
     commit: Commit,
     budget: &mut usize,
     path: Option<&Path>,
 ) -> Option<RegionEffects> {
-    let body = bodies.get(site.target)?.as_ref()?;
-    // Each expansion declares one variable per scalar definition.
-    // Scalar arguments already name the caller's evaluated definitions.
-    if levels == 0
-        || usize::from(site.extents[0]) > REGION_VARIABLES
-        || plans[site.target].scalar_limit_exceeded
-    {
-        return None;
-    }
-    if site.args.roots != 0 && !site.args.deferred {
-        return None;
-    }
-    let mut effects = RegionEffects {
-        skipped: false,
-        has_loop: false,
-        prefix: 0,
+    let mut work = Qualification {
+        bodies,
+        plans,
+        budget,
+        path,
+        pending: Vec::new(),
     };
-    let mut returns = false;
-    let order = path.and_then(|p| p.blocks(site));
-    let mut writes = 0;
-    for (index, _) in block_order(body, order) {
-        let block = &body.blocks[index];
-        // The first return binds SSA results directly. Additional
-        // returning edges still require their own transfer.
-        if returns || !matches!(block.terminator, ScalarTerminator::Return { .. }) {
-            *budget = budget.checked_sub(1)?;
-        }
-        // IDs track discovery order. A forward diamond can jump to an
-        // earlier ID. Only JumpBack carries a poll among these jumps.
-        let returning = match block.terminator {
-            ScalarTerminator::Branch { .. } => false,
-            // Every case is a verified forward edge, counted separately
-            // because one Compact instruction can own many destinations.
-            ScalarTerminator::Switch { ref cases, .. } => {
-                *budget = budget.checked_sub(cases.len())?;
-                false
-            }
-            // Rebase, unsigned guard, indexed read or extraction, then jump.
-            // The original row count still bounds compilation of the image.
-            ScalarTerminator::Select(_) => {
-                *budget = budget.checked_sub(12)?;
-                false
-            }
-            ScalarTerminator::Jump { poll, .. } if poll.is_none() || !EXECUTION_CANCELLATION => {
-                effects.has_loop |= poll.is_some();
-                false
-            }
-            ScalarTerminator::ForLoop { .. } if !EXECUTION_CANCELLATION => {
-                // Count the fused arithmetic as well as the branch.
-                *budget = budget.checked_sub(1)?;
-                effects.has_loop = true;
-                false
-            }
-            ScalarTerminator::Return { .. } => {
-                // The entry already paid for the first copy of each store.
-                if returns {
-                    *budget = budget.checked_sub(effects.prefix)?;
-                }
-                returns = true;
-                commit != Commit::Forbidden
-            }
-            // A complete terminal expansion must preserve an earlier
-            // numeric failure even in a block ending with an explicit trap.
-            ref end if end.traps() => {
-                if commit != Commit::InOrder {
-                    effects.skipped |= !block.instructions.is_empty();
-                    continue;
-                }
-                false
-            }
-            _ => return None,
-        };
-        *budget = budget.checked_sub(block.instructions.len())?;
-        // Float remainder and scalar hashing use pure leaves with no Runtime access.
-        // A selected path has no merge. Preserve all outstanding aliases
-        // until it returns, including through a guarded branch.
-        if order.is_none() {
-            writes = effects.prefix;
-        }
-        for (position, op) in block.instructions.iter().enumerate() {
-            // The complete graph already proved each non-call operation
-            // can finish or trap in place. Only growth and argument binding
-            // remain to be checked in nested bodies.
-            if commit == Commit::InOrder && !matches!(op, JitInstruction::Direct(_)) {
-                continue;
-            }
-            // In a replayable region a child or reservation can commit
-            // only when every ancestor returns with no pending writes.
-            let terminal = returning && position + 1 == block.instructions.len();
-            match op {
-                JitInstruction::Constant { .. }
-                | JitInstruction::Copy { .. }
-                | JitInstruction::CopyRoot { .. }
-                | JitInstruction::StageRoot { .. }
-                | JitInstruction::Numeric { .. }
-                // These operations read only carriers and immutable tags.
-                // A guard can still miss before committing this block.
-                | JitInstruction::Enum { .. }
-                | JitInstruction::Equal { text: false, .. } => continue,
-                JitInstruction::Field {
-                    layout,
-                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
-                    ..
-                } if layout.shape.stable() => continue,
-                JitInstruction::Field {
-                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
-                    ..
-                }
-                | JitInstruction::Array {
-                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
-                    ..
-                }
-                | JitInstruction::Primitive {
-                    kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_),
-                    ..
-                } => {
-                    // Charge every pending write, even when its width differs.
-                    *budget = budget.checked_sub(writes)?;
-                    continue;
-                }
-                JitInstruction::Field {
-                    transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
-                    ..
-                }
-                | JitInstruction::Array {
-                    transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
-                    ..
-                }
-                | JitInstruction::Primitive {
-                    kind: InstalledOp::Write(_),
-                    ..
-                } if commit == Commit::OnReturn => {
-                    if order.is_none() && !returning {
-                        // Prefer the existing early commit. Otherwise only
-                        // the full outer entry dominates all exits. No
-                        // intermediate block may add a path-dependent write.
-                        let deferred = effects.prefix != 0
-                            || writes == 0
-                                && infallible_suffix(body, &block.terminator, budget).is_none();
-                        if deferred {
-                            if index != 0 || levels != MAX_LEVELS || path.is_some() {
-                                return None;
-                            }
-                            effects.prefix += 1;
-                        }
-                    }
-                    writes += 1;
-                    continue;
-                }
-                // Calls and other readers could observe stale payloads.
-                // Keep them behind the existing commit boundary.
-                _ if writes != 0 => return None,
-                // A reserve miss recovers at the original outer call. After
-                // success, filling the object and returning cannot transfer.
-                JitInstruction::Allocate(_) if terminal => continue,
-                JitInstruction::Hash { .. }
-                | JitInstruction::Primitive {
-                    kind: InstalledOp::Intrinsic(..),
-                    ..
-                } => continue,
-                JitInstruction::Direct(child) if order.is_none() => {
-                    let child_commit = if commit == Commit::InOrder || terminal {
-                        commit
-                    } else {
-                        Commit::Forbidden
-                    };
-                    let nested = qualify(bodies, plans, child, levels - 1, child_commit, budget, path)?;
-                    effects.has_loop |= nested.has_loop;
-                    effects.skipped |= nested.skipped;
-                }
-                JitInstruction::Inline(child)
-                    if !EXECUTION_CANCELLATION && usize::from(child.depth) < levels =>
-                {
-                    match &child.body {
-                        InlineBody::Scalar { value, .. } => {
-                            // The instruction itself already paid for one step.
-                            let (steps, _) = value.computation()?;
-                            *budget = budget.checked_sub(steps.len().saturating_sub(1))?;
-                        }
-                        InlineBody::Field {
-                            transfer: Transfer::ReadScalar(_),
-                            ..
-                        } => {}
-                        _ => return None,
-                    }
-                }
-                _ => return None,
-            }
-        }
+    let mut effects = work.visit(site, commit, true)?;
+    while let Some((site, commit)) = work.pending.pop() {
+        let nested = work.visit(site, commit, false)?;
+        effects.has_loop |= nested.has_loop;
+        effects.skipped |= nested.skipped;
     }
     if effects.prefix != 0 && effects.has_loop {
         return None;
     }
-    (returns && (order.is_none() || writes != 0)).then_some(effects)
+    Some(effects)
+}
+
+struct Qualification<'a, 'b> {
+    bodies: &'a [Option<JitBody>],
+    plans: &'b [Plan],
+    budget: &'b mut usize,
+    path: Option<&'b Path>,
+    pending: Vec<(&'a DirectCall, Commit)>,
+}
+
+impl Qualification<'_, '_> {
+    fn visit(&mut self, site: &DirectCall, commit: Commit, outer: bool) -> Option<RegionEffects> {
+        let budget = &mut *self.budget;
+        let path = self.path;
+        let body = self.bodies.get(site.target)?.as_ref()?;
+        // Each expansion declares one variable per scalar definition.
+        // Scalar arguments already name the caller's evaluated definitions.
+        if usize::from(site.extents[0]) > REGION_VARIABLES
+            || self.plans[site.target].scalar_limit_exceeded
+        {
+            return None;
+        }
+        if site.args.roots != 0 && !site.args.deferred {
+            return None;
+        }
+        let mut effects = RegionEffects {
+            skipped: false,
+            has_loop: false,
+            prefix: 0,
+        };
+        let mut returns = false;
+        let order = path.and_then(|p| p.blocks(site));
+        let mut writes = 0;
+        for (index, _) in block_order(body, order) {
+            let block = &body.blocks[index];
+            // The first return binds SSA results directly. Additional
+            // returning edges still require their own transfer.
+            if returns || !matches!(block.terminator, ScalarTerminator::Return { .. }) {
+                *budget = budget.checked_sub(1)?;
+            }
+            // IDs track discovery order. A forward diamond can jump to an
+            // earlier ID. Only JumpBack carries a poll among these jumps.
+            let returning = match block.terminator {
+                ScalarTerminator::Branch { .. } => false,
+                // Every case is a verified forward edge, counted separately
+                // because one Compact instruction can own many destinations.
+                ScalarTerminator::Switch { ref cases, .. } => {
+                    *budget = budget.checked_sub(cases.len())?;
+                    false
+                }
+                // Rebase, unsigned guard, indexed read or extraction, then jump.
+                // The original row count still bounds compilation of the image.
+                ScalarTerminator::Select(_) => {
+                    *budget = budget.checked_sub(12)?;
+                    false
+                }
+                ScalarTerminator::Jump { poll, .. }
+                    if poll.is_none() || !EXECUTION_CANCELLATION =>
+                {
+                    effects.has_loop |= poll.is_some();
+                    false
+                }
+                ScalarTerminator::ForLoop { .. } if !EXECUTION_CANCELLATION => {
+                    // Count the fused arithmetic as well as the branch.
+                    *budget = budget.checked_sub(1)?;
+                    effects.has_loop = true;
+                    false
+                }
+                ScalarTerminator::Return { .. } => {
+                    // The entry already paid for the first copy of each store.
+                    if returns {
+                        *budget = budget.checked_sub(effects.prefix)?;
+                    }
+                    returns = true;
+                    commit != Commit::Forbidden
+                }
+                // A complete terminal expansion must preserve an earlier
+                // numeric failure even in a block ending with an explicit trap.
+                ref end if end.traps() => {
+                    if commit != Commit::InOrder {
+                        effects.skipped |= !block.instructions.is_empty();
+                        continue;
+                    }
+                    false
+                }
+                _ => return None,
+            };
+            *budget = budget.checked_sub(block.instructions.len())?;
+            // Float remainder and scalar hashing use pure leaves with no Runtime access.
+            // A selected path has no merge. Preserve all outstanding aliases
+            // until it returns, including through a guarded branch.
+            if order.is_none() {
+                writes = effects.prefix;
+            }
+            for (position, op) in block.instructions.iter().enumerate() {
+                // The complete graph already proved each non-call operation
+                // can finish or trap in place. Only growth and argument binding
+                // remain to be checked in nested bodies.
+                if commit == Commit::InOrder && !matches!(op, JitInstruction::Direct(_)) {
+                    continue;
+                }
+                // In a replayable region a child or reservation can commit
+                // only when every ancestor returns with no pending writes.
+                let terminal = returning && position + 1 == block.instructions.len();
+                match op {
+                    JitInstruction::Constant { .. }
+                    | JitInstruction::Copy { .. }
+                    | JitInstruction::CopyRoot { .. }
+                    | JitInstruction::StageRoot { .. }
+                    | JitInstruction::Numeric { .. }
+                    // These operations read only carriers and immutable tags.
+                    // A guard can still miss before committing this block.
+                    | JitInstruction::Enum { .. }
+                    | JitInstruction::Equal { text: false, .. } => continue,
+                    JitInstruction::Field {
+                        layout,
+                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                        ..
+                    } if layout.shape.stable() => continue,
+                    JitInstruction::Field {
+                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                        ..
+                    }
+                    | JitInstruction::Array {
+                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                        ..
+                    }
+                    | JitInstruction::Primitive {
+                        kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_),
+                        ..
+                    } => {
+                        // Charge every pending write, even when its width differs.
+                        *budget = budget.checked_sub(writes)?;
+                        continue;
+                    }
+                    JitInstruction::Field {
+                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
+                        ..
+                    }
+                    | JitInstruction::Array {
+                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
+                        ..
+                    }
+                    | JitInstruction::Primitive {
+                        kind: InstalledOp::Write(_),
+                        ..
+                    } if commit == Commit::OnReturn => {
+                        if order.is_none() && !returning {
+                            // Prefer the existing early commit. Otherwise only
+                            // the full outer entry dominates all exits. No
+                            // intermediate block may add a path-dependent write.
+                            let deferred = effects.prefix != 0
+                                || writes == 0
+                                    && infallible_suffix(body, &block.terminator, budget).is_none();
+                            if deferred {
+                                if index != 0 || !outer || path.is_some() {
+                                    return None;
+                                }
+                                effects.prefix += 1;
+                            }
+                        }
+                        writes += 1;
+                        continue;
+                    }
+                    // Calls and other readers could observe stale payloads.
+                    // Keep them behind the existing commit boundary.
+                    _ if writes != 0 => return None,
+                    // A reserve miss recovers at the original outer call. After
+                    // success, filling the object and returning cannot transfer.
+                    JitInstruction::Allocate(_) if terminal => continue,
+                    JitInstruction::Hash { .. }
+                    | JitInstruction::Primitive {
+                        kind: InstalledOp::Intrinsic(..),
+                        ..
+                    } => continue,
+                    JitInstruction::Direct(child) if order.is_none() => {
+                        let child_commit = if commit == Commit::InOrder || terminal {
+                            commit
+                        } else {
+                            Commit::Forbidden
+                        };
+                        self.pending.push((child, child_commit));
+                    }
+                    JitInstruction::Inline(child) if !EXECUTION_CANCELLATION => {
+                        match &child.body {
+                            InlineBody::Scalar { value, .. } => {
+                                // The instruction itself already paid for one step.
+                                let (steps, _) = value.computation()?;
+                                *budget = budget.checked_sub(steps.len().saturating_sub(1))?;
+                            }
+                            InlineBody::Field {
+                                transfer: Transfer::ReadScalar(_),
+                                ..
+                            } => {}
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        (returns && (order.is_none() || writes != 0)).then_some(effects)
+    }
 }
 
 /// Every path beyond the commit must finish without a miss, poll or trap.

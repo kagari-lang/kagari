@@ -145,14 +145,24 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     }
     leaf.extend((leaf.len() as u32..=REGION_BUDGET as u32).map(|src| Copy { src, dst: src + 1 }));
     let leaf = body(leaf, outgoing, 17 + REGION_BUDGET);
-    let inner = body(vec![add(21, 2), call(22, 4, 1)], 1, 24);
+    // Forward the original argument over two additional calls. The
+    // deepest trap must include each suspended expansion in order.
+    let inner = body(vec![add(21, 2), call(22, 4, 2)], 1, 24);
     let deepest = body(vec![add(31, 3)], 0, 32);
     let mut middle = caller(8, 2, 1 + outgoing as u32);
     middle.as_mut().unwrap().export_leaf = Some(0);
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
-            &[caller(3, 1, 2), middle, leaf, inner, deepest],
+            &[
+                caller(3, 1, 2),
+                middle,
+                leaf,
+                inner,
+                caller(25, 5, 2),
+                caller(27, 6, 1),
+                deepest,
+            ],
             &CancellationToken::default(),
         )
         .unwrap();
@@ -187,7 +197,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             [
                 vec![(2, 13)],
                 vec![(3, 21), (2, 14)],
-                vec![(4, 31), (3, 22), (2, 14)]
+                vec![(6, 31), (5, 27), (4, 25), (3, 22), (2, 14)]
             ]
         );
         // The public adapter reports the same trap relative to its own
@@ -286,7 +296,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             let (body, word) = match i32::MAX - input {
                 0 => (2, 13),
                 1 => (3, 21),
-                2 => (4, 31),
+                2 => (6, 31),
                 _ => unreachable!(),
             };
             assert_eq!(status, JitTrap::Overflow.status(word).unwrap());
