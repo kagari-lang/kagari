@@ -3844,6 +3844,60 @@ Passed 13 SDK cases and six each with counting and cancellation,
 cases. Fixture format, structure, workspace format and Clippy, links
 and diff passed. Full suites and platform coverage stay in CI.
 
+### NA04 stable fields and private inputs
+
+In the [D03](#d03-field-stability) example the verified declaration
+knew that `cfg` was fixed. Projection discarded this fact, so even a
+write to `other.hp` kept both loads of `p.cfg.damage` inside the loop.
+Preserve mutability per declared field in the shared input. An expanded
+getter uses its defining module. No pending store can reach this field.
+A second loss occurred when expanding a loop after static initialization.
+The root from either a ready cell or a successful callback entered
+another loop phi for a parameter with zero definitions after ingress.
+Cranelift 0.137.1 [constant phi removal](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/remove_constant_phis.rs#L21-L35)
+does not propagate such a join. Retain the incoming SSA value for
+unwritten private inputs. Keep refreshable homes at collecting edges.
+
+From scratch retain both facts. Cranelift's [memory flags](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/ir/memflags.rs#L263-L350)
+and [pure load rule](https://github.com/bytecodealliance/wasmtime/blob/c307ec81de02852d815e9849f7c89d955c03c30d/cranelift/codegen/src/inst_predicates.rs#L45-L58)
+have a longer lifetime than an object at a reusable address. Keep
+[placement](../crates/kagari-codegen-cranelift/src/jit/compact/lower/fields.rs)
+within a call-free loop's guaranteed header entry. Require receiver
+dominance and an unconditional edge. Do not speculate on zero trips.
+
+Same [read protocol](#na03-adopted-interface-leaves) against `69ee6acb6`,
+one ready static Player with damage 7 and one level, zero trips then
+5,000 iterations. Four alternating process pairs, each doubling to
+15 ms and dropping three batches before the median of eleven.
+Checked warm SDK medians in us, with separate hand CLIF receiving
+preloaded pointers, same arithmetic, four processes of 4,096 calls per
+batch and no SDK, publication or error reconstruction.
+
+| Sum per step, with aliased inputs | Before | Now (range) | Hand |
+| --- | ---: | ---: | ---: |
+| damage | 2.575 | 2.578 (2.575–2.581) | 2.210 |
+| damage + hp after writing i | 4.563 | 4.256 (4.254–4.261) | 3.885 |
+| damage + levels[0] after writing i | 6.726 | 6.683 (6.669–6.706) | 4.662 |
+
+Require 35,000 or 12,532,500. Dumped text stayed at 3,244 bytes.
+Counters show one expanded read loop and one private edge per
+writing invocation, no warm collections or publications. Both pure
+loops now have the same seven arm64 instructions including the
+checked add. The pure timing gap is unresolved. Mixed code keeps
+the hp load after the store, with two fewer loads per iteration.
+The array case still reloads roots and lengths because both bounds
+misses can rejoin through Runtime in generated code. NA04 must
+separate terminal faults from recoverable transfers, respecting Host
+retention order. Allocation, distinct identity, preparation impact and
+the broader workload and platform gates remain open.
+
+Local checks cover the four field roles, invariant and changing
+receivers in the same loop, alias writes, zero trips, pending roots,
+forced collections, reference workloads, adopted interfaces, projection,
+ranges, calls, origins and substitution. Sampled counted and cancellation
+routes, checked fixture formatting and ran the local implementation gates.
+Full suites and cross-platform coverage remain with CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

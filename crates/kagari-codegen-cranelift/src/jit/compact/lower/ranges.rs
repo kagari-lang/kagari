@@ -720,7 +720,6 @@ fn simplify_overflow(
 /// Order forward loop continuations before ordinary exits. E-graph
 /// simplification can discard unused comparisons before lowering.
 pub(super) fn order_exits(context: &mut Context) {
-    context.compute_loop_analysis();
     let loops = &context.loop_analysis;
     let func = &mut context.func;
     let mut changed = false;

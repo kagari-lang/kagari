@@ -484,6 +484,7 @@ fn a_changing_loop_condition_reaches_the_join_through_both_arms() {
     c.ins().return_(&[done]);
 
     context.flowgraph();
+    context.compute_loop_analysis();
     order_exits(&mut context);
     fold_proven_edges(&mut context);
     context

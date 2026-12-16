@@ -17,7 +17,7 @@ use kagari_exec::{
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Expansion, abi};
+use super::{BodyLowering, Expansion, Root, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -136,8 +136,10 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn load_root_at(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
-        if let Some(&Some(var)) = self.root_vars.get(src as usize) {
-            return Ok(self.builder.use_var(var));
+        match self.root_bindings.get(src as usize) {
+            Some(&Root::Input(value)) => return Ok(value),
+            Some(&Root::Local(var)) => return Ok(self.builder.use_var(var)),
+            Some(Root::Bank) | None => {}
         }
         if self.private_roots() {
             return Err(internal_error("unknown private root"));
@@ -165,7 +167,7 @@ impl BodyLowering<'_> {
     }
 
     fn store_root_at(&mut self, dst: u32, value: ir::Value) -> Result<(), BackendCompileError> {
-        if let Some(&Some(var)) = self.root_vars.get(dst as usize) {
+        if let Some(&Root::Local(var)) = self.root_bindings.get(dst as usize) {
             self.builder.def_var(var, value);
             if self.region.is_some() {
                 // The same typed parameter may now name a different fixed array.
@@ -322,6 +324,22 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    fn field_load(&mut self, shape: FieldShape, ptr: ir::Value, offset: i32) -> ir::Value {
+        if !shape.stable() {
+            return self.payload_load(types::I64, ptr, offset);
+        }
+        // No pending write can target this field. It is stable only
+        // until the object dies, not necessarily for the whole function.
+        let value = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), ptr, offset);
+        if let Some(fields) = &mut self.loop_fields {
+            fields.push(self.builder.func.dfg.value_def(value).unwrap_inst());
+        }
+        value
+    }
+
     pub(super) fn field(
         &mut self,
         pc: usize,
@@ -345,11 +363,11 @@ impl BodyLowering<'_> {
                 return self.fallback(miss, pc, None, transfer);
             }
             Transfer::ReadRoot(dst) => {
-                let value = self.payload_load(types::I64, ptr, offset);
+                let value = self.field_load(layout.shape, ptr, offset);
                 self.store_root(dst, value)?;
             }
             Transfer::ReadScalar(dst) => {
-                let bits = self.payload_load(types::I64, ptr, offset);
+                let bits = self.field_load(layout.shape, ptr, offset);
                 self.write_bits(dst, bits)?;
             }
             Transfer::WriteScalar(src) => {
@@ -424,8 +442,8 @@ fn displacement(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendC
     } else {
         (layout.refs, layout.scalars)
     };
-    let writable =
-        layout.shape == FieldShape::Struct || (layout.shape == FieldShape::Cell && !reference);
+    let writable = matches!(layout.shape, FieldShape::Struct { mutable: true })
+        || (layout.shape == FieldShape::Cell && !reference);
     if layout.ordinal >= count || (write && !writable) {
         return Err(internal_error("invalid managed field transfer"));
     }

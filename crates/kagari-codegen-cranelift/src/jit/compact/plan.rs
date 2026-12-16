@@ -718,6 +718,11 @@ fn qualify(
                 | JitInstruction::Enum { .. }
                 | JitInstruction::Equal { text: false, .. } => continue,
                 JitInstruction::Field {
+                    layout,
+                    transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                    ..
+                } if layout.shape.stable() => continue,
+                JitInstruction::Field {
                     transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                     ..
                 }
@@ -840,7 +845,10 @@ fn infallible_suffix<'a>(
                         layout,
                         transfer: Transfer::WriteScalar(_),
                         ..
-                    } if matches!(layout.shape, FieldShape::Struct | FieldShape::Cell) => {}
+                    } if matches!(
+                        layout.shape,
+                        FieldShape::Struct { mutable: true } | FieldShape::Cell
+                    ) => {}
                     _ => return None,
                 }
             }

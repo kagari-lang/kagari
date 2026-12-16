@@ -2,6 +2,7 @@
 mod allocation;
 mod call;
 mod direct;
+mod fields;
 mod flow;
 mod managed;
 mod numeric;
@@ -18,6 +19,7 @@ use self::{
     numeric::Exit,
     recursion::Kernel,
     region::{Failure, Region},
+    roots::Root,
 };
 use super::{
     abi, banks, check_cancel,
@@ -148,7 +150,7 @@ pub(super) fn define_linked(
         cancel,
         flow: Flow::new(&mut builder, body, cancel)?,
         root_base,
-        root_vars: Vec::new(),
+        root_bindings: Vec::new(),
         sync_masks: Vec::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
         private_outgoing: declared.is_some_and(|core| core.framed())
@@ -165,6 +167,8 @@ pub(super) fn define_linked(
         direct_calls,
         region: None,
         array_lengths: BTreeMap::new(),
+        loop_fields: (symbol.is_none() && (expansion == Expansion::Loop || abi::has_loop(body)))
+            .then(Vec::new),
         bodies,
         module,
         tables,
@@ -173,10 +177,11 @@ pub(super) fn define_linked(
     };
     lower.emit_body(body, ingress, kernel.as_ref(), cancel)?;
     lower.builder.finalize(target);
+    let fields = lower.loop_fields;
     ranges::simplify(&mut context.func, cancel)?;
     check_cancel(cancel)?;
     if symbol.is_none() {
-        optimize_managed(body, expansion, &mut context, module.isa())
+        optimize_managed(expansion, fields.as_deref(), &mut context, module.isa())
             .map_err(|e| internal_error(format!("optimize managed operations: {e}")))?;
         check_cancel(cancel)?;
     }
@@ -216,17 +221,24 @@ pub(super) fn define_linked(
 // A substituted region can introduce loops and repeated guards even
 // when the original caller has no back edge or also calls other bodies.
 fn optimize_managed(
-    body: &JitBody,
     expansion: Expansion,
+    loop_fields: Option<&[ir::Inst]>,
     context: &mut Context,
     isa: &dyn TargetIsa,
 ) -> CodegenResult<()> {
     let expanded = expansion != Expansion::None;
-    let has_loop = expansion == Expansion::Loop || abi::has_loop(body);
-    if isa.flags().opt_level() != OptLevel::None || !(expanded || has_loop) {
+    let has_loop = loop_fields.is_some();
+    let egraph = isa.flags().opt_level() == OptLevel::None
+        && (expanded || has_loop)
+        && needs_egraph(&context.func, expanded, has_loop);
+    let fields = loop_fields.unwrap_or_default();
+    if !egraph && fields.is_empty() {
         return Ok(());
     }
-    let func = &context.func;
+    optimize_graph(context, isa, fields, egraph)
+}
+
+fn needs_egraph(func: &ir::Function, expanded: bool, has_loop: bool) -> bool {
     let mut guards = 0;
     let mut word_test = false;
     for block in &func.layout {
@@ -234,8 +246,8 @@ fn optimize_managed(
             let data = &func.dfg.insts[inst];
             match data.opcode() {
                 // Do not introduce reciprocal expansion on hot remainders.
-                Opcode::Urem | Opcode::Srem | Opcode::Udiv | Opcode::Sdiv => return Ok(()),
-                Opcode::Call if !expanded => return Ok(()),
+                Opcode::Urem | Opcode::Srem | Opcode::Udiv | Opcode::Sdiv => return false,
+                Opcode::Call if !expanded => return false,
                 Opcode::Brif => {
                     let condition = func.dfg.inst_args(inst)[0];
                     word_test |= matches!(func.dfg.value_type(condition), types::I32 | types::I64);
@@ -247,19 +259,26 @@ fn optimize_managed(
     }
     // Loops can also repeat expanded capacity tests or reuse arithmetic
     // across word-sized sign guards, e.g. both uses of i + 1 in a sum.
-    if guards < 2 && !((expanded || word_test) && has_loop) {
-        return Ok(());
-    }
-    optimize_graph(context, isa)
+    guards >= 2 || (expanded || word_test) && has_loop
 }
 
-fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<()> {
+fn optimize_graph(
+    context: &mut Context,
+    isa: &dyn TargetIsa,
+    fields: &[ir::Inst],
+    egraph: bool,
+) -> CodegenResult<()> {
     // Follow Cranelift 0.137's e-graph preconditions. JITModule still
     // owns code emission and all relocations.
     context.flowgraph();
     context.eliminate_unreachable_code(isa)?;
     context.remove_constant_phis(isa)?;
     context.func.dfg.resolve_all_aliases();
+    context.compute_loop_analysis();
+    fields::place(context, fields);
+    if !egraph {
+        return Ok(());
+    }
     ranges::order_exits(context);
     context.egraph_pass(isa, &mut ControlPlane::default())?;
     ranges::fold_proven_edges(context);
@@ -275,12 +294,14 @@ enum Ingress {
 struct BodyLowering<'a> {
     maps: Option<&'a mut Maps>,
     plan: &'a Plan,
+    // Collect lifetime-scoped loads only in bodies that can contain loops.
+    loop_fields: Option<Vec<ir::Inst>>,
     cancel: &'a CancellationToken,
     flow: Flow<'a>,
     builder: FunctionBuilder<'a>,
     overflow: OverflowPolicy,
     root_base: Option<Variable>,
-    root_vars: Vec<Option<Variable>>,
+    root_bindings: Vec<Root>,
     sync_masks: Vec<u64>,
     outgoing_refs: Range<u32>,
     private_outgoing: bool,

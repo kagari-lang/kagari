@@ -422,17 +422,18 @@ acceptance with the existing native plan. Linux, Windows native
 execution, the real Windows DLL and full CI remain separate gates.
 
 [Unified native execution](native-execution-architecture-design.md#migration-and-acceptance)
-owns the active NA00–NA09 migration. Start with [NA00 controls](native-execution-architecture-design.md#na00-baseline-and-attribution).
+owns the active NA00–NA09 migration and [NA00 controls](native-execution-architecture-design.md#na00-baseline-and-attribution).
 [LLVM deployment](llvm-aot-design.md#implementation-and-evidence) owns
 the LA00–LA09 toolchain, packaging and compiler-free loader gates. Keep the
-verified scalar prototype independent until the NA01 handoff.
+verified scalar prototype on the shared executable input for NA06.
 [Call admission](native-execution-architecture-design.md#call-depth-and-storage)
 uses actual execution storage and machine stack capacity across the
 interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
-landed independently. NA01 continues with verified executable SSA and
-ordinary call targets independent of expansion. NA07 is a
+landed independently. [NA04](native-execution-architecture-design.md#na04-stable-fields-and-private-inputs)
+continues with managed accesses and allocation. Earlier retained-call,
+performance and platform gaps remain open. NA07 is a
 synchronous checkpoint. NA08 delivers [async native lowering](native-execution-architecture-design.md#async-native-lowering)
 for Cranelift JIT and LLVM AOT. NA09 requires the [integrated product](native-execution-architecture-design.md#closing-the-plan)
 to meet the [JIT scorecard](native-execution-architecture-design.md#scorecard),

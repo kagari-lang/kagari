@@ -1,11 +1,18 @@
-use super::{compile, counted_entries, link_jit, opcode_pc, scratch_for, warm_inline_call};
+use super::{
+    compile, counted_entries, function_ref, link_jit, opcode_pc, scratch_for, warm_inline_call,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     evidence::project_evidence,
+    native::jit::{self, CallPolicy},
     verify::VerifiedCompactProgram,
     word::{Opcode, Operands, encode},
 };
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    ids::FunctionRef,
+    jit::{JitInstruction, Transfer},
+};
 use kagari_runtime::{
     compact::{Program, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -540,4 +547,48 @@ fn guarded_writes_survive_partial_expansion_misses_exactly_once() {
             saved
         );
     }
+}
+
+#[test]
+fn field_stability_follows_each_declaration_and_receiver() {
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///managed-inline.kgr", SOURCE, &cancel);
+    let body = jit::project(
+        &product,
+        function_ref(&product, "sum_fields"),
+        CallPolicy::Canonical,
+        &cancel,
+    )
+    .unwrap()
+    .unwrap();
+    let mut accesses = [false; 4];
+    for op in body.blocks.iter().flat_map(|block| &block.instructions) {
+        if let JitInstruction::Field {
+            layout, transfer, ..
+        } = op
+        {
+            let kind = match (layout.refs, transfer, layout.shape.stable()) {
+                (1, Transfer::ReadRoot(_), true) => 0,
+                (0, Transfer::ReadScalar(_), true) => 1,
+                (1, Transfer::ReadScalar(_), false) => 2,
+                (1, Transfer::WriteScalar(_), false) => 3,
+                other => panic!("unexpected access {other:?}"),
+            };
+            accesses[kind] = true;
+        }
+    }
+    assert_eq!(accesses, [true; 4]);
+
+    let program = link_jit(product, &cancel);
+    let sum = program.bind::<(bool, i32), i32>("mixed_fields").unwrap();
+    let mut actor = program.runtime(Default::default());
+    let distinct = 4 * (7 + 1) + 7 + 3 * 11;
+    actor.start_backend_observation();
+    assert_eq!(actor.call(sum, (false, 4)).unwrap(), distinct);
+    assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
+    // The invariant receiver keeps its sample. The loop-carried one
+    // changes after the first read. Only an alias observes each write.
+    assert_eq!(actor.call(sum, (false, 0)).unwrap(), 0);
+    assert_eq!(actor.call(sum, (true, 4)).unwrap(), 4 * (7 + 7) + 6);
+    assert_eq!(actor.call(sum, (false, 4)).unwrap(), distinct);
 }

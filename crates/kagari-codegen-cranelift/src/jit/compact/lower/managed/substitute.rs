@@ -2,7 +2,7 @@
 //! clearing any staged roots and resume at the caller's original call PC.
 use super::{BodyLowering, displacement};
 use crate::{internal_error, jit::compact::abi};
-use cranelift_codegen::ir::{self, InstBuilder, types};
+use cranelift_codegen::ir::{self, InstBuilder};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
@@ -39,7 +39,7 @@ impl BodyLowering<'_> {
             transfer,
         } = site.body
         {
-            if layout.shape != FieldShape::Struct {
+            if !matches!(layout.shape, FieldShape::Struct { .. }) {
                 return Err(internal_error("invalid inline field shape"));
             }
             let offset = displacement(layout, transfer)?;
@@ -65,7 +65,7 @@ impl BodyLowering<'_> {
             };
             match transfer {
                 Transfer::ReadScalar(dst) => {
-                    let bits = self.payload_load(types::I64, object, offset);
+                    let bits = self.field_load(layout.shape, object, offset);
                     self.write_bits(dst, bits)?;
                 }
                 Transfer::WriteScalar(src) => {

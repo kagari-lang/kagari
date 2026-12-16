@@ -345,7 +345,7 @@ impl JitInstruction {
             | Self::Field {
                 layout:
                     FieldLayout {
-                        shape: FieldShape::Struct | FieldShape::Tuple | FieldShape::Cell,
+                        shape: FieldShape::Struct { .. } | FieldShape::Tuple | FieldShape::Cell,
                         ..
                     },
                 transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
@@ -592,14 +592,26 @@ pub struct FieldLayout {
 
 /// Struct, Tuple and Cell project exact non-null tails. Runtime preserves
 /// the checked counts through typed ingress and across allocation epochs.
-/// Only a Struct or scalar Cell has a writable path here. A variant still
+/// Only a mutable Struct field or scalar Cell has a writable path here. A variant still
 /// needs the active discriminator before its fields can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldShape {
-    Struct,
+    /// Mutability of this declared field, independent of the receiver
+    /// binding and of any object stored in the field.
+    Struct {
+        mutable: bool,
+    },
     Tuple,
     Cell,
     Variant(u16),
+}
+
+impl FieldShape {
+    /// An initialized field of this receiver cannot change. The proof
+    /// ends with the object lifetime and grants no access to its contents.
+    pub fn stable(self) -> bool {
+        matches!(self, Self::Struct { mutable: false } | Self::Tuple)
+    }
 }
 
 /// Evaluated payload of a constructor with an immediate or direct representation.

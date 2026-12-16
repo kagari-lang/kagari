@@ -290,7 +290,11 @@ Within each bank, captures precede user arguments. The public adapter
 loads initialized references from the caller's Scratch frame. Private
 callers use the evaluated arguments, reading already staged references
 from their window even if their original locals changed. Local root
-homes stay in SSA through the last read. No operation in the core can
+homes stay in SSA through the last read. A private parameter without
+a verified local write retains its incoming definition, including when
+expanded from a caller with multiple reaching definitions. Reassigned
+homes merge at joins. Collecting frames still refresh live references
+from the shadow bank after a transfer. No operation in the core can
 collect or reenter. The caller owns the next observable transition.
 On a reference return, the private caller protects the returned word
 at its destination. The public adapter instead uses the supplied

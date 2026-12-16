@@ -381,7 +381,7 @@ impl Kernel {
         b.finalize(module.target_config());
         check_cancel(cancel)?;
         if module.isa().flags().opt_level() == OptLevel::None {
-            super::optimize_graph(&mut ctx, module.isa())
+            super::optimize_graph(&mut ctx, module.isa(), &[], true)
                 .map_err(|e| internal_error(format!("optimize recursive computation: {e}")))?;
             check_cancel(cancel)?;
         }

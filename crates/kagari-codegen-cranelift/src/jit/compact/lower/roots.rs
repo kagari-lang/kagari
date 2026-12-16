@@ -16,7 +16,36 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::jit::{EnumOp, JitBanks, JitBody, JitInstruction, ScalarTerminator, roots::Point};
 use std::mem::offset_of;
 
+#[derive(Clone, Copy)]
+pub(super) enum Root {
+    Bank,
+    Local(Variable),
+    Input(ir::Value),
+}
+
 impl BodyLowering<'_> {
+    // A private invocation cannot resume after a collecting transfer.
+    // Keep the caller's SSA definition through arbitrary joins and loops
+    // unless an operation can replace this particular home.
+    pub(super) fn private_root(
+        &mut self,
+        body: &JitBody,
+        slot: usize,
+        input: Option<ir::Value>,
+    ) -> Root {
+        if let Some(value) = input
+            && let Some(facts) = &body.ssa.local_roots
+            && facts.usage[slot].writes == 0
+        {
+            return Root::Input(value);
+        }
+        let var = self.builder.declare_var(self.pointer);
+        if let Some(value) = input {
+            self.builder.def_var(var, value);
+        }
+        Root::Local(var)
+    }
+
     fn physical_roots(&mut self) -> ir::Value {
         self.header_word(self.runtime, offset_of!(JitBanks, roots))
     }
@@ -36,32 +65,38 @@ impl BodyLowering<'_> {
         body: &JitBody,
         ingress: &Ingress,
     ) -> Result<(), BackendCompileError> {
-        self.root_vars.reserve(body.refs.len());
+        self.root_bindings.reserve(body.refs.len());
+        if self.root_base.is_none() {
+            let Ingress::Core { block, receiver } = ingress else {
+                return Err(internal_error("missing private ingress"));
+            };
+            for slot in 0..body.refs.len() {
+                check_cancel(self.cancel)?;
+                let input = (slot < body.ref_count)
+                    .then(|| self.builder.block_params(*block)[slot + 1 + usize::from(*receiver)]);
+                let binding = self.private_root(body, slot, input);
+                self.root_bindings.push(binding);
+            }
+            return Ok(());
+        }
         self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
         // A long-lived value can cost more to synchronize at every
         // handoff than to store once and reload at its actual uses.
         // Estimate both placements in bank words, independent of slot ID.
         for slot in 0..body.refs.len() {
             check_cancel(self.cancel)?;
-            let native = self.root_base.is_none()
-                || body.ssa.local_roots.as_ref().is_some_and(|facts| {
-                    let usage = facts.usage[slot];
-                    usage.exposures <= usage.reads + usage.writes + u32::from(slot < body.ref_count)
-                });
-            self.root_vars.push(native.then(|| {
+            let native = body.ssa.local_roots.as_ref().is_some_and(|facts| {
+                let usage = facts.usage[slot];
+                usage.exposures <= usage.reads + usage.writes + u32::from(slot < body.ref_count)
+            });
+            self.root_bindings.push(if native {
                 self.sync_masks[slot / 64] |= 1 << (slot % 64);
-                self.builder.declare_var(self.pointer)
-            }));
+                Root::Local(self.builder.declare_var(self.pointer))
+            } else {
+                Root::Bank
+            });
         }
-        if self.root_base.is_some() {
-            self.reload_roots(Point::before(0))?;
-        } else if let Ingress::Core { block, receiver } = ingress {
-            for (index, &var) in self.root_vars.iter().take(body.ref_count).enumerate() {
-                let input = self.builder.block_params(*block)[index + 1 + usize::from(*receiver)];
-                self.builder.def_var(var.expect("private input"), input);
-            }
-        }
-        Ok(())
+        self.reload_roots(Point::before(0))
     }
 
     // All reaching definitions share a placement. Without a liveness
@@ -78,7 +113,9 @@ impl BodyLowering<'_> {
                 while live != 0 {
                     let slot = lane * 64 + live.trailing_zeros() as usize;
                     live &= live - 1;
-                    let var = self.root_vars[slot].expect("synchronized SSA local");
+                    let Root::Local(var) = self.root_bindings[slot] else {
+                        return Err(internal_error("missing synchronized SSA local"));
+                    };
                     visit(self, slot as u32, var, facts.usage[slot].writes != 0)?;
                 }
             }
@@ -87,7 +124,7 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn publish_roots(&mut self, pc: usize) -> Result<(), BackendCompileError> {
-        if self.root_base.is_none() || self.root_vars.is_empty() {
+        if self.root_base.is_none() || self.root_bindings.is_empty() {
             return Ok(());
         }
         let base = self.roots();
@@ -106,7 +143,7 @@ impl BodyLowering<'_> {
 
     fn reload_roots(&mut self, point: Point) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
-        if self.root_vars.is_empty() {
+        if self.root_bindings.is_empty() {
             return Ok(());
         }
         let base = self.physical_roots();
