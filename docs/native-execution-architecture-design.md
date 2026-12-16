@@ -4555,6 +4555,28 @@ Storage compares its index with a constant four and repeats that
 check after a recursive call. Investigate the whole recursive edge
 and the remaining same-home root traffic before adding more proofs.
 
+### NA05 shared interface reads
+
+The counted SDK [stored interface case](../crates/kagari/tests/compact_jit/effect_calls.rs)
+on `382f8b6da` exposed three entries instead of one for `saved()`.
+[First and Second](../crates/kagari/tests/fixtures/embedding/jit/uniform-interface.kgr)
+both read the first scalar word. D03 added a correct but different
+stability fact to the two layouts. Full plan equality then discarded
+the common getter and prevented expansion through the closure.
+Ordinary entry counts alone hide both surviving machine calls.
+
+**From scratch** keep the exact operation and intersect its guarantees
+across suppliers. [Projection](../crates/kagari-bytecode/src/native/jit/substitute.rs)
+now merges mutability for scalar struct reads before comparing the
+entire plans. `reread(false)` must see the alias write from 7 to 31
+and return 24. A change of ordinal on reload still breaks agreement.
+The retained closure then calls the adopted method and reports its
+actual division fault. No new backend matching or write access.
+
+The existing mixed getter, alias, retained trap, single-use admission
+and ordered store cases passed locally with ordinary, counted and
+cancellation JITs, along with the implementation gates. CI pending.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

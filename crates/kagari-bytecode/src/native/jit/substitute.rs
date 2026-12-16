@@ -429,10 +429,23 @@ impl Projection<'_> {
                     return None;
                 }
                 let mut sites = group.iter().copied().map(method);
-                let first = sites.next()??;
-                sites
-                    .all(|site| site.as_ref() == Some(&first))
-                    .then_some(first)
+                let mut shared = sites.next()??;
+                for site in sites {
+                    let mut other = site?;
+                    // Stability is a guarantee of the whole supplier set.
+                    // A single mutable field forces a fresh read for all.
+                    if let (Some(left), Some(right)) = (
+                        getter_mutability(&mut shared),
+                        getter_mutability(&mut other),
+                    ) {
+                        *left |= *right;
+                        *right = *left;
+                    }
+                    if shared != other {
+                        return None;
+                    }
+                }
+                Some(shared)
             }
             _ => None,
         }
@@ -462,6 +475,25 @@ impl Projection<'_> {
             types,
         };
         Some(InlineArgs::Banks(Box::new(args)))
+    }
+}
+
+/// Only a read can discard a stability proof. Stores must agree on
+/// write permission before they can share any operation.
+fn getter_mutability(site: &mut InlineCall) -> Option<&mut bool> {
+    if let InlineBody::Field {
+        transfer: Transfer::ReadScalar(_),
+        layout:
+            FieldLayout {
+                shape: FieldShape::Struct { mutable },
+                ..
+            },
+        ..
+    } = &mut site.body
+    {
+        Some(mutable)
+    } else {
+        None
     }
 }
 
