@@ -217,7 +217,9 @@ mod tests {
         let mut vm = Vm::dedicated(program.image, RuntimeLimits::default());
         vm.with_execution([0, 0], &cancel, |exec| {
             exec.scratch.refs.push(GcSlot::NULL);
-            exec.scratch.scalars.push(u64::MAX);
+            exec.scratch.scalars.reserve_for_test(1);
+            exec.scratch.scalars.expose(1);
+            exec.scratch.scalars[0] = u64::MAX;
             let Returned::Ref(slot) = call(exec, kind, BufferOperation::New, &[capacity]).unwrap() else {
                 panic!("expected a managed Buffer");
             };
@@ -233,8 +235,9 @@ mod tests {
         operation: BufferOperation,
         args: &[u64],
     ) -> Result<Returned, Fault> {
-        exec.scratch.scalars.truncate(1);
-        exec.scratch.scalars.extend_from_slice(args);
+        exec.scratch.scalars.reserve_for_test(args.len());
+        exec.scratch.scalars.expose(1 + args.len());
+        exec.scratch.scalars[1..].copy_from_slice(args);
         exec.buffer_operation(PreparedBuffer { operation, kind }, [1, 1])
     }
 

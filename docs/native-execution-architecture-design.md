@@ -5855,6 +5855,60 @@ code release under many actors and generations before NA07 acceptance.
 A compiled batch lives through its adopting image even when the old
 closure dies earlier. The short public entry remains an open cost.
 
+### NA05 scalar bank lifetime
+
+**Decision.** From scratch distinguish initialized storage from the
+current frame's visible scalar prefix. The [verifier](../crates/kagari-bytecode/src/verify/flow.rs)
+checks reads and debugger watches on all predecessors. Scalar words
+cannot keep an object alive. Initialize the allocation on cold growth
+and change the visible end on handoff, including return, reentry and
+resume. Keep actor access to the active slice and give generated code
+only its admitted stage. Pending native publication still moves overlapping
+inputs before clearing every gap. Test it with nonzero discarded storage.
+OpenJDK 25 walks interpreter roots with a
+[method and BCI specific mask](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/runtime/frame.cpp#L868-L916).
+Kagari's separate reference bank still requires initialization and
+retirement for collection. Do not extend scalar reuse to reference words.
+
+**Evidence.** The [hand Chain control](#na05-ordinary-exits-and-native-load-placement)
+and generated loop have no corresponding scalar handoff. In the VM,
+direct admission already checked capacity. ARM64 interpret still
+tested growth, stored a zero and updated length for each extra scalar.
+A combined spare-capacity fill removed the tests but introduced external
+zeroing calls. Four pairs gave 1.072× full map_chain and 1.040× replace.
+Discarded. The scalar bank now exposes the admitted end once, removes
+two scalar grow sites from interpret and removes unsafe length mutation
+from native publication. The descriptor costs one word per Scratch.
+
+M1 Max, Rust 1.100.0, default parallelism, locked workspace Release
+script_collections, checked arithmetic, normal GC, cancellation off,
+one driver, four fresh alternating collections pairs against 875961e73.
+Warm VM map_chain replace 49.79 → 48.42 µs, ratio 0.972
+(0.968–0.994), full 0.999, clustered 0.997, hit **1.021**
+(1.020–1.029). JIT ratios 1.000, 0.993, 0.990 and 1.009.
+VM full map_std 0.991, replace 0.982, reserved vec_std 0.990.
+Against 9b4e5a6b2 the VM replace, full and hit ratios are still
+1.019, 1.028 and 1.041. No general speedup claim.
+
+**Isolation.** With one Release interpreter compare the standalone
+[Chain reproducer](#na05-block-arguments-before-first-results) before
+guarded placement and after block-argument allocation. Add a third
+control by appending one unused array root to insert and get in the
+original, reproject update evidence and reverify all three. Six fresh
+processes, rotate three loaded actors each batch, alternate direction,
+three warmups and thirteen batches of 64, step 17. Against the original,
+padding alone costs 1.008× replace and 1.004× full. The newer product
+takes 0.998× and 1.002×. The extra root does not explain the cumulative
+VM regression. Compare the dispatch and argument handoff on the same
+input before changing placement again.
+
+**Checks.** Twenty-one focused Runtime cases covered reservation failure,
+GC, direct publication, cancellation, reentry, watches and parked
+continuations. Two verifier cases checked definite assignment and fused
+branches. Four entry-count and three cancellation SDK scenarios passed,
+as did structure, formatting, workspace all-target Clippy and diff checks.
+Exhaustive backend, workspace and platform runs remain CI scope.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

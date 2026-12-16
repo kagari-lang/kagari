@@ -420,7 +420,7 @@ impl CallHandoff {
     ) -> Option<CallFrame> {
         let (frame, ends, skipped) = self.direct_frame(scratch, index, body, result, limits)?;
         scratch.enter_refs(skipped.start, skipped.end, body.ref_param_count, ends[0]);
-        scratch.set_scalar_end(ends[1]);
+        scratch.scalars.expose(ends[1]);
         scratch.frames.push(frame);
         Some(frame)
     }
@@ -520,7 +520,7 @@ impl CallHandoff {
             required[bank] = end;
             scratch.reserve_chain(required, scratch.frames.len(), scratch.images.len(), limits)?;
             scratch.refs.resize(required[0], GcSlot::NULL);
-            scratch.scalars.resize(required[1], 0);
+            scratch.scalars.expose(required[1]);
         }
         let source = self.arguments[bank];
         match receiver {
@@ -545,7 +545,7 @@ impl CallHandoff {
         debug_assert!(refs <= scratch.refs.capacity());
         debug_assert!(scalars <= scratch.scalars.capacity());
         scratch.reset_ref_tail(self.outgoing[0], refs);
-        scratch.set_scalar_end(scalars);
+        scratch.scalars.expose(scalars);
     }
 }
 
@@ -568,7 +568,7 @@ impl ReservedCall<'_> {
         let scalar_base = self.frame.scalar_base as usize;
         let (prefix_refs, prefix_scalars) = self.prefix.banks();
         scratch.enter_refs(self.ref_outgoing, ref_base, self.users[0], refs);
-        scratch.set_scalar_end(scalars);
+        scratch.scalars.expose(scalars);
         bind_prefix(&mut scratch.refs, ref_base, self.users[0], prefix_refs);
         bind_prefix(
             &mut scratch.scalars,

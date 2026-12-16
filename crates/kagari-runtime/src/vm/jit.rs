@@ -575,7 +575,7 @@ impl Execution<'_> {
             .cast();
         // A pending child starts at or above this outgoing base. Its
         // admitted extent bounds the raw stage, including spare storage.
-        // Only the child's current scalar inputs are initialized there.
+        // Only the child's current scalar inputs are live there.
         banks.staged = scratch.scalars.as_mut_ptr().wrapping_add(outgoing);
         banks.scalars = scratch
             .scalars

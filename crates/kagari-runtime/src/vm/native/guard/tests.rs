@@ -82,7 +82,7 @@ fn early_return_restores_only_the_child_and_preserves_the_scalar_handoff() {
             execution.run_loop(&mut FaultOrigin::Instruction),
             Ok(Value::Unit)
         ));
-        assert_eq!(execution.scratch.scalars, [42]);
+        assert_eq!(execution.scratch.scalars[..], [42]);
         assert_eq!(state(execution.heap, owner), 1);
         execution.guard_operation(owner, Leave).unwrap();
         assert_eq!(state(execution.heap, owner), 0);

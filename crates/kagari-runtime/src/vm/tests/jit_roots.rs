@@ -229,7 +229,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
             execution.scratch.refs,
             [replacement, array, null, null, null, null, null, null]
         );
-        assert_eq!(execution.scratch.scalars, [COUNT, COUNT]);
+        assert_eq!(execution.scratch.scalars[..], [COUNT, COUNT]);
     });
 
     let input = root_string(&mut vm, "dynamic 🦀");
