@@ -1,40 +1,28 @@
 //! Initialize verified small tails only after a non-collecting reservation.
 use super::{BodyLowering, abi};
-use cranelift_codegen::ir::{InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::ir::{Block, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     heap,
-    jit::{Allocation, JitVmCtx},
+    jit::{Allocation, BitmapSlot, JitBanks, JitVmCtx},
 };
 use std::mem::offset_of;
 
 impl BodyLowering<'_> {
     pub(super) fn allocate(&mut self, plan: &Allocation) -> Result<(), BackendCompileError> {
         let args = plan.args;
+        if !self.plan.may_reserve {
+            return self.window_effect(plan.pc, args);
+        }
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
-        let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
-        let enabled = self.builder.ins().icmp_imm_u(IntCC::NotEqual, reserve, 0);
-        self.require(enabled, miss);
-        if plan.requires_host_check {
-            self.require_no_host_handles(miss);
-        }
-        let sig = abi::import_callback(
-            self.module,
-            &mut self.builder,
-            [self.pointer; 2],
-            self.pointer,
-        );
-        let request = self
-            .builder
-            .ins()
-            .iconst(self.pointer, i64::from(plan.request));
-        let slot = self.invoke(sig, reserve, &[self.runtime, request]);
-        let success = self.builder.ins().icmp_imm_u(IntCC::NotEqual, slot, 0);
-        self.require(success, miss);
+        let slot = self.reserve_slot(plan, miss);
         // Reservation cannot collect or move either bank. Read the verified
         // inputs once on success, with no failure edge until publication.
-        let header = self.builder.ins().iconst(types::I64, plan.header as i64);
+        let header = self
+            .builder
+            .ins()
+            .iconst(types::I64, plan.layout.header as i64);
         self.builder.ins().store(flags, header, slot, 0);
         let mut offset = heap::HEADER;
         for i in 0..args.roots {
@@ -55,5 +43,87 @@ impl BodyLowering<'_> {
             this.consumer_inputs(args.scalars)?;
             this.effect(plan.pc, [None, None], None)
         })
+    }
+
+    fn reserve_slot(&mut self, plan: &Allocation, miss: Block) -> Value {
+        let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
+        self.require(reserve, miss);
+        if plan.requires_host_check {
+            self.require_no_host_handles(miss);
+        }
+
+        let ready = self.builder.create_block();
+        self.builder.append_block_param(ready, self.pointer);
+        // Keep the bitmap sequence at the defining site. Expanded
+        // constructors share the leaf instead of cloning it into callers.
+        if self.region.is_none()
+            && let Some(layout) = plan.layout.bitmap
+        {
+            self.take_bit(layout, ready, miss);
+        }
+        let sig = abi::import_callback(
+            self.module,
+            &mut self.builder,
+            [self.pointer; 2],
+            self.pointer,
+        );
+        let request = self
+            .builder
+            .ins()
+            .iconst(self.pointer, i64::from(plan.layout.request));
+        let slot = self.invoke(sig, reserve, &[self.runtime, request]);
+        self.builder
+            .ins()
+            .brif(slot, ready, &[slot.into()], miss, &[]);
+        self.builder.switch_to_block(ready);
+        self.builder.block_params(ready)[0]
+    }
+
+    fn take_bit(&mut self, layout: BitmapSlot, ready: Block, miss: Block) {
+        let slow = self.builder.create_block();
+        self.builder.set_cold_block(slow);
+        let flags = MemFlagsData::trusted();
+        let heap = self.header_word(self.runtime, offset_of!(JitBanks, heap));
+        let free = self.header_word(heap, usize::from(layout.free));
+        let dec = self.builder.ins().iadd_imm_s(free, -1);
+        let after = self.builder.ins().band(free, dec);
+        // Empty and last-bit words both need the class owner.
+        self.require(after, slow);
+        // A failed charge already proves a miss. Only the original
+        // effect can collect or select the correct failure.
+        let live = self.header_word(heap, usize::from(layout.live));
+        let ceiling = self.header_word(self.runtime, offset_of!(JitBanks, ceiling));
+        let stride = self
+            .builder
+            .ins()
+            .iconst(types::I64, i64::from(layout.stride));
+        let (next, overflow) = self.builder.ins().uadd_overflow(live, stride);
+        let check = self.builder.create_block();
+        self.builder.ins().brif(overflow, miss, &[], check, &[]);
+        self.builder.switch_to_block(check);
+        let fits = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, next, ceiling);
+        self.require(fits, miss);
+        let base = self.header_word(heap, usize::from(layout.base));
+        let bit = self.builder.ins().ctz(free);
+        let offset = self.builder.ins().imul(bit, stride);
+        let slot = self.builder.ins().iadd(base, offset);
+        self.builder
+            .ins()
+            .store(flags, after, heap, i32::from(layout.free));
+        self.builder
+            .ins()
+            .store(flags, next, heap, i32::from(layout.live));
+        if let Some(index) = layout.counter {
+            let count = self.header_word(self.runtime, usize::from(index));
+            let count = self.builder.ins().iadd_imm_s(count, 1);
+            self.builder
+                .ins()
+                .store(flags, count, self.runtime, i32::from(index));
+        }
+        self.builder.ins().jump(ready, &[slot.into()]);
+        self.builder.switch_to_block(slow);
     }
 }

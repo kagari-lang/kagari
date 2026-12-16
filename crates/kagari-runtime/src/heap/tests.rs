@@ -411,15 +411,16 @@ fn native_closure_reservation_requires_space_for_both_owners() {
     let (lease, body) = leased_body();
     let code = Arc::downgrade(&lease);
     let tail = NativeTail::Closure(body, 0);
-    let (request, header) = GcHeap::native_layout(tail, [0, 0]).unwrap();
+    let layout = GcHeap::native_layout(tail, [0, 0]).unwrap();
+    assert!(layout.bitmap.is_none());
     let mut heap = GcHeap::new();
     let anchor = heap.alloc_leaf(0, &[]).unwrap();
     let reserve = |heap: &mut GcHeap| {
         // SAFETY: emulate the generated zero-capture constructor. No
         // effect can intervene before initialization. Discard the result.
         unsafe {
-            let ptr = heap.reserve_native(request as usize, &lease)?;
-            ptr.cast::<u64>().write(header);
+            let ptr = heap.reserve_native(layout.request as usize, &lease)?;
+            ptr.cast::<u64>().write(layout.header);
         }
         Some(())
     };
@@ -477,13 +478,14 @@ fn tagged_callables_hold_code_until_the_last_live_instance_per_body() {
             )
         }
     };
-    let (request, header) = GcHeap::native_layout(NativeTail::Closure(first, 1), [0, 0]).unwrap();
+    let layout = GcHeap::native_layout(NativeTail::Closure(first, 1), [0, 0]).unwrap();
+    assert!(layout.bitmap.is_none());
     let reserve = |heap: &mut GcHeap| {
         // SAFETY: emulate the native zero-capture constructor and its
         // pointer-sized root store. Nothing can collect before publication.
         unsafe {
-            let raw = heap.reserve_native(request as usize, &lease)?;
-            raw.cast::<u64>().write(header);
+            let raw = heap.reserve_native(layout.request as usize, &lease)?;
+            raw.cast::<u64>().write(layout.header);
             let mut root = [GcSlot::NULL];
             root.as_mut_ptr().cast::<*mut u8>().write(raw);
             Some(root[0])

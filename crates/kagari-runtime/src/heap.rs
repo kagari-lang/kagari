@@ -366,18 +366,33 @@ impl GcHeap {
         Ok(GcSlot::from_ptr(ptr))
     }
 
+    // Slot charges are positive. Zero rejects all of them even on an
+    // empty heap. Only a stateful transfer can change this limit.
+    pub(super) fn reservation_ceiling(&self) -> usize {
+        #[cfg(test)]
+        if self.fail_object_allocation {
+            return 0;
+        }
+        if self.quarantined {
+            return 0;
+        }
+        self.max_live_bytes
+            .min(self.next_threshold.saturating_sub(1))
+    }
+
+    #[cfg(feature = "jit-dump")]
+    pub(super) fn record_inline(hits: [usize; SLOT_SIZES.len()]) {
+        jit_metrics::inline(hits, SLOT_SIZES);
+    }
+
     // The caller owns the same initialization obligation as for new storage.
     #[inline]
     fn reserve_existing(&mut self, class: usize) -> Option<GcPtr> {
         let bytes = *SLOT_SIZES.get(class)?;
         // A miss leaves collection and failure selection to the ordinary
         // allocator. Check pressure against the charge we would commit.
-        let live = self.admit_bytes(bytes).ok()?;
-        if self.quarantined || live >= self.next_threshold {
-            return None;
-        }
-        #[cfg(test)]
-        if self.fail_object_allocation {
+        let live = self.live_bytes.checked_add(bytes)?;
+        if live > self.reservation_ceiling() {
             return None;
         }
         let ptr = self.classes.existing(class)?;

@@ -588,8 +588,9 @@ fn field_stability_follows_each_declaration_and_receiver() {
     actor.start_backend_observation();
     assert_eq!(actor.call(sum, (false, 4)).unwrap(), distinct);
     assert_eq!(actor.take_backend_observation().unwrap().jit, 2);
-    // The invariant receiver keeps its sample. The loop-carried one
-    // changes after the first read. Only an alias observes each write.
+    // At zero trips both samples have identical fixed fields and distinct
+    // identities. In the loop the invariant receiver keeps its sample, the
+    // other changes after the first read and only an alias sees each write.
     assert_eq!(actor.call(sum, (false, 0)).unwrap(), 0);
     assert_eq!(actor.call(sum, (true, 4)).unwrap(), 4 * (7 + 7) + 6);
     assert_eq!(actor.call(sum, (false, 4)).unwrap(), distinct);

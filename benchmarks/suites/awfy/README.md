@@ -196,10 +196,15 @@ timing columns from this worker.
   for ordinary call and effect callbacks. `JIT_HELPER` totals those
   callbacks by opcode. Body indices in a regular full image follow
   wire order. Image IDs are process-local.
-* `JIT_HEAP` counts physical reservations by charged size. Individual
-  objects use separate blocks. Page counts include attachments from a
-  pool. A reservation leaf can miss without an allocation.
+* `JIT_HEAP` counts physical reservations by charged size including
+  inline allocations. Individual objects use separate blocks. Page
+  counts include attachments from a pool. `reserve` and `miss` count
+  reservation callback attempts and misses. A failed inline charge
+  transfers straight to the ordinary effect without this callback.
   The separate Native leaf count includes successful and failed attempts.
+* `JIT_INLINE` counts successful inline reservations by slot stride in
+  increasing order (16, 32, 48, 64, 128, 256 and 512 bytes). The
+  callback handles word exhaustion and closure registration.
 * `JIT_GC` includes successful collections, lengths of the VM root
   slices, traced objects and scanned reference-tail slots including
   holes. Root length includes nulls and immediate values. Mark time

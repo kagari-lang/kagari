@@ -278,7 +278,15 @@ pub fn mixed_fields(alias: bool, n: i32) -> i32 {
     val other = if alias {
         first
     } else {
-        Meter { sample: Sample { other: 13, number: 11 }, value: 1 }
+        val number = if n == 0 {
+            7
+        } else {
+            11
+        };
+        Meter { sample: Sample { other: 13, number }, value: 1 }
     };
+    if (first.sample === other.sample) != alias {
+        return -1;
+    }
     sum_fields(first, other, n)
 }

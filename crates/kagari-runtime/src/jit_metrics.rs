@@ -24,6 +24,7 @@ pub(crate) struct Counters {
     pub(crate) polls: usize,
     pub(crate) reserves: usize,
     pub(crate) misses: usize,
+    hits: [usize; 7],
     pub(crate) leaves: usize,
     pub(crate) pages: usize,
     sites: BTreeMap<(u64, u32, usize), (Opcode, usize)>,
@@ -93,6 +94,16 @@ pub(crate) fn allocation(bytes: usize, large: bool) {
     });
 }
 
+pub(crate) fn inline(hits: [usize; 7], strides: [usize; 7]) {
+    record(|c| {
+        for ((total, count), stride) in c.hits.iter_mut().zip(hits).zip(strides) {
+            *total += count;
+            c.objects += count;
+            c.bytes += count * stride;
+        }
+    });
+}
+
 pub(crate) fn traced(objects: usize, edges: usize) {
     record(|c| {
         c.traced += objects;
@@ -130,6 +141,7 @@ impl Drop for Scope {
             return;
         };
         let mut out = io::stderr().lock();
+        let _ = writeln!(out, "JIT_INLINE,{:?}", c.hits);
         let _ = writeln!(
             out,
             "JIT_ENTRIES,outer={},direct={},chains={},published={},finishes={},polls={}",

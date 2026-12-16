@@ -398,12 +398,10 @@ fn allocation(
             return None;
         }
     };
-    let (request, header) = GcHeap::native_layout(tail, [roots, scalars])?;
     Some(Allocation {
         pc,
         requires_host_check: site.requires_host_check && roots != 0,
-        header,
-        request,
+        layout: GcHeap::native_layout(tail, [roots, scalars])?,
         args: site.args,
         dst: site.dst,
     })

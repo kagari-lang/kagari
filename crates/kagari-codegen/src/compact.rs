@@ -20,10 +20,14 @@ use kagari_exec::{
 /// array length can survive through `BindArrayLength`. An exact extent
 /// or proven index applies only to that use. Always obtain the current
 /// base and preserve the element's storage and validation rules.
-/// The reservation leaf never touches either
-/// bank or pending frames. Pass only the linked allocation class. On a
-/// non-null result, initialize its complete header and tails and publish
-/// the rooted result before any transfer, safepoint or fallible operation.
+/// Reservations require the enabled callback and any Host proof. Pass
+/// the exact linked request or consume the linked bitmap between helpers.
+/// For a bitmap, check the full charge against overflow and the current
+/// ceiling. Take the lowest free bit only if another remains. Commit
+/// occupancy and charge once. Reacquire the projection after a leaf call.
+/// After either kind of successful reservation, initialize the complete
+/// header and tails and publish the rooted result before any transfer,
+/// safepoint or fallible operation.
 /// Closure dispatch must resolve the live, rooted receiver in this
 /// invocation. Only the exact current generated body may match a
 /// projected alternative. The resolver cannot collect, reenter, change

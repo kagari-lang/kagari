@@ -414,10 +414,31 @@ pub struct Allocation {
     pub pc: usize,
     /// A hit requires the activation to exclude Host capabilities.
     pub requires_host_check: bool,
-    pub header: u64,
-    pub request: u32,
+    pub layout: AllocationLayout,
     pub args: CallArgs,
     pub dst: u32,
+}
+
+/// Linked header and request. A slot requiring extra Runtime metadata
+/// never supplies a bitmap, even if it fits an ordinary page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllocationLayout {
+    pub header: u64,
+    pub request: u32,
+    pub bitmap: Option<BitmapSlot>,
+}
+
+/// Byte offsets from the exclusive heap projection for this linked class.
+/// A nonzero free mask implies an attached base. Runtime owns the last
+/// bit. Consume only after a checked charge within [JitBanks::ceiling].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BitmapSlot {
+    pub stride: u16,
+    pub live: u16,
+    pub base: u16,
+    pub free: u16,
+    /// Optional diagnostic counter offset in the invocation's [JitBanks].
+    pub counter: Option<u16>,
 }
 
 impl Allocation {
@@ -1014,6 +1035,15 @@ pub struct JitBanks {
     /// invocation must be in bounds, including those in retained bodies.
     /// Only a committed reference cell has a non-null word.
     pub static_roots: *const *mut c_void,
+    /// Exclusive between helpers. Only linked bitmap slots may project
+    /// from this base, and only while the reservation callback is enabled.
+    pub heap: *mut c_void,
+    /// Inclusive bound on charged bytes until the next stateful transfer.
+    /// A leaf cannot change this bound and renews the heap pointer on return.
+    pub ceiling: usize,
+    /// One count per size class. Only a diagnostic layout supplies offsets.
+    #[cfg(feature = "jit-entry-counts")]
+    pub inline_hits: [usize; 7],
 }
 
 /// Independent headroom for publication slots, machine frames and both
@@ -1108,6 +1138,7 @@ pub struct JitVmCtx {
     pub constant_owner: u32,
     /// Pass the exact reservation request without collection or reentry.
     /// A non-null result must be initialized immediately before publication.
+    /// Enabling this also lends the linked bitmap slots in [JitBanks].
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
     /// Pure builtin hash. Takes no execution state and cannot observe roots.
     pub hash_scalar: extern "C" fn(ScalarHash, u64) -> u64,
@@ -1335,6 +1366,10 @@ impl JitCode {
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
+    /// If [JitVmCtx::reserve] is present, the exclusive heap projection
+    /// must support every linked [BitmapSlot] offset. Keep its ceiling
+    /// valid until the next stateful transfer and renew the heap base
+    /// after every helper borrowing the heap, including a leaf miss.
     /// Non-null bindings must cover all referenced stable slots and
     /// method indices, pinned in the adopted image through this drive.
     /// Method rows must cover every live box, ancestor and method ordinal.
