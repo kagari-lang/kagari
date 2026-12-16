@@ -3658,6 +3658,52 @@ structure, format, Clippy and diff passed. The object test is gated
 to Windows x64 MSVC and selected zero locally. CI owns that route
 and full suites.
 
+### NA03 shared private bindings
+
+With a caller compiled first, a separately published getter still
+entered Runtime and exhausted a caller-only Scratch budget. Eager
+methods had a separate address table and retained ordinary calls
+allocated and resolved their import lists on every invocation.
+
+From scratch bind both once per publication. Stable slots and exact
+generated methods index one [immutable export table](../crates/kagari-runtime/src/compact/jit.rs).
+Method rows store indices. The existing optional worker extends
+the preceding snapshot before committing the batch and slots under
+one clock. Account for the full table in its existing byte budget.
+Removing the per-entry import slice saves two words per wire entry,
+the size of one binding on arm64. There is one extra null binding.
+No new compilation policy or background service is needed.
+
+Go 1.27.3 [copies and publishes a grown itab table](https://github.com/golang/go/blob/go1.27.3/src/runtime/iface.go#L129-L164)
+under one writer. Its entries can outlive the old table and readers
+can retry misses under a lock. Kagari's adopted lease pins all visible
+code. A drive freezes its publication and observes a miss for the
+whole drive. Neither call path needs a lock, version load or owner
+increment. One admitted machine lane covers both.
+
+Same eager [read](#na03-adopted-interface-leaves) and
+[mixed](#na03-one-method-signature) protocols, four alternating
+process pairs against f783cfe6c. Retained read 9.741 to 9.626 us,
+mixed 17.395 to 17.661 us (17.403–17.969), mixed direct method
+17.422 to 17.395 us. Each retained probe took 5,000 private calls
+with no per-iteration publication. The AArch64 mixed interface loop
+adds two loads and a register move. One load follows the row lookup.
+Hand CLIF with this extra index measured 6.020 us for read and
+17.04 us for mixed. Neither a general speedup nor an explanation
+for the complete read gap. Keep one binding per target. NA05 owns
+the loop-invariant selection and the remaining indirect call.
+
+The gated SDK case now checks the original word PC for both missing
+methods, then 19 and 73 with only caller space after three separate
+publications. A first draft hit a lazy static initializer instead.
+Both receivers are now local. Eight SDK cases passed in ordinary,
+diagnostic and cancellation builds, seven Runtime cases including
+frozen snapshots, retirement and trap ownership, plus 15 ordinary
+and three polled backend cases including slot 42 and no credit.
+Structure, format, workspace Clippy and diff passed. Full and
+platform suites stay in CI. Adjusted views and pure non-leaf
+exports remain open.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

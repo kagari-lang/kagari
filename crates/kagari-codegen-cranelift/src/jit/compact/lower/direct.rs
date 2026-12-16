@@ -76,54 +76,27 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        let imports = &self.direct_calls.plan.imports;
-        if let Some(slot) = site.slot
-            && let Ok(index) = imports.binary_search_by_key(&slot.index(), |s| s.index())
-        {
-            let miss = self.miss_block();
-            self.imported_call(site, index, miss)?;
-            return self.recover(miss, |this| this.replay_direct(site, cancel));
-        }
-        self.replay_direct(site, cancel)
-    }
-
-    fn replay_direct(
-        &mut self,
-        site: &DirectCall,
-        cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
         let result = match site.result {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
         };
-        self.replay(site.pc, site.args, result, false, cancel)
-    }
-
-    /// Runtime has admitted each non-null binding for the full invocation.
-    /// Even if the defining target is absent from this compilation, the
-    /// evaluated operands carry the checked signature of the stable slot.
-    fn imported_call(
-        &mut self,
-        site: &DirectCall,
-        index: usize,
-        miss: ir::Block,
-    ) -> Result<(), BackendCompileError> {
-        let flags = MemFlagsData::trusted().with_readonly();
-        let table = self.builder.ins().load(
-            self.pointer,
-            flags,
-            self.vmctx,
-            offset_of!(JitVmCtx, bindings) as i32,
-        );
-        self.require(table, miss);
-        let offset = (index * size_of::<JitLeafBinding>()) as i64;
+        let replay = |this: &mut Self| this.replay(site.pc, site.args, result, false, cancel);
+        let slot = match site.slot {
+            Some(slot) if self.direct_heap && !EXECUTION_CANCELLATION => slot,
+            _ => return replay(self),
+        };
+        // The evaluated operands carry the stable slot's signature even
+        // when this compilation does not contain the selected body.
+        let miss = self.miss_block();
+        let table = self.binding_table(miss)?;
+        let offset = (slot.index() * size_of::<JitLeafBinding>()) as i64;
         let binding = self.builder.ins().iadd_imm_u(table, offset);
         let mut args = site.args;
         let receiver = if site.scalar_receiver {
             let operand = self
                 .arguments(args.scalars)?
                 .next()
-                .ok_or_else(|| internal_error("missing imported scalar receiver"))?;
+                .ok_or_else(|| internal_error("missing scalar receiver"))?;
             args.scalars.first += 1;
             args.scalars.count -= 1;
             Some(self.argument_bits(operand)?)
@@ -139,7 +112,8 @@ impl BodyLowering<'_> {
             binding,
             receiver,
             miss,
-        )
+        )?;
+        self.recover(miss, replay)
     }
 
     // Both a residual interface operation and the miss of a substituted
@@ -181,6 +155,25 @@ impl BodyLowering<'_> {
         self.recover(miss, replay)
     }
 
+    // Runtime admits all three tables together and pins every selected
+    // leaf for this invocation. A nested caller spends its remaining credit.
+    fn binding_table(&mut self, miss: ir::Block) -> Result<ir::Value, BackendCompileError> {
+        let table = self.builder.ins().load(
+            self.pointer,
+            MemFlagsData::trusted().with_readonly(),
+            self.vmctx,
+            offset_of!(JitVmCtx, bindings) as i32,
+        );
+        self.require(table, miss);
+        let credit = self.calls.credit()?;
+        let machine = self
+            .builder
+            .ins()
+            .band_imm_s(credit, JitCapacity::MACHINE as i64);
+        self.require(machine, miss);
+        Ok(table)
+    }
+
     // A box names a lineage-stable application. The adopted table covers
     // all applications and the verifier proved the exact view and ordinal.
     fn method_binding(
@@ -189,6 +182,7 @@ impl BodyLowering<'_> {
         ordinal: u32,
         miss: ir::Block,
     ) -> Result<ir::Value, BackendCompileError> {
+        let table = self.binding_table(miss)?;
         let flags = MemFlagsData::trusted().with_readonly();
         let rows = self.builder.ins().load(
             self.pointer,
@@ -196,13 +190,6 @@ impl BodyLowering<'_> {
             self.vmctx,
             offset_of!(JitVmCtx, method_rows) as i32,
         );
-        self.require(rows, miss);
-        let credit = self.calls.credit()?;
-        let machine = self
-            .builder
-            .ins()
-            .band_imm_s(credit, JitCapacity::MACHINE as i64);
-        self.require(machine, miss);
         let application =
             self.builder
                 .ins()
@@ -218,14 +205,21 @@ impl BodyLowering<'_> {
         let offset = self
             .builder
             .ins()
-            .imul_imm_u(index, size_of::<JitLeafBinding>() as i64);
+            .imul_imm_u(index, size_of::<u32>() as i64);
         let methods = self.builder.ins().load(
             self.pointer,
             flags,
             self.vmctx,
             offset_of!(JitVmCtx, methods) as i32,
         );
-        Ok(self.builder.ins().iadd(methods, offset))
+        let method = self.builder.ins().iadd(methods, offset);
+        let slot = self.builder.ins().load(types::I32, flags, method, 0);
+        let slot = self.builder.ins().uextend(self.pointer, slot);
+        let offset = self
+            .builder
+            .ins()
+            .imul_imm_u(slot, size_of::<JitLeafBinding>() as i64);
+        Ok(self.builder.ins().iadd(table, offset))
     }
 
     fn bound_leaf(

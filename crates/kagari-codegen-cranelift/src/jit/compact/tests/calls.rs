@@ -72,6 +72,7 @@ fn terminal_calls_share_the_largest_private_stack_reservation() {
 
 #[test]
 fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_staging() {
+    const SLOT: usize = 42;
     // More than 4 KiB on the stack even with eight integer argument registers.
     // The final float follows sub-word arguments and exceeds the FP registers.
     const FIRST_FLOAT: usize = 528;
@@ -91,7 +92,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
     };
     let body = |blocks| JitBody {
         scalar_receiver: false,
-        export_leaf: false,
+        export_leaf: None,
         ssa: NativeSsa {
             homes: (0..count).map(Scalar).chain([Root(0), Root(1)]).collect(),
             ..NativeSsa::default()
@@ -149,7 +150,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         text: false,
         invert: true,
     });
-    leaf.export_leaf = true;
+    leaf.export_leaf = Some(0);
     leaf.scalar_receiver = true;
     // The caller exchanges the first and last floating-point arguments.
     let result = JitSlot::Scalar(first_root + 3);
@@ -185,7 +186,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         .instructions
         .push(Direct(Box::new(DirectCall {
             scalar_receiver: true,
-            slot: Some(FunctionRef::new(42)),
+            slot: Some(FunctionRef::new(SLOT)),
             captures: None,
             pc: 2048,
             target: 0,
@@ -257,20 +258,22 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
         // The retained signature comes from evaluated arguments. Exercise
         // the same mixed register and stack boundary through a stable slot.
         if index == 1 && !EXECUTION_CANCELLATION {
-            assert_eq!(entry.imports(), &[FunctionRef::new(42)]);
             let (function, _) = image.entry(0).unwrap().leaf().unwrap();
-            let binding = JitLeafBinding {
+            let mut bindings = [JitLeafBinding::default(); SLOT + 1];
+            bindings[SLOT] = JitLeafBinding {
                 function: Some(function),
                 body: 0,
             };
-            ctx.capacity = JitCapacity::INACTIVE;
-            ctx.bindings = &binding;
+            ctx.capacity = JitCapacity::RETAINED;
+            ctx.bindings = bindings.as_ptr();
+            ctx.method_rows = [].as_ptr();
+            ctx.methods = [].as_ptr();
             ctx.direct_entries = 0;
             ctx.return_pc = 0;
             out = UNWRITTEN;
             roots[0] = first;
-            // SAFETY: the same pinned leaf core and input prefix remain
-            // live for the general entry's only import.
+            // SAFETY: the stable slot names the pinned core. The tables
+            // cover the full prefix and there are no interface applications.
             let status = unsafe {
                 entry
                     .select(false)
@@ -281,6 +284,36 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             assert_eq!(roots, [second, second, ptr::null_mut(), ptr::null_mut()]);
             assert!(storage[slots.len()..].iter().all(|&word| word == UNWRITTEN));
             assert!(entry.select(false).stack_bytes() >= (FIRST_FLOAT - 8) * size_of::<u64>());
+
+            // Exhausted machine credit and a missing slot must each replay
+            // the original staged arguments, without entering the leaf.
+            for (capacity, binding) in [
+                (JitCapacity::available(1, 0, [1, 1]), bindings[SLOT]),
+                (JitCapacity::RETAINED, JitLeafBinding::default()),
+            ] {
+                bindings[SLOT] = binding;
+                ctx.capacity = capacity;
+                ctx.bindings = bindings.as_ptr();
+                ctx.direct_entries = 0;
+                roots[0] = first;
+                roots[2..].fill(ptr::null_mut());
+                storage[slots.len()..].fill(UNWRITTEN);
+                out = UNWRITTEN;
+                // SAFETY: the same banks also cover the full Runtime
+                // window. The callback reports failure without a result.
+                let status = unsafe {
+                    entry
+                        .select(false)
+                        .invoke(&mut ctx, storage.as_ptr(), &mut out)
+                };
+                assert_eq!(
+                    (status, ctx.direct_entries, out),
+                    (JIT_STATUS_ENGINE_FAULT, 0, UNWRITTEN)
+                );
+                assert_eq!(&roots[2..], &[first, second]);
+                assert_eq!(storage[slots.len() + FIRST_FLOAT], negative_zero);
+                assert_eq!(storage[slots.len() + last as usize], nan);
+            }
         }
     }
 }
@@ -398,7 +431,7 @@ fn compact_jit_calls_use_the_staged_window_without_a_return_helper() {
         &mut owner,
         [JitBody {
             scalar_receiver: false,
-            export_leaf: false,
+            export_leaf: None,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([0, 1, 2, 3, 0, 0, 0, 0, 0, 3, 0, 3, 1, 0, 3, 1].map(Scalar)),
@@ -519,7 +552,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
     let mut owner = host_module();
     let child = || JitBody {
         scalar_receiver: false,
-        export_leaf: false,
+        export_leaf: None,
         ssa: NativeSsa {
             homes: Box::new([
                 Scalar(0),
@@ -633,7 +666,7 @@ fn compact_jit_effects_recover_typed_results_from_the_renewed_bank() {
 fn pending_effects(child: JitBody, args: [u64; 2], result: u64, expected: &[(usize, [u64; 2])]) {
     let caller = JitBody {
         scalar_receiver: false,
-        export_leaf: false,
+        export_leaf: None,
         ssa: NativeSsa {
             homes: Box::new([Scalar(0), Scalar(1), Root(0)]),
             operands: Box::new([0, 1]),
@@ -793,7 +826,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
         ]));
         JitBody {
             scalar_receiver: false,
-            export_leaf: false,
+            export_leaf: None,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([
@@ -1101,7 +1134,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
         &mut owner,
         [JitBody {
             scalar_receiver: false,
-            export_leaf: false,
+            export_leaf: None,
             ssa: NativeSsa {
                 local_roots: None,
                 homes: Box::new([0, 1, 2, 2, 2, 0, 2].map(Scalar)),

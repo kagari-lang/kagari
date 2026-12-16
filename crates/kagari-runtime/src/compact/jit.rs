@@ -6,7 +6,7 @@ use std::{fmt, sync::Arc};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     ids::FunctionRef,
-    jit::{JitBody, JitImage},
+    jit::{JitBody, JitImage, JitLeafBinding},
 };
 use thiserror::Error;
 
@@ -62,28 +62,26 @@ impl fmt::Debug for JitPreparationConfig {
 }
 
 impl JitPreparationConfig {
+    pub(crate) fn worker(&self) -> Option<&tier::Queue> {
+        self.queue.as_ref().filter(|_| !self.require_entry)
+    }
+
     pub(crate) fn prepare(
         &self,
         bodies: &[Option<JitBody>],
         wire_entry: Option<FunctionRef>,
         cancel: &CancellationToken,
-    ) -> Result<Option<JitImage>, JitPreparationError> {
+    ) -> Result<Option<PublishedJit>, JitPreparationError> {
         let image = if let Some(backend) = &self.backend {
             let result = backend.prepare(bodies, cancel);
             cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
-            let image = result?;
-            if !valid_entries(&image, bodies) {
-                return Err(JitPreparationError::Compile(
-                    "invalid native body table".into(),
-                ));
-            }
-            Some(image)
+            Some(PublishedJit::link(result?, bodies, None, cancel)?)
         } else {
             None
         };
         if self.require_entry
             && wire_entry
-                .and_then(|wire| image.as_ref()?.entry(wire.index()))
+                .and_then(|wire| image.as_ref()?.image.entry(wire.index()))
                 .is_none()
         {
             return Err(JitPreparationError::UnsupportedEntry);
@@ -92,12 +90,52 @@ impl JitPreparationConfig {
     }
 }
 
-pub(crate) fn valid_entries(image: &JitImage, bodies: &[Option<JitBody>]) -> bool {
-    image.body_count() == bodies.len()
-        && bodies
-            .iter()
-            .enumerate()
-            .all(|(index, body)| body.is_some() || image.entry(index).is_none())
+/// The batch owns its machine code. Earlier exports remain pinned by
+/// the same lease's preceding immutable batches. Nothing points forward.
+#[derive(Debug)]
+pub(crate) struct PublishedJit {
+    pub(crate) image: JitImage,
+    pub(crate) leaves: Box<[JitLeafBinding]>,
+    pub(crate) peak: usize,
+}
+
+impl PublishedJit {
+    fn link(
+        image: JitImage,
+        bodies: &[Option<JitBody>],
+        previous: Option<&Self>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, JitPreparationError> {
+        let invalid = || JitPreparationError::Compile("invalid native body table".into());
+        if image.body_count() != bodies.len() {
+            return Err(invalid());
+        }
+        let mut leaves = previous.map(|p| p.leaves.clone()).unwrap_or_default();
+        let mut peak = previous.map_or(0, |p| p.peak);
+        for (wire, body) in bodies.iter().enumerate() {
+            cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
+            let Some(entry) = image.entry(wire) else {
+                continue;
+            };
+            let body = body.as_ref().ok_or_else(invalid)?;
+            if let (Some(slot), Some((function, stack))) = (body.export_leaf, entry.leaf()) {
+                if leaves.is_empty() {
+                    // Stable slots, generated methods and a final null binding.
+                    leaves = vec![JitLeafBinding::default(); bodies.len() + 1].into_boxed_slice();
+                }
+                leaves[slot as usize] = JitLeafBinding {
+                    function: Some(function),
+                    body: wire as u32,
+                };
+                peak = peak.max(stack);
+            }
+        }
+        Ok(Self {
+            image,
+            leaves,
+            peak,
+        })
+    }
 }
 
 /// Diagnostic snapshot for one exact tiered product. Concurrent installation

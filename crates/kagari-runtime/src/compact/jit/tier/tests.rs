@@ -57,7 +57,7 @@ unsafe impl JitPreparation for UnitCompiler {
 fn empty() -> JitBody {
     JitBody {
         scalar_receiver: false,
-        export_leaf: false,
+        export_leaf: None,
         ssa: NativeSsa::default(),
         overflow: Default::default(),
         slots: vec![],
@@ -104,12 +104,16 @@ fn queue_pressure_cancellation_and_snapshot_visibility_are_independent() {
     assert!(receiver.try_recv().is_err());
     request(1);
     run();
-    let epoch = tier.snapshot();
+    let (epoch, first) = tier.snapshot();
     assert!(tier.image(1, epoch).is_some());
     request(2);
     run();
     assert!(tier.image(2, epoch).is_none());
-    assert!(tier.image(2, tier.snapshot()).is_some());
+    let (now, last) = tier.snapshot();
+    assert!(tier.image(2, now).is_some());
+    assert!(tier.publication(first).image.entry(1).is_some());
+    assert!(tier.publication(first).image.entry(2).is_none());
+    assert!(tier.publication(last).image.entry(2).is_some());
     assert_eq!(tier.stats().entries, 2);
     assert_eq!(backend.0.load(Ordering::Relaxed), 3);
     let owners = backend.1.lock().unwrap();
@@ -235,7 +239,7 @@ fn last_batch_retires_waiting_inputs_and_preserves_published_entries() {
     assert_eq!((stats.batches, stats.entries), (BATCHES, BATCHES));
     assert_eq!(stats.code_bytes, 4 * BATCHES);
     assert!(stats.first_error.unwrap().contains("budget"));
-    assert!(tier.image(0, tier.snapshot()).is_some());
-    assert!(tier.image(BATCHES - 1, tier.snapshot()).is_some());
-    assert!(tier.image(BATCHES, tier.snapshot()).is_none());
+    assert!(tier.image(0, tier.snapshot().0).is_some());
+    assert!(tier.image(BATCHES - 1, tier.snapshot().0).is_some());
+    assert!(tier.image(BATCHES, tier.snapshot().0).is_none());
 }

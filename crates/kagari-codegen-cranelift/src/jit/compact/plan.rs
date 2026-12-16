@@ -13,13 +13,12 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    ids::FunctionRef,
     jit::{
         DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
         JitCapacity, JitInstruction, ScalarPrimitive, ScalarTerminator, Transfer,
     },
 };
-use std::{mem, slice};
+use std::slice;
 
 pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
@@ -56,8 +55,6 @@ pub(super) struct Plan {
     pub(super) direct_heap: bool,
     pub(super) expansion: Expansion,
     pub(super) core: Option<Target>,
-    /// Stable slots referenced by the general implementation, in table order.
-    pub(super) imports: Vec<FunctionRef>,
     pub(super) calls: Vec<(Site, Call)>,
     scalar_limit_exceeded: bool,
     literals: Option<u32>,
@@ -73,13 +70,6 @@ impl Plan {
     pub(super) fn direct_heap(module: &impl Module) -> bool {
         let isa = module.isa();
         isa.pointer_bytes() == 8 && isa.endianness() == Endianness::Little
-    }
-
-    pub(super) fn general(&mut self) -> Self {
-        Self {
-            imports: mem::take(&mut self.imports),
-            ..Self::new(self.direct_heap)
-        }
     }
 
     pub(super) fn new(direct_heap: bool) -> Self {
@@ -224,9 +214,6 @@ fn select_expansions<'a>(
             _ => continue,
         };
         for site in sites {
-            if !EXECUTION_CANCELLATION && let Some(slot) = site.slot {
-                plans[i].imports.push(slot);
-            }
             // Untagged arms use the original call. A proven Direct
             // constructor needs no tag, even when it has captures.
             if dynamic && site.captures.is_none_or(|c| c.dispatch_tag == 0) {
@@ -268,8 +255,6 @@ fn select_expansions<'a>(
             }
         }
     }
-    plans[i].imports.sort_unstable_by_key(|s| s.index());
-    plans[i].imports.dedup();
     Ok(Pending {
         remaining,
         surviving,
@@ -291,9 +276,10 @@ fn link_calls(
         surviving,
     } = pending;
     // Keep the public result pointer out of an expanded loop.
-    // Earlier callers may still import a target fully expanded in this image.
-    let export =
-        body.export_leaf && !EXECUTION_CANCELLATION && plans[i].exposure == FrameExposure::Never;
+    // A different batch can still call a target fully expanded in this image.
+    let export = body.export_leaf.is_some()
+        && !EXECUTION_CANCELLATION
+        && plans[i].exposure == FrameExposure::Never;
     if plans[i].expansion == Expansion::Loop || export {
         plans[i].declare(module, body, cancel)?;
     }

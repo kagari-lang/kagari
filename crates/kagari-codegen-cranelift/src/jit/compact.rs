@@ -14,7 +14,7 @@ use self::plan::Call;
 use self::{
     lower::Definition,
     origins::{Maps, Output},
-    plan::Expansion,
+    plan::{Expansion, Plan},
 };
 use super::CodeMemory;
 #[cfg(feature = "jit-dump")]
@@ -60,7 +60,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let mut maps = Maps::default();
         let mut reservations = Vec::new();
         let mut linkage = Vec::with_capacity(bodies.len());
-        for (i, (body, mut plan)) in bodies.iter().zip(plans).enumerate() {
+        for (i, (body, plan)) in bodies.iter().zip(plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
                 #[cfg(feature = "jit-dump")]
@@ -80,8 +80,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                 // Expansions and calls reserved in the caller's bound
                 // require a current binding even with no spare capacity.
                 let children: Vec<_> = plan.reserved_children().collect();
-                let general = (plan.expansion != Expansion::None || !children.is_empty())
-                    .then(|| plan.general());
+                let general = plan.expansion != Expansion::None || !children.is_empty();
                 if !children.is_empty() {
                     reservations.push((i, children));
                 }
@@ -96,15 +95,14 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     &tables,
                 )?;
                 let base = general
-                    .as_ref()
-                    .map(|plan| {
+                    .then(|| {
                         check_cancel(cancel)?;
                         lower::define_linked(
                             module,
                             Output::Image(&mut maps),
                             body,
                             cancel,
-                            plan,
+                            &Plan::new(plan.direct_heap),
                             bodies,
                             &tables,
                         )
@@ -121,16 +119,16 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         &routes,
                     )
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
-                let export = plan.core.filter(|c| body.export_leaf && !c.framed());
-                let imports = general.unwrap_or(plan).imports.into_boxed_slice();
+                let export = plan
+                    .core
+                    .filter(|c| body.export_leaf.is_some() && !c.framed());
                 linkage.push((
-                    imports,
                     export,
                     body.ssa.local_roots.as_ref().map(|facts| facts.map.clone()),
                 ));
                 entries[i] = Some((current, base));
             } else {
-                linkage.push((Box::default(), None, None));
+                linkage.push((None, None));
             }
         }
         reserve_children(&mut entries, reservations, cancel)?;
@@ -142,7 +140,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let entries = entries
             .into_iter()
             .zip(linkage)
-            .map(|(entry, (imports, export, local_roots))| {
+            .map(|(entry, (export, local_roots))| {
                 let (current, general) = entry?;
                 let resolve = |code: Definition| {
                     let bounds = code.bounds;
@@ -174,7 +172,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     } else {
                         JitEntry::new(function, stack, bytes)
                     };
-                    entry.with_linkage(local_roots, imports, leaf)
+                    entry.with_linkage(local_roots, leaf)
                 })
             })
             .collect();
