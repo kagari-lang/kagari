@@ -47,7 +47,7 @@ pub unsafe trait CompactJitCompiler {
 /// place of the call. Valid only for this compilation and binding.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum FrameExposure {
-    /// Only the machine frame is live. A terminal scalar trap carries
+    /// Only the machine frame is live. A terminal native trap carries
     /// its own origin. References can live in registers. No polls,
     /// visible writes or stateful transfers are possible.
     Never,

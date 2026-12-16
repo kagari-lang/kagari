@@ -171,10 +171,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
     let (outcome, trace) = current(&args, CallReply::Scalar(i32::MIN as u64), None);
     assert_eq!(trace.calls, [(42, staged)]);
     assert_eq!(trace.polls.sites, [called]);
-    assert_eq!(
-        outcome,
-        (ScalarTrap::Overflow.status(43).unwrap(), UNWRITTEN)
-    );
+    assert_eq!(outcome, (JitTrap::Overflow.status(43).unwrap(), UNWRITTEN));
 }
 
 #[test]
@@ -321,7 +318,7 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
     // Runtime reaches this same child through its C adapter. Neither
     // a Unit success nor a trap supplies a scalar result.
     for (flag, expected, pc) in [
-        (0, ScalarTrap::Trap.status(23).unwrap(), usize::MAX),
+        (0, JitTrap::Trap.status(23).unwrap(), usize::MAX),
         (1, JIT_STATUS_OK, 19),
     ] {
         let mut ctx = JitVmCtx::new(
@@ -351,8 +348,8 @@ fn compact_jit_direct_return_cannot_supply_a_faulting_callers_pc() {
         (1, 42, [1, 1, 0, 2], 0, JIT_STATUS_ENGINE_FAULT),
         (1, 42, [1, 1, 1, 0], 0, JIT_STATUS_ENGINE_FAULT),
         (1, 41, [1; 4], 0, JIT_STATUS_ENGINE_FAULT),
-        (1, 42, [1; 4], 1, ScalarTrap::Trap.status(5).unwrap()),
-        (2, 42, [1; 4], 1, ScalarTrap::Trap.status(5).unwrap()),
+        (1, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
+        (2, 42, [1; 4], 1, JitTrap::Trap.status(5).unwrap()),
     ] {
         let entry = image.entry(caller).unwrap();
         roots = [held, ptr::null_mut(), ptr::null_mut()];

@@ -241,7 +241,7 @@ receives remaining capacity. The child returns one value word
 and one control word. A return PC occupies the low 32 control bits
 on success. A nonzero status occupies the high 32 bits on failure.
 A framed child can return positive Runtime statuses. An unframed
-leaf can fail only with a negative scalar trap. Its sign bit thus
+leaf can fail only with a negative native trap. Its sign bit thus
 distinguishes failure from a successful reference's u16 source
 home in the high half. The value word can hold scalar bits, an
 opaque reference or zero for Unit. A child never publishes a PC for its
@@ -299,9 +299,9 @@ collect or reenter. The caller owns the next observable transition.
 On a reference return, the private caller protects the returned word
 at its destination. The public adapter instead uses the supplied
 home to store the word in the exact slot Runtime will read after
-checking the returned PC. Neither operation can collect. Variant
-checks, general array bounds and stateful helpers still require a
-recoverable frame.
+checking the returned PC. Neither operation can collect. A fixed-array read can return an index trap directly.
+Variant checks, guarded Buffer operations and stateful helpers still
+require a recoverable frame.
 
 Before entering code, check the final frame size including the adapter
 and reserve helper headroom on the embedding thread's stack. The
@@ -583,7 +583,7 @@ reports its own body and fault word. Replace only the low half of
 the failure result with the encoded call at 8. If the middle
 caller is also unframed and entered at word 3, propagate the same
 failure to its parent with call word 3. If the child runs through
-its public adapter, its frame is physical and the call stays at 14. A scalar fault has no successful output. A public exit writes
+its public adapter, its frame is physical and the call stays at 14. A native fault has no successful output. A public exit writes
 the origin in the invocation context, leaving the return PC and
 result untouched. An expanded trap first restores the physical
 caller's root state for publication.

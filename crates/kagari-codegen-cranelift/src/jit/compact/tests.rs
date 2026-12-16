@@ -25,12 +25,11 @@ use kagari_exec::{
         Home::{Root, Scalar},
         JIT_STATUS_TAIL, JitBanks, JitBlock, JitBody, JitCapacity, JitEntryFn,
         JitInstruction::{Constant, Copy, CopyRoot, Effect, Hash, Numeric, StageRoot, StaticRoot},
-        JitSlot, JitVmCtx, Join, NativeSsa, PollSite,
+        JitSlot, JitTrap, JitVmCtx, Join, NativeSsa, PollSite,
         ScalarCondition::{LessI32, Truthy},
         ScalarOperand::{Immediate, Slot},
         ScalarSnapshot,
         ScalarTerminator::{Branch, ForLoop, Jump, Return, Switch, Trap},
-        ScalarTrap,
     },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
@@ -502,7 +501,7 @@ fn compact_jit_uses_the_host_abi_and_leaves_output_untouched_on_fault() {
     );
     assert_eq!(
         invoke(integer, &[i64::MAX as u64, 1], Some(returned)),
-        (ScalarTrap::Overflow.status(9).unwrap(), UNWRITTEN, vec![])
+        (JitTrap::Overflow.status(9).unwrap(), UNWRITTEN, vec![])
     );
     assert_eq!(
         invoke(float, &[4.5f64.to_bits(), 8.0f64.to_bits()], None),
@@ -566,11 +565,7 @@ fn compact_jit_checked_i32_immediates_keep_the_fault_pc_without_polling() {
     for (input, fault) in [(i32::MAX, 4), (i32::MIN, 7), (i32::MAX / 3 + 2, 11)] {
         assert_eq!(
             invoke(entry, &[input as u32 as u64], Some(fault)),
-            (
-                ScalarTrap::Overflow.status(fault).unwrap(),
-                UNWRITTEN,
-                vec![]
-            )
+            (JitTrap::Overflow.status(fault).unwrap(), UNWRITTEN, vec![])
         );
     }
 }
@@ -695,7 +690,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
     );
     assert_eq!(
         invoke(counted, &[i64::MAX as u64, i64::MIN as u64], Some(back)),
-        (ScalarTrap::Overflow.status(4).unwrap(), UNWRITTEN, vec![])
+        (JitTrap::Overflow.status(4).unwrap(), UNWRITTEN, vec![])
     );
     // With a negative step, reading the old aliased limit would take the back edge.
     let alias_back = PollSite::ForLoopBackEdge(8).encode();
@@ -705,7 +700,7 @@ fn compact_jit_fused_loop_checks_step_before_taking_and_polling_the_back_edge() 
     );
     assert_eq!(
         invoke(aliased, &[i32::MIN as i64 as u64], Some(alias_back)),
-        (ScalarTrap::Overflow.status(8).unwrap(), UNWRITTEN, vec![])
+        (JitTrap::Overflow.status(8).unwrap(), UNWRITTEN, vec![])
     );
 }
 
@@ -882,7 +877,7 @@ fn compact_jit_switch_distinguishes_sparse_keys_from_dense_low_bits() {
         (u64::MAX, JIT_STATUS_OK, u64::MAX, 21),
         (
             1u64 << 32,
-            ScalarTrap::Trap.status(22).unwrap(),
+            JitTrap::Trap.status(22).unwrap(),
             UNWRITTEN,
             usize::MAX,
         ),

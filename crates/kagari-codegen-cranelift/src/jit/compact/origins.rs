@@ -8,7 +8,7 @@ use cranelift_codegen::{
 use cranelift_module::FuncId;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::jit::{
-    ScalarTrap,
+    JitTrap,
     origins::{FaultRange, Function, Part, Position, ReturnSite, Transition},
 };
 use std::mem;
@@ -18,7 +18,7 @@ pub(super) struct Maps {
     pub(super) body: u32,
     tags: Vec<Transition>,
     positions: Vec<Position>,
-    faults: Vec<(ScalarTrap, u32)>,
+    faults: Vec<(JitTrap, u32)>,
     functions: Vec<(FuncId, Function)>,
 }
 
@@ -37,7 +37,7 @@ impl Maps {
 
     /// Function-local source labels are independent of return-address tags.
     /// Allocate in emission order so the first source location is zero.
-    pub(super) fn fault(&mut self, trap: ScalarTrap, position: u32) -> SourceLoc {
+    pub(super) fn fault(&mut self, trap: JitTrap, position: u32) -> SourceLoc {
         let index = self.faults.len() as u32;
         self.faults.push((trap, position));
         SourceLoc::new(index)

@@ -234,7 +234,7 @@ private calls whose entire machine stack requirement is reserved
 before entry. A private failure result carries the original body
 through every unframed child and the call word of the nearest
 physical caller. The public entry conveys that origin in `JitVmCtx::trap_origin`
-on a scalar trap. Initialize it to zero for each invocation. A fault
+on a native trap. Initialize it to zero for each invocation. A fault
 in the physical frame needs no separate origin.
 
 A pure self-recursion can [prepay a bounded subtree](../architecture/runtime/calls.md#same-image-machine-calls)
@@ -372,6 +372,15 @@ incomplete, compare against an exact length when available or obtain
 the dynamic extent. These facts do not identify the object, validate a
 store value or authorize reusing an interior pointer across collection.
 
+For a direct fixed-array operation, a failed bounds comparison reports
+`ArrayIndexOutOfBounds` through the [native trap status](../../crates/kagari-exec/src/jit.rs)
+at the original access word. Never resume after the failed access.
+A speculative substitution can still replay the original call before
+committing its writes. Reference stores requiring Host admission stay
+in Runtime. There, conversion to a valid index carrier precedes Host
+checks and the physical length comparison follows them. Installed
+Buffer operations retain their own provider error paths.
+
 Enum values retain their exact application-specific encoding. Each
 variant test or ordinal read observes the current live value. An
 immediate can include a high scalar payload. A direct reference's
@@ -478,7 +487,7 @@ execution cancellation, observation, exclusions or sticky reentry
 failure. When the implementation cannot be bound, including for
 insufficient headroom or a stateful replacement, use the ordinary
 call at its original PC. Never replay a started call. On a terminal
-scalar trap the caller's lease owns the call word and the adopted
+native trap the caller's lease owns the call word and the adopted
 lease owns the failing body and word, including nested private and
 expanded children.
 

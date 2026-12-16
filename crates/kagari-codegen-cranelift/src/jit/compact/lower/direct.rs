@@ -461,7 +461,7 @@ impl BodyLowering<'_> {
         terminal: ir::Value,
         target: LeafTarget,
     ) -> Result<(), BackendCompileError> {
-        // A leaf can fail only with a scalar trap. Preserve the actual
+        // A leaf can fail only with a native trap. Preserve the actual
         // parent for publication and send the child's origin on this exit.
         let failed = abi::leaf_failed(&mut self.builder, terminal);
         let fault = self.miss_block();

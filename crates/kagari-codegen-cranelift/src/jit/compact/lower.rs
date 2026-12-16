@@ -16,7 +16,6 @@ use self::{
     call::CallLowering,
     direct::DirectCalls,
     flow::{Edge, Flow, SwitchEdges},
-    numeric::Exit,
     recursion::Kernel,
     region::{Failure, Region},
     roots::Root,
@@ -45,8 +44,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        JitBody, JitInstruction, JitSlot, JitTrapOrigin, JitVmCtx, PollSite, ScalarCondition,
-        ScalarOperand, ScalarTerminator, ScalarTrap,
+        JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
+        ScalarCondition, ScalarOperand, ScalarTerminator,
         origins::{Part, Position, Transition},
     },
     operations::LoopPredicate,
@@ -285,6 +284,18 @@ fn optimize_graph(
     Ok(())
 }
 
+/// A failed guard either reports its exact word or replays the untouched call.
+#[derive(Clone, Copy)]
+enum Exit {
+    Trap(usize),
+    Miss(ir::Block),
+}
+
+enum Guard {
+    FailIf(ir::Value),
+    Require(ir::Value),
+}
+
 #[derive(Clone, Copy)]
 enum Ingress {
     Bank(ir::Value),
@@ -451,7 +462,7 @@ impl<'a> BodyLowering<'a> {
             } => {
                 let lhs = self.operand(lhs)?;
                 let rhs = rhs.map(|operand| self.operand(operand)).transpose()?;
-                let (ty, value) = self.numeric(self.numeric_exit(pc), op, lhs, rhs)?;
+                let (ty, value) = self.numeric(self.guard_exit(pc), op, lhs, rhs)?;
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Array {
@@ -581,8 +592,8 @@ impl<'a> BodyLowering<'a> {
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::Trap { pc } => {
-                self.fault_label(ScalarTrap::Trap, pc);
-                self.trap(ScalarTrap::Trap, pc)?;
+                self.fault_label(JitTrap::Trap, pc);
+                self.trap(JitTrap::Trap, pc)?;
             }
         }
         Ok(())
@@ -654,7 +665,7 @@ impl<'a> BodyLowering<'a> {
     }
 
     // A private expansion can only recover at its original caller.
-    fn numeric_exit(&self, pc: usize) -> Exit {
+    fn guard_exit(&self, pc: usize) -> Exit {
         match self.region.as_ref().map(|region| region.failure) {
             Some(Failure::Replay(miss)) => Exit::Miss(miss),
             _ => Exit::Trap(pc),
@@ -678,13 +689,7 @@ impl<'a> BodyLowering<'a> {
             .builder
             .ins()
             .iconst(abi::scalar_type(ty)?, i64::from(step));
-        let next = self.arithmetic(
-            self.numeric_exit(pc),
-            IntegerBinaryOp::Add,
-            true,
-            value,
-            step,
-        )?;
+        let next = self.arithmetic(self.guard_exit(pc), IntegerBinaryOp::Add, true, value, step)?;
         self.write(dst, ty, next)?;
         let limit = self.read_as(limit, ty)?;
         let condition = match predicate {
@@ -708,14 +713,14 @@ impl<'a> BodyLowering<'a> {
         Some((maps, index))
     }
 
-    fn fault_label(&mut self, trap: ScalarTrap, pc: usize) {
+    fn fault_label(&mut self, trap: JitTrap, pc: usize) {
         if let Some((maps, position)) = self.position(pc) {
             let label = maps.fault(trap, position);
             self.builder.set_srcloc(label);
         }
     }
 
-    fn trap(&mut self, trap: ScalarTrap, pc: usize) -> Result<(), BackendCompileError> {
+    fn trap(&mut self, trap: JitTrap, pc: usize) -> Result<(), BackendCompileError> {
         let status = trap
             .status(pc)
             .ok_or_else(|| internal_error("Compact word PC exceeds native status range"))?;
@@ -739,11 +744,11 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
-    fn trap_if(
+    fn guard(
         &mut self,
-        trap: ScalarTrap,
+        trap: JitTrap,
         exit: Exit,
-        condition: ir::Value,
+        condition: Guard,
     ) -> Result<(), BackendCompileError> {
         let failed = match exit {
             Exit::Trap(pc) => {
@@ -753,7 +758,11 @@ impl<'a> BodyLowering<'a> {
             Exit::Miss(miss) => miss,
         };
         let next = self.builder.create_block();
-        self.builder.ins().brif(condition, failed, &[], next, &[]);
+        let (condition, yes, no) = match condition {
+            Guard::FailIf(value) => (value, failed, next),
+            Guard::Require(value) => (value, next, failed),
+        };
+        self.builder.ins().brif(condition, yes, &[], no, &[]);
         if let Exit::Trap(pc) = exit {
             // Materialize the status and word PC only on a taken failure.
             self.builder.set_cold_block(failed);

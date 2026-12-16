@@ -1,5 +1,5 @@
 //! Lower admitted Compact scalar operations without reselecting their semantics.
-use super::{BodyLowering, abi};
+use super::{BodyLowering, Exit, Guard, abi};
 use crate::internal_error;
 use cranelift_codegen::ir::{
     self, InstBuilder, Type,
@@ -10,7 +10,7 @@ use cranelift_frontend::FunctionBuilder;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::{ValueType, builtin_representation},
-    jit::{JitVmCtx, ScalarOperand, ScalarTrap},
+    jit::{JitTrap, JitVmCtx, ScalarOperand},
     numeric_exec::payload::{
         comparison::{Comparison, ComparisonDomain},
         operation::{FloatType, ScalarOperation, ShiftKind},
@@ -30,14 +30,6 @@ use std::{cmp::Ordering, mem::offset_of};
 pub(super) enum Operand {
     Value((ValueType, ir::Value)),
     Immediate(i32),
-}
-
-/// Numeric guards either report this frame's PC or take the original call
-/// before publishing any part of a speculative scalar computation.
-#[derive(Clone, Copy)]
-pub(super) enum Exit {
-    Trap(usize),
-    Miss(ir::Block),
 }
 
 impl BodyLowering<'_> {
@@ -261,8 +253,8 @@ impl BodyLowering<'_> {
             (Div | Rem, _, _) => unreachable!("division and remainder have separate traps"),
         };
         // Range analysis assumes every use of the checked result is
-        // dominated by trap_if's fresh success block, even on a miss.
-        self.trap_if(ScalarTrap::Overflow, exit, overflow)?;
+        // dominated by guard's fresh success block, even on a miss.
+        self.guard(JitTrap::Overflow, exit, Guard::FailIf(overflow))?;
         Ok(value)
     }
 
@@ -308,11 +300,11 @@ impl BodyLowering<'_> {
         if known.is_none_or(|n| n == 0) {
             let zero = self.builder.ins().icmp_imm_u(IntCC::Equal, rhs, 0);
             let trap = if remainder {
-                ScalarTrap::RemainderByZero
+                JitTrap::RemainderByZero
             } else {
-                ScalarTrap::DivideByZero
+                JitTrap::DivideByZero
             };
-            self.trap_if(trap, exit, zero)?;
+            self.guard(trap, exit, Guard::FailIf(zero))?;
         }
 
         if signed && known.is_none_or(|n| n == mask) {
@@ -321,7 +313,7 @@ impl BodyLowering<'_> {
             let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, lhs, min as i64);
             let is_neg_one = self.builder.ins().icmp_imm_s(IntCC::Equal, rhs, -1);
             let overflow = self.builder.ins().band(is_min, is_neg_one);
-            self.trap_if(ScalarTrap::Overflow, exit, overflow)?;
+            self.guard(JitTrap::Overflow, exit, Guard::FailIf(overflow))?;
         }
         Ok(match (signed, remainder) {
             (true, false) => self.builder.ins().sdiv(lhs, rhs),
@@ -348,7 +340,7 @@ impl BodyLowering<'_> {
                 .builder
                 .ins()
                 .icmp_imm_s(IntCC::SignedLessThan, count, 0);
-            self.trap_if(ScalarTrap::ShiftOutOfRange, exit, negative)?;
+            self.guard(JitTrap::ShiftOutOfRange, exit, Guard::FailIf(negative))?;
         }
         // CLIF masks to the width of the unpacked lhs. After the sign check
         // the low word contains every bit needed even for a u64 count.

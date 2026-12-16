@@ -34,7 +34,7 @@ pub(super) enum Admission {
 }
 
 pub(super) enum Call {
-    /// The entire region can only return or deliver a scalar trap.
+    /// The entire region can only return or deliver a native trap.
     Terminal,
     Expand {
         defer_entry: bool,

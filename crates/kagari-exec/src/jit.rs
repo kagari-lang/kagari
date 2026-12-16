@@ -331,8 +331,8 @@ pub enum JitInstruction {
 impl JitInstruction {
     /// On a target with direct heap access, classify the selected operation.
     /// A direct read of an initialized object needs no shadow slot.
-    /// Include every cold edge. A checked variant, text comparison or
-    /// unresolved array bound can transfer to Runtime. Keep writes out
+    /// A failed fixed-array read terminates at its own word. A variant
+    /// guard or text comparison can resume through Runtime. Keep writes out
     /// of terminal expansions until their commit order is represented.
     pub fn requires_frame(&self) -> bool {
         match self {
@@ -352,7 +352,6 @@ impl JitInstruction {
                 ..
             }
             | Self::Array {
-                bounds: ArrayBounds::InRange,
                 transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
                 ..
             }
@@ -879,15 +878,16 @@ impl PollSite {
 /// Negative native statuses preserve both the trap kind and its exact word PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum ScalarTrap {
+pub enum JitTrap {
     Overflow,
     DivideByZero,
     RemainderByZero,
     ShiftOutOfRange,
     Trap,
+    ArrayIndexOutOfBounds,
 }
 
-impl ScalarTrap {
+impl JitTrap {
     const PC_BITS: u32 = 24;
     const PC_MASK: u32 = (1 << Self::PC_BITS) - 1;
     const SIGN: u32 = 1 << 31;
@@ -910,6 +910,7 @@ impl ScalarTrap {
             2 => Self::RemainderByZero,
             3 => Self::ShiftOutOfRange,
             4 => Self::Trap,
+            5 => Self::ArrayIndexOutOfBounds,
             _ => return None,
         };
         let pc = (raw & Self::PC_MASK) as usize;
@@ -917,9 +918,9 @@ impl ScalarTrap {
     }
 }
 
-const _: () = assert!(MAX_INSTRUCTIONS <= 1 << ScalarTrap::PC_BITS);
+const _: () = assert!(MAX_INSTRUCTIONS <= 1 << JitTrap::PC_BITS);
 
-/// Origin of a scalar trap in an unframed child or expanded region.
+/// Origin of a native trap in an unframed child or expanded region.
 /// Status carries the innermost faulting word. Pair that body's image-local
 /// index with the call word in the closest physical ancestor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1083,7 +1084,7 @@ pub struct JitVmCtx {
     /// Complete a published child or propagate a fault. On success the
     /// control word holds the return PC and the result carries scalar
     /// bits or zero. On failure the high control half holds the status.
-    /// For a scalar trap the result then carries a [JitTrapOrigin] or
+    /// For a native trap the result then carries a [JitTrapOrigin] or
     /// zero for a physical frame. This callback must contain any unwind.
     pub finish: Option<unsafe extern "C" fn(*mut c_void, u64, u64) -> i32>,
     /// Immutable 16-byte tagged entries on 64-bit targets. A verified
@@ -1110,7 +1111,7 @@ pub struct JitVmCtx {
     /// to signal a committed edit. The leaf cannot collect, reenter or
     /// change the banks, and must never report a miss after a commit.
     pub native_leaf: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> *mut u8>,
-    /// Only on a scalar trap escaping the public entry. Zero names the
+    /// Only on a native trap escaping the public entry. Zero names the
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
     pub trap_origin: u64,
     /// Immutable adopted bindings indexed by stable slot, or null
@@ -1194,7 +1195,7 @@ pub struct JitCode {
 /// numerics at slot width). With [JitBody::scalar_receiver], pass scalar
 /// zero as an i64 carrier before the references. A reference receiver
 /// already occupies that position. Results are two i64s, payload and control.
-/// Negative control carries a scalar trap status in its upper half.
+/// Negative control carries a native trap status in its upper half.
 /// On failure the payload is zero for a local trap or a [JitTrapOrigin]
 /// for a nested trap in this image.
 /// Success carries the word PC below and the u16 source slot above
@@ -1234,7 +1235,7 @@ impl JitEntry {
     /// operands and restore the parent only on success. Include each
     /// unconditionally reserved child's peak in the caller's stack bound.
     /// A pure subtree may prepay all capacity at once if it cannot exit
-    /// to Runtime before success or a terminal scalar trap. No pending
+    /// to Runtime before success or a terminal native trap. No pending
     /// frame or raw address may escape the invocation.
     /// `code_bytes` includes private implementations and entry adapters.
     pub unsafe fn new(function: JitEntryFn, stack_bytes: usize, code_bytes: usize) -> Self {

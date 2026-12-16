@@ -172,7 +172,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             end = range.end;
             let path = |offset: u32| {
                 let (trap, frames) = image.fault_path(owner.start + offset as usize).unwrap();
-                assert_eq!(trap, ScalarTrap::Overflow);
+                assert_eq!(trap, JitTrap::Overflow);
                 frames.map(|p| (p.body, p.word)).collect::<Vec<_>>()
             };
             let start = path(range.start);
@@ -204,7 +204,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         let code = image.entry(2).unwrap().select(true);
         // SAFETY: the scalar body has no roots, callbacks or machine calls.
         let status = unsafe { code.invoke(&mut ctx, input.as_ptr(), &mut out) };
-        assert_eq!(status, ScalarTrap::Overflow.status(21).unwrap());
+        assert_eq!(status, JitTrap::Overflow.status(21).unwrap());
         assert_eq!(
             JitTrapOrigin::decode(ctx.trap_origin),
             Some(JitTrapOrigin {
@@ -289,7 +289,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                 2 => (4, 31),
                 _ => unreachable!(),
             };
-            assert_eq!(status, ScalarTrap::Overflow.status(word).unwrap());
+            assert_eq!(status, JitTrap::Overflow.status(word).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
             if EXECUTION_CANCELLATION {
                 assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
@@ -602,7 +602,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
         let banks = recovery.banks;
         let expanded = !EXECUTION_CANCELLATION && second == held;
         let pc = if expanded { 21 } else { 17 };
-        assert_eq!(status, ScalarTrap::Trap.status(pc).unwrap());
+        assert_eq!(status, JitTrap::Trap.status(pc).unwrap());
         assert_eq!(
             recovery.origin,
             expanded.then_some(JitTrapOrigin {
