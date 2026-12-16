@@ -4229,6 +4229,59 @@ under release. SDK pending roots, effects, publication, closures
 and references, plus local implementation checks passed. Platform
 and full matrix evidence remains in CI.
 
+### NA04 one active word per class
+
+[The shared leaf](#na04-active-page-word) still found the active page
+via a vector and rebuilt the word base on every hit. Even though the
+[hand and generated loops](#na04-initialized-references-at-stores)
+agree up to the opaque callback, Storage enters it 5,462,001 times.
+
+From scratch let the [class](../crates/kagari-runtime/src/heap/page.rs)
+own its one uncommitted mask and first slot. Go 1.27.3 keeps a
+[span per class](https://github.com/golang/go/blob/go1.27.3/src/runtime/mcache.go#L42-L48)
+and a [cursor per span](https://github.com/golang/go/blob/go1.27.3/src/runtime/mheap.go#L433-L467)
+to distinguish objects ready for concurrent scanning. Kagari already
+has exclusive heap access between transfers. Point into the attached
+block, which stays put when the vector moves. Publish before marking,
+word exhaustion or rollback. Rebuild on each changed selection and
+after sweep. For example a string can take slot 63 and a nested
+allocation slot 64. After rollback, give back 63 and then 65. A
+second saved mask for the next word could overwrite 64.
+
+The arm64 hit no longer loads the page owner, checks the vector
+index or multiplies the word number. Callback frame 80 to 64 bytes.
+Same [escape protocol](#na04-shared-reservation-and-post-sweep-storage)
+against `8748a3cc0`, 250.48 to 215.78 us (0.855–0.882). Same checked
+full AWFY pairs, baseline artifact cache warm and candidate cold.
+Storage 0.987 (0.976–1.000), Havlak 0.971 (0.962–0.973), CD 0.968
+(0.944–0.996) and Bounce 1.039 (1.019–1.089). Same Storage process
+differencing estimated 1,700 to 1,636 million retired instructions
+with overlapping cycle ranges.
+
+A temporary size probe measured 224 to 336 bytes per heap for
+seven classes and 40 to 32 bytes per page descriptor. No change
+to the 4 KiB blocks. [Diagnostic counts and retained peaks](#na04-shared-reservation-and-post-sweep-storage)
+matched. Bounce paused 0.074 vs 0.073 ms. Do not compare the other
+pause times because the candidate overlapped a separate compilation.
+
+Reversing Bounce worker labels with warm caches, six pairs, four
+warmups and eleven samples gave 25.83 to 27.04 ms, candidate/baseline
+about 1.040 (0.984–1.070). All 25 diagnostic body dumps matched
+byte for byte, 65,816 bytes. Two alternating pairs, two warmups,
+31 minus one samples divided by 30 estimated 552.19 to 550.40
+million instructions. The longer batches had overlapping medians
+(25.76–26.51 vs 26.07–26.13 ms) and cycles. Keep the smaller hit
+path across all classes. The Bounce slowdown remains unexplained.
+Recheck alongside selective allocation and separate its 151,500
+reservation attempts from its 2,148,001 private calls.
+
+Local Runtime coverage includes the rollback across words, mixed
+native and ordinary allocations, holes, limits, shared credit,
+closure metadata, quarantine and tracing. Repeated geometry, credit
+and rollback in release. SDK pending roots, effects, publication,
+closures and references and local implementation gates passed.
+CI suites and platform measurements remain pending.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
