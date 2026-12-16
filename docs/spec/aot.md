@@ -116,8 +116,11 @@ Each record names a program-wide function slot, owning module, entry word PC,
 reported machine stack bound and emitted text size. Export names are derived
 from the function slots (`kagari_compact_<function>`). The loader bounds reads
 and table sizes, checks both digests and verifies every body record against the
-independently verified bytecode, including native eligibility. Compact word
-PCs and the artifact's origin table remain authoritative for faults and polls.
+independently verified bytecode, including native eligibility. Each loaded
+entry retains the local shadow root map derived during admission, if it
+has local reference slots. A suspended caller uses that map only after
+argument transfer. Compact word PCs and the artifact's origin table
+remain authoritative for faults and polls.
 Reported stack bounds are also checked against thread headroom at invocation.
 
 **Native code is trusted host code.** Metadata and hashes establish

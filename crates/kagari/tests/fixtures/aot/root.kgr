@@ -6,5 +6,6 @@ struct Input {
 
 fn main() -> i32 {
     val input = Input { value: 40 };
-    answer(input.value)
+    val bonus = answer(input.value) - 40;
+    input.value + bonus
 }

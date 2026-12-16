@@ -14,8 +14,8 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{JitEntry, JitEntryFn, JitImage},
     native_bundle::{
-        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES,
-        NativeBundleManifest, UpdateMode, symbol,
+        BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, UpdateMode,
+        symbol,
     },
 };
 use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
@@ -56,7 +56,11 @@ impl AotBundle {
             ));
         }
         let directory = directory.canonicalize()?;
-        let (manifest, artifact) = verify_deployment(&directory, cancel)?;
+        let Deployment {
+            artifact,
+            bodies,
+            updates,
+        } = verify_deployment(&directory, cancel)?;
         let count = artifact.program().program().functions.len();
         let mut entries = Vec::new();
         entries
@@ -68,7 +72,11 @@ impl AotBundle {
         // that the same trusted image and dependencies remain at these paths.
         let library = unsafe { load_library(&directory.join(IMAGE_FILE)) }
             .map_err(|error| AotError(format!("open Compact DLL: {}", error.0)))?;
-        for body in manifest.bodies {
+        for bundle::VerifiedBody {
+            metadata: body,
+            local_roots,
+        } in bodies
+        {
             check_cancel(cancel)?;
             let name = symbol(body.function);
             // SAFETY: load's caller vouches for the exported function's ABI,
@@ -77,12 +85,15 @@ impl AotBundle {
                 *unsafe { library.get::<JitEntryFn>(name.as_bytes()) }.map_err(|error| {
                     AotError(format!("resolve Compact body {}: {error}", body.function))
                 })?;
+            // SAFETY: admission derived the map from this exact body at
+            // original word PCs. The DLL exports no private leaf pointers.
             entries[body.function as usize] = Some(unsafe {
                 JitEntry::new(
                     function,
                     body.stack_bytes as usize,
                     body.code_bytes as usize,
                 )
+                .with_linkage(local_roots, None)
             });
         }
         check_cancel(cancel)?;
@@ -92,7 +103,7 @@ impl AotBundle {
         Ok(Self {
             artifact,
             image,
-            updates: manifest.updates,
+            updates,
         })
     }
 
@@ -121,15 +132,20 @@ impl AotBundle {
     }
 }
 
-fn verify_deployment(
-    directory: &Path,
-    cancel: &CancellationToken,
-) -> Result<(NativeBundleManifest, CompactArtifact), AotError> {
-    let manifest = bundle::decode_manifest(
+#[derive(Debug)]
+struct Deployment {
+    artifact: CompactArtifact,
+    bodies: Vec<bundle::VerifiedBody>,
+    updates: UpdateMode,
+}
+
+fn verify_deployment(directory: &Path, cancel: &CancellationToken) -> Result<Deployment, AotError> {
+    let decoded = bundle::decode_manifest(
         &read_bounded(&directory.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?,
         BUILD_CONTRACT,
     )
     .map_err(|error| AotError(error.to_string()))?;
+    let manifest = decoded.metadata();
     if manifest.cancellation != EXECUTION_CANCELLATION {
         return Err(AotError(
             "bundle execution cancellation policy mismatch".into(),
@@ -152,9 +168,14 @@ fn verify_deployment(
     if artifact.kind() != ArtifactKind::Package {
         return Err(AotError("AOT bundle requires a bytecode package".into()));
     }
-    bundle::verify_bodies(&manifest, artifact.program(), cancel)
+    let updates = manifest.updates;
+    let bodies = bundle::verify_bodies(decoded, artifact.program(), cancel)
         .map_err(|error| AotError(error.to_string()))?;
-    Ok((manifest, artifact))
+    Ok(Deployment {
+        artifact,
+        bodies,
+        updates,
+    })
 }
 
 #[cfg(all(test, feature = "source"))]

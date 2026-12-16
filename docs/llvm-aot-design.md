@@ -860,6 +860,33 @@ The SDK fixture now crosses from the interpreter to answer(40), then
 recurses through Runtime to answer(39). Actual Windows entry counts,
 stack exhaustion through the DLL, CI and comparative timings remain open.
 
+### LA04 verified shadow maps at AOT admission
+
+**Decision.** From scratch, attach liveness to the exact selected body
+for its entire image lease. The [HotSpot 17.0.7+7 study](jit-v2-architecture-design.md#hotspot)
+describes how ordinary argument ownership transfers to the callee.
+HotSpot needs final register and stack locations. Kagari's cooperative
+helpers use initialized Runtime slots and original Compact word PCs.
+[Admission](../crates/kagari-bytecode/src/native/bundle.rs) already derives
+the shadow map for each listed body. Previously the loader discarded it,
+leaving Runtime unable to retire dead locals at those transitions.
+Carry it through symbol resolution into the same entry as its stack bound.
+The immutable decoded manifest also carries the structural table check
+into body verification. Keep digest, owner, closure PC, eligibility and
+symbol checks at their own boundaries. Neither a wire map nor another
+SSA reconstruction is needed.
+
+**Evidence.** In the stripped [SDK fixture](../crates/kagari/tests/fixtures/aot/root.kgr)
+input survives the call to answer. At word 9 its local is live in slot
+zero. A subsequent MoveRef transfers the last use to receiver slot three
+at word 15. The masks are 1, 8 and then 0 after the read. The test derives
+the expected slots from the decoded instructions and also checks that
+the scalar callee has no local map. Source-free manifest tests, SDK
+publication and negative admission, Runtime root-window collection and
+retained AOT tests, the compiler-free loader build, scoped graphs and
+local gates passed. This verifies handoff to the loader. Actual managed
+LLVM operations, forced collection through the DLL and CI remain open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

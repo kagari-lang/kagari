@@ -14,11 +14,13 @@ use kagari_exec::{
     abi::version::{KAGARI_RUNTIME_ABI_VERSION, KAGARI_RUNTIME_HELPER_ABI_VERSION},
     decode_limits::{MAX_FUNCTIONS, MAX_MODULES},
     ids::FunctionRef,
+    jit::roots::LocalRoots,
     native_bundle::{
-        FORMAT, MAGIC, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, MAX_STACK_BYTES, NativeBundleManifest,
-        TARGET,
+        FORMAT, MAGIC, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES, MAX_STACK_BYTES, NativeBody,
+        NativeBundleManifest, TARGET,
     },
 };
+use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -80,18 +82,34 @@ pub fn encode_manifest(
     Ok(codec().serialize(manifest)?)
 }
 
+/// Immutable, structurally checked metadata. File digests and exact
+/// program correspondence still require admission before loading.
+#[derive(Debug)]
+pub struct DecodedManifest(NativeBundleManifest);
+
+impl DecodedManifest {
+    pub fn metadata(&self) -> &NativeBundleManifest {
+        &self.0
+    }
+}
+
+/// An export and the local shadow slots derived from its verified bytecode.
+/// No root maps are accepted from the native producer.
+#[derive(Debug)]
+pub struct VerifiedBody {
+    pub metadata: NativeBody,
+    pub local_roots: Option<Arc<LocalRoots>>,
+}
+
 /// Decode the complete manifest and check the build, ABI, target and body bounds.
 /// The caller must also check both file digests and admit the body table.
-pub fn decode_manifest(
-    bytes: &[u8],
-    build_contract: &str,
-) -> Result<NativeBundleManifest, BundleError> {
+pub fn decode_manifest(bytes: &[u8], build_contract: &str) -> Result<DecodedManifest, BundleError> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(BundleError::Size);
     }
     let manifest = codec().deserialize(bytes)?;
     validate_manifest(&manifest, build_contract)?;
-    Ok(manifest)
+    Ok(DecodedManifest(manifest))
 }
 
 fn codec() -> impl Options {
@@ -103,7 +121,7 @@ fn codec() -> impl Options {
 }
 
 /// Check deployment metadata without encoding it or opening an image.
-pub fn validate_manifest(
+fn validate_manifest(
     manifest: &NativeBundleManifest,
     build_contract: &str,
 ) -> Result<(), BundleError> {
@@ -184,14 +202,14 @@ fn validate_body_table(manifest: &NativeBundleManifest) -> Result<(), BundleErro
 /// This checks native eligibility and coordinates, not the machine code or the
 /// accuracy of its reported sizes. The loader must establish trust in the image.
 pub fn verify_bodies(
-    manifest: &NativeBundleManifest,
+    manifest: DecodedManifest,
     program: &VerifiedCompactProgram,
     cancel: &CancellationToken,
-) -> Result<(), BundleError> {
+) -> Result<Vec<VerifiedBody>, BundleError> {
     let check = || cancel.check().map_err(|_| BundleError::Cancelled);
     check()?;
-    validate_body_table(manifest)?;
-    for body in &manifest.bodies {
+    let mut verified = Vec::with_capacity(manifest.0.bodies.len());
+    for body in manifest.0.bodies {
         check()?;
         let function = body.function;
         let id = FunctionRef::new(function as usize);
@@ -215,18 +233,24 @@ pub fn verify_bodies(
             });
         }
         match project(program, id, CallPolicy::Canonical, cancel) {
-            Ok(Some(_)) => {}
+            Ok(Some(projected)) => verified.push(VerifiedBody {
+                metadata: body,
+                local_roots: projected.ssa.local_roots.map(|facts| facts.map),
+            }),
             Ok(None) => return Err(BundleError::Unsupported { function }),
             Err(ProjectionError::Cancelled) => return Err(BundleError::Cancelled),
             Err(source) => return Err(BundleError::Projection { function, source }),
         }
     }
-    check()
+    check()?;
+    Ok(verified)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BundleError, codec, decode_manifest, encode_manifest, verify_bodies};
+    use super::{
+        BundleError, DecodedManifest, codec, decode_manifest, encode_manifest, verify_bodies,
+    };
     use crate::{
         artifact::CompactArtifact,
         evidence::project_evidence,
@@ -279,7 +303,7 @@ mod tests {
         NativeBundleManifest::new(BUILD, UpdateMode::Static, [1; 32], vec![caller, callee])
     }
 
-    fn decode_raw(manifest: &NativeBundleManifest) -> Result<NativeBundleManifest, BundleError> {
+    fn decode_raw(manifest: &NativeBundleManifest) -> Result<DecodedManifest, BundleError> {
         decode_manifest(&codec().serialize(manifest).unwrap(), BUILD)
     }
 
@@ -289,7 +313,10 @@ mod tests {
         assert_eq!(manifest.image_digest, [0; 32]);
         manifest.image_digest = [2; 32];
         let mut bytes = encode_manifest(&manifest, BUILD).unwrap();
-        assert_eq!(decode_manifest(&bytes, BUILD).unwrap(), manifest);
+        assert_eq!(
+            decode_manifest(&bytes, BUILD).unwrap().metadata(),
+            &manifest
+        );
         assert_eq!(symbol(manifest.bodies[1].function), "kagari_compact_1");
         assert!(matches!(
             decode_manifest(&bytes, "different build"),
@@ -396,7 +423,7 @@ mod tests {
         let mut manifest = manifest();
         let admit = |manifest: &NativeBundleManifest| {
             let bytes = encode_manifest(manifest, BUILD).unwrap();
-            verify_bodies(&decode_manifest(&bytes, BUILD).unwrap(), program, &cancel)
+            verify_bodies(decode_manifest(&bytes, BUILD).unwrap(), program, &cancel)
         };
         admit(&manifest).unwrap();
         manifest.bodies[1].module = 1;
@@ -431,14 +458,14 @@ mod tests {
         let mut manifest = manifest();
         let program = artifact.program();
         assert!(matches!(
-            verify_bodies(&manifest, program, &cancel),
+            verify_bodies(decode_raw(&manifest).unwrap(), program, &cancel),
             Err(BundleError::Unsupported { function: 1 })
         ));
         manifest.bodies.pop();
-        verify_bodies(&manifest, program, &cancel).unwrap();
+        verify_bodies(decode_raw(&manifest).unwrap(), program, &cancel).unwrap();
         cancel.cancel();
         assert!(matches!(
-            verify_bodies(&manifest, program, &cancel),
+            verify_bodies(decode_raw(&manifest).unwrap(), program, &cancel),
             Err(BundleError::Cancelled)
         ));
     }

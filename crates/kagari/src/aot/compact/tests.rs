@@ -6,7 +6,12 @@ use crate::aot::{BUILD_CONTRACT, TestDirectory, image_digest};
 use crate::program::aot::{AotBackend, AotBuild};
 use blake3::hash;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
-use kagari_bytecode::{artifact::CompactArtifact, native::bundle, verify::VerifiedCompactProgram};
+use kagari_bytecode::{
+    artifact::CompactArtifact,
+    native::bundle,
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands},
+};
 use kagari_compiler::{
     bytecode::compact_emit::emit_with_level,
     source::{
@@ -17,6 +22,7 @@ use kagari_compiler::{
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
+    jit::roots::Point,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, NativeBody, NativeBundleManifest, UpdateMode,
     },
@@ -107,7 +113,42 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
     fs::write(directory.0.join(BYTECODE_FILE), &bytecode).unwrap();
     fs::write(directory.0.join(IMAGE_FILE), NOT_DLL).unwrap();
     write_manifest(&directory.0, &manifest);
-    verify_deployment(&directory.0, &cancel).unwrap();
+    let deployment = verify_deployment(&directory.0, &cancel).unwrap();
+    assert_eq!(deployment.bodies.len(), 2);
+    for body in &deployment.bodies {
+        let id = FunctionRef::new(body.metadata.function as usize);
+        if functions[id.index()].identity.declaration.name() == Some("answer") {
+            assert!(body.local_roots.is_none());
+            continue;
+        }
+        let roots = body.local_roots.as_ref().unwrap();
+        let ops = program.instructions(id).unwrap();
+        let call = ops
+            .iter()
+            .find(|op| op.opcode == Opcode::CallDirect)
+            .unwrap()
+            .start_pc as u32;
+        let read = ops
+            .iter()
+            .rfind(|op| op.opcode == Opcode::GetStructFieldScalar)
+            .unwrap();
+        let Operands::AggregateRead { receiver, .. } = read.operands else {
+            panic!("expected the last use of input");
+        };
+        // The unoptimized caller keeps input in its local across the
+        // call, then copies it to the last field read's receiver.
+        let copy = ops.iter().rfind(|op| op.opcode == Opcode::MoveRef).unwrap();
+        let Operands::Ab { a, b: local } = copy.operands else {
+            panic!("expected a local copy");
+        };
+        assert_eq!(a, receiver);
+        let read = read.start_pc as u32;
+        assert!(call < copy.start_pc as u32 && (copy.start_pc as u32) < read);
+        let live = |point| roots.masks(point).collect::<Vec<_>>();
+        assert_eq!(live(Point::suspended(call)), [1u64 << local]);
+        assert_eq!(live(Point::before(read)), [1u64 << receiver]);
+        assert_eq!(live(Point::after(read)), [0]);
+    }
 
     #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
     {
@@ -195,11 +236,13 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     build.publish(&output, &cancel).unwrap();
     assert_eq!(fs::read_dir(&output).unwrap().count(), 3);
     assert_eq!(fs::read(output.join(BYTECODE_FILE)).unwrap(), bytes);
-    let (manifest, artifact) = verify_deployment(&output, &cancel).unwrap();
-    assert_eq!(manifest.updates, UpdateMode::Static);
-    let [body] = manifest.bodies.as_slice() else {
+    let deployment = verify_deployment(&output, &cancel).unwrap();
+    assert_eq!(deployment.updates, UpdateMode::Static);
+    let artifact = deployment.artifact;
+    let [admitted] = deployment.bodies.as_slice() else {
         panic!("expected one scalar export")
     };
+    let body = &admitted.metadata;
     let function = &artifact.program().program().functions[body.function as usize];
     assert_eq!(function.identity.declaration.name(), Some("answer"));
     assert!(body.stack_bytes >= 16 && body.code_bytes > 0);
@@ -208,6 +251,12 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         .iter()
         .position(|f| f.identity.declaration.name() == Some("main"))
         .unwrap();
+    let decoded = bundle::decode_manifest(
+        &fs::read(output.join(MANIFEST_FILE)).unwrap(),
+        BUILD_CONTRACT,
+    )
+    .unwrap();
+    let manifest = decoded.metadata();
     let mut extra = manifest.clone();
     extra.bodies.push(NativeBody {
         function: main as u32,
@@ -238,7 +287,7 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
             "{error}"
         );
     }
-    write_manifest(&output, &manifest);
+    write_manifest(&output, manifest);
     if cfg!(all(
         target_arch = "x86_64",
         target_os = "windows",
