@@ -1,5 +1,6 @@
 //! Block parameters and the public Compact entry ABI.
 mod abi;
+mod banks;
 mod dispatch;
 mod runtime;
 
@@ -32,6 +33,7 @@ pub(crate) struct Function<'a> {
     convention: Convention,
     scalar_result: bool,
     frame: Frame<'a>,
+    bank_uses: usize,
 }
 
 impl<'a> Function<'a> {
@@ -42,9 +44,6 @@ impl<'a> Function<'a> {
         convention: Convention,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
-        if body.banked() {
-            return Err(BackendCompileError::unsupported("managed LLVM body"));
-        }
         let start = ir.len();
         let mut f = Self {
             ir,
@@ -54,6 +53,7 @@ impl<'a> Function<'a> {
             convention,
             scalar_result: false,
             frame: Frame::default(),
+            bank_uses: 0,
         };
         if convention == Convention::Core {
             f.begin_core(index, cancel)?;
@@ -66,6 +66,14 @@ impl<'a> Function<'a> {
             writeln!(f.ir, "b{n}:").unwrap();
             if let Some(join) = block.parameters.get(&body.ssa.joins) {
                 for (dst, inputs) in join.columns() {
+                    check_cancel(cancel)?;
+                    // Each incoming path already wrote the common root home.
+                    if matches!(
+                        body.ssa.homes.get(dst as usize),
+                        Some(Home::Root(_) | Home::RootWindow(_))
+                    ) {
+                        continue;
+                    }
                     let ty = width(f.carrier(dst)?)?;
                     write!(f.ir, "  %v{dst} = phi i{ty} ").unwrap();
                     for (i, (&from, value)) in join.predecessors().iter().zip(inputs).enumerate() {
@@ -137,6 +145,8 @@ impl<'a> Function<'a> {
             } => {
                 self.numeric(pc, op, dst, lhs, rhs)?;
             }
+            JitInstruction::CopyRoot { dst, src } => self.copy_root(self.root_home(dst)?, src)?,
+            JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::Direct(ref site) if self.convention != Convention::Unbound => {
                 self.direct(site, cancel)?
             }
@@ -150,7 +160,7 @@ impl<'a> Function<'a> {
                 site.self_tail,
                 cancel,
             )?,
-            _ => return Err(BackendCompileError::unsupported("LLVM scalar operation")),
+            _ => return Err(BackendCompileError::unsupported("LLVM operation")),
         }
         Ok(())
     }
@@ -271,10 +281,9 @@ impl<'a> Function<'a> {
         let site = site.encode();
         writeln!(
             self.ir,
-            "  %runtime{n} = load ptr, ptr %ctx
-  %addr{n} = getelementptr i8, ptr %ctx, i64 {offset}
+            "  %addr{n} = getelementptr i8, ptr %ctx, i64 {offset}
   %callback{n} = load ptr, ptr %addr{n}
-  %status{n} = call i32 %callback{n}(ptr %runtime{n}, i64 {site})
+  %status{n} = call i32 %callback{n}(ptr %runtime, i64 {site})
   %ok{n} = icmp eq i32 %status{n}, {JIT_STATUS_OK}
   br i1 %ok{n}, label %resume{n}, label %stop{n}
 stop{n}:

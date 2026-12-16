@@ -125,7 +125,7 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
         let ops = program.instructions(id).unwrap();
         let call = ops
             .iter()
-            .find(|op| op.opcode == Opcode::CallDirect)
+            .rfind(|op| op.opcode == Opcode::CallDirect)
             .unwrap()
             .start_pc as u32;
         let read = ops
@@ -239,14 +239,25 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
     let deployment = verify_deployment(&output, &cancel).unwrap();
     assert_eq!(deployment.updates, UpdateMode::Static);
     let artifact = deployment.artifact;
-    let [admitted] = deployment.bodies.as_slice() else {
-        panic!("expected one scalar export")
-    };
-    let body = &admitted.metadata;
-    let function = &artifact.program().program().functions[body.function as usize];
-    assert_eq!(function.identity.declaration.name(), Some("answer"));
-    assert!(body.stack_bytes >= 16 && body.code_bytes > 0);
     let functions = &artifact.program().program().functions;
+    let admitted = |name| {
+        deployment
+            .bodies
+            .iter()
+            .find(|b| {
+                functions[b.metadata.function as usize]
+                    .identity
+                    .declaration
+                    .name()
+                    == Some(name)
+            })
+            .unwrap()
+    };
+    assert_eq!(deployment.bodies.len(), 2);
+    let body = &admitted("answer").metadata;
+    assert!(body.stack_bytes >= 16 && body.code_bytes > 0);
+    let managed = admitted("adjust");
+    assert!(managed.local_roots.is_some());
     let main = functions
         .iter()
         .position(|f| f.identity.declaration.name() == Some("main"))
@@ -296,6 +307,11 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         // SAFETY: this private, immutable directory was produced above using
         // the trusted pinned tools and this test's exact verified fixture.
         let bundle = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap();
+        let entry = bundle
+            .image
+            .entry(managed.metadata.function as usize)
+            .unwrap();
+        assert_eq!(entry.local_roots(), managed.local_roots.as_deref());
         let program = bundle
             .link(&Engine::default(), AotPolicy::AllowFallback, &cancel)
             .unwrap()
@@ -310,10 +326,9 @@ fn static_llvm_package_preserves_the_interpreted_caller() {
         assert_eq!(
             actor.take_backend_observation(),
             Some(BackendCounts {
-                // The interpreted main enters answer(40), then Runtime
-                // admits one non-tail recursive child in the DLL.
-                aot: 2,
-                interpreted: 1,
+                // main -> adjust -> grow twice, then answer(40) -> answer(39).
+                aot: 3,
+                interpreted: 3,
                 jit: 0
             })
         );

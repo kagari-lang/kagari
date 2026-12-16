@@ -69,13 +69,19 @@ impl<'a> Function<'a> {
             symbol(index)
         )
         .unwrap();
-        if self.frame.has_restarts() {
-            self.ir.push_str("prologue:\n");
+        let restarts = self.frame.has_restarts();
+        let label = if restarts { "prologue" } else { "entry" };
+        writeln!(self.ir, "{label}:").unwrap();
+        if self.convention == Convention::Unbound {
+            // The invocation outlives every callback. Only its borrowed
+            // bank projections change across a collecting transfer.
+            self.ir.push_str("  %runtime = load ptr, ptr %ctx\n");
+            self.frame.allocate(self.ir);
+        }
+        if restarts {
             self.load_parameters("initial", cancel)?;
             self.restart_parameters(cancel)
         } else {
-            self.ir.push_str("entry:\n");
-            self.frame.allocate(self.ir);
             self.load_parameters("v", cancel)
         }
     }
@@ -152,8 +158,9 @@ success:
         value: JitSlot,
     ) -> Result<(), BackendCompileError> {
         let value = match value {
-            JitSlot::Empty => "0".to_owned(),
-            JitSlot::Root(_) => return Err(BackendCompileError::unsupported("LLVM root result")),
+            // ReturnRef leaves ownership in its verified bank slot until
+            // Runtime validates the Return word and transfers the result.
+            JitSlot::Empty | JitSlot::Root(_) => "0".to_owned(),
             JitSlot::Scalar(id) => {
                 self.scalar_result = true;
                 self.pack(id, &format!("%result{n}"))?
@@ -221,8 +228,7 @@ error{pc}:"
         result: JitSlot,
     ) -> Result<(), BackendCompileError> {
         match result {
-            JitSlot::Empty => {}
-            JitSlot::Root(_) => return Err(invalid("root result on scalar call")),
+            JitSlot::Empty | JitSlot::Root(_) => {}
             JitSlot::Scalar(id) => {
                 let bits = width(self.carrier(id)?)?;
                 if bits == 64 {

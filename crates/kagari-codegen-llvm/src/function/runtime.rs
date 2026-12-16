@@ -1,4 +1,4 @@
-//! Synchronous scalar handoff to the current physical Runtime frame.
+//! Synchronous call handoff to the current physical Runtime frame.
 use super::{Function, width};
 use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
@@ -42,7 +42,6 @@ impl Function<'_> {
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        self.frame.allocate(self.ir);
         self.ir
             .push_str("  br label %entry\nentry:\n  %resumed = phi i1 [ false, %prologue ]");
         for &(pc, _) in &self.frame.restarts {
@@ -66,14 +65,13 @@ impl Function<'_> {
         Ok(())
     }
 
-    pub(super) fn runtime_call(
+    fn scalar_snapshot(
         &mut self,
         pc: usize,
         args: CallArgs,
-        result: JitSlot,
         self_tail: bool,
         cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
+    ) -> Result<&'static str, BackendCompileError> {
         let operands = self.arguments(args.scalars)?;
         if self_tail && operands.len() != self.body.param_count {
             return Err(invalid("invalid self-tail snapshot"));
@@ -100,29 +98,36 @@ impl Function<'_> {
             }
             writeln!(self.ir, "select{pc}:").unwrap();
         }
-        for (index, &id) in operands.iter().enumerate() {
-            check_cancel(cancel)?;
-            let value = self.pack(id, &format!("%arg{pc}_{index}"))?;
-            writeln!(
-                self.ir,
-                "  %slot{pc}_{index} = getelementptr i64, ptr %snapshot, i64 {index}
-  store i64 {value}, ptr %slot{pc}_{index}"
-            )
-            .unwrap();
-        }
+        self.store_arguments(pc, operands, "%snapshot", 0, cancel)?;
         // A non-null empty snapshot still selects the scalar protocol.
-        let input = if operands.is_empty() {
+        Ok(if operands.is_empty() {
             "%reply"
         } else {
             "%snapshot"
+        })
+    }
+
+    pub(super) fn runtime_call(
+        &mut self,
+        pc: usize,
+        args: CallArgs,
+        result: JitSlot,
+        self_tail: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let input = if self.body.banked() {
+            self.frame.words = 1;
+            self.stage_window(pc, args, cancel)?;
+            "null"
+        } else {
+            self.scalar_snapshot(pc, args, self_tail, cancel)?
         };
         let offset = offset_of!(JitVmCtx, call);
         writeln!(
             self.ir,
-            "  %state{pc} = load ptr, ptr %ctx
-  %hook{pc} = getelementptr i8, ptr %ctx, i64 {offset}
+            "  %hook{pc} = getelementptr i8, ptr %ctx, i64 {offset}
   %invoke{pc} = load ptr, ptr %hook{pc}
-  %control{pc} = notail call i32 %invoke{pc}(ptr %state{pc}, i64 {pc}, ptr {input}, ptr %reply)"
+  %control{pc} = notail call i32 %invoke{pc}(ptr %runtime, i64 {pc}, ptr {input}, ptr %reply)"
         )
         .unwrap();
         if self_tail {

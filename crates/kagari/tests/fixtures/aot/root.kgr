@@ -1,11 +1,9 @@
 pub use crate::math::answer;
 
-struct Input {
-    val value: i32,
-}
+use crate::math::{Input, adjust};
 
 fn main() -> i32 {
-    val input = Input { value: 40 };
+    val input = adjust(Input { value: 37 }, 2);
     val bonus = answer(input.value) - 40;
     input.value + bonus
 }

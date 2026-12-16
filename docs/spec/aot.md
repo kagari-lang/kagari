@@ -30,8 +30,10 @@ suspends nor replays in another backend.
   loops, selection and acyclic direct calls among local scalar bodies.
   Recursive and other admitted scalar calls use Runtime selection and
   frame checks. A certified self-tail restart reuses the active frame
-  after approval and retains cancellation polls. Managed bodies still
-  require the interpreter. A 64-bit host can emit Windows objects offline.
+  after approval and retains cancellation polls. Reference moves, calls
+  and returns use Runtime's protected slots. Constructors and object
+  access still require interpreted bodies. A 64-bit host can emit Windows
+  objects offline.
   Only selected functions become DLL exports. The producer checks machine
   code, constants, unwind data, stack reports and any private probing helper
   against the linked DLL. Incomplete or inconsistent output fails the build.

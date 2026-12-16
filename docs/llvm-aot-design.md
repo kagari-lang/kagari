@@ -887,6 +887,39 @@ retained AOT tests, the compiler-free loader build, scoped graphs and
 local gates passed. This verifies handoff to the loader. Actual managed
 LLVM operations, forced collection through the DLL and CI remain open.
 
+### LA04 reference calls in published frames
+
+**Decision.** From scratch, keep reference arguments, moves, joins and
+returns in the initialized Runtime banks. The [bank lowering](../crates/kagari-codegen-llvm/src/function/banks.rs)
+only stages deferred transfers and scalar inputs at their verified bases.
+A null snapshot asks the existing admission callback to take the staged
+window. The returned reference stays rooted in its destination. Runtime
+validates the exact ReturnRef PC before reading it. Private scalar entries
+never borrow these slots.
+
+The [SDK fixture](../crates/kagari/tests/fixtures/aot/math.kgr) now calls
+grow twice. Both banks may move when the first call returns, but the
+invocation itself is stable. The initial optimized IR loaded the invocation
+pointer six times because each use went back to the context and intervening
+stores could alias it. A handwritten Cranelift 0.137.1 Windows fastcall
+control for adjust kept the invocation in a register, borrowing each
+base again after the first callback. Generate that lifetime directly
+without broad alias promises.
+
+**Evidence.** For a strict code-shape control make grow return its input
+and keep the same signature. Use stripped checked Release, cancellation
+off, llvm_ir, opt O2, llc and llvm-objdump as above. Both calls (words
+2 and 7) remain. Six context loads became one with both bank bases
+renewed between calls. The fixed frame remained 56 bytes. No speed
+claim. The original fixture runs in the linked llvm_ir tests, with
+replacement banks at each simulated handoff and a fault on the second
+call. It checks the actual outgoing words, refreshed reference result,
+terminal PC and failure sentinels. Default and cancellable controls,
+cross-linked SDK publication, standalone disassemblies, scoped graphs and
+local gates passed. Windows CI must check the installed map on adjust
+and the mixed route through interpreted constructors. Real collection,
+reentry, fields, arrays and linked Windows execution remain open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

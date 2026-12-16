@@ -4,3 +4,16 @@ pub fn answer(value: i32) -> i32 {
         _ => value + 2,
     }
 }
+
+pub struct Input {
+    pub val value: i32,
+}
+
+fn grow(input: Input, delta: i32) -> Input {
+    Input { value: input.value + delta }
+}
+
+pub fn adjust(input: Input, delta: i32) -> Input {
+    val next = grow(input, delta);
+    grow(next, 1)
+}

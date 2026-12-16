@@ -1,4 +1,5 @@
 //! Execute only this repository's fixed fixture, never a user-supplied module.
+mod banks;
 mod numeric;
 mod windows;
 
