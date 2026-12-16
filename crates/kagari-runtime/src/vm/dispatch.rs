@@ -440,13 +440,9 @@ impl Execution<'_> {
                                     _ => {}
                                 }
                             }
-                            if let Some(entered) = handoff.try_enter_direct(
-                                self.scratch,
-                                target.index,
-                                callee,
-                                result,
-                                self.limits,
-                            ) {
+                            if let Some(entered) =
+                                handoff.try_enter_direct(self.scratch, target.index, callee, result)
+                            {
                                 if observing {
                                     self.observe_interpreted();
                                 }

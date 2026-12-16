@@ -167,24 +167,17 @@ impl Scratch {
         self.reserve_chain([refs, scalars], frames, images, limits)
     }
 
-    /// Whether a call in the active image fits the current storage.
-    /// The caller can commit lengths without growing or adding an image.
+    /// Check a transfer within an admitted execution. Entry and resume
+    /// charged all five capacities against its fixed byte limit. Only
+    /// reserve_chain and reserve_guard can grow them, within that limit
+    /// even on partial failure. Active calls consume no new image leases.
     #[inline]
-    pub(super) fn admits(&self, ends: [usize; 2], limits: RuntimeLimits) -> bool {
-        self.admits_depth(ends, limits, 1)
-    }
-
-    #[inline]
-    pub(super) fn admits_depth(
-        &self,
-        ends: [usize; 2],
-        limits: RuntimeLimits,
-        depth: usize,
-    ) -> bool {
-        self.frames.len().checked_add(depth).is_some_and(|frames| {
-            self.has_capacity(ends, frames, self.images.len())
-                && self.fits_limits(ends, self.images.len(), limits)
-        })
+    pub(super) fn fits_active(&self, [refs, scalars]: [usize; 2], depth: usize) -> bool {
+        refs <= u32::MAX as usize
+            && scalars <= u32::MAX as usize
+            && refs <= self.refs.capacity()
+            && scalars <= self.scalars.capacity()
+            && depth <= self.frames.capacity() - self.frames.len()
     }
 
     #[inline]
@@ -541,9 +534,16 @@ mod tests {
             ..RuntimeLimits::default()
         };
         // The reserved capacity fits the new limit exactly.
-        assert!(scratch.admits([1, 1], tight));
+        assert!(scratch.fits_entry(tight.bytes, [1, 1]));
         scratch.reserve(1, 1, false, tight).unwrap();
         assert_eq!(committed(&scratch), tight.bytes);
+        let refs = scratch.refs.capacity();
+        let scalars = scratch.scalars.capacity();
+        let frames = scratch.frames.capacity();
+        assert!(scratch.fits_active([refs, scalars], frames));
+        assert!(!scratch.fits_active([refs, scalars], frames + 1));
+        assert!(!scratch.fits_active([refs + 1, scalars], 1));
+        assert!(!scratch.fits_active([refs, scalars + 1], 1));
         // A smaller limit, growth of the reference bank or an extra
         // image lease must fail before any lengths change.
         assert!(matches!(
@@ -570,15 +570,19 @@ mod tests {
         scratch
             .reserve_guard(RuntimeLimits::default().bytes)
             .unwrap();
-        assert!(!scratch.admits([1, 1], tight));
+        assert!(!scratch.fits_entry(tight.bytes, [1, 1]));
+        assert!(matches!(
+            scratch.reserve(1, 1, false, tight),
+            Err(Fault::StackOverflow)
+        ));
         let tight = RuntimeLimits {
             bytes: committed(&scratch),
             ..tight
         };
-        assert!(scratch.admits([1, 1], tight));
+        assert!(scratch.fits_entry(tight.bytes, [1, 1]));
         // Even independently grown storage counts against the same limit.
         scratch.scalars.reserve_for_test(64);
-        assert!(!scratch.admits([1, 1], tight));
+        assert!(!scratch.fits_entry(tight.bytes, [1, 1]));
         assert!(matches!(
             scratch.reserve(1, 1, false, tight),
             Err(Fault::StackOverflow)

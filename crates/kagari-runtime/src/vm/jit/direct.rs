@@ -39,7 +39,7 @@ pub(super) unsafe fn publish(
     let depth = scratch.frames.len();
     let mut caller = *scratch.frames.last().ok_or(Fault::InvalidEntry)?;
     let mut ends = [scratch.refs.len(), scratch.scalars.len()];
-    if count == 0 || caller.image != 0 || !scratch.admits_depth(ends, e.limits, count) {
+    if count == 0 || caller.image != 0 || !scratch.fits_active(ends, count) {
         return Err(Fault::InvalidEntry);
     }
     let slots = scratch.frames.as_mut_ptr().wrapping_add(depth - 1);
@@ -85,7 +85,7 @@ pub(super) unsafe fn publish(
         let body = owner.body(index).ok_or(Fault::InvalidEntry)?;
         let handoff = CallHandoff::new(from, caller, bases);
         let (frame, next, skipped) = handoff
-            .direct_frame(scratch, index, body, result, e.limits)
+            .direct_frame(scratch, index, body, result)
             .ok_or(Fault::InvalidEntry)?;
         // The receiver has selected the target and the child owns the
         // inputs. Clear dead locals before the first possible collection.

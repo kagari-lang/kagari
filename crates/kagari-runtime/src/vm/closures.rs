@@ -135,7 +135,6 @@ impl Execution<'_> {
                     .extension()
                     .closure_result()
                     .expect("verified closure result"),
-                self.limits,
             )
             .is_some()
     }

@@ -5909,6 +5909,66 @@ branches. Four entry-count and three cancellation SDK scenarios passed,
 as did structure, formatting, workspace all-target Clippy and diff checks.
 Exhaustive backend, workspace and platform runs remain CI scope.
 
+### NA05 active call admission
+
+**Decision.** From scratch use the same admission lifetime for active VM
+calls and pending JIT frames. A frame using existing storage needs two
+representable bank ends, room in both banks and enough spare frames.
+No lease is added. [Entry](../crates/kagari-runtime/src/vm.rs) and
+[resume](../crates/kagari-runtime/src/vm/parking.rs) charge every capacity
+against the execution's fixed limit. [Scratch](../crates/kagari-runtime/src/vm/scratch.rs)
+charges actual replacement capacities before installing them, including
+guard growth. A partially failed reservation cannot spend more. Recheck
+the full commitment on a new loan or reservation, including reentry and
+changes to limits. There is no second cached byte count. Go 1.25.0
+[checks a stack guard](https://github.com/golang/go/blob/go1.25.0/src/runtime/stack.go#L17-L47)
+on calls and [bounds the new allocation on growth](https://github.com/golang/go/blob/go1.25.0/src/runtime/stack.go#L1069-L1102).
+Kagari has five separate allocations and fallible growth. The native
+thread stack has its own checks.
+
+**Evidence.** Use the [Chain control](#na05-scalar-bank-lifetime) and
+the same checked KBC per pair, fresh actor per mode. Comparing 12e9ffa5e
+with an archived Release build of 9b4e5a6b2 on the earlier KBC gave
+1.022× hit and 1.006× full. The later KBC on the older executable had
+two timing populations for hit, so do not attribute the original
+regression to admission alone. The hand and generated native loops
+do not require this VM accounting. On ARM64 every surviving VM direct
+call still scaled and added five allocations with overflow exits,
+including retained lease and cleanup guard storage. That sequence is
+gone, with both bank bounds and frame capacity checks visible. No
+change to KBC, generated native code or frame layout.
+
+Same machine, features and profile as the scalar bank measurement.
+Against 12e9ffa5e, six alternating pairs with one VM driver and the
+same stripped KBC, replace/hit/miss/full ratios 0.995/0.965/0.981/0.967
+on the earlier input and 0.987/0.966/0.979/0.975 on the later one.
+Four script_collections pairs, VM map_chain hit 75.48 → 73.15 µs,
+full 256.29 → 248.00 µs, replace 48.40 → 47.52 µs. JIT ratios 1.000,
+0.991 and 1.000, clustered 1.031 (0.978–1.101). Six pairs against
+9b4e5a6b2, VM chain hit 1.005, full 0.994, replace 0.992 and clustered
+0.979. VM full map_std 0.978. Still open against that baseline are VM
+map_expanded hit 1.060, full 1.044 and reserved vec_array 1.062. The
+3676 bytes of the ARM64 batch interpreter match exactly. Isolate
+vec_array from the benchmark as the sole function with n=1000 and
+checked Release. Its two stripped KBCs are byte-identical. Ten alternating
+pairs running the same file with thirteen warm batches of 256 calls
+after three warmups give 19.66 → 21.23 µs, 1.075× (1.058–1.088).
+Compare executed operands and placement before changing selection.
+
+Four fresh alternating embedding_jit --reload processes under the same
+conditions as [retained loop binding](#na05-hot-retained-loop-binding)
+gave 2736/2590 ns retained/fresh loop (1.056×, 1.039–1.073).
+Short entry still misses at 281/146 ns (1.923×, 1.870–1.963).
+A separate counted check recorded two entries on both old routes.
+
+**Checks.** Twenty-five focused Runtime cases include tight budgets,
+partial growth failure, exact frame capacity, independent bank overflow,
+additional guards, closures, interfaces, reentry and parked calls.
+Eight counted JIT and three cancellation SDK scenarios passed, including
+pending root publication, guard cleanup, recursion and retained calls.
+Structure, formatting, workspace all-target Clippy and diff checks passed.
+Full workspace and other platform tests remain CI scope.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
