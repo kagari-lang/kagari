@@ -66,11 +66,18 @@ impl Checker<'_, '_> {
         source: &NominalTy,
         target: &NominalTy,
         budget: &mut Budget<'_>,
-    ) -> Result<(), VerifyError> {
+    ) -> Result<u16, VerifyError> {
         let views =
             interfaces::upcast_targets(self.product.graph(), self.owner, source, budget.cancel)?;
         budget.work(views.len())?;
-        require(views.contains(target), "compact interface upcast ancestry")
+        // The applied trait closure has at most 4096 distinct views.
+        views
+            .iter()
+            .position(|view| view == target)
+            .map(|index| index as u16)
+            .ok_or(VerifyError::InvalidProduct(
+                "compact interface upcast ancestry",
+            ))
     }
 
     pub(super) fn call_interface(
@@ -97,19 +104,25 @@ impl Checker<'_, '_> {
         };
 
         let (read, source) = self.interface_local(receiver)?;
-        if source != &call.interface {
-            self.require_interface_view(source, &call.interface, budget)?;
-        }
+        // A contract can be shared by sites with different receiver views.
+        let ancestor = if source == &call.interface {
+            0
+        } else {
+            self.require_interface_view(source, &call.interface, budget)?
+        };
+        let write = self.layout.guarded_result_slot(
+            &signature.result,
+            result,
+            next,
+            "interface result does not match contract",
+        )?;
+        let mut inputs = self.window_inputs(args.iter(), bases, budget)?;
+        inputs.ancestor = ancestor;
         Ok(Effect {
             reads: [Some(read), None, None],
-            write: self.layout.guarded_result_slot(
-                &signature.result,
-                result,
-                next,
-                "interface result does not match contract",
-            )?,
+            write,
             window: Window::Consume {
-                inputs: self.window_inputs(args.iter(), bases, budget)?,
+                inputs,
                 mismatch: "uninitialized or mistyped interface argument",
             },
             ..Effect::default()

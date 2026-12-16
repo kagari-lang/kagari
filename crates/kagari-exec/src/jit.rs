@@ -477,12 +477,14 @@ pub enum CallTarget {
     Native(u32),
     /// Reference definition containing the closure and its selected body.
     Closure(u32),
-    /// Reference definition and caller-local interface contract.
+    /// Receiver definition and verified position in its applied ancestry.
     Interface {
         receiver: u32,
-        contract: u32,
-        /// Ordinal in the boxed view. Absent when dispatch requires an upcast.
-        method: Option<u32>,
+        /// Zero selects the boxed view. Positive positions select its
+        /// distinct applied ancestors in declaration traversal order.
+        ancestor: u16,
+        /// Method ordinal in the selected view.
+        method: u32,
     },
 }
 
@@ -1100,10 +1102,11 @@ pub struct JitVmCtx {
     /// Immutable adopted bindings indexed by stable slot, or null
     /// when cross-image and cross-batch transfers are disabled.
     pub bindings: *const JitLeafBinding,
-    /// Admitted with bindings. Each box application indexes the start
-    /// of a row of binding indices in interface ordinal order.
+    /// Admitted with bindings. Index by box application to get a row
+    /// base in this array. Subtract a nonzero ancestor position from
+    /// that base to load its row base. Adding the method ordinal to
+    /// the selected base addresses a binding index.
     pub method_rows: *const usize,
-    pub methods: *const u32,
 }
 
 impl JitVmCtx {
@@ -1125,7 +1128,6 @@ impl JitVmCtx {
             trap_origin: 0,
             bindings: ptr::null(),
             method_rows: ptr::null(),
-            methods: ptr::null(),
             capacity: JitCapacity::INACTIVE,
             installed_primitives: 0,
             no_host_handles: 0,
@@ -1310,7 +1312,7 @@ impl JitCode {
     /// Reacquire local and static roots from the renewed banks before further use.
     /// Non-null bindings must cover all referenced stable slots and
     /// method indices, pinned in the adopted image through this drive.
-    /// Method rows must cover every live box and ordinal in its view.
+    /// Method rows must cover every live box, ancestor and method ordinal.
     /// Methods take the receiver word first, then roots and typed scalars.
     /// With bindings the machine lane must be active, and each credit
     /// must cover every present private export's peak.

@@ -267,7 +267,6 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             ctx.capacity = JitCapacity::RETAINED;
             ctx.bindings = bindings.as_ptr();
             ctx.method_rows = [].as_ptr();
-            ctx.methods = [].as_ptr();
             ctx.direct_entries = 0;
             ctx.return_pc = 0;
             out = UNWRITTEN;

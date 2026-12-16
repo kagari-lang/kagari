@@ -18,8 +18,10 @@ mod tests;
 use self::{layout::ModuleLayout, product::Product, structure::verify_function};
 use crate::{
     catalog, evidence,
-    program::ModuleRef,
-    program::{CompactFunction, CompactProgram, CompactVTable, Origin, SwitchTable},
+    program::{
+        CompactFunction, CompactModule, CompactProgram, CompactVTable, ModuleRef, Origin,
+        SwitchTable,
+    },
     wire::archive::IntrinsicChecks,
     word::DecodedInstruction,
 };
@@ -260,8 +262,29 @@ pub struct VerifiedVTableAbi {
     pub declaration: usize,
     /// The closed concrete receiver.
     pub receiver: Ty,
+    /// Supplier-local physical tables in verified applied ancestry order,
+    /// excluding self. Foreign aliases use their supplier's sequence.
+    pub ancestors: Box<[u32]>,
     /// The closed interface view, including associated outputs.
     pub interface: Ty,
+}
+
+/// Physical supplier of a checked box, including its local ancestry.
+#[derive(Clone, Copy)]
+pub(crate) struct Supplier<'a> {
+    module: &'a CompactModule,
+    index: usize,
+    pub(crate) abi: &'a VerifiedVTableAbi,
+}
+
+impl<'a> Supplier<'a> {
+    pub(crate) fn table(self, ancestor: u16) -> Option<&'a CompactVTable> {
+        let index = match ancestor {
+            0 => self.index,
+            n => *self.abi.ancestors.get(usize::from(n) - 1)? as usize,
+        };
+        self.module.vtables.get(index)
+    }
 }
 
 impl VerifiedCompactProgram {
@@ -504,15 +527,31 @@ impl VerifiedCompactProgram {
             .get(index as usize)
     }
 
-    /// Every verified table paired with its closed ABI, in module order.
-    pub(crate) fn interface_tables(
-        &self,
-    ) -> impl Iterator<Item = (&CompactVTable, &VerifiedVTableAbi)> {
+    /// In module order. A foreign alias has no physical row of its own.
+    pub(crate) fn suppliers(&self) -> impl Iterator<Item = Option<Supplier<'_>>> {
         self.program
             .modules
             .iter()
             .zip(&self.vtable_abis)
-            .flat_map(|(module, abis)| module.vtables.iter().zip(abis))
+            .flat_map(|(module, abis)| {
+                abis.iter().enumerate().map(move |(index, abi)| {
+                    abi.supplier
+                        .is_none()
+                        .then_some(Supplier { module, index, abi })
+                })
+            })
+    }
+
+    pub(crate) fn supplier(&self, function: FunctionRef, index: u32) -> Option<Supplier<'_>> {
+        let owner = self.owner_module(function)?;
+        let index = index as usize;
+        let abi = self.vtable_abis[owner.index()].get(index)?;
+        let (owner, index) = abi.supplier.unwrap_or((owner, index));
+        Some(Supplier {
+            module: &self.program.modules[owner.index()],
+            index,
+            abi: &self.vtable_abis[owner.index()][index],
+        })
     }
 
     /// Resolve a `MakeInterface` operand to its supplier's table and declaration.
@@ -522,13 +561,9 @@ impl VerifiedCompactProgram {
         function: FunctionRef,
         index: u32,
     ) -> Option<(&CompactVTable, &InterfaceTable)> {
-        let owner = self.owner_module(function)?;
-        let index = index as usize;
-        let abi = self.vtable_abis[owner.index()].get(index)?;
-        let (supplier, index) = abi.supplier.unwrap_or((owner, index));
-        let module = &self.program.modules[supplier.index()];
-        let table = &module.vtables[index];
-        match &module.contract.public_items[abi.declaration] {
+        let supplier = self.supplier(function, index)?;
+        let table = supplier.table(0)?;
+        match &supplier.module.contract.public_items[supplier.abi.declaration] {
             PublicItem::InterfaceTable(abi) => Some((table, abi)),
             _ => unreachable!("verified interface table ABI"),
         }

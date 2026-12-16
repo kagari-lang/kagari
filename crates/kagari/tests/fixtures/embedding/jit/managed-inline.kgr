@@ -164,7 +164,9 @@ trait Base {
     fn bias(self) -> i32;
 }
 
-trait Step: Base {
+trait Offset: Base {}
+
+trait Step: Offset {
     fn step(self, delta: i32) -> i32;
 }
 
@@ -173,6 +175,8 @@ impl Base for i32 {
         19
     }
 }
+
+impl Offset for i32 {}
 
 impl Step for i32 {
     fn step(self, delta: i32) -> i32 {
@@ -183,6 +187,16 @@ impl Step for i32 {
 pub fn apply(seed: i32, delta: i32) -> i32 {
     val view: Step = seed;
     view.step(delta) + view.bias()
+}
+
+fn capture_step(view: Step) -> fn() -> i32 {
+    || view.bias()
+}
+
+static val SAVED_STEP: fn() -> i32 = capture_step(37i32);
+
+pub fn saved_step() -> i32 {
+    SAVED_STEP()
 }
 
 struct Sample {

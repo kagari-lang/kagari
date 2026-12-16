@@ -475,17 +475,22 @@ call at its original PC. Never replay a started call. On a terminal
 scalar trap the caller's lease owns the call word and the adopted
 lease owns the failing body and word, including an expanded child.
 
-An exact interface call can also select an adopted leaf. Projection
-keeps the ordinal only when the receiver's verified view is the
-declaring view. The box supplies a stable application and a concrete
-receiver. Pass its word first, preserving scalar bits or the opaque
+An interface call can select an adopted leaf in its own view or
+a verified ancestor. Keep the receiver's applied ancestry position
+at the call site and the method ordinal within the declaring view.
+Two calls using the same contract can require different adjustments.
+The box supplies the application and concrete receiver. Follow
+the selected application's row without reboxing. A conversion
+that produces a new interface value still uses the original operation.
+
+Pass the receiver word first, preserving scalar bits or the opaque
 reference, followed by user roots and typed scalars. Direct callers
 of that leaf must agree on the same signature even when a tier omits
-the target. The adopted image supplies the method address and trap body
-for that application and ordinal. Apply the same private entry, stack
-and failure rules as for a stable slot. This grants no permission to
-expand a method from a retained image. A required view adjustment or
-missing binding takes ordinary dispatch with the evaluated arguments.
+the target. The adopted publication supplies the method address and
+trap body. Apply the same private entry, stack and failure rules as
+for a stable slot. This grants no permission to expand a method from
+a retained image. A missing binding takes ordinary dispatch with the
+evaluated arguments.
 
 ## Non-collecting reservation
 

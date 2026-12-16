@@ -19,6 +19,8 @@ pub(super) struct Effect {
 }
 
 pub(super) struct WindowInputs {
+    /// Applied view selected by an interface consumer. Zero keeps the receiver view.
+    pub ancestor: u16,
     pub counts: [u16; 2],
     pub bases: [u16; 2],
     pub slots: Box<[(u32, u32)]>,

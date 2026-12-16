@@ -316,7 +316,6 @@ impl Execution<'_> {
             let methods = &state.execution.image.methods;
             context.bindings = code.leaves.as_ptr();
             context.method_rows = methods.rows.as_ptr();
-            context.methods = methods.slots.as_ptr();
             if !active {
                 context.capacity = JitCapacity::RETAINED;
             }

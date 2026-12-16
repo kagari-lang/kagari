@@ -191,6 +191,7 @@ pub(crate) fn applied_abi(
     Ok(VerifiedVTableAbi {
         supplier: None,
         declaration,
+        ancestors: Box::default(),
         receiver: apply(&template.for_type)?,
         interface: apply(&template.trait_type)?,
     })
@@ -457,15 +458,18 @@ pub(super) fn verify_tables(
             tables.push(None);
         }
     }
-    let mut views = HashSet::new();
-    for abi in tables.iter().flatten() {
+    let mut views = HashMap::new();
+    for (index, abi) in tables.iter().enumerate() {
+        let Some(abi) = abi else { continue };
         work.charge(1)?;
         require(
-            views.insert((&abi.receiver, &abi.interface)),
+            views
+                .insert((abi.receiver.clone(), abi.interface.clone()), index as u32)
+                .is_none(),
             "duplicate compact interface table",
         )?;
     }
-    for (table, abi) in module.vtables.iter().zip(&tables) {
+    for (table, abi) in module.vtables.iter().zip(&mut tables) {
         let Some(abi) = abi else { continue };
         work.charge(table.targets.len())?;
         let app = &table.application;
@@ -503,12 +507,18 @@ pub(super) fn verify_tables(
         )?;
         let parents = upcast_targets(graph, owner, interface, cancel)?;
         work.charge(parents.len())?;
-        for parent in parents.into_iter().skip(1) {
-            require(
-                views.contains(&(&abi.receiver, &Ty::interface(parent))),
-                "compact interface parent lacks an exact local table",
-            )?;
-        }
+        abi.ancestors = parents
+            .into_iter()
+            .skip(1)
+            .map(|parent| {
+                views
+                    .get(&(abi.receiver.clone(), Ty::interface(parent)))
+                    .copied()
+                    .ok_or(VerifyError::InvalidProduct(
+                        "compact interface parent lacks an exact local table",
+                    ))
+            })
+            .collect::<Result<_, _>>()?;
         let PublicItem::InterfaceTable(template) = &module.contract.public_items[abi.declaration]
         else {
             unreachable!("verified interface template index");
@@ -677,6 +687,7 @@ pub(super) fn resolve_vtable_aliases(
                 declaration: abi.declaration,
                 receiver: abi.receiver.clone(),
                 interface: abi.interface.clone(),
+                ancestors: Box::default(),
             });
         }
     }

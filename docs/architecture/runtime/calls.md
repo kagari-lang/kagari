@@ -252,15 +252,24 @@ looping bodies. The platform assigns registers and outgoing stack
 locations. Only a compatible JIT leaf signature may cross images.
 AOT calls retain their own checked boundary.
 
+The [verifier](../../../crates/kagari-bytecode/src/verify/structure/interfaces.rs)
+retains the position of the declaring view in the receiver's applied
+trait closure. The [catalog](../../../crates/kagari-bytecode/src/catalog/interfaces.rs)
+pairs each ancestor with the same concrete receiver's exact local
+table in that order. Aliases use the physical supplier. Both current
+substitution and residual calls consume this relation.
+
 The [method linker](../../../crates/kagari-runtime/src/code/interfaces/methods.rs)
-maps each immutable application and ordinal to a binding index.
-Each application owns a contiguous row. The table lives with
-the adopted image, independently of the caller's code lease. A reference
-receiver is already the first word of a private leaf's managed parameters.
-Thus a retained `value.read()` can load the box's receiver and call the
-current implementation even if the old image expanded a different getter.
-A missing entry keeps the original call. The same binding identifies
-the callee for fault reporting.
+writes one array of word indices. A stable application indexes its
+row base. Positions before the base hold ancestor bases, in reverse
+order. Starting at the base each method ordinal holds a binding slot.
+For example, if `Step` extends `Offset` which extends `Base`, and
+`bias` is the first method of `Base`, a `Step` box at application
+`a` selects `rows[rows[rows[a] - 2]]`. Calling the first method
+of `Step` instead selects `rows[rows[a]]`. Each physical supplier
+owns its own row even if the current code has no corresponding call
+site. Only the receiver and application survive in the box.
+The adopted publication identifies the callee for fault reporting.
 
 Projection fixes the unframed method signature from the verified
 declaration and first parameter, independently of visible applications.
