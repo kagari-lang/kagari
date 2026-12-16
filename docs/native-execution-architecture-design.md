@@ -7438,6 +7438,16 @@ Ten table cases plus Host containment passed, including reentry, reload,
 growth failure and source-free execution. Fixture formatting, structure,
 formatting, workspace Clippy and diff checks passed.
 
+**Bundled inputs.** The first full checked AWFY attempt stopped before
+timing. `kagari-std::collections::hash` no longer matched its source
+anchor after the table change. The Core-only generator check also
+reported stale Compact output after MIR changes. Regenerate Core first,
+then the six dependent group pairs using the [registration procedure](native-registration.md#regenerate-the-bundled-images).
+The full generator check, staged SDK stripped Future consumer, Release
+Sieve compilation, structure, formatting, workspace Clippy and diff
+checks passed. All seven map changes are image digests only. No format
+or ABI identifier changed. Discard incompatible cached inputs.
+
 **String interpolation.** [StrConcatN](../crates/kagari-bytecode/src/word.rs)
 fuses dispatch but [still constructs the temporary array](../crates/kagari-runtime/src/vm/strings.rs).
 Measure fragment count, allocation, copied bytes and GC for short and long
