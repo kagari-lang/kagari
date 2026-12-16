@@ -671,6 +671,28 @@ cleanup tests passed. The loader-only SDK check, structure, format,
 workspace all-target Clippy and diff checks passed. The deployment builder,
 actual Windows host and full CI are separate evidence.
 
+### LA02 scalar selection and object emission
+
+**Decision.** From scratch, let the lowering that owns an operation decide
+whether it is supported. A second opcode table in the SDK would duplicate
+that decision. Finish one module and its exact slot mask before starting
+LLVM. A diagnostic request can require every projected body. A deployment
+may discard the current function's unfinished IR on UnsupportedFunction
+alone. Invalid SSA, cancellation and every tool or machine error fail the
+build. Keep only the mask for reconciliation, releasing the SSA before
+linking.
+
+**Evidence.** The [cross-target tests](../benchmarks/examples/llvm_ir/tests/windows.rs)
+now run the [offline producer](../crates/kagari-codegen-llvm/src/win64/tools.rs)
+with the pinned LLVM 22.1.8 O2 flags. Each external command has cancellation
+checks on either side. A running tool can delay cancellation until it exits.
+The producer assembles the leaf probe for the escaping 8 KiB control.
+The stripped integer and CFG fixtures now submit every projected slot
+and check actual coverage against the independent expected omissions.
+All seven LLVM cases, the cancellation scalar execution, scoped backend
+and loader graphs and local gates passed. Windows execution, end-to-end
+publication, the sema graph issue and CI remain open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

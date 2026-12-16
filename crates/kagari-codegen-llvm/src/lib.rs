@@ -11,15 +11,28 @@ use kagari_codegen::{
 };
 use kagari_exec::{jit::JitBody, native_bundle::TARGET};
 
-/// Emit one Windows x64 LLVM module for the selected scalar bodies.
-///
-/// The input preserves the original program indices. Only absent entries
-/// may be omitted. An unsupported operation or cancellation fails the
-/// entire module. This returns diagnostic IR without deployment evidence.
+/// Coverage policy for projected operations outside LLVM lowering.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Unsupported {
+    Reject,
+    Interpret,
+}
+
+/// A complete LLVM module and its exact emission set in original slot order.
+#[derive(Debug)]
+pub struct Module {
+    pub ir: String,
+    pub selected: Vec<bool>,
+}
+
+/// Lower one Windows x64 module. Decide eligibility while consuming each
+/// operation, before invoking external tools. Only unsupported operations
+/// can leave a projected body out. Invalid input and cancellation are fatal.
 pub fn emit_ir(
     bodies: &[Option<JitBody>],
+    unsupported: Unsupported,
     cancel: &CancellationToken,
-) -> Result<String, BackendCompileError> {
+) -> Result<Module, BackendCompileError> {
     check_cancel(cancel)?;
     if usize::BITS != 64 {
         return Err(BackendCompileError::unsupported(
@@ -31,12 +44,23 @@ pub fn emit_ir(
 target triple = "{TARGET}"
 "#
     );
+    let mut selected = vec![false; bodies.len()];
     let mut floats = false;
     for (index, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
         if let Some(body) = body {
-            let index = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
-            floats |= Function::emit(&mut ir, index, body, cancel)?;
+            let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
+            let start = ir.len();
+            match Function::emit(&mut ir, wire, body, cancel) {
+                Ok(uses_fp) => {
+                    floats |= uses_fp;
+                    selected[index] = true;
+                }
+                Err(error) if unsupported == Unsupported::Interpret && error.is_unsupported() => {
+                    ir.truncate(start);
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
     // MSVC's CRT marker requests x87 setup and formatted I/O support.
@@ -44,7 +68,8 @@ target triple = "{TARGET}"
     if floats {
         ir.push_str("\n@_fltused = constant i32 0\n");
     }
-    Ok(ir)
+    check_cancel(cancel)?;
+    Ok(Module { ir, selected })
 }
 
 fn invalid(message: &str) -> BackendCompileError {

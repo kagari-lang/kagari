@@ -1,9 +1,8 @@
 //! Cross-target object and linked evidence. Only load the scalar fixture.
-use super::scalar_bodies;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen_llvm::{
-    emit_ir,
-    win64::{MachineOutput, STACK_PROBE},
+    Unsupported, emit_ir,
+    win64::{MachineOutput, tools},
 };
 use kagari_exec::{jit::JitBody, native_bundle::symbol};
 use libloading::Library;
@@ -32,37 +31,8 @@ fn tool(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
-fn build(dir: &Path, ir: &str, extra: &[&str]) -> String {
-    fs::write(dir.join("scalar.ll"), ir).unwrap();
-    tool(
-        dir,
-        "opt",
-        &[
-            "-verify-each",
-            "-passes=default<O2>",
-            "-S",
-            "scalar.ll",
-            "-o",
-            "checked.ll",
-        ],
-    );
-    tool(
-        dir,
-        "llc",
-        &[
-            "-mcpu=x86-64",
-            "-mattr=+sse2",
-            "-O2",
-            "-filetype=obj",
-            "-function-sections",
-            "-data-sections",
-            "-pass-remarks-output=stack.yaml",
-            "-pass-remarks-filter=prologepilog",
-            "checked.ll",
-            "-o",
-            "scalar.obj",
-        ],
-    );
+fn build(dir: &Path, ir: &str, extra: &[&str], cancel: &CancellationToken) -> tools::Emission {
+    let emission = tools::compile(dir, ir, cancel).unwrap();
     let mut link = vec![
         "/dll",
         "/noentry",
@@ -71,23 +41,14 @@ fn build(dir: &Path, ir: &str, extra: &[&str]) -> String {
         "/noimplib",
         "/opt:noicf",
         "/out:scalar.dll",
-        "scalar.obj",
+        "program.obj",
     ];
+    if emission.probe_object.is_some() {
+        link.push("probe.obj");
+    }
     link.extend_from_slice(extra);
     tool(dir, "lld-link", &link);
-    let csv = tool(
-        dir,
-        "llvm-remarkutil",
-        &[
-            "count",
-            "--group-by=function",
-            "--count-by=arg",
-            "--remark-name=StackSize",
-            "--remark-type=analysis",
-            "stack.yaml",
-        ],
-    );
-    String::from_utf8(csv).unwrap()
+    emission
 }
 
 pub(super) fn compile(
@@ -95,26 +56,24 @@ pub(super) fn compile(
     selected: &[Option<JitBody>],
     cancel: &CancellationToken,
 ) -> (Library, Vec<Option<u32>>) {
-    let ir = emit_ir(selected, cancel).unwrap();
-    let exports: Vec<_> = selected
+    let module = emit_ir(selected, Unsupported::Interpret, cancel).unwrap();
+    let exports: Vec<_> = module
+        .selected
         .iter()
         .enumerate()
-        .filter_map(|(wire, body)| {
-            body.as_ref()
-                .map(|_| format!("/export:{}", symbol(wire as u32)))
-        })
+        .filter(|(_, selected)| **selected)
+        .map(|(wire, _)| format!("/export:{}", symbol(wire as u32)))
         .collect();
     let args: Vec<_> = exports.iter().map(String::as_str).collect();
-    let stack_sizes = build(dir, &ir, &args);
-    let object = fs::read(dir.join("scalar.obj")).unwrap();
+    let emission = build(dir, &module.ir, &args, cancel);
     let dll = fs::read(dir.join("scalar.dll")).unwrap();
     let output = MachineOutput {
-        object: &object,
+        object: &emission.object,
         dll: &dll,
-        stack_sizes: &stack_sizes,
-        probe_object: None,
+        stack_sizes: &emission.stack_sizes,
+        probe_object: emission.probe_object.as_deref(),
     };
-    let evidence = output.reconcile(selected, cancel).unwrap();
+    let evidence = output.reconcile(&module.selected, cancel).unwrap();
     let bounds = evidence
         .into_iter()
         .map(|entry| {
@@ -156,24 +115,9 @@ pub(super) fn compile(
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and lld-link"]
 fn relocated_large_frame() {
     let cancel = CancellationToken::default();
-    let mut selected = scalar_bodies(&cancel);
-    selected[0] = None;
-    selected[2] = None;
+    let selected = [false, true, false];
     let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
     let dir = temp.path();
-    fs::write(dir.join("probe.s"), STACK_PROBE).unwrap();
-    tool(
-        dir,
-        "llvm-mc",
-        &[
-            "-triple=x86_64-pc-windows-msvc",
-            "-filetype=obj",
-            "probe.s",
-            "-o",
-            "probe.obj",
-        ],
-    );
-    let probe = fs::read(dir.join("probe.obj")).unwrap();
     // Machine-only control. Escape an 8 KiB local and vary a code immediate
     // and a constant pool entry independently. Never invoke as a Kagari entry.
     let ir = r#"target triple = "x86_64-pc-windows-msvc"
@@ -188,12 +132,13 @@ define i32 @kagari_compact_1(ptr %callback, ptr %in, ptr %out) nounwind uwtable 
   ret i32 %z
 }
 "#;
-    let args = ["/export:kagari_compact_1", "probe.obj"];
-    let sizes = build(dir, ir, &args);
-    let object = fs::read(dir.join("scalar.obj")).unwrap();
+    let args = ["/export:kagari_compact_1"];
+    let emission = build(dir, ir, &args, &cancel);
+    let sizes = emission.stack_sizes;
+    let probe = emission.probe_object.unwrap();
     let dll = fs::read(dir.join("scalar.dll")).unwrap();
     let output = MachineOutput {
-        object: &object,
+        object: &emission.object,
         dll: &dll,
         stack_sizes: &sizes,
         probe_object: Some(&probe),
@@ -219,7 +164,7 @@ define i32 @kagari_compact_1(ptr %callback, ptr %in, ptr %out) nounwind uwtable 
         (ir.replace("71", "72"), "linked text differs"),
         (ir.replace("3.25", "4.25"), "wrong linked relocation target"),
     ] {
-        assert_eq!(build(dir, &changed, &args), sizes);
+        assert_eq!(build(dir, &changed, &args, &cancel).stack_sizes, sizes);
         let other = fs::read(dir.join("scalar.dll")).unwrap();
         let error = MachineOutput {
             dll: &other,

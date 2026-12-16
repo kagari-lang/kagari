@@ -2,12 +2,13 @@
 //! from the same trusted LLVM invocation. These checks establish product
 //! correspondence, not the safety of arbitrary native code.
 mod text;
+pub mod tools;
 mod unwind;
 
 use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError, object::ObjectBody};
-use kagari_exec::{jit::JitBody, native_bundle::symbol};
+use kagari_exec::native_bundle::symbol;
 use object::{
     Architecture, Object, ObjectKind, pe,
     read::pe::{ExportTarget, PeFile64},
@@ -35,7 +36,7 @@ impl MachineOutput<'_> {
     /// Missing or extra output and unresolved stack use fail the whole build.
     pub fn reconcile(
         &self,
-        selected: &[Option<JitBody>],
+        selected: &[bool],
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<ObjectBody>>, BackendCompileError> {
         let evidence = self.inspect(selected, cancel);
@@ -45,7 +46,7 @@ impl MachineOutput<'_> {
 
     fn inspect(
         &self,
-        selected: &[Option<JitBody>],
+        selected: &[bool],
         cancel: &CancellationToken,
     ) -> Inspection<Vec<Option<ObjectBody>>> {
         cancel.check().map_err(|_| "cancelled")?;
@@ -82,9 +83,9 @@ impl MachineOutput<'_> {
             .transpose()?;
         let mut functions = text::functions(self.object, cancel)?;
         let mut results = Vec::with_capacity(selected.len());
-        for (index, body) in selected.iter().enumerate() {
+        for (index, &emit) in selected.iter().enumerate() {
             cancel.check().map_err(|_| "cancelled")?;
-            if body.is_none() {
+            if !emit {
                 results.push(None);
                 continue;
             }
