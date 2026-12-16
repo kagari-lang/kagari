@@ -24,6 +24,7 @@ members = [
     "crates/kagari-image-data",
     "crates/kagari-compiler",
     "crates/kagari-codegen-cranelift",
+    "crates/kagari-codegen-llvm",
     "crates/kagari-runtime",
     "crates/kagari-derive",
     "crates/kagari-syntax",
@@ -58,6 +59,7 @@ kagari-bytecode = { path = "crates/kagari-bytecode" }
 kagari-image-data = { path = "crates/kagari-image-data" }
 kagari-compiler = { path = "crates/kagari-compiler", default-features = false }
 kagari-codegen-cranelift = { path = "crates/kagari-codegen-cranelift" }
+kagari-codegen-llvm = { path = "crates/kagari-codegen-llvm" }
 kagari-runtime = { path = "crates/kagari-runtime" }
 kagari-derive = { path = "crates/kagari-derive" }
 kagari-syntax = { path = "crates/kagari-syntax" }

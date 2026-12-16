@@ -1,0 +1,22 @@
+use core::cmp::PartialOrd;
+
+pub fn compute(n: i32, seed: i32) -> i32 {
+    if n < 0 {
+        return seed - 2;
+    }
+    var total = seed;
+    var i = 0;
+    while i < n {
+        total += i * 3;
+        i += 1;
+    }
+    total
+}
+
+pub fn ratio(lhs: i32, rhs: i32) -> i32 {
+    lhs / rhs
+}
+
+pub fn remain(lhs: i32, rhs: i32) -> i32 {
+    lhs % rhs
+}

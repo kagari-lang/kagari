@@ -22,6 +22,9 @@ kagari-runtime.workspace = true
 mlua = { version = "=0.12.2", default-features = false, features = ["lua54", "vendored"] }
 
 [dev-dependencies]
+libloading = "0.9"
+tempfile = "3"
+kagari-codegen-llvm.workspace = true
 kagari = { workspace = true, features = ["derive"] }
 kagari-package.workspace = true
 cranelift-codegen.workspace = true

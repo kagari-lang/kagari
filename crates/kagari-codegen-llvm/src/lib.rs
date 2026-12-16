@@ -1,0 +1,60 @@
+//! Offline LLVM lowering of independently verified Compact SSA.
+mod function;
+mod integer;
+
+use function::Function;
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
+use kagari_exec::{jit::JitBody, native_bundle::TARGET};
+
+/// Emit one Windows x64 LLVM module for the selected scalar bodies.
+///
+/// The input preserves the original program indices. Only absent entries
+/// may be omitted. An unsupported operation or cancellation fails the
+/// entire module. This returns diagnostic IR without deployment evidence.
+pub fn emit_ir(
+    bodies: &[Option<JitBody>],
+    cancel: &CancellationToken,
+) -> Result<String, BackendCompileError> {
+    check(cancel)?;
+    if usize::BITS != 64 {
+        return Err(BackendCompileError::unsupported(
+            "Windows x64 context layout required",
+        ));
+    }
+    let mut ir = format!(
+        r#"target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "{TARGET}"
+
+declare {{i32, i1}} @llvm.sadd.with.overflow.i32(i32, i32)
+declare {{i32, i1}} @llvm.ssub.with.overflow.i32(i32, i32)
+declare {{i32, i1}} @llvm.smul.with.overflow.i32(i32, i32)
+"#
+    );
+    for (index, body) in bodies.iter().enumerate() {
+        check(cancel)?;
+        if let Some(body) = body {
+            let index = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
+            Function::emit(&mut ir, index, body, cancel)?;
+        }
+    }
+    Ok(ir)
+}
+
+fn invalid(message: &str) -> BackendCompileError {
+    BackendCompileError {
+        diagnostics: vec![BackendDiagnostic {
+            kind: BackendDiagnosticKind::InvalidInput,
+            message: message.into(),
+        }],
+    }
+}
+
+fn check(cancel: &CancellationToken) -> Result<(), BackendCompileError> {
+    cancel.check().map_err(|_| BackendCompileError {
+        diagnostics: vec![BackendDiagnostic {
+            kind: BackendDiagnosticKind::InternalError,
+            message: "Compact native compilation cancelled".into(),
+        }],
+    })
+}

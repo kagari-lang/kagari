@@ -163,6 +163,7 @@ def check_web_cancellation_boundaries(output: Path) -> None:
         "kagari", "kagari-core-source", "kagari-std-source", "kagari-source",
         "kagari-hir", "kagari-sema", "kagari-syntax", "kagari-package", "kagari-analyzer",
         "kagari-compiler", "kagari-mir", "kagari-codegen", "kagari-codegen-cranelift",
+        "kagari-codegen-llvm",
     }
     for label, features in (("source", ("--features", "source")), ("artifact-only", ())):
         graph = subprocess.check_output([
@@ -195,17 +196,19 @@ def check_crate_boundaries(output: Path = OUTPUT) -> None:
         "kagari-core-source", "kagari-std-source", "kagari-source", "kagari-hir", "kagari-sema",
         "kagari-syntax", "kagari-package", "kagari-analyzer", "kagari-syntax-fuzz",
     }
-    compiling = {"kagari-mir", "kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"}
+    backends = {"kagari-codegen-cranelift", "kagari-codegen-llvm"}
+    compiling = backends | {"kagari-mir", "kagari-compiler", "kagari-codegen"}
     check_sdk_execution_boundaries(output, source, compiling)
     execution = {"kagari-runtime", "kagari", "kagari-bytecode", "kagari-core-image", "kagari-image-data"}
     constraints = {
-        "mir": source | execution | {"kagari-compiler", "kagari-codegen", "kagari-codegen-cranelift"},
+        "mir": source | execution | backends | {"kagari-compiler", "kagari-codegen"},
         "bytecode": source | compiling | {"kagari-core-image"},
         "core-image": source | compiling | {"kagari-runtime", "kagari"},
         "runtime": source | compiling,
-        "compiler": source | {"kagari-runtime", "kagari", "kagari-codegen-cranelift", "kagari-core-image"},
-        "codegen": source | execution | {"kagari-compiler", "kagari-codegen-cranelift"},
-        "codegen-cranelift": source | execution | {"kagari-compiler"},
+        "compiler": source | backends | {"kagari-runtime", "kagari", "kagari-core-image"},
+        "codegen": source | execution | backends | {"kagari-compiler"},
+        "codegen-cranelift": source | execution | {"kagari-compiler", "kagari-codegen-llvm"},
+        "codegen-llvm": source | execution | {"kagari-compiler", "kagari-codegen-cranelift"},
     }
     tools = {"kagari-format", "kagari-lint"}
     for forbidden in constraints.values():
