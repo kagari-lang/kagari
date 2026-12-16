@@ -153,18 +153,19 @@ now permits shared objects. Eligibility for repetition cannot prove value
 semantics. Leave explicit `.iter()`, `.next()`, custom iterators and
 collection traversal on their normal routes.
 
-[ResolvedIteration](../crates/kagari-sema/src/typeck/table.rs) records
-interfaces. It cannot alone establish that `iter`, `next` and their callees
-are permanently replaceable. First establish the semantic authority for
-[lowering](../crates/kagari-compiler/src/source/lower/stmt.rs). A caller-owned
-counted loop needs an explicit decision covering the canonical Core integer
-`Range` and `RangeInclusive` in `for`, like the caller-owned standard
-[propagation rules](spec/module-activation.md#live-installations-and-call-selection).
-Until then preserve [ordinary iteration](spec/builtins.md#iteration-protocols).
-Any optimization relying on a selected body needs a valid binding proof
-and an ordinary fallback before effects. Never freeze that choice into KBC.
-If this requires a change to the shared optimizer, pass the proof requirement
-to C and proceed with W3 independently.
+**Decision, 2026-12-16.** Use the shared [fixed infrastructure proof](native-execution-architecture-design.md#fixed-infrastructure-across-updates).
+The [iteration protocol](spec/builtins.md#iteration-protocols) still defines
+behavior. A counted loop is an optimization of the official implementation.
+It introduces no special reload rule for `for`.
+
+[ResolvedIteration](../crates/kagari-sema/src/typeck/table.rs) identifies
+interfaces only. Before [source lowering](../crates/kagari-compiler/src/source/lower/stmt.rs)
+removes calls, prove the canonical integer range, exact Core iteration
+chain and the semantics of its comparison and successor. Preserve the
+proof through stripped artifact admission. A fixed but unknown library
+implementation cannot justify a unit step. If proof is available only at
+link time, keep the protocol calls in KBC and coordinate specialization
+with NA05-C. Continue W3 independently while admission work is pending.
 
 For eligible loops over the eight primitive integers evaluate bounds once
 in order, handle zero trips and descending bounds, and finish inclusive

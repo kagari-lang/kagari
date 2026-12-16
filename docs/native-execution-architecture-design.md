@@ -434,6 +434,7 @@ that survive compatible updates can justify permanent rewrites.
 | Lifetime | Owner and decision | Consumption |
 | --- | --- | --- |
 | All compatible installations | MIR rewrites stable field chains, local memory accesses, private constructors and loop control when the language and declaration contracts suffice. Reverify the transformed program. | Every engine gets the resulting Compact operations. |
+| Fixed infrastructure | The installation [validates the assumed library implementations](#fixed-infrastructure-across-updates). | Reuse proven behavior across compatible updates. Treat user callbacks and generic dependencies separately. |
 | Exact verified product | Bytecode verifies operands, control flow and access. Derive reusable call summaries and use facts here. Exec owns the shared executable contracts. | VM preparation and native projection consume the same proven inputs. |
 | Selected implementations | The linker binds actual targets, layouts and providers. Resolve effects against all dependencies used by the proof. | VM selects prepared operations. Native optimization specializes the projected graph. Recheck on adoption or use the checked route. |
 | Native compilation | Codegen analyzes definitions and uses exposed by expansion. Each producer selects profitable expansions, physical roots, ABI, recovery maps and machine code. | Cranelift JIT and LLVM AOT may choose different code for the same proven operation. |
@@ -651,6 +652,44 @@ for the A closure and **102** for the B closure. A stored interface must
 also see the current ordinary method. A raw pointer to an old inlined body
 or method cannot establish this.
 
+#### Fixed infrastructure across updates
+
+**Decision, enforcement pending.** Apply the [reload scope](spec/module-activation.md#reload-scope)
+before relying on a permanent implementation in [W2](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source)
+or any shared optimization.
+Keep this check in installation and update admission, outside ordinary calls.
+[Source replay](../crates/kagari/src/engine/source/inputs.rs) rejects edits
+to packaged foundation documents. A [whole-graph replacement](../crates/kagari/src/program/reload.rs)
+supplies its own verified program. Declaration compatibility alone cannot
+establish that the Script bodies of Core, Alloc and Std are unchanged.
+
+1. The linker establishes the trusted library origins and installed Rust
+   providers. Use verified definitions and implementation evidence bound to
+   those origins. A package name, signature, slot or candidate-supplied
+   digest alone cannot grant fixed status. Keep ordinary third-party code
+   reloadable even when the current build has no editable sources for it.
+2. At [successor preparation](../crates/kagari-runtime/src/code.rs), admit
+   new checked applications of the same definitions and cover retained
+   demands. Changing a fixed implementation or its provider requires a new
+   installation. Reject a mismatch before publication, preserving the prior
+   image, handles, statics and replay state. Compare the fixed definitions
+   independently of application-specific code, slot numbering and debug data.
+3. Share the proof with typed lowering, verified Compact consumers and
+   native planning. If lowering erases a call before linking, the artifact
+   must still carry a verifiable dependency on the assumed implementation,
+   or the transformation must wait for binding. Reuse only facts whose
+   complete dependencies remain valid. Use the existing checked route
+   when an optimization lacks proof.
+
+**Exit.** Test a source edit and a stripped package or application successor
+that changes a foundation body with the same signature. Reject both. Accept
+a compatible third-party method change and a new generic application while
+an old closure retains its captures and calls the updated method. Exercise
+ordinary VM and actual JIT routes. LA06 covers Reloadable native successors,
+including entry policy. Keep Static rejection independent. Verify the fixed
+edge has no per-call version test and that changing a callback to collect
+invalidates any dependent no-GC assumption.
+
 #### Assumptions across publication
 
 Use the [outer entry check](../crates/kagari-runtime/src/vm/publication.rs)
@@ -660,9 +699,10 @@ Start with full images. Bound the lifetime of each optimization as follows.
 
 | Assumption | Owner and validity | Action on adoption |
 | --- | --- | --- |
+| Fixed library implementations and Rust providers | Installation with [verified infrastructure](#fixed-infrastructure-across-updates) | Reuse independent facts. Recheck selected user callbacks, trait methods and type environments. Machine addresses still require leases. |
 | Existing signatures, field order, types and writeability, existing trait relationships | Installation under [compatible declaration changes](spec/module-activation.md#compatible-declaration-changes) | Check at publication. Resolve physical offsets for each target layout at link time. A stable field layout needs no per-access version check. New receiver types can still appear. |
 | Addresses, native ABI, maps, literals and type environments | Exact linked image and its leases | Keep the defining owners alive. Bind ordinary callees through the adopted image. |
-| Purity, writes, allocation, collection, escape and inline results | Optimizer for the selected bodies and all transitive dependencies used in the proof | Recompute for the successor. Use an old specialization only while all its assumptions hold. |
+| Purity, writes, allocation, collection, escape and inline results | Optimizer for the selected bodies and all transitive dependencies used in the proof | Revalidate affected facts for the successor. Use an old specialization only while all its assumptions hold. |
 | Concrete receiver, availability of Host loans and object identity | Actor and active scope | Guard dynamic inputs at use. A matching image alone proves none of them. |
 
 Within one adopted image allow inlining, constant propagation, escape

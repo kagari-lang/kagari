@@ -12,6 +12,10 @@ Keep the installation's named call slots stable. Store their targets in an
 immutable image adopted by each actor. Existing computations keep their exact
 code. Carry forward the concrete targets they can still call.
 
+Apply [one reload boundary](spec/module-activation.md#reload-scope) to the
+whole graph. The installation fixes infrastructure. First-party and
+third-party script edits use the same compatibility rules below.
+
 Use the same prepare/publish transaction for checked source and stripped KBC.
 A source edit can touch a single function. The compiler and linker still have
 to close its dependencies and present one coherent program to the runtime.

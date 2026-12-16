@@ -175,6 +175,13 @@ verified Compact fallback, installed Host contracts and retained generations.
 
 ## Call selection and live updates
 
+Apply the [installation boundary](spec/module-activation.md#reload-scope)
+to native and bytecode successors alike. Static and Reloadable remain the
+only update modes. A fixed library definition permits reuse only for proven
+dependencies. An inlined user callback or trait method still depends on its
+selected body. Validate those dependencies before using specialized code.
+Keep admission independent of source and compiler availability.
+
 | Operation | Static AOT | Reloadable AOT |
 | --- | --- | --- |
 | Ordinary script call | Direct call or inline when the target and type environment are proven fixed. | Select from the actor's adopted image. Use an embedded target only while its assumptions hold. |
