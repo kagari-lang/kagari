@@ -29,8 +29,9 @@ use crate::{
 /// reference values solely in SSA until their last use.
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBody {
-    /// An adopted slot or interface witness can call this implementation.
-    pub export_leaf: bool,
+    /// Adopted binding index for a private export, if eligible. Named
+    /// functions use their stable slot. Exact methods follow that prefix.
+    pub export_leaf: Option<u32>,
     /// A private leaf takes scalar parameter zero as a receiver word
     /// before its managed inputs. The remaining scalar types are unchanged.
     pub scalar_receiver: bool,
@@ -1003,10 +1004,10 @@ impl JitCapacity {
     /// Every lane starts at 0xffff. Subtracting any valid demand leaves
     /// all four guard bits set, without borrowing from a neighboring lane.
     pub const INACTIVE: Self = Self(u64::MAX);
-    /// Only the adopted method table may spend this machine frame.
+    /// Only an adopted binding may spend this machine frame.
     /// Other lanes stay disabled, including for zero-demand expansions.
-    pub const RETAINED_METHOD: Self = Self(!Self::MACHINE | (1 << 16));
-    /// Machine credit is meaningful only with an admitted method table.
+    pub const RETAINED: Self = Self(!Self::MACHINE | (1 << 16));
+    /// Mask of the machine lane, including its guard bit.
     pub const MACHINE: u64 = 0xffff_0000;
     pub const GUARDS: u64 = 0x8000_8000_8000_8000;
     const LIMIT: u32 = 0x7fff;
@@ -1096,12 +1097,13 @@ pub struct JitVmCtx {
     /// Only on a scalar trap escaping the public entry. Zero names the
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
     pub trap_origin: u64,
-    /// Null or the immutable leaf imports of this retained invocation.
+    /// Immutable adopted bindings indexed by stable slot, or null
+    /// when cross-image and cross-batch transfers are disabled.
     pub bindings: *const JitLeafBinding,
-    /// Either both null, or the adopted image's method rows and targets.
-    /// A box's immutable application indexes rows of binding offsets.
+    /// Admitted with bindings. Each box application indexes the start
+    /// of a row of binding indices in interface ordinal order.
     pub method_rows: *const usize,
-    pub methods: *const JitLeafBinding,
+    pub methods: *const u32,
 }
 
 impl JitVmCtx {
@@ -1199,7 +1201,6 @@ pub struct JitEntry {
     general: JitCode,
     current: JitCode,
     local_roots: Option<Arc<roots::LocalRoots>>,
-    imports: Box<[FunctionRef]>,
     leaf: Option<(JitLeafFn, usize)>,
     code_bytes: usize,
 }
@@ -1228,7 +1229,6 @@ impl JitEntry {
             general,
             current: general,
             local_roots: None,
-            imports: Box::default(),
             leaf: None,
             code_bytes,
         }
@@ -1254,13 +1254,12 @@ impl JitEntry {
         self
     }
 
-    /// Bind the general implementation's ordinary imports and optional
-    /// current leaf export to this image's code owner.
+    /// Attach local root maps and an optional private export.
     ///
     /// # Safety
-    /// Import indices must agree with the linked slots and their exact
-    /// signatures. Null bindings preserve the original call. The export
-    /// must implement [JitLeafFn] for this exact body with the supplied
+    /// All ordinary binding indices must be stable slots with the
+    /// linked signatures. Null bindings preserve the original call.
+    /// The export must implement [JitLeafFn] for this body with the supplied
     /// stack bound, no frame publication, literals or stateful transitions.
     /// An attached map must match the exact local prefix and cover every
     /// root readable before replacement, including active operands until
@@ -1268,11 +1267,9 @@ impl JitEntry {
     pub unsafe fn with_linkage(
         mut self,
         local_roots: Option<Arc<roots::LocalRoots>>,
-        imports: Box<[FunctionRef]>,
         leaf: Option<(JitLeafFn, usize)>,
     ) -> Self {
         self.local_roots = local_roots;
-        self.imports = imports;
         self.leaf = leaf;
         self
     }
@@ -1280,10 +1277,6 @@ impl JitEntry {
     /// Absent for entries without local root maps.
     pub fn local_roots(&self) -> Option<&roots::LocalRoots> {
         self.local_roots.as_deref()
-    }
-
-    pub fn imports(&self) -> &[FunctionRef] {
-        &self.imports
     }
 
     pub fn leaf(&self) -> Option<(JitLeafFn, usize)> {
@@ -1315,12 +1308,12 @@ impl JitCode {
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
-    /// Non-null bindings must cover the general entry's imports, with
-    /// each present target admitted for stack and pinned in the adopted
-    /// image for this invocation. Method rows must cover every live box
-    /// and exact ordinal in its view. Bindings there take the receiver
-    /// word first, then user roots and typed scalars. Each available
-    /// machine credit must cover every bound method's private peak.
+    /// Non-null bindings must cover all referenced stable slots and
+    /// method indices, pinned in the adopted image through this drive.
+    /// Method rows must cover every live box and ordinal in its view.
+    /// Methods take the receiver word first, then roots and typed scalars.
+    /// With bindings the machine lane must be active, and each credit
+    /// must cover every present private export's peak.
     /// Initialize the trap origin to zero. The selection
     /// must match the context's active capacity. Active
     /// capacity requires a matching current image. Machine calls need

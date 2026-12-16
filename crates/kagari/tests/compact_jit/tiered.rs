@@ -1,12 +1,19 @@
 //! Keep real Cranelift output suspended across publication. The channels
 //! control ordering independently of compiler speed and machine load.
-use super::{AFTER, BEFORE, URI, compile};
+use super::{AFTER, BEFORE, URI, compile, counted_entries, opcode_pc, scratch_for};
 use kagari::engine::{core_engine, with_tiered_jit};
 use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::Opcode;
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_exec::jit::{JitBody, JitImage};
-use kagari_runtime::compact::jit::{JitPreparation, JitPreparationError};
+use kagari_exec::{
+    abi::native_call::EXECUTION_CANCELLATION,
+    jit::{JitBody, JitImage},
+};
+use kagari_runtime::{
+    compact::jit::{JitPreparation, JitPreparationError},
+    error::RuntimeErrorKind,
+};
 use std::{
     sync::{
         Arc, Mutex,
@@ -56,9 +63,7 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 
-#[test]
-fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
-    let cancel = CancellationToken::default();
+fn gated_backend() -> (Arc<Gate>, Receiver<CancellationToken>, Sender<bool>) {
     let (started, receive) = mpsc::channel();
     let (release, commands) = mpsc::channel();
     let backend = Arc::new(Gate {
@@ -66,6 +71,13 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
         started,
         release: Mutex::new(commands),
     });
+    (backend, receive, release)
+}
+
+#[test]
+fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
+    let cancel = CancellationToken::default();
+    let (backend, receive, release) = gated_backend();
     let owner = Arc::downgrade(&backend);
     let program = core_engine(&cancel)
         .unwrap()
@@ -148,6 +160,75 @@ fn late_images_cannot_cross_publication_or_survive_their_last_owner() {
     release.send(true).unwrap();
     until(|| owner.upgrade().is_none());
     assert!(receive.try_recv().is_err());
+}
+
+#[test]
+fn an_interface_caller_uses_a_method_published_in_a_later_batch() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/jit/uniform-interface.kgr");
+    // Different field ordinals rule out replacing the entire interface call.
+    // Build both boxes locally so the shallow actor needs no static initializer.
+    let source = SOURCE.replacen("self.left", "self.right", 1).replace(
+        "receiver = RECEIVER;",
+        "receiver = First { left: 41, right: 73 };",
+    );
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///uniform-interface.kgr", &source, &cancel);
+    let pc = opcode_pc(&product, "selected", Opcode::CallInterface);
+    let limits = scratch_for(&product, &["selected"]);
+    let (backend, receive, release) = gated_backend();
+    let program = core_engine(&cancel)
+        .unwrap()
+        .with_tiered_jit(backend)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap()
+        .into_shared();
+    let selected = program.bind::<(bool,), i32>("selected").unwrap();
+    let mut actor = program.runtime(Default::default());
+    let mut shallow = program.runtime(limits);
+
+    // Only the compiled caller's Runtime fallback samples Second.read.
+    let mut publish_next = |batch, first, expected| {
+        for _ in 0..128 {
+            assert_eq!(actor.call(selected, (first,)).unwrap(), expected);
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        release.send(true).unwrap();
+        until(|| {
+            let stats = program.tiered_stats().unwrap();
+            assert!(stats.first_error.is_none(), "{:?}", stats.first_error);
+            stats.batches == batch
+        });
+        assert_eq!(program.tiered_stats().unwrap().entries, batch);
+
+        actor.start_backend_observation();
+        assert_eq!(actor.call(selected, (false,)).unwrap(), 19);
+        let counts = actor.take_backend_observation().unwrap();
+        (counts.interpreted, counts.jit, counts.aot)
+    };
+
+    assert_eq!(publish_next(1, false, 19), (1, 1, 0));
+    let error = shallow.call(selected, (false,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(error.location().unwrap().word_pc(), pc);
+
+    assert_eq!(publish_next(2, false, 19), (0, 2, 0));
+    // First.read is still cold and must not use Second's private entry.
+    let error = shallow.call(selected, (true,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
+    assert_eq!(error.location().unwrap().word_pc(), pc);
+    if !EXECUTION_CANCELLATION {
+        assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
+    }
+    // Publishing First must retain Second's earlier binding and owner.
+    assert_eq!(publish_next(3, true, 73), (0, 2, 0));
+    if !EXECUTION_CANCELLATION {
+        assert_eq!(shallow.call(selected, (true,)).unwrap(), 73);
+        assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
+    }
+    let before = actor.jit_entries();
+    assert_eq!(actor.call(selected, (false,)).unwrap(), 19);
+    assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
 }
 
 #[test]

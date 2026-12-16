@@ -12,9 +12,11 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{JitBody, JitEntry, JitImage, JitInstruction, ScalarTerminator};
+use kagari_exec::jit::{
+    JitBody, JitEntry, JitImage, JitInstruction, JitLeafBinding, ScalarTerminator,
+};
 
-use super::{JitPreparation, JitPreparationError, TieredStats};
+use super::{JitPreparation, JitPreparationError, PublishedJit, TieredStats};
 
 #[cfg(test)]
 mod tests;
@@ -88,7 +90,7 @@ struct Installed {
     generation: u64,
     text: usize,
     entries: usize,
-    image: JitImage,
+    code: PublishedJit,
 }
 
 impl fmt::Debug for Tiered {
@@ -180,16 +182,24 @@ impl Tiered {
 
     /// Publication order is shared by all products using this worker.
     /// Use zero for a cold image to keep its interpreter fast paths.
-    pub(crate) fn snapshot(&self) -> u64 {
+    pub(crate) fn snapshot(&self) -> (u64, usize) {
         let epoch = self.queue.published.load(Ordering::Acquire);
-        if self.state.images[0]
-            .get()
-            .is_some_and(|batch| batch.generation <= epoch)
-        {
-            epoch
-        } else {
-            0
+        let mut snapshot = (0, 0);
+        for (index, slot) in self.state.images.iter().enumerate() {
+            let Some(batch) = slot.get() else { break };
+            if batch.generation > epoch {
+                break;
+            }
+            snapshot = (epoch, index);
         }
+        snapshot
+    }
+
+    pub(crate) fn publication(&self, batch: usize) -> &PublishedJit {
+        &self.state.images[batch]
+            .get()
+            .expect("published batch")
+            .code
     }
 
     pub(crate) fn image(&self, index: usize, epoch: u64) -> Option<&JitImage> {
@@ -200,7 +210,7 @@ impl Tiered {
             .load(Ordering::Acquire)
             .checked_sub(READY)?;
         let installed = self.state.images[usize::from(batch)].get()?;
-        (installed.generation <= epoch).then_some(&installed.image)
+        (installed.generation <= epoch).then_some(&installed.code.image)
     }
 
     fn published(&self) -> impl Iterator<Item = &Installed> {
@@ -255,7 +265,8 @@ impl State {
         let table = self
             .slots
             .len()
-            .saturating_mul(size_of::<Option<JitEntry>>());
+            .saturating_mul(size_of::<Option<JitEntry>>() + size_of::<JitLeafBinding>())
+            .saturating_add(size_of::<JitLeafBinding>());
         count >= BATCHES || text_left == 0 || table.saturating_mul(count + 1) > TABLE_LIMIT
     }
 
@@ -296,7 +307,7 @@ impl State {
             };
             work = left;
             // A matching signature alone is not a hotness signal. A
-            // dynamic site may only use targets already in this batch.
+            // dynamic site does not request its possible targets.
             for op in body.blocks.iter().flat_map(|b| &b.instructions) {
                 if let JitInstruction::Direct(site) = op {
                     pending.push(site.target);
@@ -381,27 +392,32 @@ impl Job {
             .active
             .take();
         let generation = clock.load(Ordering::Relaxed).checked_add(1);
+        let previous = batch
+            .index
+            .checked_sub(1)
+            .map(|index| &state.images[index].get().expect("preceding batch").code);
+        let result = result.map(|outcome| {
+            outcome
+                .and_then(|image| PublishedJit::link(image, &batch.bodies, previous, &batch.cancel))
+        });
         let failure = match result {
             _ if batch.cancel.check().is_err() => "tiered compilation cancelled".to_owned(),
             _ if generation.is_none() => "tiered publication counter exhausted".to_owned(),
-            Ok(Ok(image)) if !super::valid_entries(&image, &batch.bodies) => {
-                "invalid tiered native table".to_owned()
-            }
-            Ok(Ok(image)) if image.entry(self.root).is_none() => {
+            Ok(Ok(code)) if code.image.entry(self.root).is_none() => {
                 "no native entry for selected body".to_owned()
             }
-            Ok(Ok(image)) => {
-                let text = image.code_bytes();
+            Ok(Ok(code)) => {
+                let text = code.image.code_bytes();
                 if let Some(left) = batch.text_left.checked_sub(text) {
                     let generation = generation.expect("checked publication counter");
                     let installed = state.images[batch.index].get_or_init(|| Installed {
                         generation,
                         text,
-                        entries: image.entry_count(),
-                        image,
+                        entries: code.image.entry_count(),
+                        code,
                     });
                     for i in batch.selected {
-                        let value = if installed.image.entry(i).is_some() {
+                        let value = if installed.code.image.entry(i).is_some() {
                             READY + batch.index as u8
                         } else {
                             SKIP

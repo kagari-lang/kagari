@@ -666,7 +666,7 @@ mod native_return {
             let projected = bodies[0].as_ref();
             let expected = JitBody {
                 scalar_receiver: false,
-                export_leaf: false,
+                export_leaf: None,
                 ssa: NativeSsa {
                     homes: Box::new([Scalar(0)]),
                     ..NativeSsa::default()

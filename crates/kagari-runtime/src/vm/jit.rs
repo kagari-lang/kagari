@@ -34,8 +34,8 @@ use kagari_exec::{
     },
     declarations::native::BufferMethod,
     jit::{
-        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitEntry, JitImage,
-        JitLeafBinding, JitTrapOrigin, JitVmCtx, PollSite, ScalarTrap,
+        COUNT_PRIVATE_ENTRIES, JIT_STATUS_TAIL, JitBanks, JitCapacity, JitImage, JitTrapOrigin,
+        JitVmCtx, PollSite, ScalarTrap,
         roots::{LocalRoots, Point},
     },
 };
@@ -69,6 +69,7 @@ const POLL_STACK_MARGIN: usize = 128 * 1024;
 #[derive(Default)]
 pub(super) struct ActorNative {
     publication: u64,
+    batch: usize,
     jit_entries: u64,
     aot_entries: u64,
     // Sorted exact addresses, with no ownership of executable images.
@@ -79,9 +80,9 @@ impl ActorNative {
     /// Freeze visibility across all stack checks and entries in this
     /// activation. Retained leases use the same worker clock.
     pub(super) fn begin(&mut self, code: &CompiledCode) -> &mut Self {
-        self.publication = match code {
+        (self.publication, self.batch) = match code {
             CompiledCode::Tiered(tiered) => tiered.snapshot(),
-            _ => u64::MAX,
+            _ => (u64::MAX, 0),
         };
         self
     }
@@ -177,41 +178,6 @@ impl Execution<'_> {
         Some((entry, private))
     }
 
-    /// Bind the general implementation's distinct imports once, before
-    /// exposing bank pointers. The adopted image pins all selected code
-    /// through this drive, including across synchronous reentry.
-    fn bind_retained(
-        &self,
-        entry: &JitEntry,
-        publication: u64,
-        headroom: usize,
-    ) -> Vec<JitLeafBinding> {
-        let mut bindings = Vec::new();
-        let imports = entry.imports();
-        if bindings.try_reserve_exact(imports.len()).is_err() {
-            return bindings;
-        }
-        for &slot in imports {
-            let binding = self.image.body_index(slot).and_then(|index| {
-                let NativeEntry {
-                    tier: NativeTier::Jit,
-                    entry: target,
-                    ..
-                } = self.image.code.compiled.entry(index, publication)?
-                else {
-                    return None;
-                };
-                let (function, stack) = target.leaf()?;
-                (stack <= headroom).then_some(JitLeafBinding {
-                    function: Some(function),
-                    body: index.index(),
-                })
-            });
-            bindings.push(binding.unwrap_or_default());
-        }
-        bindings
-    }
-
     #[inline]
     pub(super) fn observe_interpreted(&mut self) {
         if let Some(counts) = self.observation.as_deref_mut() {
@@ -239,10 +205,6 @@ impl Execution<'_> {
         if body.is_async || frame.pc != body.entry_pc {
             return Ok(None);
         }
-        let publication = self
-            .native_state()
-            .expect("selected native entry")
-            .publication;
         let remaining = remaining_stack();
         // A cold leaf can make the current peak too large. Use the
         // general implementation from the start, before any effects.
@@ -257,11 +219,6 @@ impl Execution<'_> {
             .unwrap_or_default()
             .saturating_sub(native.stack_bytes())
             .saturating_sub(2 * POLL_STACK_MARGIN);
-        let bindings = if private && frame.image != 0 && !EXECUTION_CANCELLATION {
-            self.bind_retained(entry, publication, headroom)
-        } else {
-            Vec::new()
-        };
         let ref_out = frame.ref_base as usize + body.local_refs;
         let outgoing_base = frame.scalar_base as usize + body.local_scalars;
         let constants = body.constants_ptr();
@@ -270,6 +227,7 @@ impl Execution<'_> {
             .native
             .as_deref_mut()
             .expect("synchronous native activation");
+        let batch = state.batch;
         let total = match tier {
             NativeTier::Jit => &mut state.jit_entries,
             NativeTier::Aot => &mut state.aot_entries,
@@ -314,9 +272,17 @@ impl Execution<'_> {
             native_call,
             effect::native_effect,
         );
-        if !bindings.is_empty() {
-            context.bindings = bindings.as_ptr();
-        }
+        let bindings = if private && !EXECUTION_CANCELLATION {
+            state
+                .execution
+                .image
+                .code
+                .compiled
+                .publication(batch)
+                .filter(|code| !code.leaves.is_empty() && headroom >= code.peak)
+        } else {
+            None
+        };
         context.constants = constants;
         context.constant_owner = constant_owner;
         if active {
@@ -331,7 +297,7 @@ impl Execution<'_> {
             context.installed_primitives = 1;
             let largest = image
                 .largest_frame()
-                .max(state.execution.image.methods.peak);
+                .max(bindings.map_or(0, |code| code.peak));
             headroom
                 .checked_div(largest)
                 .unwrap_or(0)
@@ -346,14 +312,13 @@ impl Execution<'_> {
                 [refs as u32, slots as u32],
             );
         }
-        if private && !EXECUTION_CANCELLATION {
+        if let Some(code) = bindings {
             let methods = &state.execution.image.methods;
-            if !methods.targets.is_empty() && headroom >= methods.peak {
-                context.method_rows = methods.rows.as_ptr();
-                context.methods = methods.targets.as_ptr();
-                if !active {
-                    context.capacity = JitCapacity::RETAINED_METHOD;
-                }
+            context.bindings = code.leaves.as_ptr();
+            context.method_rows = methods.rows.as_ptr();
+            context.methods = methods.slots.as_ptr();
+            if !active {
+                context.capacity = JitCapacity::RETAINED;
             }
         }
         let mut result = 0;

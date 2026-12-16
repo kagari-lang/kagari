@@ -44,6 +44,9 @@ its direct dependencies. An in-progress activation, including its Host
 reentries, uses one snapshot of completed batches for all admissions.
 A cold image may interpret retained bodies. Never switch an admitted
 frame or replay a prefix. Tier choice does not change body selection.
+A compiled caller may use a private leaf from another visible batch.
+Publishing a later method keeps earlier bindings alive and cannot
+change a call in an activation that has already started.
 
 The engine shares one worker and a bounded queue across its images.
 Workers own immutable projected input. They cannot borrow an actor,

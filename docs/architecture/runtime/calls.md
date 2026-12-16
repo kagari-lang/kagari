@@ -78,15 +78,20 @@ calls and all operation-specific guards. Other bodies share code. Charge all emi
 implementations to the largest private stack bound.
 
 [Linking](../../../crates/kagari-runtime/src/code/compiled.rs) attaches
-the ordinary stable slot alongside the dense target. General code
-lists its distinct leaf imports in slot order. Each retained
-[invocation](../../../crates/kagari-runtime/src/vm/jit.rs) borrows
-an immutable table for that entry only. Resolve slots against the
-adopted image and frozen JIT publication. Each non-null entry names a
-typed unframed core with enough headroom above the general caller,
-and the current body index for fault reporting. The two leases stay
-live through synchronous reentry. No historical image pair is cached.
-A null table or entry leaves the original call intact. See
+the ordinary stable slot alongside the dense target. A [JIT publication](../../../crates/kagari-runtime/src/compact/jit.rs)
+owns a single flat table. Named bodies use their stable slots. Exact
+methods follow that prefix and a final null slot stands for missing
+implementations. Leave the table empty until a leaf is available.
+
+The background worker extends an immutable snapshot of earlier exports
+before publishing the next batch. Every batch stays pinned by the same
+code lease. The [activation](../../../crates/kagari-runtime/src/vm/jit.rs)
+freezes the worker clock and the latest visible adopted batch together.
+A retained caller can execute code from its defining lease and read
+bindings from this adopted snapshot through synchronous reentry.
+Each present entry names the unframed core and adopted trap body.
+No historical image pair is cached. A null table or entry leaves
+the original call intact. See
 [retained leaf calls](../../spec/jit.md#code-lifetime-and-reload).
 
 For example, a call from module A to a literal-free B wrapper and
@@ -248,8 +253,8 @@ locations. Only a compatible JIT leaf signature may cross images.
 AOT calls retain their own checked boundary.
 
 The [method linker](../../../crates/kagari-runtime/src/code/interfaces/methods.rs)
-indexes the adopted implementations by immutable application and method
-ordinal. Each application owns a contiguous row. The table lives with
+maps each immutable application and ordinal to a binding index.
+Each application owns a contiguous row. The table lives with
 the adopted image, independently of the caller's code lease. A reference
 receiver is already the first word of a private leaf's managed parameters.
 Thus a retained `value.read()` can load the box's receiver and call the
@@ -336,7 +341,7 @@ body, an excluded activation or one with a sticky reentry failure.
 With an admitted table a retained general entry can instead receive
 one machine credit. Its publication lane stays at 0xffff, so every
 current-image route still fails the packed check. Only a non-null
-method table allows the separate machine lane test. Current children
+binding table allows the separate machine lane test. Current children
 spend the remaining machine credit of their caller. Each credit covers
 the larger of the executing image's bound and the adopted table's peak.
 

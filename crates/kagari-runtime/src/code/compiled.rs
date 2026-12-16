@@ -15,7 +15,9 @@ use kagari_exec::{
 };
 
 use crate::{
-    compact::jit::{JitPreparationConfig, JitPreparationError, TieredStats, tier::Tiered},
+    compact::jit::{
+        JitPreparationConfig, JitPreparationError, PublishedJit, TieredStats, tier::Tiered,
+    },
     heap::{GcHeap, storage::NativeTail},
     native::{
         array::PreparedBuffer,
@@ -42,7 +44,7 @@ pub(crate) struct NativeEntry<'a> {
 #[derive(Debug)]
 pub(crate) enum CompiledCode {
     Bytecode,
-    Jit(JitImage),
+    Jit(PublishedJit),
     Tiered(Tiered),
     AotRequired(JitImage),
     // A raw successor has no native code of its own, but exact leases in its
@@ -84,9 +86,8 @@ impl CompiledCode {
     pub(crate) fn code_bytes(&self) -> usize {
         match self {
             Self::Tiered(tiered) => tiered.code_bytes(),
-            Self::Jit(image) | Self::AotRequired(image) | Self::AotFallback(Some(image)) => {
-                image.code_bytes()
-            }
+            Self::Jit(code) => code.image.code_bytes(),
+            Self::AotRequired(image) | Self::AotFallback(Some(image)) => image.code_bytes(),
             Self::Bytecode | Self::AotFallback(None) => 0,
         }
     }
@@ -98,11 +99,20 @@ impl CompiledCode {
         }
     }
 
+    pub(crate) fn publication(&self, batch: usize) -> Option<&PublishedJit> {
+        match self {
+            Self::Jit(code) => Some(code),
+            Self::Tiered(tiered) => Some(tiered.publication(batch)),
+            _ => None,
+        }
+    }
+
     fn image(&self, index: BodyIndex, epoch: u64) -> Option<&JitImage> {
         match self {
             Self::Bytecode => None,
             Self::Tiered(tiered) => tiered.image(index.index() as usize, epoch),
-            Self::Jit(image) | Self::AotRequired(image) => Some(image),
+            Self::Jit(code) => Some(&code.image),
+            Self::AotRequired(image) => Some(image),
             Self::AotFallback(image) => image.as_ref(),
         }
     }
@@ -155,14 +165,13 @@ impl CodePreparation<'_> {
                 CompiledCode::AotFallback(None),
                 JitPreparationConfig::default(),
             )),
-            Self::Jit(config) if !config.require_entry && config.queue.is_some() => {
-                let queue = config.queue.clone().expect("configured worker");
-                Ok((
-                    CompiledCode::Tiered(Tiered::new(queue, bodies)),
-                    config.clone(),
-                ))
-            }
             Self::Jit(config) => {
+                if let Some(queue) = config.worker() {
+                    return Ok((
+                        CompiledCode::Tiered(Tiered::new(queue.clone(), bodies)),
+                        config.clone(),
+                    ));
+                }
                 let image =
                     config
                         .prepare(&bodies, entry, cancel)
@@ -177,9 +186,7 @@ impl CodePreparation<'_> {
             }
         }
     }
-}
 
-impl NativeDispatch {
     /// Only linked sites identify the installed primitive and the exact
     /// physical constructor representation.
     /// Keep the original call PC and outgoing banks for retained activations.
@@ -188,15 +195,20 @@ impl NativeDispatch {
         projected: &mut [Option<JitBody>],
         bodies: &[PreparedFunc],
         slots: &SlotPlan,
+        natives: &NativeDispatch,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
             return Ok(());
         }
+        // Eager callers already know same-batch targets. Tiered
+        // callers may encounter any named slot in another batch.
+        let tiered = matches!(self, Self::Jit(config) if config.worker().is_some());
         for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
-            body.export_leaf =
-                slots.wire_to_stable[wire].is_some_and(|s| s.index() < slots.inherited);
+            body.export_leaf = slots.wire_to_stable[wire]
+                .filter(|slot| tiered || slot.index() < slots.inherited)
+                .map(|slot| slot.index() as u32);
             // Installed primitives replay the original call through the bank ABI.
             let banked = body.banked();
             // A pending child can return without visiting Runtime. Match
@@ -258,7 +270,7 @@ impl NativeDispatch {
                             // Linking remaps the module import to its installed slot.
                             let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
-                            if let Some(kind) = self.primitive(slot, result, &mut leaves) {
+                            if let Some(kind) = natives.primitive(slot, result, &mut leaves) {
                                 *op = JitInstruction::Primitive { pc, kind, args };
                             }
                         }
@@ -272,7 +284,9 @@ impl NativeDispatch {
         }
         Ok(())
     }
+}
 
+impl NativeDispatch {
     fn primitive(&self, slot: u32, result: JitSlot, leaves: &mut usize) -> Option<InstalledOp> {
         let linked = self.get(slot);
         Some(match (&linked.invoker, result) {

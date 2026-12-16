@@ -9,7 +9,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
             let (low, lo, hi) = inputs[id];
             JitBody {
                 scalar_receiver: false,
-                export_leaf: false,
+                export_leaf: None,
                 ssa: scalars(&[0, 0, 1, 1]),
                 overflow: Default::default(),
                 slots: vec![I32, I32],

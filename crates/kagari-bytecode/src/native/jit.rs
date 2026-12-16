@@ -203,7 +203,7 @@ fn project_with(
     };
     check(cancel)?;
     Ok(Some(JitBody {
-        export_leaf: false,
+        export_leaf: None,
         scalar_receiver: scalar_receiver(function),
         ssa,
         overflow: program.program().overflow,
