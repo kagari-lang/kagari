@@ -643,3 +643,78 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     assert_eq!(fresh[0], held);
     assert_eq!(fresh[1..], [ptr::null_mut(); 40]);
 }
+
+#[test]
+fn leaf_adapter_publishes_only_the_selected_reference_home() {
+    let exit = |pc, src, dst| JitBlock {
+        parameters: Default::default(),
+        staged_entry: 0,
+        instructions: vec![CopyRoot { src, dst }],
+        terminator: Return {
+            pc,
+            value: JitSlot::Root(dst),
+        },
+    };
+    let body = JitBody {
+        inherited: true,
+        ssa: NativeSsa {
+            homes: Box::new([Scalar(0), Root(0), Root(1), Root(3), Root(2)]),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: vec![Bool],
+        param_count: 1,
+        ref_count: 2,
+        refs: tag_slots(4),
+        outgoing_refs: 0,
+        outgoing_scalars: 0,
+        blocks: vec![
+            JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![],
+                terminator: Branch {
+                    condition: Truthy(0),
+                    yes: 1,
+                    no: 2,
+                },
+            },
+            exit(4, 1, 3),
+            exit(7, 2, 4),
+        ],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap();
+    if !EXECUTION_CANCELLATION {
+        assert!(entry.leaf().is_some());
+    }
+    let left = ptr::without_provenance_mut(5);
+    let right = ptr::without_provenance_mut(9);
+    let empty = ptr::null_mut();
+    for (flag, pc, expected) in [(1, 4, [empty, left]), (0, 7, [right, empty])] {
+        let mut roots = [left, right, empty, empty];
+        let mut banks = JitBanks {
+            roots: roots.as_mut_ptr(),
+            ..JitBanks::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        let mut out = UNWRITTEN;
+        // SAFETY: four live slots hold the two immediate inputs and both
+        // destinations. The scalar input and output are disjoint.
+        let status = unsafe {
+            entry
+                .select(true)
+                .invoke(&mut ctx, [flag].as_ptr(), &mut out)
+        };
+        assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, pc, UNWRITTEN));
+        assert_eq!(roots[2..], expected);
+    }
+}

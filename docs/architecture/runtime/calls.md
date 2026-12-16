@@ -235,8 +235,11 @@ and the value 5 directly. A child that can expose its frame also
 receives remaining capacity. The child returns one value word
 and one control word. A return PC occupies the low 32 control bits
 on success. A nonzero status occupies the high 32 bits on failure.
-The value word can hold scalar bits, a copy of a still rooted
-reference or zero for Unit. A child never publishes a PC for its
+A framed child can return positive Runtime statuses. An unframed
+leaf can fail only with a negative scalar trap. Its sign bit thus
+distinguishes failure from a successful reference's u16 source
+home in the high half. The value word can hold scalar bits, an
+opaque reference or zero for Unit. A child never publishes a PC for its
 caller. A C adapter publishes its own PC only on success and can
 write only a scalar to the output pointer.
 Each scalar parameter uses its Compact register type, including for
@@ -255,8 +258,12 @@ callers use the evaluated arguments, reading already staged references
 from their window even if their original locals changed. Local root
 homes stay in SSA through the last read. No operation in the core can
 collect or reenter. The caller owns the next observable transition.
-Variant checks, general array bounds, stateful helpers and reference
-results still require a recoverable frame.
+On a reference return, the private caller protects the returned word
+at its destination. The public adapter instead uses the supplied
+home to store the word in the exact slot Runtime will read after
+checking the returned PC. Neither operation can collect. Variant
+checks, general array bounds and stateful helpers still require a
+recoverable frame.
 
 Before entering code, check the final frame size including the adapter
 and reserve helper headroom on the embedding thread's stack. The
@@ -551,10 +558,9 @@ The [verifier](../../../crates/kagari-bytecode/src/verify/structure/ops.rs)
 checks each return against the signature and requires a source origin.
 The projected return names the bank and local slot. For example, a
 function returning either of two arrays reads the selected root at
-that exit. The caller knows just the destination. The private target
-is a fixed function in this module. Only its verified returns can
-produce zero status. Closure dispatch must first match that exact
-target in the current image.
+that exit. The caller knows just the destination. Only verified
+returns can succeed. A same-image closure dispatch must first
+match that exact target in the current image.
 
 At a dynamic call, candidates share the original PC, user argument
 window and result destination. Each arm loads its own captures and

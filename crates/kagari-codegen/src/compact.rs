@@ -4,8 +4,8 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
-        ArrayBounds, FieldLayout, FieldShape, JitBody, JitImage, JitInstruction, JitSlot,
-        ScalarTerminator, Transfer,
+        ArrayBounds, FieldLayout, FieldShape, JitBody, JitImage, JitInstruction, ScalarTerminator,
+        Transfer,
     },
 };
 
@@ -113,8 +113,8 @@ impl FrameExposure {
         let exposed = match end {
             ScalarTerminator::Jump { poll, .. } => EXECUTION_CANCELLATION && poll.is_some(),
             ScalarTerminator::ForLoop { .. } => EXECUTION_CANCELLATION,
-            ScalarTerminator::Return { value, .. } => matches!(value, JitSlot::Root(_)),
-            ScalarTerminator::Branch { .. }
+            ScalarTerminator::Return { .. }
+            | ScalarTerminator::Branch { .. }
             | ScalarTerminator::Switch { .. }
             | ScalarTerminator::Select(_)
             | ScalarTerminator::Trap { .. } => false,

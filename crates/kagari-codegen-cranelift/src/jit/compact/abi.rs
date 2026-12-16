@@ -4,7 +4,7 @@ use super::{banks, check_cancel, origins::Output};
 use crate::internal_error;
 use cranelift_codegen::{
     Context, RelocTarget,
-    ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, types},
+    ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types},
     settings::Flags,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -193,9 +193,15 @@ pub(super) fn publish(b: &mut FunctionBuilder, ctx: ir::Value, pc: ir::Value) {
     b.ins().return_(&[ok]);
 }
 
-/// The second word is a verified u32 return PC on success. A nonzero
-/// status occupies the high half on failure and preserves all i32 bits.
-pub(super) fn status(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
+/// An unframed core can fail only with a negative scalar trap status.
+/// Success carries the verified PC below and the u16 source home of
+/// a returned reference above. A framed child can also fail with a
+/// positive Runtime status and never encodes a home.
+pub(super) fn leaf_failed(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
+    b.ins().icmp_imm_s(IntCC::SignedLessThan, code, 0)
+}
+
+pub(super) fn high_word(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
     let high = b.ins().ushr_imm_u(code, 32);
     b.ins().ireduce(types::I32, high)
 }
@@ -254,7 +260,12 @@ pub(super) fn adapter(
     let error = b.create_block();
     let ok = b.create_block();
     b.set_cold_block(error);
-    let failure = status(&mut b, code);
+    let high = high_word(&mut b, code);
+    let failure = if core.framed() {
+        high
+    } else {
+        leaf_failed(&mut b, code)
+    };
     b.ins().brif(failure, error, &[], ok, &[]);
     b.switch_to_block(error);
     b.ins().store(
@@ -263,18 +274,24 @@ pub(super) fn adapter(
         ctx,
         offset_of!(JitVmCtx, trap_origin) as i32,
     );
-    b.ins().return_(&[failure]);
+    b.ins().return_(&[high]);
     b.switch_to_block(ok);
-    if body.blocks.iter().any(|block| {
-        matches!(
-            block.terminator,
-            ScalarTerminator::Return {
-                value: JitSlot::Scalar(_),
-                ..
-            }
-        )
-    }) {
+    // All successful exits have the same result kind. Distinct reference
+    // exits can name different physical slots even with identical types.
+    let result = body.blocks.iter().find_map(|block| match block.terminator {
+        ScalarTerminator::Return { value, .. } => Some(value),
+        _ => None,
+    });
+    let mut pc = code;
+    if matches!(result, Some(JitSlot::Scalar(_))) {
         b.ins().store(MemFlagsData::trusted(), bits, out, 0);
+    } else if !core.framed() && matches!(result, Some(JitSlot::Root(_))) {
+        let base = root_bank(&mut b, ctx);
+        let home = b.ins().uextend(types::I64, high);
+        let offset = b.ins().ishl_imm_u(home, 3);
+        let address = b.ins().iadd(base, offset);
+        b.ins().store(MemFlagsData::trusted(), bits, address, 0);
+        pc = b.ins().band_imm_u(code, i64::from(u32::MAX));
     }
     // Runtime can observe the caller again. A successful core may have
     // borrowed this entire suffix for a chain of private children.
@@ -284,7 +301,7 @@ pub(super) fn adapter(
         let roots = root_bank(&mut b, ctx);
         banks::clear_words(&mut b, roots, banks::root_window(body, pointer)?)?;
     }
-    publish(&mut b, ctx, code);
+    publish(&mut b, ctx, pc);
     b.seal_all_blocks();
     b.finalize(module.target_config());
     let wrapper = emit(module, context, id, output, Part::Adapter)?;

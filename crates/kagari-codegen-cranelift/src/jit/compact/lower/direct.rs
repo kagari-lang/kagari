@@ -334,7 +334,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         // A leaf can fail only with a scalar trap. Preserve the actual
         // parent for publication and send the child's origin on this exit.
-        let failed = abi::status(&mut self.builder, terminal);
+        let failed = abi::leaf_failed(&mut self.builder, terminal);
         let fault = self.miss_block();
         let done = self.builder.create_block();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
@@ -369,14 +369,17 @@ impl BodyLowering<'_> {
         let origin = self.builder.ins().select(bits, rebased, origin);
         if binding.is_some() {
             // A retained invocation has no pending ancestors.
-            self.return_failure(failed, origin);
+            let status = abi::high_word(&mut self.builder, terminal);
+            self.return_failure(status, origin);
         } else {
             self.finish_child(site.pc, terminal, origin)?;
             self.builder.ins().jump(done, &[]);
         }
         self.builder.switch_to_block(done);
-        if let JitSlot::Scalar(dst) = site.result {
-            self.write_bits(dst, bits)?;
+        match site.result {
+            JitSlot::Empty => {}
+            JitSlot::Scalar(dst) => self.write_bits(dst, bits)?,
+            JitSlot::Root(dst) => self.store_root(dst, bits)?,
         }
         self.retire_staged()
     }
@@ -391,7 +394,7 @@ impl BodyLowering<'_> {
         let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
         // A stateful transfer consumed the chain. Only an unpublished
         // success can pop a PC and resume with the saved root base.
-        let status = abi::status(&mut self.builder, terminal);
+        let status = abi::high_word(&mut self.builder, terminal);
         let failed = self.builder.ins().icmp_imm_u(IntCC::NotEqual, status, 0);
         let published = self.builder.ins().icmp_imm_u(IntCC::Equal, pending, 0);
         let finish = self.builder.ins().bor(failed, published);

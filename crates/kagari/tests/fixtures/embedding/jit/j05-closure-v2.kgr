@@ -32,11 +32,16 @@ static var TRACE: Result<i32, i32> = Ok(0);
 
 static var SAVED: Option<fn(i32) -> String> = None;
 
+fn choose(first: Key, second: Key) -> Key {
+    second
+}
+
 fn adjustment(key: Key) -> i32 {
     key.offset
 }
 
 pub fn save(salt: i32) {
+    val first = Key { value: salt, offset: 1 };
     val key = Some(Key { value: salt, offset: 0 });
     SAVED = Some(
         |divisor: i32| {
@@ -45,7 +50,7 @@ pub fn save(salt: i32) {
             };
             val text = "fresh-v2";
             value.hash();
-            current(divisor + adjustment(value));
+            current(divisor + adjustment(choose(first, value)));
             text
         }
     );
