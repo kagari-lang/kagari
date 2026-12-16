@@ -645,6 +645,32 @@ scalar_cfg_reaches_switch_arms cases passed. Scoped graphs and local
 gates passed. The sema graph issue, production integration, Windows
 execution and CI remain open.
 
+### LA02 installation assumptions
+
+**Decision.** From scratch, keep update mode with the exact mounted image.
+A host may allow fallback for an interpreted entry that calls a compiled
+leaf. That says nothing about whether the leaf can assume fixed callees.
+Bind the mode to the DLL digest and carry it through the trusted loader.
+[One admission point](../crates/kagari-runtime/src/code.rs) now checks the
+pinned base before either draft construction or a verified builder. The
+previous two checks of the same immutable base are gone. Preserve polling
+before acquisition and after building, and the existing exact-base check
+at publication. No new check runs on script calls. Cranelift continues to
+produce Reloadable images. Rebuild disposable bundles with unchanged ABI
+and format identifiers.
+
+**Evidence.** Changing only Static to Reloadable fails before opening the
+library. With a verified native shim, both raw and callback updates fail
+with StaticAotUpdate before reading candidate input. The mixed entry still
+returns 37 with one interpreter and one AOT entry, and its scheduled run
+uses two interpreter frames. A Reloadable fallback still admits a real
+successor with a retained closure. Required entry still rejects raw
+updates. Focused Runtime admission, lineage, retained calls, source-free
+manifest, SDK digest with both cancellation settings and staged link
+cleanup tests passed. The loader-only SDK check, structure, format,
+workspace all-target Clippy and diff checks passed. The deployment builder,
+actual Windows host and full CI are separate evidence.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.

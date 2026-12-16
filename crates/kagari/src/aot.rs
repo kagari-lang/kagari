@@ -4,8 +4,9 @@ mod compact;
 pub use compact::AotBundle;
 
 use crate::{Engine, Program, Result as SdkResult};
+use blake3::Hasher;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::abi::native::NativeCodeOwner;
+use kagari_exec::{abi::native::NativeCodeOwner, native_bundle::UpdateMode};
 use libloading::Library;
 use std::{
     fs::File,
@@ -40,6 +41,17 @@ struct LibraryOwner {
 }
 
 impl NativeCodeOwner for LibraryOwner {}
+
+/// Bind the deployment assumption to the exact DLL before opening it.
+pub(crate) fn image_digest(updates: UpdateMode, image: &[u8]) -> [u8; 32] {
+    let mut digest = Hasher::new();
+    digest.update(match updates {
+        UpdateMode::Static => b"static\0",
+        UpdateMode::Reloadable => b"reloadable\0",
+    });
+    digest.update(image);
+    *digest.finalize().as_bytes()
+}
 
 pub(crate) fn check_cancel(cancel: &CancellationToken) -> Result<(), AotError> {
     cancel.check().map_err(|_| AotError("cancelled".into()))

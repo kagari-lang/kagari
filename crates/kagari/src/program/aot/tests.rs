@@ -1,7 +1,7 @@
 use super::{AotBuild, AotError, BUILD_CONTRACT};
 use crate::aot::TestDirectory;
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::native_bundle::{IMAGE_FILE, NativeBody, NativeBundleManifest};
+use kagari_exec::native_bundle::{IMAGE_FILE, NativeBody, NativeBundleManifest, UpdateMode};
 use std::fs;
 
 fn build() -> AotBuild {
@@ -10,6 +10,7 @@ fn build() -> AotBuild {
         bytecode: vec![3, 4],
         manifest: NativeBundleManifest::new(
             BUILD_CONTRACT,
+            UpdateMode::Reloadable,
             [0; 32],
             vec![
                 NativeBody {

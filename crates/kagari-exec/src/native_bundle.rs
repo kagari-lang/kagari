@@ -36,6 +36,15 @@ pub struct NativeBody {
     pub code_bytes: u32,
 }
 
+/// Which script bindings the producer can assume for the life of this image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpdateMode {
+    /// The installation accepts no successors.
+    Static,
+    /// Ordinary calls select the adopted implementation.
+    Reloadable,
+}
+
 /// Metadata for one image and its complete bytecode product. The bodies are
 /// sorted by function slot and may cover only a subset of the program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +61,7 @@ pub struct NativeBundleManifest {
     pub target: String,
     /// Execution cancellation policy of the native-code producer.
     pub cancellation: bool,
+    pub updates: UpdateMode,
     pub bytecode_digest: [u8; 32],
     pub image_digest: [u8; 32],
     #[serde(deserialize_with = "decode_limits::functions")]
@@ -61,7 +71,12 @@ pub struct NativeBundleManifest {
 impl NativeBundleManifest {
     /// Prepare fixed deployment metadata without sorting or admitting bodies.
     /// The publisher fills `image_digest` after linking the image.
-    pub fn new(build_contract: &str, bytecode_digest: [u8; 32], bodies: Vec<NativeBody>) -> Self {
+    pub fn new(
+        build_contract: &str,
+        updates: UpdateMode,
+        bytecode_digest: [u8; 32],
+        bodies: Vec<NativeBody>,
+    ) -> Self {
         Self {
             magic: MAGIC,
             format: FORMAT,
@@ -70,6 +85,7 @@ impl NativeBundleManifest {
             helper_abi: KAGARI_RUNTIME_HELPER_ABI_VERSION.into(),
             target: TARGET.into(),
             cancellation: EXECUTION_CANCELLATION,
+            updates,
             bytecode_digest,
             image_digest: [0; 32],
             bodies,

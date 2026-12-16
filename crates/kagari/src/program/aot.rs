@@ -1,5 +1,5 @@
 //! Prepare and atomically publish a trusted Windows x64 deployment bundle.
-use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, read_bounded};
+use crate::aot::{AotError, BUILD_CONTRACT, check_cancel, image_digest, read_bounded};
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
@@ -15,7 +15,7 @@ use kagari_exec::{
     ids::FunctionRef,
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, NativeBody,
-        NativeBundleManifest, symbol,
+        NativeBundleManifest, UpdateMode, symbol,
     },
 };
 use std::{
@@ -90,8 +90,12 @@ impl AotBuild {
         let bytecode = artifact
             .to_bytes(cancel)
             .map_err(|error| AotError(error.to_string()))?;
-        let manifest =
-            NativeBundleManifest::new(BUILD_CONTRACT, *hash(&bytecode).as_bytes(), bodies);
+        let manifest = NativeBundleManifest::new(
+            BUILD_CONTRACT,
+            UpdateMode::Reloadable,
+            *hash(&bytecode).as_bytes(),
+            bodies,
+        );
         bundle::validate_manifest(&manifest, BUILD_CONTRACT)
             .map_err(|error| AotError(error.to_string()))?;
         Ok(Some(Self {
@@ -154,7 +158,7 @@ impl AotBuild {
                 return Err(AotError("linker emitted an empty image".into()));
             }
             let mut manifest = self.manifest;
-            manifest.image_digest = *hash(&image_bytes).as_bytes();
+            manifest.image_digest = image_digest(manifest.updates, &image_bytes);
             fs::write(staging.join(BYTECODE_FILE), &self.bytecode)?;
             let manifest = bundle::encode_manifest(&manifest, BUILD_CONTRACT)
                 .map_err(|error| AotError(error.to_string()))?;
@@ -206,5 +210,5 @@ fn link_dll(object: &Path, exports: &Path, image: &Path) -> Result<(), AotError>
 
 static NEXT_STAGING: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(all(test, feature = "source", windows))]
+#[cfg(all(test, feature = "source"))]
 mod tests;

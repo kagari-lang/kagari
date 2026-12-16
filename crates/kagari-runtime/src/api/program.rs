@@ -370,10 +370,7 @@ impl SharedProgram {
         build: impl FnOnce(&DemandEnvelope, &[NamedDeclaration]) -> Result<VerifiedCompactProgram, E>,
     ) -> Result<Update, E> {
         let base = self.publication.committed();
-        base.check_successor(cancel)?;
-        let (demands, headers) = base.retained_requirements();
-        let verified = build(demands, headers)?;
-        Ok(Update(base.prepare_verified_successor(verified, cancel)?))
+        base.prepare_verified_successor(cancel, build).map(Update)
     }
 
     /// Publish only against the exact base used to prepare the update. A stale

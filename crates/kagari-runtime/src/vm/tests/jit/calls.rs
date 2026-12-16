@@ -27,7 +27,7 @@ use kagari_types::{
 
 use crate::{
     code::{
-        Bindings, BodyIndex, CodeLease, StagedProgram,
+        Bindings, BodyIndex, CodeLease, LinkError, StagedProgram,
         tests::{add_body, emit, empty_product, verify},
     },
     compact::jit::{JitPreparation, JitPreparationConfig, JitPreparationError},
@@ -444,7 +444,7 @@ fn retained_native_calls_keep_exact_helper_current_self_and_transactional_admiss
         let shared = SharedProgram::new(staged);
         let current = shared
             .committed()
-            .prepare_verified_successor(replacement, &cancel)
+            .prepare_verified_successor::<LinkError>(&cancel, |_, _| Ok(replacement))
             .unwrap();
         assert_eq!(current.function_ref(&identity), Some(slot));
         assert_ne!(current.image.body_index(slot).unwrap(), old_body);

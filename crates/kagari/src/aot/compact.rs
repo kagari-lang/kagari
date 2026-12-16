@@ -1,6 +1,7 @@
 //! Compiler-free loading and admission of an exact trusted Compact bundle.
 use super::{
-    AotError, AotPolicy, BUILD_CONTRACT, LibraryOwner, check_cancel, load_library, read_bounded,
+    AotError, AotPolicy, BUILD_CONTRACT, LibraryOwner, check_cancel, image_digest, load_library,
+    read_bounded,
 };
 use blake3::hash;
 use kagari_base::cancellation::CancellationToken;
@@ -14,7 +15,7 @@ use kagari_exec::{
     jit::{JitEntry, JitEntryFn, JitImage},
     native_bundle::{
         BYTECODE_FILE, IMAGE_FILE, MANIFEST_FILE, MAX_IMAGE_BYTES, MAX_MANIFEST_BYTES,
-        NativeBundleManifest, symbol,
+        NativeBundleManifest, UpdateMode, symbol,
     },
 };
 use kagari_runtime::compact::{AotAdmissionError, Engine, Program};
@@ -26,6 +27,7 @@ use std::{path::Path, sync::Arc};
 pub struct AotBundle {
     artifact: CompactArtifact,
     image: JitImage,
+    updates: UpdateMode,
 }
 
 impl AotBundle {
@@ -34,7 +36,7 @@ impl AotBundle {
     ///
     /// # Safety
     /// The caller must trust the native producer and dependencies to uphold the
-    /// exact body semantics, stack bounds and native ABI without unwinding. The
+    /// update mode, exact body semantics, stack bounds and native ABI without unwinding. The
     /// absolute deployment directory and dependencies must remain immutable,
     /// including path resolution, through verification and all retained uses.
     /// Digests do not authenticate a publisher. The OS can execute initialization
@@ -87,7 +89,11 @@ impl AotBundle {
         // SAFETY: every entry passed exact-body verification and keeps the
         // immutable DLL alive through this single owner.
         let image = unsafe { JitImage::new(entries, Arc::new(LibraryOwner { _library: library })) };
-        Ok(Self { artifact, image })
+        Ok(Self {
+            artifact,
+            image,
+            updates: manifest.updates,
+        })
     }
 
     pub fn artifact(&self) -> &CompactArtifact {
@@ -107,6 +113,7 @@ impl AotBundle {
             engine.link_aot(
                 program,
                 self.image,
+                self.updates,
                 policy == AotPolicy::RequireEntry,
                 cancel,
             )
@@ -134,7 +141,7 @@ fn verify_deployment(
     }
     check_cancel(cancel)?;
     let image = read_bounded(&directory.join(IMAGE_FILE), MAX_IMAGE_BYTES)?;
-    if image.is_empty() || hash(&image).as_bytes() != &manifest.image_digest {
+    if image.is_empty() || image_digest(manifest.updates, &image) != manifest.image_digest {
         return Err(AotError(
             "bundle image is empty or its digest differs".into(),
         ));
