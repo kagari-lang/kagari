@@ -6,7 +6,7 @@ use kagari_bytecode::{
     evidence::project_evidence,
     native::jit::{self, CallPolicy},
     verify::VerifiedCompactProgram,
-    word::{Opcode, Operands, encode},
+    word::{Opcode, Operands, ResultSlot, encode},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -667,4 +667,99 @@ fn expanded_meter_requires_private_field_uses_without_a_stateful_transfer() {
     let mut roomy = program.runtime(Default::default());
     assert_eq!(roomy.call(across, (3,)).unwrap(), 9 + 17 + 12);
     assert_eq!(roomy.call(identity, (3,)).unwrap(), 7);
+}
+
+#[test]
+fn field_reuse_requires_the_live_value_and_the_same_receiver() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/async/selected-effects.kgr");
+    let cancel = CancellationToken::default();
+    let product = compile("memory:///selected-effects.kgr", SOURCE, &cancel);
+    let id = function_ref(&product, "score");
+    let check = |product: &VerifiedCompactProgram, eligible: bool| {
+        for policy in [CallPolicy::Canonical, CallPolicy::Inline] {
+            let body = jit::project(product, id, policy, &cancel).unwrap().unwrap();
+            let reads = body
+                .blocks
+                .iter()
+                .flat_map(|b| &b.instructions)
+                .filter_map(|op| match op {
+                    JitInstruction::Field {
+                        transfer: Transfer::ReadScalar(dst),
+                        prior,
+                        ..
+                    } => Some((*dst, *prior)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let [(first, None), (_, prior)] = reads[..] else {
+                panic!("both field reads must remain available")
+            };
+            assert_eq!(prior, eligible.then_some(first));
+        }
+    };
+    check(&product, true);
+    let ops = product.instructions(id).unwrap();
+    let [first, _, _, call, after, add, ..] = ops else {
+        panic!("missing score sequence")
+    };
+    let Operands::AggregateRead {
+        receiver,
+        dst,
+        layout,
+        member,
+    } = first.operands
+    else {
+        panic!("first read")
+    };
+    let Operands::CallDirect {
+        result: ResultSlot::Scalar(result),
+        ..
+    } = call.operands
+    else {
+        panic!("helper")
+    };
+    let Operands::Abc { a, b, c } = add.operands else {
+        panic!("sum")
+    };
+    assert_eq!(b, dst);
+    assert_eq!(after.opcode, Opcode::GetStructFieldScalar);
+    // The first read may legally target the result home if the sum
+    // consumes x instead. The call now kills that previously read value.
+    let mut recycled = product.program().clone();
+    let words = &mut recycled.functions[id.index()].words;
+    let read = encode(
+        first.opcode,
+        Operands::AggregateRead {
+            receiver,
+            dst: result,
+            layout,
+            member,
+        },
+    )
+    .unwrap();
+    words[first.start_pc..first.next_pc].copy_from_slice(read.as_words());
+    words[add.start_pc] = encode(Opcode::AddI32, Operands::Abc { a, b: 0, c })
+        .unwrap()
+        .as_words()[0];
+    project_evidence(&mut recycled, &cancel).unwrap();
+    let recycled = VerifiedCompactProgram::new(recycled, &cancel).unwrap();
+    check(&recycled, false);
+    let other = SOURCE.replace("val after = p.hp;", "val after = enemy.hp;");
+    let other = compile("memory:///selected-effects.kgr", &other, &cancel);
+    check(&other, false);
+    // An edge entering the call may bypass the first load entirely.
+    let join = SOURCE.replacen(
+        "val before = p.hp;",
+        "val before = if x == 2 { x } else { p.hp };",
+        1,
+    );
+    let join = compile("memory:///selected-effects.kgr", &join, &cancel);
+    check(&join, false);
+    for (product, expected) in [(recycled, 2 + 7 + 3), (other, 7 + 9 + 3), (join, 2 + 7 + 3)] {
+        let program = link_jit(product, &cancel);
+        let run = program.bind::<(bool, i32), i32>("run").unwrap();
+        let mut actor = program.runtime(Default::default());
+        assert_eq!(actor.call(run, (false, 2)).unwrap(), expected);
+        assert_ne!(actor.jit_entries(), 0);
+    }
 }

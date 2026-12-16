@@ -355,6 +355,9 @@ impl Projection<'_> {
                 if let JitInstruction::Call(call) = projected {
                     projected = self.plan_call(index, call, &mut instructions, &mut budget);
                 }
+                if let JitInstruction::Field { ref mut prior, .. } = projected {
+                    *prior = self.program.reused_scalar(self.id, index);
+                }
                 indexed |= matches!(projected, JitInstruction::Array { .. });
                 self.definitions.instruction(&mut projected);
                 let binding = self.binding(instruction.start_pc, &projected);

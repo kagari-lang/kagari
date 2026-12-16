@@ -360,7 +360,7 @@ impl<'a> BodyLowering<'a> {
                         site
                     }
                     _ => {
-                        self.instruction(op, cancel)?;
+                        self.instruction(op, block.instructions[..position].last(), cancel)?;
                         continue;
                     }
                 };

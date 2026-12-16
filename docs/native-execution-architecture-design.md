@@ -5361,6 +5361,80 @@ Focused verifier projection, shared guards, tiering, native calls,
 origins, cancellation (both latches), counted SDK CFG and no-replay
 cases passed. Local gates passed. CI retains broader suites and targets.
 
+### NA05 selected helper and the second field read
+
+**Decision.** From scratch, give the verifier the product-local memory
+fact. MIR cannot promise which ordinary implementation will run.
+[LLVM 21.1 memory dependence](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Analysis/MemoryDependenceAnalysis.cpp#L564-L593)
+uses ModRef to distinguish a clobber from a read for
+[load elimination](https://github.com/llvm/llvm-project/blob/llvmorg-21.1.0/llvm/lib/Transforms/Scalar/GVN.cpp#L2062-L2110).
+Kagari needs a selected implementation as well. A complete verified
+scalar expression can trap but cannot modify the heap or call out.
+Keep the first read, direct call and original second read in one
+verified block. Only outgoing moves may intervene before the call.
+Match the same receiver, layout and field, excluding a source home
+overwritten by the result. Record this conditional use once. No KBC,
+MIR or limit change. The native transfer class is independent.
+
+VM link marks the call and uses the field record's unused lane C for
+the earlier scalar. Only successful current substitution can copy it
+to B and continue past that record. A miss, observation, alternate
+entry or retained frame keeps the normal read. A successor proves
+its own transitive summaries. Both native projection policies rename
+the optional operand to SSA. A nested direct expansion, a terminal
+expansion or a reserved direct edge binds the original target.
+General entries and returning misses reload, without replay.
+Group the VM scalar and unit actions at their operand owner.
+
+**Checks.** The [source-free scheduler case](../crates/kagari/tests/fixtures/embedding/async/selected-effects.kgr)
+returns 17 and preserves the overflow at calculate word zero. After
+publishing a write of 19 followed by 4096 array allocations under
+32 KiB, fresh alias/distinct return 29/17. A retained closure and
+a real Waiting → Idle continuation keep their old expression and
+also return 29. Checked VM, counted JIT and cancellation builds passed.
+Both projections preserve the first definition only when eligible.
+A recycled destination, a different receiver and a bypass edge
+execute the original reads. The Host test includes a reentrant write.
+Focused no-replay, pending roots, scalar publication, fixture format
+and local gates passed. CI retains other platforms and full suites.
+
+**Measurement.** Same M1 Max and Rust as [guarded reads](#na05-guarded-stable-loop-reads).
+Use score from the fixture as a synchronous kernel with a single
+i32 wrapper creating one Player and passing it twice. One stripped
+checked Release artifact (1310 bytes) compiled once before timing,
+same source lowering on both sides. Against `9a453aed1`, ten alternating
+pairs of fresh Release processes, warm files, one driver, cancellation
+off. KBC reads at 0 and 6 surround call 4. In a separate instrumented
+build, increment a process-local counter after the AArch64 scalar
+field handler's checks. Across 1024 calls each, backend observation
+off/on/off counted 1024/2048/1024 loads, zero JIT entries and 3072
+observed interpreted entries. Remove the probe before timing.
+Medians with three warmups and eleven batches of 8192 calls including
+allocation, VM 139 → 139 ns, decode/verify 179 → 176 µs, VM link
+79 → 75 µs, driver peak RSS 14.83 MB both. JIT link including
+compilation 1.039 → 1.019 ms, peak RSS 16.82 → 16.70 MB.
+
+Hand Cranelift with one player address, checked x+1 and two checked
+adds, separate status per fault, produced 104/100 bytes for reload/copy
+at None. SpeedAndSize folded both to identical 100 bytes. The current
+Kagari body loses the second load at 0x24 and uses adds with the same
+register twice, 140 → 136 bytes. The general body retains both reads
+and 380 bytes. The expanded wrapper is 408 → 404 bytes.
+
+**Open costs.** Fixed invocation JIT 95 → 106 ns, paired 1.094–1.116.
+The same interference appears with a different receiver slot holding
+the same object (95 → 106) and even x+15 alone (98 → 117). Appending
+an unused argument of 0..1920 bytes in steps of 128 changes the kernel
+medians to 95 → 94.5 ns, with candidate samples up to 128 ns. No
+speedup claim. The Rust dispatcher reserves 560 → 592 stack bytes
+even on the native path. Separate backend selection from interpreter
+execution and probe layout sensitivity without tuning alignment.
+Four paired collection runs show JIT/VM ratios of 1.002/1.023 for
+full map_chain, 1.011/1.046 for replace, 1.002/1.015 for full map_std
+and 0.947/1.024 for reserved vec_std. Carry the cumulative VM cost.
+The same eight micro KBCs retained 422036 native bytes, with total
+preparation medians of 251.32 and 251.80 ms.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

@@ -135,6 +135,18 @@ impl Plan {
         Some(&self.calls[index].1)
     }
 
+    /// A returning miss may have called a successor implementation.
+    pub(super) fn binds_direct(&self, previous: Option<&JitInstruction>, expanded: bool) -> bool {
+        let Some(JitInstruction::Direct(site)) = previous else {
+            return false;
+        };
+        expanded
+            || matches!(
+                self.route(site),
+                Some(Call::Terminal(_) | Call::Machine(_, Admission::Reserved, _))
+            )
+    }
+
     pub(super) fn reserved_children(&self) -> impl Iterator<Item = usize> + '_ {
         self.calls.iter().filter_map(|&((_, child), ref route)| {
             matches!(route, Call::Machine(_, Admission::Reserved, _)).then_some(child)

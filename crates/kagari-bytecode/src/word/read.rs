@@ -320,6 +320,8 @@ pub enum Dispatch {
     DivF64,
     /// Substitution is available under the current image only.
     InlineCall,
+    /// On a successful current scalar substitution, copy the next read.
+    InlineCallAndCopy,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -360,7 +362,7 @@ impl PreparedInstruction {
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
-            Dispatch::InlineCall => Opcode::CallDirect,
+            Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
             _ => Opcode::NumericBinary,
         }
     }
@@ -463,6 +465,13 @@ impl PreparedInstruction {
     pub fn direct_result(self) -> Option<ResultSlot> {
         let extension = Extension(CompactOp(self.payload & !PREPARED_SELF_TAIL));
         result_slot(extension.function_flags(), self.c())
+    }
+
+    /// Use the reserved C lane of a scalar field read to identify
+    /// its earlier result. Original field execution ignores this lane.
+    pub fn set_field_source(&mut self, source: u16) {
+        debug_assert_eq!(self.opcode(), Opcode::GetStructFieldScalar);
+        self.c = source;
     }
 
     /// Attach the verifier's self-tail certificate at link time.

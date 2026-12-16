@@ -44,7 +44,7 @@ use kagari_exec::{
     },
     jit::{
         CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, JumpKind,
-        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator,
+        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
         origins::{Part, Position, Transition},
     },
     operations::LoopPredicate,
@@ -431,14 +431,21 @@ impl<'a> BodyLowering<'a> {
         }
     }
 
+    fn copy_scalar(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
+        let (ty, value) = self.read(src)?;
+        self.write(dst, ty, value)
+    }
+
     fn instructions(
         &mut self,
         ops: &[JitInstruction],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        let mut previous = None;
         for instruction in ops {
             check_cancel(cancel)?;
-            self.instruction(instruction, cancel)?;
+            self.instruction(instruction, previous, cancel)?;
+            previous = Some(instruction);
             self.consumed(instruction);
         }
         Ok(())
@@ -447,6 +454,7 @@ impl<'a> BodyLowering<'a> {
     fn instruction(
         &mut self,
         instruction: &JitInstruction,
+        previous: Option<&JitInstruction>,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match *instruction {
@@ -459,9 +467,15 @@ impl<'a> BodyLowering<'a> {
                 let value = abi::unpack_scalar(&mut self.builder, ty, bits)?;
                 self.write(dst, ty, value)?;
             }
-            JitInstruction::Copy { dst, src } => {
-                let (ty, value) = self.read(src)?;
-                self.write(dst, ty, value)?;
+            JitInstruction::Copy { dst, src } => self.copy_scalar(dst, src)?,
+            // A nested direct call in an expanded region always executes
+            // the selected child. Top-level misses may call a successor.
+            JitInstruction::Field {
+                transfer: Transfer::ReadScalar(dst),
+                prior: Some(src),
+                ..
+            } if self.plan.binds_direct(previous, self.region.is_some()) => {
+                self.copy_scalar(dst, src)?;
             }
             JitInstruction::Hash { dst, src, kind } => {
                 let tag = self.builder.ins().iconst(types::I64, kind as i64);
@@ -506,6 +520,7 @@ impl<'a> BodyLowering<'a> {
                 receiver,
                 layout,
                 transfer,
+                ..
             } => self.field(pc, receiver, layout, transfer)?,
             JitInstruction::CopyRoot { dst, src } => self.copy_root(dst, src)?,
             JitInstruction::StageRoot { dst, src } => self.stage_copy(dst, src)?,

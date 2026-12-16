@@ -216,6 +216,7 @@ pub struct VerifiedCompactProgram {
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
+    field_reuses: Vec<inline::FieldReuse>,
     reference_facts: Vec<(u32, u32, ReferenceFact)>,
     flow: Vec<flow::VerifiedFlow>,
     owners: Vec<ModuleRef>,
@@ -238,6 +239,8 @@ pub struct VerifiedCompactParts {
     pub decoded: Vec<Vec<DecodedInstruction>>,
     /// Receiver sources in function and instruction order. No wire metadata.
     pub known_receivers: Vec<KnownReceiver>,
+    /// Conditional scalar forwarding in function and decoded call order.
+    pub field_reuses: Vec<inline::FieldReuse>,
     /// Owning module of each program-wide `FunctionRef`.
     pub owners: Vec<ModuleRef>,
     /// Per module and vtable index, the exact checked interface application.
@@ -364,10 +367,12 @@ impl VerifiedCompactProgram {
             .collect::<Result<_, _>>()
             .map_err(|_| VerifyError::Cancelled)?;
         let inline_targets = inline::derive(&program, &owners, &decoded, &closures, cancel)?;
+        let field_reuses = inline::field_reuses(&flow, &decoded, &inline_targets, cancel)?;
         budget.check()?;
         checks.commit();
         Ok(Self {
             inline_targets,
+            field_reuses,
             layouts,
             program,
             decoded,
@@ -384,6 +389,16 @@ impl VerifiedCompactProgram {
 
     pub(crate) fn flow(&self, id: FunctionRef) -> &flow::VerifiedFlow {
         &self.flow[id.index()]
+    }
+
+    pub(crate) fn reused_scalar(&self, id: FunctionRef, read: usize) -> Option<u32> {
+        let index = self
+            .field_reuses
+            .binary_search_by_key(&(id.index(), read), |site| {
+                (site.function.index(), site.call as usize + 1)
+            })
+            .ok()?;
+        Some(u32::from(self.field_reuses[index].source))
     }
 
     pub(crate) fn reference_fact(&self, id: FunctionRef, pc: u32) -> Option<ReferenceFact> {
@@ -407,6 +422,7 @@ impl VerifiedCompactProgram {
             layouts: self.layouts,
             decoded: self.decoded,
             known_receivers: self.known_receivers,
+            field_reuses: self.field_reuses,
             owners: self.owners,
             vtable_abis: self.vtable_abis,
             closures: self.closures,

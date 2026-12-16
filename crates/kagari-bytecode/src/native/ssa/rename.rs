@@ -146,9 +146,15 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
             access(transfer, names);
         }
         JitInstruction::Field {
-            receiver, transfer, ..
+            receiver,
+            transfer,
+            prior,
+            ..
         } => {
             names.root(receiver);
+            if let Some(source) = prior {
+                names.read(source);
+            }
             access(transfer, names);
         }
         JitInstruction::Call(site) => {

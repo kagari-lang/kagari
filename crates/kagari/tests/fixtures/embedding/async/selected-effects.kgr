@@ -1,0 +1,48 @@
+use core::future::Future;
+
+struct Player {
+    var hp: i32
+}
+
+fn calculate(enemy: Player, x: i32) -> i32 {
+    x + 1
+}
+
+fn score(p: Player, enemy: Player, x: i32) -> i32 {
+    val before = p.hp;
+    val d = calculate(enemy, x);
+    val after = p.hp;
+    before + after + d
+}
+
+fn make() -> fn(Player, i32) -> i32 {
+    |p: Player, x: i32| {
+        val before = p.hp;
+        val d = calculate(p, x);
+        before + p.hp + d
+    }
+}
+
+static val SAVED: fn(Player, i32) -> i32 = make();
+
+pub fn saved() -> i32 {
+    SAVED(Player { hp: 7 }, 2)
+}
+
+pub fn run(alias: bool, x: i32) -> i32 {
+    val p = Player { hp: 7 };
+    val enemy = if alias {
+        p
+    } else {
+        Player { hp: 9 }
+    };
+    score(p, enemy, x)
+}
+
+pub async fn parked(input: Future<i32>) -> i32 {
+    val p = Player { hp: 7 };
+    val x = input.await;
+    val before = p.hp;
+    val d = calculate(p, x);
+    before + p.hp + d
+}

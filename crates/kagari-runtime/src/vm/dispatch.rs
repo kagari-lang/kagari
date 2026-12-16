@@ -364,7 +364,7 @@ impl Execution<'_> {
                             body.suffix(body.switch_target(instruction, scalars!(instruction.a())));
                         continue;
                     }
-                    Dispatch::InlineCall | Word(CallDirect) => {
+                    Dispatch::InlineCall | Dispatch::InlineCallAndCopy | Word(CallDirect) => {
                         let caller = self.publish_pc(pc);
                         poll!({});
                         let slot =
@@ -399,7 +399,7 @@ impl Execution<'_> {
                                 break 'direct None;
                             };
                             let handoff = CallHandoff::new(body, caller, bases);
-                            if instruction.dispatch == Dispatch::InlineCall
+                            if instruction.dispatch != Word(CallDirect)
                                 && batch
                                 && !observing
                                 && !native_enabled
@@ -414,7 +414,18 @@ impl Execution<'_> {
                                         ) {
                                             registers = self.scratch.registers(frame);
                                             registers.scalars[dst as usize] = bits;
-                                            suffix = remaining;
+                                            suffix = if instruction.dispatch
+                                                == Dispatch::InlineCallAndCopy
+                                            {
+                                                let (read, rest) = remaining
+                                                    .split_first()
+                                                    .expect("proved field read");
+                                                registers.scalars[read.b() as usize] =
+                                                    registers.scalars[read.c() as usize];
+                                                rest
+                                            } else {
+                                                remaining
+                                            };
                                             continue 'dispatch;
                                         }
                                     }

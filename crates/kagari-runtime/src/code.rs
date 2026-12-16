@@ -55,7 +55,7 @@ use self::{
     entry::{CollectionBindings, EntryLink},
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
-    inline::ScalarAction,
+    inline::InlineAction,
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
         methods::MethodTable,
@@ -638,6 +638,7 @@ impl StagedProgram {
             owners,
             vtable_abis,
             known_receivers,
+            field_reuses,
             closures,
             park_liveness,
             self_tail_calls,
@@ -768,6 +769,7 @@ impl StagedProgram {
             &mut bodies,
             &active_funcs,
             &known_receivers,
+            &field_reuses,
             &interfaces,
             cancel,
         )?;
@@ -982,19 +984,6 @@ impl ExecPc {
 pub(super) struct ClosureSite {
     pub(super) ty: Ty,
     pub(super) exact: Option<BodyIndex>,
-}
-
-/// A whole scalar reduction or one verified normal exit. The field
-/// operation for either unit exit is the original entry instruction.
-#[derive(Debug)]
-pub(super) enum InlineAction {
-    Scalar(ScalarAction),
-    Store,
-    Conditional {
-        constant: u32,
-        operation: u32,
-        expected: bool,
-    },
 }
 
 /// Per-image physical frame contract and linked executable body.
@@ -1231,18 +1220,15 @@ impl PreparedFunc {
         }
 
         Ok(Self {
-            inline_action: inline_target
-                .and_then(ScalarAction::new)
-                .map(InlineAction::Scalar)
-                .or_else(|| {
-                    if body.is_async || closure.is_some() {
-                        None
-                    } else if store {
-                        Some(InlineAction::Store)
-                    } else {
-                        projection.conditional_exit()
-                    }
-                }),
+            inline_action: inline_target.and_then(InlineAction::scalar).or_else(|| {
+                if body.is_async || closure.is_some() {
+                    None
+                } else if store {
+                    Some(InlineAction::Store)
+                } else {
+                    projection.conditional_exit()
+                }
+            }),
             local_refs: body.refs.len(),
             local_scalars: body.scalars.len(),
             bank_extents: [

@@ -10,10 +10,20 @@ use kagari_exec::{
 };
 use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 
+/// A whole scalar reduction or one verified normal exit. The field
+/// operation for either unit exit is the original entry instruction.
 #[derive(Debug)]
-pub(crate) struct ScalarAction {
-    pub(crate) value: Value,
-    pub(crate) depth: u32,
+pub(crate) enum InlineAction {
+    Scalar {
+        value: Value,
+        depth: u32,
+    },
+    Store,
+    Conditional {
+        constant: u32,
+        operation: u32,
+        expected: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -38,8 +48,8 @@ pub(crate) enum Operand {
     Immediate(i32),
 }
 
-impl ScalarAction {
-    pub(super) fn new(target: InlineTarget) -> Option<Self> {
+impl InlineAction {
+    pub(super) fn scalar(target: InlineTarget) -> Option<Self> {
         let value = match target.value {
             ScalarExpr::Field { ordinal } => Value::Field(ordinal),
             ScalarExpr::Param(i) => Value::Param(i),
@@ -64,7 +74,7 @@ impl ScalarAction {
             ScalarExpr::Compute { steps, result } => Value::Sequence { steps, result },
             _ => return None,
         };
-        Some(Self {
+        Some(Self::Scalar {
             value,
             depth: target.depth,
         })

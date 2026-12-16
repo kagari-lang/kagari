@@ -277,6 +277,9 @@ pub enum JitInstruction {
         receiver: u32,
         layout: FieldLayout,
         transfer: Transfer,
+        /// Earlier scalar definition available only if the preceding
+        /// direct call executes its exact product-local implementation.
+        prior: Option<u32>,
     },
     /// Define a new local reference from the current value of another.
     CopyRoot {
