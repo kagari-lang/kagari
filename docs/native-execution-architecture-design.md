@@ -6603,6 +6603,28 @@ pair, seed, build settings, route and reproducer. Tests assert behavior
 and work independently of the remarks. Keep diagnostics out of KBC and
 off the production hot path when disabled.
 
+**Region diagnostics implemented, 2026-12-17.** With `jit-dump` enabled
+and `KAGARI_JIT_DUMP` set, the [projected body](../crates/kagari-codegen-cranelift/src/dump.rs)
+previously ended with the selected routes. A missing route did not
+explain its cause. [Planning](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+now also records the outer region decision per wire and word PC. Report
+guarded and forwarded calls separately, selections and growth on success,
+and remaining capacity against the 128 limit. Only report `growth_budget`
+if the same eligibility check succeeds with the original budget. This
+diagnostic replay never installs a decision. Other failures include
+dynamic receiver, missing body, cancellation poll, variable or argument
+constraints and a residual `region_ineligible`. A later machine call or
+partial path is a separate decision. Disabled builds omit the remarks.
+
+Enable `jit-entry-counts,kagari-codegen-cranelift/jit-dump` on the SDK
+`compact_jit` test. The forwarded expansion boundary, dynamic join and
+checked-use controls passed independently of their dumps. The two
+budget misses in the forwarded pair identified target 1, wire 2 at
+PC 391 or 383 with zero remaining. Four unresolved receiver sites were
+reported separately. Structure initially flagged a long diagnostic
+type path. The corrected structure check, formatting, workspace Clippy,
+dump-feature Clippy and diff checks passed.
+
 **Exit.** Each repaired failure has a repeatable positive assertion and
 an applicable counterexample. Verify that losing the intended optimization
 fails the check even when both answers remain correct. Record measured

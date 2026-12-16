@@ -8,7 +8,7 @@ use cranelift_module::{
 };
 use kagari_exec::jit::JitBody;
 use std::{
-    env,
+    env, fmt,
     fs::{self, OpenOptions},
     io::{self, Error, Write},
     path::PathBuf,
@@ -48,6 +48,10 @@ impl<'a> Recording<'a> {
         })
     }
 
+    pub(crate) fn enabled(&self) -> bool {
+        self.dir.is_some()
+    }
+
     pub(crate) fn body(
         &self,
         wire: usize,
@@ -55,15 +59,13 @@ impl<'a> Recording<'a> {
         entry: FuncId,
         general: Option<FuncId>,
         body: &JitBody,
-        routes: &[(usize, usize, Option<FuncId>)],
+        decisions: fmt::Arguments<'_>,
     ) -> io::Result<()> {
         if let Some(dir) = &self.dir {
             let id = core.unwrap_or(entry);
             fs::write(
                 dir.join(format!("{id:?}.projected")),
-                format!(
-                    "wire {wire} entry {entry:?} general {general:?}\n{body:#?}\nplanned {routes:?}\n"
-                ),
+                format!("wire {wire} entry {entry:?} general {general:?}\n{body:#?}\n{decisions}"),
             )?;
         }
         Ok(())

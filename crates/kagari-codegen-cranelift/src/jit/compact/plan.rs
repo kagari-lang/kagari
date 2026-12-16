@@ -18,6 +18,8 @@ use kagari_codegen::{
     },
     diagnostic::BackendCompileError,
 };
+#[cfg(feature = "jit-dump")]
+use kagari_exec::jit::CallTarget;
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
@@ -25,6 +27,8 @@ use kagari_exec::{
         JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator, Transfer,
     },
 };
+#[cfg(feature = "jit-dump")]
+use std::fmt::Write;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -95,6 +99,8 @@ pub(super) enum Expansion {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    #[cfg(feature = "jit-dump")]
+    pub(super) remarks: Option<String>,
     pub(super) direct_heap: bool,
     /// Only a linked current entry can receive a reservation callback.
     pub(super) may_reserve: bool,
@@ -213,11 +219,14 @@ pub(super) fn prepare(
     module: &mut impl Module,
     bodies: &[Option<JitBody>],
     cancel: &CancellationToken,
+    #[cfg(feature = "jit-dump")] record: bool,
 ) -> Result<Compilation, BackendCompileError> {
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
     let mut plans: Vec<_> = (0..bodies.len())
         .map(|_| Plan {
+            #[cfg(feature = "jit-dump")]
+            remarks: record.then(String::new),
             may_reserve: direct_heap,
             ..Plan::new(direct_heap)
         })
@@ -299,6 +308,19 @@ fn select_expansions<'a>(
             continue;
         }
         let (sites, dynamic) = match op {
+            #[cfg(feature = "jit-dump")]
+            JitInstruction::Call(site) if matches!(site.target, CallTarget::Closure(_)) => {
+                if let Some(log) = &mut plans[i].remarks {
+                    writeln!(
+                        log,
+                        "stage=plan rule=region wire={i} pc={} \
+                                outcome=missed reason=dynamic_receiver receiver={:?}",
+                        site.pc, site.target,
+                    )
+                    .unwrap();
+                }
+                continue;
+            }
             JitInstruction::Direct(site) => (slice::from_ref(site.as_ref()), false),
             JitInstruction::Dispatch(group) => (group.as_ref(), true),
             // Only the current entry may assume the installed adapter.
@@ -322,6 +344,16 @@ fn select_expansions<'a>(
                 continue;
             }
             let Some(Some(child)) = bodies.get(site.target) else {
+                #[cfg(feature = "jit-dump")]
+                if let Some(log) = &mut plans[i].remarks {
+                    writeln!(
+                        log,
+                        "stage=plan rule=region wire={i} pc={} target={} guarded={dynamic} \
+                         outcome=missed reason=missing_body",
+                        site.pc, site.target,
+                    )
+                    .unwrap();
+                }
                 plans[i].exposure = FrameExposure::DuringCall;
                 continue;
             };
@@ -329,14 +361,17 @@ fn select_expansions<'a>(
             // Neither a rejected candidate nor a shrinking one can fund
             // a larger expansion at another site.
             let mut budget = remaining + 1;
-            let bindings = if !dynamic && site.captures.is_none() {
-                plans[i]
-                    .summary
-                    .closures
-                    .bind(body, site, child, &plans[site.target].summary)
-            } else {
-                None
+            let bind = |plans: &[Plan]| {
+                if !dynamic && site.captures.is_none() {
+                    plans[i]
+                        .summary
+                        .closures
+                        .bind(body, site, child, &plans[site.target].summary)
+                } else {
+                    None
+                }
             };
+            let bindings = bind(plans);
             if binding_pass != bindings.as_ref().is_some_and(Closures::has_bindings) {
                 continue;
             }
@@ -346,6 +381,21 @@ fn select_expansions<'a>(
             if !EXECUTION_CANCELLATION
                 && let Some(effects) = qualify(bodies, plans, site, bindings, &mut budget, None)
             {
+                #[cfg(feature = "jit-dump")]
+                if let Some(log) = &mut plans[i].remarks {
+                    writeln!(
+                        log,
+                        "stage=plan rule=region wire={i} pc={} target={} guarded={dynamic} \
+                                forwarded={binding_pass} \
+                                outcome=applied reason=qualified selected={} growth={} \
+                                available={remaining} limit={REGION_BUDGET}",
+                        site.pc,
+                        site.target,
+                        effects.selections.len(),
+                        remaining.saturating_sub(budget),
+                    )
+                    .unwrap();
+                }
                 remaining = remaining.min(budget);
                 let plan = &mut plans[i];
                 if effects.has_loop {
@@ -368,6 +418,36 @@ fn select_expansions<'a>(
             } else {
                 if EXECUTION_CANCELLATION {
                     plans[i].exposure = FrameExposure::DuringCall;
+                }
+                #[cfg(feature = "jit-dump")]
+                if plans[i].remarks.is_some() {
+                    // Replay only the pure eligibility check, never install
+                    // the result. A small remaining budget alone proves nothing.
+                    let mut full = REGION_BUDGET + 1;
+                    let reason = if EXECUTION_CANCELLATION {
+                        "cancellation_poll"
+                    } else if remaining < REGION_BUDGET
+                        && qualify(bodies, plans, site, bind(plans), &mut full, None).is_some()
+                    {
+                        "growth_budget"
+                    } else if plans[site.target].scalar_limit_exceeded {
+                        "scalar_limit"
+                    } else if site.args.roots != 0 && !site.args.deferred {
+                        "published_arguments"
+                    } else {
+                        "region_ineligible"
+                    };
+                    if let Some(log) = &mut plans[i].remarks {
+                        writeln!(
+                            log,
+                            "stage=plan rule=region wire={i} pc={} target={} guarded={dynamic} \
+                                forwarded={binding_pass} \
+                                outcome=missed reason={reason} \
+                                available={remaining} limit={REGION_BUDGET}",
+                            site.pc, site.target,
+                        )
+                        .unwrap();
+                    }
                 }
                 surviving.push((site, dynamic));
             }
