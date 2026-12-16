@@ -607,8 +607,8 @@ fn jit_retained_closure_uses_its_literal_and_helper_then_traps_in_current_body()
     };
     assert_eq!(
         actor.jit_entries() - before,
-        5,
-        "invoke, retained closure, retained helper, hash method, current"
+        counted_entries(4, 5),
+        "only current can bypass Runtime after the retained helper and hash method"
     );
     assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
     assert_eq!(error.to_string(), "integer division by zero");

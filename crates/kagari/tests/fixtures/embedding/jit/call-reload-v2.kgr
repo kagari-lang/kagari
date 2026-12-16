@@ -25,6 +25,8 @@ fn combine(left: i32, right: i32) -> i32 {
     left - right
 }
 
+static var CALLS: i32 = 0;
+
 pub fn through(left: i32, right: i32) -> i32 {
     combine(left, right)
 }

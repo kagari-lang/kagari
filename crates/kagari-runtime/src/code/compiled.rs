@@ -24,7 +24,7 @@ use crate::{
     vm::native::guard::GuardOperation,
 };
 
-use super::{BodyIndex, LinkError, PreparedFunc, native::NativeDispatch, poll};
+use super::{BodyIndex, LinkError, PreparedFunc, SlotPlan, native::NativeDispatch, poll};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NativeTier {
@@ -178,13 +178,16 @@ impl NativeDispatch {
         &self,
         projected: &mut [Option<JitBody>],
         bodies: &[PreparedFunc],
+        slots: &SlotPlan,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
         if !cfg!(all(target_pointer_width = "64", target_endian = "little")) {
             return Ok(());
         }
-        for (body, prepared) in projected.iter_mut().zip(bodies) {
+        for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
+            body.inherited =
+                slots.wire_to_stable[wire].is_some_and(|s| s.index() < slots.inherited);
             // Installed primitives replay the original call through the bank ABI.
             let banked = body.banked();
             // A pending child can return without visiting Runtime. Match
@@ -222,6 +225,11 @@ impl NativeDispatch {
                             if let Some(plan) = allocation(bodies, prepared, site) {
                                 *op = JitInstruction::Allocate(Box::new(plan));
                             }
+                        }
+                        // Only ordinary direct calls select the adopted slot.
+                        // Even a zero-capture closure has a defining image.
+                        JitInstruction::Direct(ref mut site) if site.captures.is_none() => {
+                            site.slot = slots.wire_to_stable[site.target];
                         }
                         JitInstruction::Dispatch(ref mut group) => {
                             for site in group {

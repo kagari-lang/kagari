@@ -31,6 +31,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
 
     let bodies = [
         Some(JitBody {
+            inherited: false,
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0), Scalar(1), Scalar(0)]),
                 operands: Box::new([2]),
@@ -79,6 +80,7 @@ fn compact_object_defines_sparse_exports_and_measures_native_text() {
         }),
         None,
         Some(JitBody {
+            inherited: false,
             ssa: NativeSsa::default(),
             overflow: Default::default(),
             slots: Vec::new(),

@@ -741,7 +741,7 @@ impl StagedProgram {
         let closure_tags = ClosureTags::link(previous, &projected, &mut bodies, cancel)?;
         natives
             .dispatch
-            .specialize(&mut projected, &bodies, cancel)?;
+            .specialize(&mut projected, &bodies, &slots, cancel)?;
         let (compiled, jit) = code.prepare(projected, wire_entry, cancel)?;
         let interface_slots = interface_link.finish();
 
@@ -820,6 +820,8 @@ impl StagedProgram {
 }
 
 struct SlotPlan {
+    /// Stable prefix addressable by callers from prior images.
+    inherited: usize,
     by_identity: FunctionSlots,
     wire_to_stable: Vec<Option<FunctionRef>>,
     stable_to_body: Vec<Option<BodyIndex>>,
@@ -835,8 +837,8 @@ impl SlotPlan {
         let count = program.functions.len();
         let mut by_identity = HashMap::with_capacity(count);
         let mut wire_to_stable = vec![None; count];
-        let mut stable_to_body =
-            vec![None; previous.map_or(0, |base| base.image.active_funcs.len())];
+        let inherited = previous.map_or(0, |base| base.image.active_funcs.len());
+        let mut stable_to_body = vec![None; inherited];
         let mut stable_slots = HashMap::with_capacity(stable_to_body.len());
         if let Some((base, plan)) = previous.zip(plan) {
             for (identity, &slot) in &base.reload.slots {
@@ -891,6 +893,7 @@ impl SlotPlan {
         }
         Ok(Self {
             by_identity,
+            inherited,
             wire_to_stable,
             stable_to_body,
         })

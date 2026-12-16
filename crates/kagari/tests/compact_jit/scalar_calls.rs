@@ -204,6 +204,7 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let at = trap.location().unwrap();
     assert_eq!(at.function(), &combine);
     assert_eq!(at.word_pc(), overflow_pc);
+    let original_epoch = at.epoch();
     assert_eq!(scalar.take_backend_observation().unwrap().jit, 2);
     assert_eq!(scalar.jit_entries(), 2);
     assert_eq!(
@@ -237,13 +238,16 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     assert_eq!(reader.call_with_cancel(saved_loop, (), &cancel).unwrap(), 3);
 
     let stale = program.prepare_update(draft, &cancel).unwrap();
-    let replacement = session
-        .check_file_replacement(&checked, URI.into(), RELOAD_V2.into(), &cancel)
-        .unwrap();
-    let update = session
-        .prepare_update(&program, &replacement, &lowering)
-        .unwrap();
-    program.publish(update).unwrap();
+    let publish = |text| {
+        let replacement = session
+            .check_file_replacement(&checked, URI.into(), text, &cancel)
+            .unwrap();
+        let update = session
+            .prepare_update(&program, &replacement, &lowering)
+            .unwrap();
+        program.publish(update).unwrap();
+    };
+    publish(RELOAD_V2.into());
     assert_eq!(
         actor.call_with_cancel(caller, (7, 2), &cancel).unwrap(),
         7280
@@ -260,9 +264,45 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     // body reverses its operands. Retaining the old helper would give 9.
     let mut fresh = program.runtime(Default::default());
     assert_eq!(fresh.call_with_cancel(saved, (7, 2), &cancel).unwrap(), -5);
+    // Only the new subtraction with the old operand order overflows.
+    // Observation keeps all four public frames as the diagnostic oracle.
+    let overflow = (i32::MAX, -1);
+    pinned.start_backend_observation();
+    let observed = pinned
+        .call_with_cancel(saved, overflow, &cancel)
+        .unwrap_err();
+    assert_eq!(pinned.take_backend_observation().unwrap().jit, 4);
+    let expected = observed.location().unwrap();
+    assert_eq!(expected.function(), &combine);
+    assert_eq!(expected.epoch(), original_epoch + 1);
+    let before = pinned.jit_entries();
+    let trap = pinned
+        .call_with_cancel(saved, overflow, &cancel)
+        .unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(trap.to_string(), "integer overflow");
+    let at = trap.location().unwrap();
+    assert_eq!(at.function(), &combine);
+    assert_eq!(at.image_id(), expected.image_id());
+    assert_eq!(at.word_pc(), expected.word_pc());
+    let source = at.source().unwrap();
+    assert_eq!(source.uri(), URI);
+    let span = source.span();
+    assert_eq!(
+        &RELOAD_V2[span.start as usize..span.end as usize],
+        "left - right"
+    );
+    // The current through body expands combine. A polled arithmetic
+    // summary must recover the original call to report a fault.
+    let entries = if EXECUTION_CANCELLATION {
+        4
+    } else {
+        counted_entries(2, 3)
+    };
+    assert_eq!(pinned.jit_entries() - before, entries);
     let before = pinned.jit_entries();
     assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 5);
-    assert_eq!(pinned.jit_entries() - before, 3);
+    assert_eq!(pinned.jit_entries() - before, counted_entries(2, 3));
 
     // The retained loop adds one billion then two billion. Replaying
     // the first increment would exit after one call. Reusing its argument
@@ -280,8 +320,8 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
     let at = trap.location().unwrap();
     assert_eq!(at.function(), &retained);
     assert_eq!(at.word_pc(), sum_pc);
-    // Wrapper, retained closure and two current helper calls.
-    assert_eq!(reader.jit_entries() - before, 4);
+    // Only the wrapper and retained closure need public entries.
+    assert_eq!(reader.jit_entries() - before, counted_entries(2, 4));
 
     assert_eq!(
         program.publish(stale).unwrap_err().kind(),
@@ -292,6 +332,30 @@ fn native_caller_snapshots_outgoing_arguments_and_selects_reloaded_callee() {
         7280
     );
     assert_eq!(actor.jit_entries(), 6);
+
+    // Keep the same v1 closure. The next through must enter Runtime,
+    // commit a static write once before trapping, and keep it on retry.
+    publish(RELOAD_V2.replace(
+        "combine(left, right)",
+        "CALLS += 1;\n    left - right + CALLS",
+    ));
+    let trap = pinned
+        .call_with_cancel(saved, overflow, &cancel)
+        .unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    let at = trap.location().unwrap();
+    assert_eq!(at.function(), &through);
+    assert_eq!(at.epoch(), original_epoch + 2);
+    let before = pinned.jit_entries();
+    assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 7);
+    assert_eq!(pinned.jit_entries() - before, 3);
+
+    // The same site can select a new pure body again. A stale subtraction
+    // gives 5 and a fresh closure would divide in the opposite order.
+    publish(RELOAD_V2.replace("left - right", "left / right"));
+    let before = pinned.jit_entries();
+    assert_eq!(pinned.call_with_cancel(saved, (7, 2), &cancel).unwrap(), 3);
+    assert_eq!(pinned.jit_entries() - before, counted_entries(2, 3));
 }
 
 #[test]

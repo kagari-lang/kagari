@@ -198,30 +198,32 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
     })
 }
 
-/// The helper has published the caller. Keep its PC at the call and
-/// resolve the selected child's dense index in that same lease.
+/// The physical caller owns the call PC, even in a retained body.
+/// An unframed child always executes in the adopted image.
 pub(super) fn private_trap(
     e: &mut Execution<'_>,
     site: JitTrapOrigin,
     word: usize,
 ) -> Result<FaultOrigin, Fault> {
-    let caller = e.scratch.frames.last_mut().ok_or(Fault::InvalidEntry)?;
-    let owner = &e.image.code;
+    let caller = *e.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
     let body = BodyIndex::new(site.body);
-    let (pc, call) = owner
+    let (pc, call) = e
+        .frame_lease(caller)
         .body(caller.body)
         .and_then(|from| from.checked_instruction(site.caller_pc as usize))
         .ok_or(Fault::InvalidEntry)?;
-    if caller.image != 0
-        || !matches!(call.opcode(), Opcode::CallDirect | Opcode::CallClosure)
-        || owner
+    let valid_call = call.opcode() == Opcode::CallDirect
+        || (caller.image == 0 && call.opcode() == Opcode::CallClosure);
+    if !valid_call
+        || e.image
+            .code
             .body(body)
             .and_then(|f| f.checked_instruction(word))
             .is_none()
     {
         return Err(Fault::InvalidEntry);
     }
-    caller.pc = pc;
+    e.scratch.frames.last_mut().expect("published caller").pc = pc;
     Ok(FaultOrigin::PrivateScalar {
         body,
         word: word as u32,

@@ -101,6 +101,17 @@ pub(super) fn has_loop(body: &JitBody) -> bool {
     body.blocks.iter().any(|block| is_latch(&block.terminator))
 }
 
+pub(super) fn core_signature(module: &dyn Module, framed: bool) -> Signature {
+    let mut sig = module.make_signature();
+    sig.params
+        .push(AbiParam::new(module.target_config().pointer_type()));
+    if framed {
+        sig.params.push(AbiParam::new(types::I64));
+    }
+    sig.returns.extend([AbiParam::new(types::I64); 2]);
+    sig
+}
+
 pub(super) fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
@@ -112,17 +123,11 @@ pub(super) fn declare_core(
         .slots
         .get(..child.param_count)
         .ok_or_else(|| internal_error("Compact JIT parameters exceed slot count"))?;
-    let mut sig = module.make_signature();
-    let ptr = module.target_config().pointer_type();
-    sig.params.push(AbiParam::new(ptr));
-    if exposure == FrameExposure::DuringCall {
-        sig.params.push(AbiParam::new(types::I64));
-    }
+    let mut sig = core_signature(module, exposure == FrameExposure::DuringCall);
     for &ty in params {
         check_cancel(cancel)?;
         sig.params.push(AbiParam::new(scalar_type(ty)?));
     }
-    sig.returns.extend([AbiParam::new(types::I64); 2]);
     let id = module
         .declare_anonymous_function(&sig)
         .map_err(|e| internal_error(e.to_string()))?;

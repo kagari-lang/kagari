@@ -929,7 +929,7 @@ impl<'a> Execution<'a> {
                 Location::at(image, frame.body, pc, origin_pc, frame.tail_calls_elided())
             }
             FaultOrigin::PrivateScalar { body, word } => {
-                Location::at(image, body, word as usize, word as usize, false)
+                Location::at(&self.image.code, body, word as usize, word as usize, false)
             }
         })
     }

@@ -25,6 +25,8 @@ use crate::{
 /// Runtime owns all physical roots, including uninitialized locals.
 #[derive(Debug, PartialEq, Eq)]
 pub struct JitBody {
+    /// A prior image can call this named implementation by stable slot.
+    pub inherited: bool,
     /// The policy of the verified program, shared by every body in this image.
     pub overflow: OverflowPolicy,
     /// Physical scalar layout, including the types of SSA definition homes.
@@ -509,6 +511,9 @@ impl CallSite {
 /// user parameters, including when constructing a private native frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectCall {
+    /// Linked ordinary call slot across adoptions. The dense target below
+    /// belongs to the defining image even after an adoption.
+    pub slot: Option<FunctionRef>,
     pub captures: Option<ClosureInputs>,
     pub pc: usize,
     pub target: usize,
@@ -1066,6 +1071,8 @@ pub struct JitVmCtx {
     /// Only on a scalar trap escaping the public entry. Zero names the
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
     pub trap_origin: u64,
+    /// Null or the immutable scalar imports of this retained invocation.
+    pub bindings: *const JitScalarBinding,
 }
 
 impl JitVmCtx {
@@ -1085,6 +1092,7 @@ impl JitVmCtx {
             rem_f64,
             return_pc: usize::MAX,
             trap_origin: 0,
+            bindings: ptr::null(),
             capacity: JitCapacity::INACTIVE,
             installed_primitives: 0,
             no_host_handles: 0,
@@ -1131,12 +1139,30 @@ pub struct JitCode {
     stack_bytes: usize,
 }
 
+/// Opaque private entry address. Generated code alone may call it.
+/// The host platform register convention takes the context followed by
+/// scalar parameters in bank order (Unit and Bool i8, Char i32, other
+/// numerics at slot width). Results are two i64s, payload and control,
+/// as for an unframed same-image call.
+pub type JitScalarFn = unsafe extern "C" fn();
+
+/// One selected ordinary target. A missing entry preserves the original
+/// call. The dense body index names the adopted image for trap reporting.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+pub struct JitScalarBinding {
+    pub function: Option<JitScalarFn>,
+    pub body: u32,
+}
+
 /// One exact body. Only the current binding may assume that ordinary
 /// calls still select the implementations from this compilation.
 #[derive(Debug)]
 pub struct JitEntry {
     general: JitCode,
     current: JitCode,
+    imports: Box<[FunctionRef]>,
+    scalar: Option<(JitScalarFn, usize)>,
     code_bytes: usize,
 }
 
@@ -1163,6 +1189,8 @@ impl JitEntry {
         Self {
             general,
             current: general,
+            imports: Box::default(),
+            scalar: None,
             code_bytes,
         }
     }
@@ -1185,6 +1213,32 @@ impl JitEntry {
         };
         self.code_bytes += code_bytes;
         self
+    }
+
+    /// Bind the general implementation's ordinary imports and optional
+    /// current scalar export to this image's code owner.
+    ///
+    /// # Safety
+    /// Import indices must agree with the linked slots and their scalar
+    /// signatures. Null bindings preserve the original call. The export
+    /// must implement [JitScalarFn] for this exact body with the supplied
+    /// stack bound, no frame publication, literals or stateful transitions.
+    pub unsafe fn with_linkage(
+        mut self,
+        imports: Box<[FunctionRef]>,
+        scalar: Option<(JitScalarFn, usize)>,
+    ) -> Self {
+        self.imports = imports;
+        self.scalar = scalar;
+        self
+    }
+
+    pub fn imports(&self) -> &[FunctionRef] {
+        &self.imports
+    }
+
+    pub fn scalar(&self) -> Option<(JitScalarFn, usize)> {
+        self.scalar
     }
 
     /// Select once for the invocation, before checking machine headroom.
@@ -1212,7 +1266,9 @@ impl JitCode {
     /// projection for that exact image. On any transition that can collect,
     /// relocate storage or reenter, all bank and heap addresses expire.
     /// Reacquire local and static roots from the renewed banks before further use.
-    /// Initialize the invocation's trap origin to zero. The selection
+    /// Non-null bindings must cover the general entry's imports, with
+    /// each present target admitted for stack and pinned in the adopted
+    /// image for this invocation. Initialize the trap origin to zero. The selection
     /// must match the context's active capacity. Active
     /// capacity requires a matching current image. Machine calls need
     /// initialized JitBanks with no pending calls, a valid finish callback

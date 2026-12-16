@@ -139,12 +139,12 @@ impl Execution<'_> {
         let lease = reserved.retained.as_deref().unwrap_or(&self.image.code);
         let frame = reserved.frame;
         let bound = self
-            .select_native_entry(lease, frame.body, frame.image == 0)
+            .select_native_entry(lease, frame.body)
             // At least one legal implementation must fit. The drive
             // rechecks actual headroom before choosing its implementation.
-            .map(|(_, entry, current)| {
+            .map(|(_, entry, private)| {
                 let general = entry.select(false).stack_bytes();
-                if current {
+                if private && frame.image == 0 {
                     general.min(entry.select(true).stack_bytes())
                 } else {
                     general

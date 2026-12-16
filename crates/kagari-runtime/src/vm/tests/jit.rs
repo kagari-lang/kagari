@@ -132,6 +132,8 @@ unsafe impl JitPreparation for ScalarShim {
     ) -> Result<JitImage, JitPreparationError> {
         let body = bodies[self.target.index()].as_ref();
         let expected = JitBody {
+            // This identity shim is valid on initial link and replacement.
+            inherited: body.is_some_and(|b| b.inherited),
             ssa: NativeSsa {
                 homes: Box::new([Scalar(0)]),
                 ..NativeSsa::default()
@@ -955,6 +957,7 @@ unsafe impl JitPreparation for BranchIdentityShim {
         assert_eq!(
             projected,
             Some(&JitBody {
+                inherited: false,
                 ssa: NativeSsa {
                     homes: Box::new([Scalar(0), Scalar(1)]),
                     ..NativeSsa::default()

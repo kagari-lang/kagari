@@ -665,6 +665,7 @@ mod native_return {
         ) -> Result<JitImage, JitPreparationError> {
             let projected = bodies[0].as_ref();
             let expected = JitBody {
+                inherited: false,
                 ssa: NativeSsa {
                     homes: Box::new([Scalar(0)]),
                     ..NativeSsa::default()

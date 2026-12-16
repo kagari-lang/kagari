@@ -844,6 +844,7 @@ mod tests {
             effects: EffectSet::native_call(),
         };
         let functions = SlotPlan {
+            inherited: 0,
             by_identity: Default::default(),
             wire_to_stable: vec![],
             stable_to_body: vec![],
