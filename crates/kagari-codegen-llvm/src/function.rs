@@ -14,7 +14,7 @@ use kagari_exec::{
     native_bundle::symbol,
     operations::LoopPredicate,
 };
-use kagari_types::arithmetic::IntegerBinaryOp;
+use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
 use std::{fmt::Write, mem::offset_of};
 
 pub(crate) struct Function<'a> {
@@ -41,14 +41,17 @@ impl<'a> Function<'a> {
         .unwrap();
         for id in 0..body.param_count {
             check(cancel)?;
-            let ty = f.ty(id as u32)?;
+            let bits = width(f.carrier(id as u32)?)?;
+            let name = if bits == 64 { "v" } else { "bits" };
             writeln!(
                 f.ir,
                 "  %arg{id} = getelementptr i64, ptr %args, i64 {id}
-  %bits{id} = load i64, ptr %arg{id}
-  %v{id} = trunc i64 %bits{id} to {ty}"
+  %{name}{id} = load i64, ptr %arg{id}"
             )
             .unwrap();
+            if bits != 64 {
+                writeln!(f.ir, "  %v{id} = trunc i64 %bits{id} to i{bits}").unwrap();
+            }
         }
         writeln!(f.ir, "  br label %b0").unwrap();
         for (n, block) in body.blocks.iter().enumerate() {
@@ -56,8 +59,8 @@ impl<'a> Function<'a> {
             writeln!(f.ir, "b{n}:").unwrap();
             if let Some(join) = block.parameters.get(&body.ssa.joins) {
                 for (dst, inputs) in join.columns() {
-                    let ty = f.ty(dst)?;
-                    write!(f.ir, "  %v{dst} = phi {ty} ").unwrap();
+                    let ty = width(f.carrier(dst)?)?;
+                    write!(f.ir, "  %v{dst} = phi i{ty} ").unwrap();
                     for (i, (&from, value)) in join.predecessors().iter().zip(inputs).enumerate() {
                         check(cancel)?;
                         if i != 0 {
@@ -82,33 +85,33 @@ impl<'a> Function<'a> {
         Ok(())
     }
 
-    fn ty(&self, id: u32) -> Result<&'static str, BackendCompileError> {
+    pub(crate) fn carrier(&self, id: u32) -> Result<ValueType, BackendCompileError> {
         let Some(&Home::Scalar(home)) = self.body.ssa.homes.get(id as usize) else {
             return Err(invalid("expected a scalar SSA definition"));
         };
-        match self.body.slots.get(home as usize) {
-            Some(ValueType::I32) => Ok("i32"),
-            Some(ValueType::Bool) => Ok("i1"),
-            _ => Err(BackendCompileError::unsupported("LLVM scalar width")),
-        }
+        self.body
+            .slots
+            .get(home as usize)
+            .copied()
+            .ok_or_else(|| invalid("missing scalar slot"))
     }
 
     fn operation(&mut self, op: &JitInstruction) -> Result<(), BackendCompileError> {
         match *op {
             JitInstruction::Constant { dst, bits } => {
-                let ty = self.ty(dst)?;
-                writeln!(self.ir, "  %v{dst} = add {ty} 0, {}", bits as i32).unwrap();
+                let ty = width(self.carrier(dst)?)?;
+                writeln!(self.ir, "  %v{dst} = add i{ty} 0, {}", bits as i64).unwrap();
             }
             JitInstruction::Copy { dst, src } => {
-                let ty = self.ty(dst)?;
-                writeln!(self.ir, "  %v{dst} = add {ty} 0, %v{src}").unwrap();
+                let ty = width(self.carrier(dst)?)?;
+                writeln!(self.ir, "  %v{dst} = add i{ty} 0, %v{src}").unwrap();
             }
             JitInstruction::Numeric {
                 pc,
                 op,
                 dst,
                 lhs,
-                rhs: Some(rhs),
+                rhs,
             } => {
                 self.numeric(pc, op, dst, lhs, rhs)?;
             }
@@ -126,14 +129,19 @@ impl<'a> Function<'a> {
                         return Err(BackendCompileError::unsupported("LLVM root result"));
                     }
                     JitSlot::Scalar(id) => {
-                        let ty = self.ty(id)?;
-                        let extend = if ty == "i1" { "zext" } else { "sext" };
-                        writeln!(
-                            self.ir,
-                            "  %result{n} = {extend} {ty} %v{id} to i64
+                        let ty = self.carrier(id)?;
+                        let bits = width(ty)?;
+                        if bits == 64 {
+                            writeln!(self.ir, "  store i64 %v{id}, ptr %out").unwrap();
+                        } else {
+                            let extend = if ty == ValueType::I32 { "sext" } else { "zext" };
+                            writeln!(
+                                self.ir,
+                                "  %result{n} = {extend} i{bits} %v{id} to i64
   store i64 %result{n}, ptr %out"
-                        )
-                        .unwrap();
+                            )
+                            .unwrap();
+                        }
                     }
                 }
                 let offset = offset_of!(JitVmCtx, return_pc);
@@ -185,9 +193,15 @@ impl<'a> Function<'a> {
                 back,
                 exit,
             } => {
-                self.ty(index)?;
+                let domain = match self.carrier(index)? {
+                    ValueType::I32 => IntegerType::I32,
+                    ValueType::I64 => IntegerType::I64,
+                    _ => return Err(invalid("invalid loop carrier")),
+                };
+                let bits = domain.layout().0;
                 self.integer(
                     pc as usize,
+                    domain,
                     IntegerBinaryOp::Add,
                     next,
                     ScalarOperand::Slot(index),
@@ -197,7 +211,11 @@ impl<'a> Function<'a> {
                     LoopPredicate::Less => "slt",
                     LoopPredicate::NotEqual => "ne",
                 };
-                writeln!(self.ir, "  %again{n} = icmp {cmp} i32 %v{next}, %v{limit}").unwrap();
+                writeln!(
+                    self.ir,
+                    "  %again{n} = icmp {cmp} i{bits} %v{next}, %v{limit}"
+                )
+                .unwrap();
                 if EXECUTION_CANCELLATION {
                     writeln!(
                         self.ir,
@@ -259,5 +277,16 @@ pub(crate) fn operand(value: ScalarOperand) -> String {
     match value {
         ScalarOperand::Slot(id) => format!("%v{id}"),
         ScalarOperand::Immediate(bits) => bits.to_string(),
+    }
+}
+
+pub(crate) fn width(ty: ValueType) -> Result<u32, BackendCompileError> {
+    match ty {
+        ValueType::I32 | ValueType::Char => Ok(32),
+        ValueType::I64 | ValueType::U64 => Ok(64),
+        ValueType::Bool | ValueType::Unit => Ok(1),
+        _ => Err(BackendCompileError::unsupported(
+            "LLVM scalar representation",
+        )),
     }
 }

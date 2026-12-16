@@ -1,11 +1,11 @@
 //! Cross-target object and linked evidence. Only load the scalar fixture.
-use super::{EXECUTION_CANCELLATION, scalar_bodies};
+use super::scalar_bodies;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen_llvm::{
     emit_ir,
     win64::{MachineOutput, STACK_PROBE},
 };
-use kagari_exec::jit::JitBody;
+use kagari_exec::{jit::JitBody, native_bundle::symbol};
 use libloading::Library;
 use std::{env, fs, path::Path, process::Command};
 
@@ -93,17 +93,18 @@ pub(super) fn compile(
     dir: &Path,
     selected: &[Option<JitBody>],
     cancel: &CancellationToken,
-) -> Library {
+) -> (Library, Vec<Option<u32>>) {
     let ir = emit_ir(selected, cancel).unwrap();
-    let stack_sizes = build(
-        dir,
-        &ir,
-        &[
-            "/export:kagari_compact_0",
-            "/export:kagari_compact_1",
-            "/export:kagari_compact_2",
-        ],
-    );
+    let exports: Vec<_> = selected
+        .iter()
+        .enumerate()
+        .filter_map(|(wire, body)| {
+            body.as_ref()
+                .map(|_| format!("/export:{}", symbol(wire as u32)))
+        })
+        .collect();
+    let args: Vec<_> = exports.iter().map(String::as_str).collect();
+    let stack_sizes = build(dir, &ir, &args);
     let object = fs::read(dir.join("scalar.obj")).unwrap();
     let dll = fs::read(dir.join("scalar.dll")).unwrap();
     let output = MachineOutput {
@@ -113,26 +114,15 @@ pub(super) fn compile(
         probe_object: None,
     };
     let evidence = output.reconcile(selected, cancel).unwrap();
-    let compute = evidence[0].unwrap();
-    assert_eq!(compute.stack_bytes > 16, EXECUTION_CANCELLATION);
-    for leaf in &evidence[1..] {
-        assert_eq!(leaf.unwrap().stack_bytes, 16);
-        assert!(leaf.unwrap().code_bytes > 0);
-    }
-    let missing = stack_sizes.lines().take(3).collect::<Vec<_>>().join("\n");
-    let wrong = stack_sizes.replace("kagari_compact_1,0", "kagari_compact_1,8");
-    for (report, expected) in [
-        (&missing, "incomplete machine evidence"),
-        (&wrong, "disagrees with DLL"),
-    ] {
-        let error = MachineOutput {
-            stack_sizes: report,
-            ..output
-        }
-        .reconcile(selected, cancel)
-        .unwrap_err();
-        assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
-    }
+    let bounds = evidence
+        .into_iter()
+        .map(|entry| {
+            entry.map(|body| {
+                assert!(body.code_bytes > 0);
+                body.stack_bytes
+            })
+        })
+        .collect();
     let path = if cfg!(all(
         target_os = "windows",
         target_arch = "x86_64",
@@ -157,7 +147,8 @@ pub(super) fn compile(
     };
     // SAFETY: the library is built locally from the fixed scalar fixture
     // inside a fresh private directory and has no user-defined constructors.
-    unsafe { Library::new(dir.join(path)).unwrap() }
+    let library = unsafe { Library::new(dir.join(path)).unwrap() };
+    (library, bounds)
 }
 
 #[test]
@@ -205,6 +196,20 @@ define i32 @kagari_compact_1(ptr %callback, ptr %in, ptr %out) nounwind uwtable 
     let evidence = output.reconcile(&selected, &cancel).unwrap();
     assert!(evidence[0].is_none() && evidence[2].is_none());
     assert!(evidence[1].unwrap().stack_bytes >= 8192 + 32 + 16);
+    let missing = "Function,NumStackBytes".to_owned();
+    let wrong = "Function,NumStackBytes\nkagari_compact_1,0".to_owned();
+    for (report, expected) in [
+        (&missing, "incomplete machine evidence"),
+        (&wrong, "disagrees with DLL"),
+    ] {
+        let error = MachineOutput {
+            stack_sizes: report,
+            ..output
+        }
+        .reconcile(&selected, &cancel)
+        .unwrap_err();
+        assert!(error.diagnostics[0].message.contains(expected), "{error:?}");
+    }
     assert_eq!(build(dir, &ir.replace("71", "72"), &args), sizes);
     let other = fs::read(dir.join("scalar.dll")).unwrap();
     let error = MachineOutput {

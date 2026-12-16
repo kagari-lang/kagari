@@ -26,10 +26,6 @@ pub fn emit_ir(
     let mut ir = format!(
         r#"target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 target triple = "{TARGET}"
-
-declare {{i32, i1}} @llvm.sadd.with.overflow.i32(i32, i32)
-declare {{i32, i1}} @llvm.ssub.with.overflow.i32(i32, i32)
-declare {{i32, i1}} @llvm.smul.with.overflow.i32(i32, i32)
 "#
     );
     for (index, body) in bodies.iter().enumerate() {
