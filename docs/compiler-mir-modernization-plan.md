@@ -3698,7 +3698,7 @@ Richards and Havlak, where the Windows interpreter already leads.
    outgoing root clears, allocated bytes and GC separately. Compare empty-variant
    immediates alone, then a one-reference representation, against current boxing.
 
-   This refines [reference niche research](enum-layout-design.md#boundaries-and-retirement-gate),
+   This refines [reference niche research](value-layout-design.md#one-word-values-and-niches),
    not the scalar return ABI. `None = NULL` conflicts with [vacant slots](../crates/kagari-runtime/src/heap/storage/arrays.rs#L170-L185);
    an odd sentinel can collide with [managed immediates](../crates/kagari-runtime/src/heap/storage.rs#L167-L214).
    `Some(ptr)` cannot read its variant from the payload object's layout tag.

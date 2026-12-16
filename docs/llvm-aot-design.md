@@ -282,6 +282,13 @@ reordering. Benchmark the policy change separately from backend gains.
 
 ### Entry, calls and faults
 
+Follow [general value layout](value-layout-design.md#frames-calls-and-returns)
+as each signature is enabled. Preserve logical components, active roots and
+the distinction between an `Err` payload and a failed execution status.
+Use the protected result area at shared boundaries. Choose private LLVM
+returns within an exact native contract. Verify the layout dependency in
+the image and loader. Keep the scalar bring-up independent of wider results.
+
 Reuse the [native entry ABI](spec/jit.md#runtime-abi-and-safepoints).
 Every public entry accepts the scoped execution context and scalar arguments,
 and returns a status with a separate result channel. Publish the actual

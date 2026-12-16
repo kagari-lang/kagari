@@ -280,8 +280,9 @@ the current language and SDK contracts for all comparisons.
   [explicit value structs](implementation-roadmap.md#deferred-value-structs)
   separately. Keep checked indexing, conversion rules, width-specific
   floating point and NaN behavior. Use explicit fused operations where
-  requested. Optimize tuple returns and enum niches without changing
-  object identity or observable allocation effects.
+  requested. [General value layout](value-layout-design.md) owns enum and
+  tuple representations, multi-component returns and precise root placement.
+  Preserve shared identity and [physical storage admission](spec/runtime.md#collection-pressure-and-failure).
 - **D07.** [Primitive shifts](spec/value-semantics.md#fixed-width-bitwise-operations)
   now mask nonnegative counts in both overflow modes. Reject negative
   signed counts at full precision. Apply [D14](#d14-compound-assignment)
@@ -793,9 +794,10 @@ interpreter, native, heap storage and Host boundaries.
 
 | Value | Candidate private form | Required evidence |
 | --- | --- | --- |
-| Struct or tuple | Managed pointer plus fixed field offset | Exact applied layout, initialization, access and write permission. A scalar replacement preserves shared identity when observed. |
+| Ordinary struct | Managed pointer plus fixed field offset | Exact applied layout, initialization, access and write permission. A scalar replacement preserves shared identity when observed. |
+| Tuple | Verified components or a protected aggregate location | Keep field order, aliases, transparent Host checks and root locations through calls and materialization. |
 | Array | Managed base, count and element stride | Prove packed, reference or zero-sized storage separately. Keep bounds and index width even for zero-sized elements. |
-| Optional reference or enum | Direct nullable word or inline tag where supported | Verify the niche and trace only the active reference payload. Preserve nested options and other carriers. |
+| Optional reference or enum | Direct managed word, encoded tag, split components or checked box | Verify the niche and trace only active payload edges. Preserve nested states. A vacant managed slot cannot encode `None`. |
 | Closure | Entry or adapter plus managed environment | Keep captures, body, type environment, literals and code lease alive. Trace the environment independently of the entry address. |
 | Interface | Receiver carrier plus applied method table | Trace according to the receiver representation. Validate the slot and resolve current ordinary methods after adoption. |
 
@@ -6744,6 +6746,13 @@ switches method entries individually. Kagari must keep activation visibility
 fixed even when a new native entry appears.
 
 #### NA05-A Nonallocating enum construction
+
+[VL1](value-layout-design.md#vl1-direct-managed-payloads) owns the direct
+payload proof. A consumes the linked operation for each admitted case.
+Keep the dispatch and representation measurements independent. Use
+[VL2–VL4](value-layout-design.md#delivery-sequence) for grouped results,
+scalar replacement and stored values across both native backends. Retain
+the current P0 order and include the delivered routes in NA09.
 
 First isolate [Host eligibility](#na05-fast-path-review) on the existing
 instruction set. Measure that change separately from enum construction.

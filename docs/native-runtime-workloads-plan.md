@@ -369,6 +369,11 @@ reserve calls and 1,826 misses with no repeats. Keep the existing shared
 constructor helper. Code placement and the comparison with inline reservation
 at identical source remain with the shared allocation review.
 
+**Value layout handoff.** [VL1](value-layout-design.md#vl1-direct-managed-payloads)
+owns the direct Buffer proof. Reuse the private backing control below
+to isolate wrapper costs from extra calls. Coordinate changes to shared
+layout and dispatch owners with main. Keep the official Havlak input intact.
+
 **Private backing experiment.** Count successful noncollecting Buffer
 creation and ordinary Buffer constructor calls separately from enclosing
 objects. With 100,000 fresh `Vec<i32>` objects and one push via an alias

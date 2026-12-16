@@ -444,7 +444,8 @@ closure identity independent of dispatch budgets (C). The
 assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
 nonallocating enum execution, MIR simplification and loop reads. NA05-C
 shares verified call effects and separates reusable proofs from backend
-expansion policy with NA06.
+expansion policy with NA06. [General value layout](#general-value-layout)
+owns eligibility and transport for additional shapes.
 NA05-D evaluates guarded VM inlining independently of LLVM delivery. Apply
 [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
 to every candidate while native expansion and retained binding work continue.
@@ -2456,7 +2457,7 @@ Remaining owners and recovery conditions:
 | Type/layout provenance retaining retired whole code | R13 in review.md; physical graph integration does not solve it. |
 | Managed/mutual/async/general tail replacement | Runtime execution follow-up here. Requires checked lowering/verification, safe argument/result/root handoff, current-target fallback, diagnostic/cancellation behavior and measured benefit. First scalar scope is complete; broader work is not activated. |
 | Native public-entry review, broader compiled operations and deoptimization/continuations | Existing deferred native API review, cranelift-expansion-plan.md and review.md native expansion gates. No new optimizing tier or native tail path is activated. |
-| Enum niches/Option/Result and value structs | Existing enum-layout-design.md and deferred value-struct queue. |
+| Enum and tuple representation | [General value layout](#general-value-layout) is active. [Value structs](#deferred-value-structs) remain deferred. |
 | Collector performance/provider ergonomics | GC library redesign below; comparative protocol stays at crates/kagari-gc/BENCHMARKS.md. |
 | Complete acceptance | Verification and open CI acceptance below: full workspace no-fail-fast and exhaustive features/backends/platforms, Windows/wasm and broader Miri/fuzz/sanitizers remain pending. Local samples do not certify them. |
 
@@ -3310,68 +3311,24 @@ content/link/diff checks. Performance reports retain revision, workload, machine
 toolchain, profile/features, parallelism and cache state, separating compilation,
 preparation and execution.
 
-## Enum layouts
+## General value layout
 
-The [managed-slot implementation](architecture/runtime.md#values-and-roots) is a
-bounded step, not the general EL cutover. It does not implement reference niches,
-wide payload packing or a scalar-bank call ABI.
+**Active since 2026-12-16.** The [value layout design](value-layout-design.md)
+replaces the deferred enum proposal and owns VL1–VL4 for existing enums
+(including Option and Result) and tuples. Start with
+[VL1](value-layout-design.md#vl1-direct-managed-payloads). Establish direct
+storage for proven managed payloads such as Buffer without changing the
+one-word ABI. Preserve current immediates, direct struct and array cases,
+checked fallback and independent source-free verification.
 
-**Stage 3 candidate (not scheduled).** First evaluate the narrower
-[compiler-owned scalar enum ABI](enum-layout-design.md#stage-3-candidate-compiler-owned-scalar-enum-abi)
-against [today's managed-slot baseline](runtime-architecture-review.md#12-scalar-enum-transport-after-managed-slot-inlining).
-Use verified concrete layouts to select existing scalar windows and returns.
-Retire managed immediates only after storage, Native, GC, reload and both
-execution backends agree. This experiment does not require 24-byte records or
-compositional niches and does not activate EL01–EL04.
-
-The broader [deferred EL proposal](enum-layout-design.md) covers a common layout
-mechanism for Option, Result and eligible small standard/user enums, including
-required compositional niche encoding. The user deferred this work on 2026-11-08 to review
-Runtime execution and ownership first. EL00 baseline/models are locally complete
-and retained; EL01-EL04 remain unstarted and inactive. Preserve nominal types,
-syntax, nested states and trait/propagation behavior. An `Err` carries only its
-payload. Explicit tags remain the fallback when niches are unavailable;
-large/recursive layouts may remain heap-backed.
-
-The design owns applied-layout lifetime, shared generic transport, GC,
-source-free validation, host conversion and native/interpreter agreement. EL00
-modeled typed packed records of at most 24 bytes and scoped views. Revisit
-that model without origin tokens before choosing transport. A uniform widened
-Value was rejected: the
-measured naive carrier increases Value from 16 to 40 bytes. The existing-runtime
-baseline and finite layout/retention/span models freeze niche and numeric gates
-at the design owner; these historical models predate managed-slot immediates.
-EL01 direct-layout cutover alone does not complete delivery: niche encoding and
-integrated acceptance in EL02/EL03 are required. No allocation/performance result
-is claimed for the deferred EL model. The feature-enabled probe, structure, formatting,
-workspace all-target Clippy, scoped probe Clippy and diff checks pass; full tests
-and exhaustive platform/backend/feature acceptance remain CI-owned. Target the
-existing Runtime collector and coordinate final adapter
-requirements with GCR03 without activating collector replacement or value structs.
-Reactivation requires review of the transport/layout proposals and fresh affected
-baselines after the Runtime work; EL01 is not the current next implementation
-task. Value structs stay separately deferred.
-
-The design's primary-source comparison with Swift 6.0.3 and CoreCLR 9.0.0
-supports type-owned layout operations and indirect generic argument/result
-storage. EL01 must distinguish value size, owner/array stride and native call ABI;
-EL03 retains responsibility for packed-versus-aligned measurements. Those sources
-do not validate the local 24-byte cutoff, reload/origin safety or integrated gains.
-
-The [concrete Native value proposal](enum-layout-design.md#proposed-native-value-api)
-defines scoped argument locations, typed result publication, retained host values
-and payload-owned typed storage/tracing, with HashMap insert/get ordering. EL01
-must close that shared contract before concrete storage migration. The NC plan
-records the representation dependency without activating its ownership migration.
-
-The user's 2026-11-08 [host-boundary review](enum-layout-design.md#call-frame-model-and-independent-libraries)
-reaffirms independent stdlib ownership and requests a clear registration/calling
-mental model. Review the existing protected call frame as the shared boundary
-before freezing EL01's public APIs; the current detailed API spellings remain
-exploratory. Simplifying registration must preserve portable checked declarations.
-NC retains ownership of concrete collection privilege removal and the joint GC
-provider migration. This broadens design review, not implementation activation
-or a new parallel Runtime rewrite plan.
+Then deliver multi-component calls, temporary elimination and persistent
+layouts with compositional niches in the [specified order](value-layout-design.md#delivery-sequence).
+Share representation facts across VM, Cranelift and LLVM. NA05-A owns
+dispatch, B/C own shared optimization and NA06 owns LLVM integration.
+Keep current P0 work and the two-machine split intact. Recheck the combined
+product at NA09. The [measurement gates](value-layout-design.md#measurement-gates)
+require wrapper counts, retained storage, preparation and execution evidence.
+The historical model alone cannot close these steps.
 
 ## Deferred value structs
 
@@ -3393,10 +3350,9 @@ host conversion and reload contracts. Scalar-only and nested value-struct payloa
 are an initial scope candidate, not a frozen restriction. Reject invalid declarations
 during checked compilation and preserve independent executable validation.
 
-Value structs may later reuse the checked layout foundation from
-[enum layouts](enum-layout-design.md), but are outside EL00-EL04
-and are not a prerequisite for that work. No separate implementation plan is
-activated by this record.
+Revisit [VL5](value-layout-design.md#future-value-structs) after NA09.
+It can reuse the layout and transport rules built for existing values.
+VL1–VL4 do not depend on new language syntax.
 
 ## Deferred bytecode protection and obfuscation
 

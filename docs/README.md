@@ -105,11 +105,11 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   and actor execution model. [Runtime follow-ups](implementation-roadmap.md#compact-runtime-follow-ups)
   track remaining capability and CI work.
 
-- [Enum layouts](enum-layout-design.md): deferred pending Runtime execution and
-  ownership review. EL00 baseline/models are retained; EL01-EL04 remain unstarted.
-  The proposed Option/Result/small-enum layouts, niche encoding and Native APIs
-  require review before reactivation. Production storage remains unchanged and
-  value structs remain separately deferred.
+- [General value layout](value-layout-design.md) is active for enums and
+  tuples. VL1 starts with direct managed payloads. VL2–VL4 cover grouped
+  arguments and results, temporary elimination and persistent storage.
+  [Explicit value structs](implementation-roadmap.md#deferred-value-structs)
+  remain a separate language decision.
 
 - [Actor heap and GC](spec/runtime.md#gc-heap) owns the current heap and traced
   storage contract. [Collector characterization](implementation-roadmap.md#gc-library-redesign)

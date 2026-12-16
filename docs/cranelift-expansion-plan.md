@@ -487,7 +487,7 @@ J07 does not repair or waive them.
   frames during unobserved JIT scheduling. Async resumes, observed drives and AOT
   scheduling still interpret; no native stack survives an Await.
 - **Cross-function inlining, speculative devirtualization & enum/Option/Result unboxing**
-  ([enum-layout-design.md](enum-layout-design.md)).
+  ([General value layout](value-layout-design.md)).
 
 ## 7. Validation & Quality Gates
 

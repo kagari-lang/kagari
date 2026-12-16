@@ -1,0 +1,506 @@
+# General value layout
+
+**Active design, 2026-12-16.** Start VL1 now. VL2–VL4 are the delivery
+sequence for existing values. The [roadmap](implementation-roadmap.md#general-value-layout)
+owns activation. This plan replaces the deferred enum-only proposal.
+It defines target behavior for the implementation, with current behavior
+identified separately below. No new syntax, public Native API or collector
+is required. [User-declared value structs](#future-value-structs) remain deferred.
+
+## Goal and motivating example
+
+A script can return `Some(id)`, pass it through `identity<T>`, match it and
+store it in a collection. The value must survive every step with its type and
+payload intact. For a small eligible value, crossing a call or storing the
+result must not require a separately allocated GC wrapper. A payload can
+still own or refer to a real allocation.
+
+```text
+fn find(id: i64) -> Option<i64> {
+    if id > 0 { Some(id) } else { None }
+}
+```
+
+On the current 64-bit implementation a present value needs all 64 bits of
+`id` plus a way to distinguish absence. Even `Some(0i64)` is valid for
+this type. The current call contract carries the
+constructed value through one managed slot. In the target model the returning body produces presence
+and payload. An independent caller can receive both in its frame. Inlining
+can leave just the test and the live payload. An array can store the same
+values using a fixed element stride. These locations need different
+physical representations of the same logical value.
+
+### Current implementation and evidence
+
+[SlotBank](../crates/kagari-exec/src/abi/representation.rs) puts enums and
+tuples in the managed bank. [EnumStorage](../crates/kagari-bytecode/src/verify/layout.rs)
+classifies the complete applied enum. [Linking](../crates/kagari-runtime/src/code/aggregate.rs)
+selects the actual variant operation for the root width. On 64-bit targets,
+empty variants are immediate. Unit, bool and integers through 32 bits can
+share one word with a tag when every payload qualifies. A sole one-field
+script struct or array variant with ordinal below 255 can use its existing
+reference. The other variants must be empty. Smaller targets currently box.
+See [values and roots](architecture/runtime.md#values-and-roots) and
+[Cranelift construction](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/enumeration.rs).
+
+**Allocation diagnosis.** At `f905f8a65`, Windows 11 x64, i9-12900K,
+Rust 1.100.0, Cranelift 0.137.1, Release, default Cargo parallelism,
+source + stdlib + jit + jit-dump, cancellation off, checked arithmetic,
+ordinary GC. An isolated worker loaded one KBC per case using the W1
+[Windows setup](native-runtime-workloads-plan.md#w1-isolate-products-and-refresh-the-baseline)
+and an eager fixed image. One process at a time, warm file caches,
+no warmup, one counted invocation. All eight cases ran fully native.
+These are diagnostic object counts, with no timing claim.
+
+| Constructed 1,000 times | Total managed objects | Extra wrappers | First applicable step |
+| --- | ---: | ---: | --- |
+| `Some(i)` as `Option<i32>` | 1 | 0 | Existing immediate |
+| `Some(i as i64)` | 1,001 | 1,000 | VL2 |
+| `None` as `Option<i64>` | 1 | 0 | Existing immediate |
+| `Some(player)` | 2 | 0 | Existing direct reference |
+| `Some(buffer)` as `Option<Buffer<i32>>` | 1,001 | 1,000 | VL1 |
+| `Ok(i)` as `Result<i32, i32>` | 1 | 0 | Existing immediate |
+| `Ok(i)` as `Result<i32, Player>` | 1,001 | 1,000 | VL2 |
+| `Err(i as i64)` as `Result<i64, i64>` | 1,001 | 1,000 | VL2 |
+
+To reproduce, use the [enum fixture](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
+identity pattern with a checked `while` loop over 0 through 999. Create one
+`Player { id: 1 }` and one `Buffer<i32>` of capacity 1 before the loop.
+Match `identity::<T>(constructor)` each trip. Sum the extracted integer,
+the index for `None`, or the existing object's id or capacity. Check 499,500
+or 1,000 and both setup values. Compile the cases separately. The probe
+used a temporary benchmark source input and the W2 compiler experiment
+under ignored `target/`. No case used a range loop. Replay the resulting
+KBC with `KAGARI_JIT_METRICS=1` and the benchmark worker arguments
+`awfy jit full 0 1 0 false sieve 0 FILE` (the case slot supplies the
+worker protocol only). Inspect the last `JIT_HEAP` and actual frame counts.
+Only the Player case keeps both setup objects in this sample. The per-case totals
+include surviving setup objects. Repeat with two sizes in VL1 to establish
+slopes independently of setup.
+
+The [Havlak control](native-runtime-workloads-plan.md#w3-reduce-allocation-and-page-churn)
+removed 1,272,329 empty Buffer creations by deferring private storage.
+Total objects fell by only 540,290 and direct calls increased by 2,668,460.
+The measured paired time ratio was 1.117. Removing the optional wrapper
+addresses one cost. It cannot establish a win for the entire rewrite.
+
+## Contract and ownership
+
+Preserve [value semantics](spec/value-semantics.md#values-and-identity).
+Enums and tuples already copy by value. Copying a reference component
+preserves the referent and all aliases. Ordinary structs, including all-`val`
+structs, and arrays retain shared identity. Do not recursively flatten them.
+Keep nominal declarations, generic arguments, variant ordinals, permissions,
+pattern semantics, equality, hashing and debug views independent of encoding.
+Layout equality grants neither type conversion nor field access.
+
+Separate three decisions. Attach the information to the existing verified
+and linked records. Add a new table only for demonstrated reuse.
+
+| Decision | Owner | Output and lifetime |
+| --- | --- | --- |
+| What values are valid? | Types and checked MIR retain applied types, field order, inhabited variants and origins. [Exec](../crates/kagari-exec/src/layout.rs) owns the shared, source-independent rules. | Logical components and legal projections for an exact application. Preserve them through optimization. |
+| Where can a value live? | [Bytecode verification](../crates/kagari-bytecode/src/verify/layout.rs) reconstructs the same facts from declarations and checked operands. Runtime binds target width, storage and installed providers. | A reusable plan for the exact verified product and target. Each owner knows its size, alignment, stride, encoding, field locations and traceable references. |
+| How does it cross an operation? | Exec owns the checked call and frame contract. Runtime prepares bank locations. Native projection carries components and effects into both backends. | Agreed argument and result locations, live roots, commit and cleanup. Each backend chooses private registers, spills and result buffers within that contract. |
+
+```text
+checked MIR ────────────────────────────► typed optimization
+     │                                          │
+     ▼                                          ▼
+portable Compact ──► independent verification ──► applied layout facts
+                                                     │
+                                   target binding and call planning
+                                      ├── interpreter operations
+                                      ├── native SSA → Cranelift / LLVM
+                                      └── heap, roots and typed adapters
+```
+
+Both native inputs use the same rules. A source path can preserve more
+facts but cannot grant itself a different ABI. Stripped KBC must suffice
+to verify and prepare every operation. Do not infer an enum from an
+opcode pattern or reverse-engineer a logical value from a pointer.
+Keep Compact as the sole portable executable representation.
+
+### Selection algorithm
+
+1. Instantiate fields from checked declarations. Follow only inline
+   dependencies. A reference breaks the expansion. Bound type expansion,
+   work, nesting and table sizes before constructing a layout. Detect
+   cycles on the dependency graph, including expanding generic recursion.
+   Break recursive storage with a checked box. Reject malformed or excessive
+   products through existing admission limits.
+2. Reuse a legal one-word encoding first. For wider values lay out tuple
+   fields in order. For an enum reserve a discriminant when needed and
+   take the maximum scalar and reference requirements across variants
+   **separately**. Mutually exclusive scalar payloads may reuse scalar
+   space. A scalar can never masquerade as a reference at a safepoint.
+3. Start with at most three transported words for a new inline group,
+   counting tag and reference components. This covers the required
+   examples below. Preserve existing single-word paths. A wider or
+   recursively expanding value may use the checked boxed path. This
+   initial bound controls copy and frame costs. It does not dictate an
+   element stride, register count or stable ABI. Measure the boundary
+   against the next larger shape before changing it. Retain a working
+   checked path on 32-bit targets while validating 64-bit delivery.
+   A scalar bank word still holds 64 bits on a 32-bit target.
+4. Compute all offsets, padding, counts, alignment rounding and
+   `capacity × stride` with checked arithmetic. Keep the existing narrow
+   storage of unrelated values. A zero-size component still has a type,
+   an index bound and initialization rules. Reject invalid inputs before
+   reading storage. A deliberate fallback must have a valid representation.
+
+| Applied value | Example execution components | Required distinction |
+| --- | --- | --- |
+| `Option<i64>` | presence, i64 | All 64 payload bits remain valid. |
+| `Result<i64, i32>` | tag, one scalar | Interpret bits with the selected width and sign. |
+| `Result<i32, Player>` | tag, scalar, root | Clear the unused root on every `Ok`. |
+| `(i64, Player)` | scalar, root | Copy the reference with its ownership intact. |
+| `(f64, f64)` | two floating values | Preserve NaN payloads and signed zero where the language exposes them. |
+| `Option<Option<Player>>` | outer presence, inner managed word | Keep `None`, `Some(None)` and `Some(Some(p))` distinct. |
+
+A tuple containing a Host proxy remains transparent to retention checks.
+A cell is still a managed owner even when its payload can be split.
+Every storage decision must account for the actual consumer, including
+DTOs, closure fields and parked slots.
+
+### One-word values and niches
+
+A niche is an encoding impossible for the payload. Use the existing empty
+immediates for direct managed values. Null in a managed bank means a
+vacant slot. Never encode `None` as a vacant slot, steal handle bits, or
+guess a payload tag from an arbitrary object header. The existing direct
+ordinal byte must remain representable. Larger ordinals use a checked
+alternative until that operand changes.
+
+For `Option<Buffer<T>>`, justify direct storage with the exact admitted
+Buffer representation. Prove every construction and import path produces
+a non-null, non-immediate managed object with the required lifetime.
+[Opaque field admission](../crates/kagari-exec/src/abi/representation.rs)
+alone does not prove this. Distinguish Native payloads, Host proxies,
+transparent tuples, and nested immediates. Preserve the actual Buffer's
+identity. A fresh empty Buffer is still distinct from every other one.
+Use the same proof for a user enum with equivalent variants. Keep an
+unproven Native application on the checked fallback. If a provider fact is
+available only at link time, the verifier retains that condition and the
+linker resolves it before any consumer chooses direct access.
+
+For compact storage reserve invalid bool encodings, invalid Unicode scalar
+encodings and unused child discriminants in a deterministic order. Decode
+the outer tag before interpreting payload bits. Pass the remaining valid
+niches to the enclosing layout. For example, `Option<Option<bool>>` can
+encode false, true, inner absence and outer absence in four byte states.
+Prove exhaustion falls back to an explicit tag. No integer, NaN, signed zero
+or user convention supplies a spare state. An uninhabited payload cannot be
+manufactured by decoding. Exercise the same validity rules in verification,
+constant folding, Native conversion and actual reads.
+
+Keep existing managed immediates unless moving a proven reference-free
+value to scalar transport demonstrably reduces scans or execution cost.
+That experiment saves no wrapper on `Some(i32)`. Measure it independently.
+
+### Frames, calls and returns
+
+An execution component is one independently held scalar or managed word.
+Keep the two existing banks. Do not widen every local, argument or array
+element to the largest supported value. The current
+[ResultSlot](../crates/kagari-bytecode/src/word.rs) and
+[Returned](../crates/kagari-runtime/src/vm.rs) each describe at most one
+result word. Changing only the constructor would lose the second word at
+a call, branch join, spill or `Await`.
+
+For instance, a caller of `find` can reserve two scalar slots at
+`s` and `s + 1`. The callee writes the tag and payload for `Some`, or
+the tag and a cleared inactive word for `None`. The verifier rejects
+an attempt to read `s + 1` as an independent local. A successful tag
+test permits an ordinary typed payload projection.
+
+Use one logical destination with a checked mapping to consecutive spans
+in each required bank. Derive component offsets once from the applied type
+and frame plan. Keep compact single-word forms. Give grouped operands an
+unambiguous logical start and type in Compact wherever the existing
+operand and verified type environment do not suffice. The verifier checks
+matching component types, initialized inputs, allowed overlap, widths and
+destinations along every edge. Reject a branch or projection into the
+middle of a group, partial definitions, forged tags and undersized windows.
+Serialized data cannot supply trusted host pointers, target offsets or GC
+maps. Derive physical spans for the actual target after verification.
+
+For a call returning `Result<i64, Player>`:
+
+1. Evaluate each source once, left to right, into protected argument
+   windows. Validate effects, access, storage limits and the selected
+   signature before transferring ownership. Protect last-use arguments
+   across admission and reentry.
+2. Reserve the caller's result space. An `Ok(7)` supplies the success
+   tag, 7 and a cleared root. An `Err(p)` supplies the failure tag, an
+   initialized inactive scalar and the live reference to `p`.
+   The execution status for either result is success. A trap, cancellation
+   or pending suspension cannot be encoded as a script `Err`.
+3. Stage all fallible conversions and protect the new roots before
+   overwriting an aliased source. Commit the complete group with no
+   intervening observation or collection. Retire surplus outgoing roots
+   and the callee only after the result is protected. On failure unwind
+   the uncommitted group, preserving prior observable stores and effects.
+4. Test the tag before projecting a payload. If the caller only uses the
+   success value, native SSA can remove dead components after proving that
+   no exceptional path, safepoint or debug recovery still needs them.
+
+Closed calls use the prepared spans. Shared generic bodies receive the
+checked application through the existing type environment. Use offsets
+and a caller-owned result area for a dynamic shape. Resolve the layout at
+application preparation, outside the element loop. No per-call descriptor
+allocation or mandatory cloning of every generic body. Keep roots in
+registered storage and reacquire bank bases after growth. An indirect
+result need not allocate a GC object.
+
+Preserve the [checked entry boundary](native-execution-architecture-design.md#entry-and-private-calls)
+for interpreter, Rust, retained and cross-backend transfers. Use a protected
+caller-owned result area plus execution status for wide results there.
+Private native calls can pass components directly when the exact signatures,
+stack budget and root maps agree. Test surviving calls on Windows x64 and
+macOS arm64. Use a result area when returns would spill or a private ABI
+cannot carry the group. Do not assume Cranelift Fast, LLVM fastcc and
+platform C returns are interchangeable.
+
+### Result propagation and adapters
+
+`Result` has no hidden error origin. Preserve the
+[propagation protocols](spec/builtins.md#propagation-protocols).
+For example, forwarding `Err(e)` from `Result<i32, E>` into
+`Result<i64, E>` may change the carrier even when the error type is
+unchanged. Reuse a representation only when the error encoding and
+ownership match. Otherwise project the error and build the destination
+shape. Run a required conversion once on failure. Preserve its effects
+and trap location. Custom carriers and explicit calls keep their selected
+methods. Explicit backtrace capture remains separate.
+
+Native, Host, reflection and debugger adapters expose the applied type
+and active fields. Validate the declared schema, access, owner, generation
+and active variant before conversion. Preserve logical DTO depth and
+cycles without double-counting a directly represented edge. A Native
+borrow or caller view cannot outlive its protected scope. Rust state
+stays outside the script heap. Any explicit interface box, conversion
+allocation or retained root has its own measured cost and owner.
+Keep the existing registration boundary and library-owned collections.
+
+### Storage, lifetime and updates
+
+Use owner-specific layouts for fields, captured and parked values, arrays
+and [Buffer](architecture/runtime.md#arrays-buffers-and-guards). Keep
+scalar data and traceable words disjoint. Derive scalar stride, reference
+stride and alignment per owner. Prefer fixed reference offsets with
+cleared inactive words so ordinary scanning suffices. Element storage
+may pack a tag more tightly than a call. Compare packed and aligned
+layouts including padding, page classes, decoding and copy cost.
+
+A vacant Buffer slot and an initialized `None` must remain distinguishable
+even for a zero-length scalar span or an element with only inactive roots.
+Preserve the existing element-kind rules for initialization and vacant
+reads. Where required use owner-side occupancy metadata and charge its
+space. Validate bounds, guards, quota and all affected spans before a
+bulk edit. Handle self-overlap in both banks, clear vacated edges and
+preserve aliasing on repeat. Keep partially initialized owners private,
+trace only initialized edges, and release their roots on all exits.
+A failed grow leaves the old storage and revision usable.
+
+[Heap accounting](spec/runtime.md#collection-pressure-and-failure) charges
+actual backing and remaining allocations. Removing a wrapper can change
+collection points and required quota. Do not hide storage in uncharged
+scratch space. Bound frame and stack growth. Publish all live edges at
+calls, collection, reentry and suspension, including the caller's pending
+result. Retain cooperative cancellation even when allocation or a helper
+disappears. No new GC algorithm or per-value metadata allocation.
+
+For [compatible updates](spec/module-activation.md#compatible-declaration-changes),
+preserve the installed storage contract of every surviving application.
+An old object can outlive its creating code. Use installation-owned
+immutable layout metadata with leases for still-reachable owners. Do not
+pin entire retired images solely for a layout. Compare by canonical
+declaration correspondence, type arguments, component encoding and
+trace plan, independently of local numbering. Admit new applications of
+unchanged definitions. Reject incompatible persistent layouts before
+publication. Preserve the prior image and state on failure.
+
+For example, an old `Vec<Option<i64>>` can be read by a newly published
+method. The successor must use the installed element stride and encoding
+even if it could generate a different private return sequence. Changing
+that stride requires a fresh installation. A new `Vec<NewPlayer>` may
+receive its first layout without changing the old one.
+
+A retained closure or Future keeps its selected body and type environment.
+An ordinary inner call still selects the current implementation. If only
+the private call convention differs, use the checked entry with the
+declared result shape. Invalidate dependent native code when its proof
+changes. Bind target width, layout policy, verified input, entry contract
+and dependencies into affected cache and AOT identities. Discard stale
+unpublished products. No per-field epoch checks or routine version bump.
+
+## Delivery sequence
+
+VL1 is the current implementation step. VL2–VL4 are planned. None has
+passed production acceptance. The [native plan](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
+owns shared optimization, dispatch and backend integration. Keep its P0
+order. The Windows workload branch can collect independent controls
+immediately. Coordinate changes to shared owners before editing them on
+either machine. Each step below has one owner for the fact it introduces.
+
+### VL1. Direct managed payloads
+
+- Reproduce the allocation table on the integrated revision. Start with
+  the existing `Buffer` [storage linker](../crates/kagari-runtime/src/code/native/storage.rs)
+  and verified direct-variant classifier. Check constructed, imported,
+  generic, DTO and reflected values before admitting a new payload class.
+- Extend the single linked decision to the interpreter, Cranelift and
+  supported AOT routes. Keep the current one-word ABI and empty encoding.
+  NA05-A owns fast dispatch of those decisions. Count wrapper allocations
+  independently of dispatch and scalar-bank experiments.
+- **Exit.** Zero extra wrappers for `Some(buffer)` and the equivalent
+  user enum on admitted 64-bit routes. Verify aliases and identity through
+  forced GC, inactive projections, nested `Some(None)`, wrong providers,
+  unsupported widths, stale handles and a retained caller after reload.
+  Preserve boxed fallback where proof is absent. Recheck the private
+  Havlak control without editing the scored workload.
+
+### VL2. Small groups through real calls
+
+- Start with `Option<i64>` through a surviving ordinary call and through
+  `identity<T>`. Implement explicit tags, split spans, branch joins,
+  stack admission and result publication. Add both branches of
+  `Result<u64, u64>`, `Result<i32, Player>`, a matching user enum,
+  `ControlFlow`, a nested option and scalar and mixed tuples.
+- Land checked Compact production and independent decoding, frame and
+  effect planning, VM execution and native entry adapters together for
+  each enabled shape. Keep all consumers on the prior representation
+  until a complete route works. Temporary experimental lowering stays in
+  probes and ends at this checkpoint. Invalidate affected caches when
+  grouped operands or entry contracts change.
+- **Exit.** Demonstrate zero wrapper growth on the non-inlined paths
+  above, including source-free reload. Exercise interpreter, actual JIT
+  and LLVM for supported signatures. Cover last-use aliasing, partial
+  result rejection, GC during conversion, synchronous reentry, failure,
+  cancellation, resume and ordinary inner calls from a retained body.
+  Until VL4, explicitly count materialization at persistent storage
+  boundaries. A boxed bridge cannot count as an allocation-free call.
+  Preserve the current persistent representation until VL4 replaces
+  each owner and its readers together.
+
+### VL3. Eliminate temporary aggregates
+
+- Preserve component facts in MIR, verified Compact and native SSA.
+  Reuse NA05-B/C effects, expansion, escape and scalar replacement.
+  Simplify construction followed by a known match, propagate through
+  block arguments and remove dead tag tests and copies. Keep enough
+  information to reconstruct a value at its first observing edge.
+- **Exit.** Inspect checked MIR, stripped Compact, VM work, native SSA
+  and final code for a known match, unknown branch and escaping control.
+  Show surviving code for the failure conversion, side effects and
+  cancellation. A tuple containing an aliased object must return the
+  same object. Compare a matched hand-CLIF control and LLVM output.
+  Keep the VL2 non-inlined control to prevent inlining from hiding
+  an incomplete ABI.
+
+### VL4. Persistent storage and compositional niches
+
+- Apply the same decisions to fields, cells, captures, parked values,
+  fixed arrays and Buffer. Script Vec and hash collections use those
+  paths. Keep HashMap replacement order, failure cleanup and alias behavior.
+  Exercise bool, char and spare discriminant niches, nested reuse,
+  exhaustion, invalid encodings and oversized or recursive fallback.
+- **Exit.** No per-element wrapper slope for eligible stored values after
+  capacity setup. Show reduced element bytes for compact witnesses and
+  unchanged scalar and reference strides. Test initialized absence versus
+  vacancy, zero-sized bounds, overlap, shrinking, grow failure, forgotten
+  roots, old objects after reload, incompatible successor rejection and
+  metadata reclamation. Include the byte and time gates below.
+- NA06 and [LLVM deployment](llvm-aot-design.md#implementation-and-evidence)
+  own compiled coverage and loader evidence. NA08 owns native suspension.
+  Exercise interpreted parking before that work lands. Carry uncovered
+  native routes explicitly to integration. Require the complete VL1–VL4
+  contract on the delivered routes at NA09. Do not pause the current
+  scalar LLVM bring-up or replace NA05-A with this migration.
+
+### Future value structs
+
+VL5 is a deferred language decision after NA09. A user-defined value
+struct could use the tuple field layout with a distinct nominal identity.
+First decide mutable field writes, copy costs, recursive types, interface
+conversion, reflection and Host mapping. VL1–VL4 need no such declaration.
+Keep the official AWFY vectors as ordinary shared structs throughout.
+
+## Acceptance and evidence
+
+Start with [stripped enum execution](../crates/kagari/tests/compact_composition/enum_storage.rs),
+[the original workload](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
+and the [Windows controls](native-runtime-workloads-plan.md#evidence-and-decisions).
+The existing quota test checks behavior and retention. Add independent
+layout and allocation oracles at their owners. A returned checksum cannot
+prove the absence of a wrapper or the route actually used.
+
+- For each admitted family, compare two input sizes with payloads and
+  capacity prepared. For example, repeat the VL1 Buffer control at 1,000
+  and 10,000 iterations. The extra 9,000 constructions must allocate zero
+  additional wrappers while the same payload remains observable. Count objects, charged bytes, retained backing and
+  live roots. Separate wrappers, explicit boxes, payloads, backing growth,
+  adapter conversions and cold metadata. Repeat with real allocation
+  pressure and forced GC for correctness. Reclaim temporary roots and
+  check that retired descriptors do not accumulate across updates.
+- Check scalar limits, all relevant tag collisions, wrong applications,
+  initialization, invalid variants, truncation and overflow in stripped
+  products. Include typed Native and Host access, callback traps, reflection,
+  debugger values, old closures and parked Futures. Use actual native
+  execution evidence separately from fallback. Test supported 32-bit
+  artifact loading and fallback independently of a 64-bit producer.
+- Run focused owner tests locally, including
+  `cargo test -p kagari --features stdlib --test compact_composition historical_enum_workloads_execute_under_the_compact_heap_quota`.
+  Follow repository structure, format, workspace Clippy and diff checks.
+  Full workspace, target and feature matrices remain CI work. Record
+  failures at the owning phase. No phase can close on missing required routes.
+
+### Measurement gates
+
+Use [NA05 stability controls](native-execution-architecture-design.md#na05-optimization-stability).
+For a release decision use matched builds, four fresh paired processes
+per side in AB, BA, BA, AB order and at least seven warmed samples per
+process. Report process medians, paired ratios and spread. Record revision,
+inputs, hardware, toolchain, features, parallelism, cache state and GC
+policy. Separate cold compilation, verification, binding, native preparation
+and steady execution. Measure unobserved runs separately from counters.
+Use identical verified KBC for runtime-only comparisons. Rebuild matched
+source when changing the encoding. Sample a positive, a counterexample
+and an independent application. Include call traffic, code size, spills,
+root scans, allocation pressure and tail latency.
+
+Retain the previous performance targets for equivalent boxed witnesses
+against a fresh baseline. Measure normal and collection-stressed execution
+separately. Historical origin-bearing records and old uniform-value sizes
+cannot serve as the current denominator.
+
+| Workload | Gate |
+| --- | --- |
+| Present wide Option, successful wide Result, user Lookup and nested Option | At least 15% lower median execution time on the targeted boxed paths in both GC modes. |
+| Standard error forwarding | At least 10% faster. Fresh and reused error controls may regress at most 5%. |
+| Existing immediate, direct, ordinary scalar, object alias and unrelated storage controls | At most 5% regression in execution and rooted requested bytes. No new per-value allocation. |
+| Cold source preparation and Runtime loading | At most 10% regression in each, measured independently. |
+| Matched collections with boxed payload wrappers | At least 50% lower rooted net requested bytes for Option and Ok, 10% for fresh Err. Separate payload retention and capacity. |
+
+If a gate fails or a baseline no longer exercises its intended cost,
+identify the first extra operation and its owner. Record any inapplicable
+comparison and review its replacement before claiming acceptance. Keep
+independent language and workload gates. Do not specialize on benchmark
+names or substitute value structs into the scorecard.
+
+## Reference mechanisms
+
+- [Swift 6.0.3 type layout](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeLayout.rst)
+  separates size, alignment and stride and passes remaining invalid
+  encodings to enclosing enums. Reuse that decomposition. Kagari must
+  also protect vacant slots and precise live roots across reentry.
+- [Swift 6.0.3 type metadata](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeMetadata.rst)
+  associates shared operations and storage properties with a type.
+  Reuse prepared information through the installed type environment.
+  Kagari keeps caller-owned indirect results in traced, protected banks.
+- [CoreCLR 9.0.0 ABI](https://github.com/dotnet/runtime/blob/v9.0.0/docs/design/coreclr/botr/clr-abi.md)
+  separates platform return mechanisms from managed pointer reporting.
+  Use that distinction when selecting direct returns or a result area.
+  Neither runtime determines Kagari's three-word starting bound, reload
+  rules or performance. Those require the controls above.

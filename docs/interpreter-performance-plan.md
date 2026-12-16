@@ -2321,7 +2321,7 @@ generation and storage checks. Keep dynamic protections intact.
 **Propagation and diagnostics.** Option (6.60×) and Result (18.74×) both
 constructed 175,010 enums and made 175,011 direct calls. Option construction
 via construct_tail covered 788/4,004 samples. Measure temporary control
-flow values and calls separately from diagnostic work. [Enum layout](enum-layout-design.md#result-error-origin-ownership)
+flow values and calls separately from diagnostic work. [General value layout](value-layout-design.md#result-propagation-and-adapters)
 owns any representation migration.
 
 In 50,003 iterations, 25,001 failures produced 75,003 MakeResultErr,
@@ -3053,7 +3053,7 @@ numeric conversion and actual Try carrier allocation still cost time.
 The measured 41.38 to 20.98 ms Result reduction preserves the original
 stack. It does not justify removing checked conversions or suppressing
 diagnostics for handled values. Dedicated enum representation work
-remains with [enum layout](enum-layout-design.md). No Native, Vec/Map,
+remains with [general value layout](value-layout-design.md). No Native, Vec/Map,
 machine backend or language-wide performance conclusion follows.
 
 Final integration sampling with runtime cancellation enabled passed
