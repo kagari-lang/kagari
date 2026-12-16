@@ -20,6 +20,7 @@ use std::{fmt::Write, mem::offset_of};
 pub(crate) struct Function<'a> {
     pub(crate) ir: &'a mut String,
     pub(crate) body: &'a JitBody,
+    pub(crate) floats: bool,
 }
 
 impl<'a> Function<'a> {
@@ -28,11 +29,15 @@ impl<'a> Function<'a> {
         index: u32,
         body: &'a JitBody,
         cancel: &CancellationToken,
-    ) -> Result<(), BackendCompileError> {
+    ) -> Result<bool, BackendCompileError> {
         if body.banked() {
             return Err(BackendCompileError::unsupported("managed LLVM body"));
         }
-        let mut f = Self { ir, body };
+        let mut f = Self {
+            ir,
+            body,
+            floats: false,
+        };
         writeln!(
             f.ir,
             "\ndefine i32 @{}(ptr %ctx, ptr %args, ptr %out) nounwind uwtable {{\nentry:",
@@ -82,10 +87,10 @@ impl<'a> Function<'a> {
             f.terminate(n, &block.terminator)?;
         }
         writeln!(f.ir, "}}").unwrap();
-        Ok(())
+        Ok(f.floats)
     }
 
-    pub(crate) fn carrier(&self, id: u32) -> Result<ValueType, BackendCompileError> {
+    fn carrier(&self, id: u32) -> Result<ValueType, BackendCompileError> {
         let Some(&Home::Scalar(home)) = self.body.ssa.homes.get(id as usize) else {
             return Err(invalid("expected a scalar SSA definition"));
         };
@@ -282,8 +287,8 @@ pub(crate) fn operand(value: ScalarOperand) -> String {
 
 pub(crate) fn width(ty: ValueType) -> Result<u32, BackendCompileError> {
     match ty {
-        ValueType::I32 | ValueType::Char => Ok(32),
-        ValueType::I64 | ValueType::U64 => Ok(64),
+        ValueType::I32 | ValueType::Char | ValueType::F32 => Ok(32),
+        ValueType::I64 | ValueType::U64 | ValueType::F64 => Ok(64),
         ValueType::Bool | ValueType::Unit => Ok(1),
         _ => Err(BackendCompileError::unsupported(
             "LLVM scalar representation",

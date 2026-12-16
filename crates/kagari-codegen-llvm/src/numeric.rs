@@ -1,15 +1,18 @@
 //! Execute at the script width, then restore the verified Compact carrier.
+mod float;
+
 use crate::{
     function::{Function, operand, width},
     invalid,
 };
+use float::Float;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::builtin_representation,
     jit::{JitTrap, ScalarOperand},
     numeric_exec::payload::{
         comparison::{Comparison, ComparisonDomain},
-        operation::{ScalarOperation, ShiftKind},
+        operation::{FloatType, ScalarOperation as Op, ShiftKind},
     },
 };
 use kagari_types::{
@@ -22,32 +25,38 @@ impl Function<'_> {
     pub(crate) fn numeric(
         &mut self,
         pc: usize,
-        op: ScalarOperation,
+        op: Op,
         dst: u32,
         lhs: ScalarOperand,
         rhs: Option<ScalarOperand>,
     ) -> Result<(), BackendCompileError> {
         let right = || rhs.ok_or_else(|| invalid("missing right operand"));
         match op {
-            ScalarOperation::Integer { domain, op } => {
-                self.integer(pc, domain, op, dst, lhs, right()?)
-            }
-            ScalarOperation::IntegerNeg(domain) => self.integer(
+            Op::Integer { domain, op } => self.integer(pc, domain, op, dst, lhs, right()?)?,
+            Op::IntegerNeg(domain) => self.integer(
                 pc,
                 domain,
                 IntegerBinaryOp::Sub,
                 dst,
                 ScalarOperand::Immediate(0),
                 lhs,
-            ),
-            ScalarOperation::Compare { domain, condition } => {
+            )?,
+            Op::Compare { domain, condition } => {
                 let (bits, signed) = match domain {
                     ComparisonDomain::I32 => (32, true),
                     ComparisonDomain::I64 => (64, true),
                     ComparisonDomain::U64 => (64, false),
                     ComparisonDomain::Char => (32, false),
                     ComparisonDomain::Scalar => (1, false),
-                    _ => return Err(BackendCompileError::unsupported("LLVM float comparison")),
+                    ComparisonDomain::F32 | ComparisonDomain::F64 => {
+                        let ty = if domain == ComparisonDomain::F32 {
+                            FloatType::F32
+                        } else {
+                            FloatType::F64
+                        };
+                        Float::new(self, dst, ty).compare(condition, lhs, right()?);
+                        return Ok(());
+                    }
                 };
                 let predicate = match (condition, signed) {
                     (Comparison::Eq, _) => "eq",
@@ -68,21 +77,17 @@ impl Function<'_> {
                     operand(right()?)
                 )
                 .unwrap();
-                Ok(())
             }
-            ScalarOperation::Shift { kind, count_domain } => {
-                self.shift(pc, dst, kind, count_domain, lhs, right()?)
+            Op::Shift { kind, count_domain } => {
+                self.shift(pc, dst, kind, count_domain, lhs, right()?)?
             }
-            ScalarOperation::BitAnd(domain)
-            | ScalarOperation::BitOr(domain)
-            | ScalarOperation::BitXor(domain)
-            | ScalarOperation::BitNot(domain) => {
+            Op::BitAnd(domain) | Op::BitOr(domain) | Op::BitXor(domain) | Op::BitNot(domain) => {
                 let ty = Integer::new(domain, dst)?;
                 let left = ty.unpack(self.ir, lhs, "lhs");
                 let (kind, right) = match op {
-                    ScalarOperation::BitNot(_) => ("xor", "-1".into()),
-                    ScalarOperation::BitAnd(_) => ("and", ty.unpack(self.ir, right()?, "rhs")),
-                    ScalarOperation::BitOr(_) => ("or", ty.unpack(self.ir, right()?, "rhs")),
+                    Op::BitNot(_) => ("xor", "-1".into()),
+                    Op::BitAnd(_) => ("and", ty.unpack(self.ir, right()?, "rhs")),
+                    Op::BitOr(_) => ("or", ty.unpack(self.ir, right()?, "rhs")),
                     _ => ("xor", ty.unpack(self.ir, right()?, "rhs")),
                 };
                 writeln!(
@@ -93,9 +98,8 @@ impl Function<'_> {
                 )
                 .unwrap();
                 ty.pack(self.ir);
-                Ok(())
             }
-            ScalarOperation::IntegerConvert { source, target } => {
+            Op::IntegerConvert { source, target } => {
                 let from = width(builtin_representation(source.builtin_type()))?;
                 let ty = Integer::new(target, dst)?;
                 cast(
@@ -107,19 +111,31 @@ impl Function<'_> {
                     source.layout().1,
                 );
                 ty.pack(self.ir);
-                Ok(())
             }
-            ScalarOperation::BoolToInteger { target } => {
+            Op::BoolToInteger { target } => {
                 let bits = width(builtin_representation(target.builtin_type()))?;
                 writeln!(self.ir, "  %v{dst} = zext i1 {} to i{bits}", operand(lhs)).unwrap();
-                Ok(())
             }
-            ScalarOperation::BoolNot => {
+            Op::BoolNot => {
                 writeln!(self.ir, "  %v{dst} = xor i1 {}, true", operand(lhs)).unwrap();
-                Ok(())
             }
-            _ => Err(BackendCompileError::unsupported("LLVM numeric operation")),
+            Op::FloatAdd(ty) => Float::new(self, dst, ty).binary("fadd", lhs, right()?),
+            Op::FloatSub(ty) => Float::new(self, dst, ty).binary("fsub", lhs, right()?),
+            Op::FloatMul(ty) => Float::new(self, dst, ty).binary("fmul", lhs, right()?),
+            Op::FloatDiv(ty) => Float::new(self, dst, ty).binary("fdiv", lhs, right()?),
+            Op::FloatRem(ty) => Float::new(self, dst, ty).remainder(lhs, right()?),
+            Op::FloatNeg(ty) => Float::new(self, dst, ty).negate(lhs),
+            Op::FloatConvert { source, target } => {
+                Float::new(self, dst, source).convert(lhs, target)
+            }
+            Op::FloatToInteger { source, target } => {
+                Float::new(self, dst, source).saturate(lhs, target)?
+            }
+            Op::IntegerToFloat { source, target } => {
+                Float::new(self, dst, target).convert_integer(lhs, source)?
+            }
         }
+        Ok(())
     }
 
     pub(crate) fn integer(
