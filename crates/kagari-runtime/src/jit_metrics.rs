@@ -38,6 +38,11 @@ pub(crate) struct Counters {
     sweep_ns: u128,
     pause_ns: u128,
     longest_ns: u128,
+    last_live: usize,
+    last_reserved: usize,
+    last_retained: usize,
+    peak_retained: usize,
+    peak_slack: usize,
 }
 
 pub(crate) struct Scope;
@@ -95,6 +100,17 @@ pub(crate) fn traced(objects: usize, edges: usize) {
     });
 }
 
+/// Sample the collecting heap after sweep. Exclude the shared page pool.
+pub(crate) fn retained(live: usize, reserved: usize, backing: usize) {
+    record(|c| {
+        c.last_live = live;
+        c.last_reserved = reserved;
+        c.last_retained = backing;
+        c.peak_retained = c.peak_retained.max(backing);
+        c.peak_slack = c.peak_slack.max(backing - live - reserved);
+    });
+}
+
 pub(crate) fn collected(start: Instant, marked: Instant, sweep: Instant, roots: usize) {
     let end = Instant::now();
     record(|c| {
@@ -136,6 +152,13 @@ impl Drop for Scope {
             c.pause_ns,
             c.longest_ns
         );
+        if c.collections != 0 {
+            let _ = writeln!(
+                out,
+                "JIT_SPACE,live={},reserved={},retained={},peak_retained={},peak_slack={}",
+                c.last_live, c.last_reserved, c.last_retained, c.peak_retained, c.peak_slack
+            );
+        }
         let mut helpers = BTreeMap::new();
         for ((image, body, pc), (op, n)) in c.sites {
             let _ = writeln!(out, "JIT_SITE,{image},{body},{pc},{op},{n}");

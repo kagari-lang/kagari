@@ -4052,6 +4052,76 @@ range folding. SDK tests sample aliases, ordered faults, pending
 roots, Buffer, enum, abstraction and cancellation paths. Local
 implementation checks passed. Full and platform suites remain in CI.
 
+### NA04 shared reservation and post-sweep storage
+
+With 16 bytes live, one more 16-byte slot fits a 32-byte quota.
+At a 32-byte collection threshold it still has to miss. At 64 it
+can commit. The old [reservation](../crates/kagari-runtime/src/heap.rs)
+first classified pressure for a potential collection, then admitted
+the same bytes again. The arm64 Runtime callback had a saturating
+sum, subtraction of live from quota and a second checked sum.
+
+From scratch retain the existing page owner. Go 1.27.3
+[nextFreeFast and refill](https://github.com/golang/go/blob/go1.27.3/src/runtime/malloc.go#L967-L1017)
+consume a cached bitmap under exclusive ownership and return a
+GC trigger decision on refill. Kagari already has a cached free
+word per active page, but must check actor pressure on each object.
+Use the one checked charge for the hard limit, threshold and commit.
+Only commit after taking a slot. Quarantine, injected failure, no
+page, overflow, pressure and quota all leave a clean miss. The
+ordinary poll still distinguishes impossible requests from ones
+reclamation might satisfy. No JIT layout or allocation ABI change.
+The callback now has one sum, five fewer instructions before the
+call to take a slot. Raw CLIF's private storage has no equivalent
+collection, charge or quota. Compare this shared Runtime change
+under the same generated workloads.
+
+[Diagnostic builds](../benchmarks/suites/awfy/README.md) also sample
+retained backing after sweep. Last invocation after two warmups on
+the same checked artifacts, one sample per build. Counts and sizes
+agreed exactly, including traced objects, roots, scanned edges and
+publications. Retained and slack are independent post-sweep peaks
+in bytes. No private string reservation at last sweep. Pause totals
+include instrumentation and do not establish a speedup.
+
+| Case | Charged bytes | Attempts / misses | Pages attached | Cycles | Peak retained / slack | Pause ms before / after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Storage | 346,432,016 | 5,462,001 / 44,999 | 42,999 | 1,000 | 380,928 / 202,976 | 33.05 / 32.90 |
+| Havlak | 264,920,648 | 4,501,813 / 9,679 | 15,378 | 61 | 11,820,568 / 5,339,424 | 44.65 / 44.71 |
+| CD | 117,780,104 | 3,130,049 / 12,222 | 10,439 | 665 | 386,064 / 284,192 | 11.85 / 11.94 |
+| Bounce | 8,436,000 | 151,500 / 1,890 | 1,826 | 32 | 8,192 / 4,720 | 0.075 / 0.073 |
+
+Same [AWFY controls](#na04-invariant-entry-guards) against `016938803`,
+warm baseline and cold candidate artifact caches, identical bytes.
+Ratios in table order 0.990, 0.993, 0.995 and 0.964, all straddled
+1 across pairs. First Bounce pair overlapped diagnostic work, so
+do not infer a win. Four [micro pairs](../benchmarks/tools/jit_pair.py)
+with matching fresh products, three warmups and eleven samples at
+50,003 iterations. Short-lived struct 0.986, enum 1.001, struct
+reuse 0.983. Separate counters showed zero, zero and one warm
+reservation respectively. These measure elimination or reuse.
+
+For actual escapes, replace element zero of a shared one-element
+array 50,003 times. Each new struct holds two existing objects
+with values 4 and 9 and the loop index. Require 100 times the first
+value plus the second plus the last index to equal 50,411. One
+stripped input through the same worker's sampling loop outside
+AWFY, four alternating pairs, three warmups, 15 ms batch sizing,
+eleven samples. Median 281.25 to 273.39 us (ratios 0.964–0.975).
+Both last counted invocations had 50,003 reservations, 415 misses,
+six collections and 8,192 bytes retained at last sweep. The generated
+loop still loads and tests both inputs before reservation, then
+reloads them to initialize the new slot. Address that boundary next.
+
+Local Runtime tests cover threshold equality, exact quota, failure
+injection, mixed layouts, full and reused pages, strings, closures
+and quarantine. The initial isolation test assumed a 32-byte aligned
+Native survivor was page-backed. Corrected it to keep a separate
+small leaf alive. Passed the corrected case and diagnostic sample,
+SDK publication, pending roots, ordered effects, Buffer, closures,
+cancellation sample, feature Clippy and local implementation checks.
+Full matrices remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
