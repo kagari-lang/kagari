@@ -40,7 +40,7 @@ mod windows {
 
     use kagari::{
         aot::{AotBundle, AotPolicy},
-        program::aot::AotBuild,
+        program::aot::{AotBackend, AotBuild},
     };
     use kagari_base::cancellation::CancellationToken;
     use kagari_bytecode::artifact::CompactArtifact;
@@ -59,7 +59,7 @@ mod windows {
         let artifact =
             CompactArtifact::from_bytes(bytes, cancel).expect("AOT artifact verification");
         let build = report.setup("aot_emit", Backend::Aot, || {
-            AotBuild::prepare(artifact, cancel).expect("emit AOT object")
+            AotBuild::prepare(artifact, AotBackend::Cranelift, cancel).expect("emit AOT object")
         })?;
         let directory = TempDirectory::create().expect("create benchmark deployment directory");
         let bundle_path = directory.0.join("bundle");

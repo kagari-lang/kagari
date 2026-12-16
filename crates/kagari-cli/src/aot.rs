@@ -1,7 +1,7 @@
 //! Explicit trusted native bundle commands over the SDK deployment API.
 use crate::{
     CliError,
-    args::{OutputOptions, ScriptBuild},
+    args::{AotProducer, OutputOptions, ScriptBuild},
 };
 #[cfg(feature = "aot")]
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
 use kagari::{
     aot::{AotBundle, AotPolicy},
     engine::source::driver::Driver,
-    program::aot::AotBuild,
+    program::aot::{AotBackend, AotBuild},
 };
 #[cfg(feature = "aot")]
 use kagari_base::cancellation::CancellationToken;
@@ -23,6 +23,7 @@ use std::path::Path;
 pub(super) fn build(
     source: &Path,
     output: &Path,
+    backend: AotProducer,
     script: ScriptBuild,
     options: OutputOptions,
 ) -> Result<(), CliError> {
@@ -31,7 +32,14 @@ pub(super) fn build(
     request.plan(1);
     let unit = request.unit(0, &context);
     let mut report = Report::new("build");
-    let result = publish(source, output, script, unit.driver(), &request.cancel);
+    let result = publish(
+        source,
+        output,
+        backend,
+        script,
+        unit.driver(),
+        &request.cancel,
+    );
     unit.finish(result.is_ok());
     if result.is_ok() {
         report
@@ -46,6 +54,7 @@ pub(super) fn build(
 fn publish(
     source: &Path,
     output: &Path,
+    backend: AotProducer,
     script: ScriptBuild,
     driver: Driver<'_>,
     cancel: &CancellationToken,
@@ -54,7 +63,11 @@ fn publish(
     let checked = check_file(driver, &session, source, cancel)?;
     let artifact = export_artifact(driver, &checked, script, cancel)?;
     let missing_entry = || CliError::message(1, "no AOT body for the normal artifact entry");
-    let build = AotBuild::prepare(artifact, cancel)
+    let backend = match backend {
+        AotProducer::Cranelift => AotBackend::Cranelift,
+        AotProducer::Llvm => AotBackend::Llvm,
+    };
+    let build = AotBuild::prepare(artifact, backend, cancel)
         .map_err(|error| CliError::message(1, error.to_string()))?
         .ok_or_else(missing_entry)?;
     if !build.has_normal_entry() {
@@ -84,7 +97,13 @@ pub(super) fn run(directory: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(not(feature = "aot"))]
-pub(super) fn build(_: &Path, _: &Path, _: ScriptBuild, _: OutputOptions) -> Result<(), CliError> {
+pub(super) fn build(
+    _: &Path,
+    _: &Path,
+    _: AotProducer,
+    _: ScriptBuild,
+    _: OutputOptions,
+) -> Result<(), CliError> {
     Err(CliError::message(
         2,
         "`kg build --aot` requires the aot Cargo feature",

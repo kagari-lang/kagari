@@ -1,36 +1,42 @@
-# Cranelift AOT deployment
+# AOT deployment
 
 AOT compiles independently verified Compact bodies on a build machine and
 ships a trusted DLL alongside the exact `.kbc` artifact. It shares the
-[projection, Cranelift lowering, frame admission and Runtime helper ABI](codegen-backend.md)
+[projection, frame admission and Runtime helper ABI](codegen-backend.md)
 with JIT. No compiler is needed in the serving process.
 
 Offline compilation uses canonical call sites. In-process links between
 JIT entries, dynamic closure groups, installation-specific primitive
 selection and the initial-image allocation leaf do not become DLL
-dependencies. AOT still shares checked field, array and enum operations,
+dependencies. Cranelift AOT shares checked field, array and enum operations,
 the executing literal table and exact fault and return PCs. Rebuild
 unpublished native bundles after changes to the context layout. Keep
 the producer, loader, target and layout checks paired.
 
 ## Supported deployment
 
-The target is x86_64 Windows MSVC with baseline SSE2, independent of optional
-build-host CPU features. A bundle can contain multiple eligible synchronous
-bodies, including functions with arguments, closures and managed operations
-supported by [JIT](jit.md). Unsupported bodies remain in the bytecode program;
-Runtime selects the exact callee and may interpret it. Scheduler-driven work
-in AOT installations remains interpreted; J07's synchronous scheduler JIT support
-does not change this policy. An entered native body neither suspends nor replays
-in another backend. Linux/macOS AOT and cross-compilation are not supported.
+Both producers target x86_64 Windows MSVC with baseline SSE2. Only that
+target can load the DLL. Each installation includes the interpreter.
+Scheduler-driven work remains interpreted. An entered native body neither
+suspends nor replays in another backend.
 
-The producer emits one COFF object with Cranelift `ObjectModule`. The SDK runs
-`lld-link` (or the executable named by `KAGARI_AOT_LINKER`) with `/DLL`,
-`/NOENTRY` and `/NODEFAULTLIB`. A definition file supplies the exports without
-putting every symbol on the command line. Windows stack probing is inline;
-operations such as floating-point remainder use the invocation's helper
-context. The object must not require an external code relocation. The DLL does
-not link a copy of Kagari Runtime.
+- `AotBackend::Cranelift` builds on Windows x64 MSVC and emits a Reloadable
+  object with inline stack probing. Coverage includes synchronous functions,
+  closures and managed operations supported by [JIT](jit.md).
+- `AotBackend::Llvm` builds a Static image using the pinned
+  [LLVM 22.1.8 tools](../llvm-aot-design.md#toolchain-and-target). Set
+  `KAGARI_LLVM_BIN` to the directory containing opt, llc, llvm-remarkutil and
+  llvm-mc. The scalar slice includes arithmetic, comparisons, branching,
+  loops and selection. Calls and managed operations still require the
+  interpreter. A 64-bit build host can emit Windows objects offline.
+  Only selected functions become DLL exports. The producer checks machine
+  code, constants, unwind data, stack reports and any private probing helper
+  against the linked DLL. Incomplete or inconsistent output fails the build.
+
+The SDK invokes `lld-link` (or `KAGARI_AOT_LINKER`) with `/DLL`, `/NOENTRY`,
+`/NODEFAULTLIB` and a definition file. LLVM builds also require the pinned
+linker version. Both producers use the invocation's helper context for
+floating-point remainder. The DLL contains no copy of Kagari Runtime.
 
 ## Build, load and publication
 
@@ -42,11 +48,11 @@ Host optimization flags and loader settings cannot override the policy.
 | SDK feature | Capability |
 | --- | --- |
 | `jit` | Prepare eligible bodies in memory with Cranelift at link/update |
-| `aot-build` | Prepare a Compact object and publish a Windows bundle; enables `aot-load` |
-| `aot-load` | Load and mount trusted bundles with no compiler, MIR or Cranelift in the dependency graph when defaults are disabled |
+| `aot-build` | Prepare and publish a Windows bundle with either backend. Enables `aot-load` |
+| `aot-load` | Load and mount trusted bundles with no compiler, MIR or code generator in the dependency graph when defaults are disabled |
 
-`program::aot::AotBuild::prepare(artifact, cancel)` projects the verified artifact
-and emits all eligible bodies. It returns `None` if none are eligible. It does
+`program::aot::AotBuild::prepare(artifact, backend, cancel)` projects the verified artifact
+and prepares an object or LLVM IR for the selected bodies. It returns `None` if none are eligible. It does
 not require or synthesize `main`; use `has_normal_entry()` if the caller
 requires an AOT implementation for that entry. `AotBuild::publish` links in a
 sibling staging directory and publishes only after all three bundle files are
@@ -60,8 +66,7 @@ listed symbol before allowing the bundle to be mounted. Call
 obtain a `Program`. Provider requirements apply to the complete artifact, not
 just to the functions entered by a given invocation.
 
-The producer fixes the installation's update mode. The Cranelift producer
-builds Reloadable bundles. A Static installation rejects every script update
+The producer fixes the installation's update mode. A Static installation rejects every script update
 before acquiring the candidate, including under `AllowFallback`. Deploy a
 different Static image as a new installation. The host independently selects
 an entry requirement.
@@ -141,12 +146,16 @@ From the repository on Windows PowerShell:
 ```powershell
 cargo build --locked -p kagari-cli --features aot
 $env:KAGARI_AOT_LINKER = 'C:\Program Files\LLVM\bin\lld-link.exe'
-# answer.kgr contains: fn main() -> i32 { 6 * 7 }
+# answer.kgr contains fn main() -> i32 { 6 * 7 }
 .\target\debug\kg.exe build --aot answer.kgr -o release-answer
 .\target\debug\kg.exe run --aot release-answer
+# For the Static producer, point both variables at LLVM 22.1.8.
+$env:KAGARI_LLVM_BIN = Split-Path $env:KAGARI_AOT_LINKER
+.\target\debug\kg.exe build --aot=llvm answer.kgr -o static-answer
+.\target\debug\kg.exe run --aot static-answer
 ```
 
-Both CLI commands require a native normal entry. `run --aot` is the only CLI
+Both CLI commands require a native normal entry. Plain `--aot` builds with Cranelift. `run --aot` is the only CLI
 route that loads the trusted bundle; `kg run <BUNDLE_DIR>` returns a usage
 error (exit 2) without probing it. `Some(Native): VALUE` describes the entry
 route, not the execution mode of every callee.

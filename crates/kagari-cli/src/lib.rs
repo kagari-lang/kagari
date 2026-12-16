@@ -72,10 +72,11 @@ fn run_cli(cli: Cli) -> Result<(), CliError> {
         Command::FormatProject { project, options } => format_project::run(&project, &options),
         Command::Format { source, options } => formatting::run(&source, &options),
         Command::BuildAot {
+            backend,
             source,
             output,
             script,
-        } => aot::build(&source, &output, script, cli.output),
+        } => aot::build(&source, &output, backend, script, cli.output),
         Command::RunAot { bundle } => {
             require_run_target(&bundle, true)?;
             aot::run(&bundle)
@@ -214,6 +215,7 @@ impl CliError {
 #[cfg(test)]
 mod tests {
     use super::{Cli, Command};
+    use crate::args::AotProducer;
     use clap::error::ErrorKind;
     use kagari_bytecode::artifact::ArtifactKind;
     use rstest::rstest;
@@ -224,7 +226,8 @@ mod tests {
     }
 
     #[rstest]
-    #[case::build_aot_output(&["build", "--aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
+    #[case::build_aot_output(&["build", "--aot", "main.kgr", "-o", "release.aot"], Command::BuildAot {backend: AotProducer::Cranelift, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
+    #[case::build_llvm_output(&["build", "--aot=llvm", "main.kgr", "-o", "release.aot"], Command::BuildAot {backend: AotProducer::Llvm, script: Default::default(), source: "main.kgr".into(), output: "release.aot".into()})]
     #[case::run_aot_bundle(&["run", "--aot", "release.aot"], Command::RunAot {bundle: "release.aot".into()})]
     #[case::build_output_before_source(&["build", "-o", "main.kbc", "main.kgr"], Command::BuildSource {script: Default::default(), source: "main.kgr".into(), output: "main.kbc".into(), kind: ArtifactKind::Package})]
     #[case::application(&["build", "--app", "main.kgr"], Command::BuildSource {script: Default::default(), source: "main.kgr".into(), output: "main.kapp".into(), kind: ArtifactKind::Application})]

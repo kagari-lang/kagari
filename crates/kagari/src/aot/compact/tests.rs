@@ -1,5 +1,14 @@
 use super::verify_deployment;
+#[cfg(all(
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+use crate::aot::AotPolicy;
 use crate::aot::{BUILD_CONTRACT, TestDirectory, image_digest};
+#[cfg(feature = "aot-build")]
+use crate::program::aot::{AotBackend, AotBuild};
 use blake3::hash;
 use kagari_base::{cancellation::CancellationToken, identity::ModuleIdentity};
 use kagari_bytecode::{artifact::CompactArtifact, native::bundle, verify::VerifiedCompactProgram};
@@ -18,6 +27,13 @@ use kagari_exec::{
     },
 };
 use kagari_mir::passes::OptLevel;
+#[cfg(all(
+    feature = "aot-build",
+    target_arch = "x86_64",
+    target_os = "windows",
+    target_env = "msvc"
+))]
+use kagari_runtime::compact::{Engine, LinkError, jit::BackendCounts};
 use kagari_sema::db::SemanticDb;
 use kagari_source::source_database::{SourceDatabase, SourceLayer};
 use std::{fs, path::Path};
@@ -170,4 +186,56 @@ fn callee_metadata_is_rejected_with_both_digests_intact_before_opening_the_dll()
             .0
             .contains("bytecode digest mismatch")
     );
+}
+
+#[cfg(feature = "aot-build")]
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN and lld-link 22.1.8"]
+fn static_llvm_package_preserves_the_interpreted_caller() {
+    let directory = TestDirectory::new();
+    let output = directory.0.join("bundle");
+    let cancel = CancellationToken::default();
+    let bytes = compile(&cancel).to_bytes(&cancel).unwrap();
+    let stripped = CompactArtifact::from_bytes(&bytes, &cancel).unwrap();
+    assert!(stripped.source_package().is_none());
+    let build = AotBuild::prepare(stripped, AotBackend::Llvm, &cancel)
+        .unwrap()
+        .unwrap();
+    assert!(!build.has_normal_entry());
+    build.publish(&output, &cancel).unwrap();
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 3);
+    assert_eq!(fs::read(output.join(BYTECODE_FILE)).unwrap(), bytes);
+    let (manifest, artifact) = verify_deployment(&output, &cancel).unwrap();
+    assert_eq!(manifest.updates, UpdateMode::Static);
+    let [body] = manifest.bodies.as_slice() else {
+        panic!("expected one scalar export")
+    };
+    let function = &artifact.program().program().functions[body.function as usize];
+    assert_eq!(function.identity.declaration.name(), Some("answer"));
+    assert!(body.stack_bytes >= 16 && body.code_bytes > 0);
+    #[cfg(all(target_arch = "x86_64", target_os = "windows", target_env = "msvc"))]
+    {
+        // SAFETY: this private, immutable directory was produced above using
+        // the trusted pinned tools and this test's exact verified fixture.
+        let bundle = unsafe { super::AotBundle::load(&output, &cancel) }.unwrap();
+        let program = bundle
+            .link(&Engine::default(), AotPolicy::AllowFallback, &cancel)
+            .unwrap()
+            .into_shared();
+        assert!(matches!(
+            program.prepare_update_with::<LinkError>(&cancel, |_, _| panic!("static successor")),
+            Err(LinkError::StaticAotUpdate)
+        ));
+        let mut actor = program.runtime(Default::default());
+        actor.start_backend_observation();
+        assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(42));
+        assert_eq!(
+            actor.take_backend_observation(),
+            Some(BackendCounts {
+                aot: 1,
+                interpreted: 1,
+                jit: 0
+            })
+        );
+    }
 }
