@@ -40,6 +40,7 @@ pub(super) enum Failure {
 pub(super) struct Region<'a> {
     pub(super) failure: Failure,
     pub(super) target: usize,
+    pub(super) caller: Option<u32>,
     pub(super) path: Option<&'a Path>,
     // Compile-time only. Values and guards are emitted in program order.
     // Writes commit in order before a return or a proven infallible suffix.
@@ -160,6 +161,10 @@ impl<'a> BodyLowering<'a> {
             writes: Vec::new(),
             failure,
             target: site.target,
+            caller: match failure {
+                Failure::Trap { .. } => self.position(site.pc).map(|(_, index)| index),
+                Failure::Replay(_) => None,
+            },
         };
         let (ref_prefix, scalar_prefix) = match site.captures {
             Some(inputs) => self.captures(inputs)?,

@@ -577,6 +577,14 @@ are final. Each invocation
 contains failures inside Rust callbacks. A stopped chain unwinds with
 status alone and its first failure wins.
 
+[JIT instruction lookup](../../../crates/kagari-exec/src/jit/origins.rs)
+can attribute a checked guard or its cold status code to an expanded
+operation. Look up an instruction inside its half-open range in the
+defining image. Follow caller positions out to the physical body.
+A guard may succeed. Only an actual failure status reports a trap.
+An unlabelled instruction has no such path. Never substitute the
+nearest label or turn expansion positions into captured script frames.
+
 ### Capturing mixed calls
 
 [Explicit capture](../../../crates/kagari-runtime/src/vm/backtrace.rs)

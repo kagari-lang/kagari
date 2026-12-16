@@ -29,7 +29,7 @@ use crate::internal_error;
 use cranelift_codegen::{
     CodegenResult, Context,
     control::ControlPlane,
-    ir::{self, InstBuilder, MemFlagsData, Opcode, condcodes::IntCC, types},
+    ir::{self, InstBuilder, MemFlagsData, Opcode, SourceLoc, condcodes::IntCC, types},
     isa::TargetIsa,
     settings::OptLevel,
 };
@@ -45,7 +45,7 @@ use kagari_exec::{
     jit::{
         JitBody, JitInstruction, JitSlot, JitTrapOrigin, JitVmCtx, PollSite, ScalarCondition,
         ScalarOperand, ScalarTerminator, ScalarTrap,
-        origins::{Part, Transition},
+        origins::{Part, Position, Transition},
     },
     operations::LoopPredicate,
 };
@@ -568,6 +568,7 @@ impl<'a> BodyLowering<'a> {
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::Trap { pc } => {
+                self.fault_label(ScalarTrap::Trap, pc);
                 self.trap(ScalarTrap::Trap, pc)?;
             }
         }
@@ -680,6 +681,27 @@ impl<'a> BodyLowering<'a> {
         Ok(self.builder.ins().icmp(condition, next, limit))
     }
 
+    fn position(&mut self, pc: usize) -> Option<(&mut Maps, u32)> {
+        let maps = self.maps.as_deref_mut()?;
+        let (body, caller) = self
+            .region
+            .as_ref()
+            .map_or((maps.body, None), |r| (r.target as u32, r.caller));
+        let index = maps.position(Position {
+            body,
+            word: pc as u32,
+            caller,
+        });
+        Some((maps, index))
+    }
+
+    fn fault_label(&mut self, trap: ScalarTrap, pc: usize) {
+        if let Some((maps, position)) = self.position(pc) {
+            let label = maps.fault(trap, position);
+            self.builder.set_srcloc(label);
+        }
+    }
+
     fn trap(&mut self, trap: ScalarTrap, pc: usize) -> Result<(), BackendCompileError> {
         let status = trap
             .status(pc)
@@ -699,6 +721,7 @@ impl<'a> BodyLowering<'a> {
             self.prepare_outgoing()?;
             self.builder.ins().jump(self.error, &[status.into()]);
         }
+        self.builder.set_srcloc(SourceLoc::default());
         Ok(())
     }
 
@@ -709,7 +732,10 @@ impl<'a> BodyLowering<'a> {
         condition: ir::Value,
     ) -> Result<(), BackendCompileError> {
         let failed = match exit {
-            Exit::Trap(_) => self.builder.create_block(),
+            Exit::Trap(pc) => {
+                self.fault_label(trap, pc);
+                self.builder.create_block()
+            }
             Exit::Miss(miss) => miss,
         };
         let next = self.builder.create_block();
