@@ -16,6 +16,7 @@ use crate::{
 use kagari_exec::{
     decode_limits::MAX_FUNCTIONS,
     heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT},
+    jit::AllocationLayout,
 };
 
 use self::arrays::ArrayLayout;
@@ -196,7 +197,7 @@ impl GcHeap {
     pub(crate) fn native_layout(
         tail: NativeTail,
         [refs, scalars]: [usize; 2],
-    ) -> Option<(u32, u64)> {
+    ) -> Option<AllocationLayout> {
         let fields = |shape: ObjectLayout, tag| {
             matches!(shape.kind, ObjKind::Fields)
                 .then(|| (shape.complete, shape.header(tag, false)))
@@ -225,11 +226,19 @@ impl GcHeap {
             | (u64::from(header.kind as u8) << 8)
             | (u64::from(header.layout_tag) << 16)
             | (u64::from(header.aux) << 32);
+        let class = Classes::class_for(layout)?;
         let request = Reservation {
-            class: Classes::class_for(layout)?.try_into().ok()?,
+            class: class.try_into().ok()?,
             closure,
         };
-        Some((request.encode(), bits))
+        Some(AllocationLayout {
+            request: request.encode(),
+            header: bits,
+            bitmap: match closure {
+                Some(_) => None,
+                None => Self::bitmap(class),
+            },
+        })
     }
 
     /// A miss consumes neither weak metadata nor page storage.

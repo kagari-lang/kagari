@@ -4282,6 +4282,143 @@ and rollback in release. SDK pending roots, effects, publication,
 closures and references and local implementation gates passed.
 CI suites and platform measurements remain pending.
 
+### NA04 consuming the linked bitmap
+
+After [moving the active word](#na04-one-active-word-per-class), the
+remaining callback on each hit saves registers, follows the invocation
+and decodes a class the linker already knows. In the [escaping pair
+loop](#na04-shared-reservation-and-post-sweep-storage), hand CLIF at
+speed_and_size with a four-slot mask used 200 bytes with the call,
+272 with a checked inline charge. Checked zero trips, header and tail
+values, publication, a hole, exhaustion, exact fit and unsigned wrap.
+This models storage and a last-bit helper without collection.
+
+From scratch expose the existing mask, never a second allocation
+cursor. Go 1.27.3 [keeps word transitions in Runtime](https://github.com/golang/go/blob/go1.27.3/src/runtime/malloc.go#L967-L1017).
+Kagari has an exact linked charge and a per-actor heap. The [layout
+owner](../crates/kagari-runtime/src/heap/storage.rs) supplies offsets
+within the current process for plain slots only. No address enters
+the plan. Even a tagged closure still needs Runtime's lease rules.
+[JitBanks](../crates/kagari-exec/src/jit.rs) lends the exclusive heap
+and an inclusive ceiling. Zero rejects positive charges. Only a
+stateful call can change the quota, pressure or quarantine. Renew
+both after such calls, including reentry. Renew the base after any
+leaf reborrow. A successful cancellation poll touches neither.
+
+For example with a 32-byte slot and two free bits, check one addition
+against overflow and the lower of quota and pressure minus one.
+Commit mask and bytes together, initialize the shared layout, publish.
+No call or exit can intervene. On a failed charge use the collecting
+effect at the original PC. Only Runtime takes the last bit and handles
+empty words and pages. Collection and rollback always see the same
+class word. No unused credit or extra backing. Keep the reservation
+and Host guards for shared bodies. A distinct general entry never
+receives the callback. Compile it directly to the window effect.
+Discard generated images with the old invocation layout. Physical
+offsets are unsuitable for portable AOT. NA06 owns target linking.
+
+**Where to emit it.** Same checked full AWFY and escape protocols
+against `baba14eab`. Copying the sequence into expanded calls gave
+0.933 Storage, 0.952 CD, 0.974 Havlak, but 1.051 Bounce (1.037–1.157).
+The [prior regression](jit-v2-architecture-design.md#what-the-isolated-trials-rule-out)
+recurred. A single expanded Random constructor hit 1,500 times.
+Its extra code shifted the 7.5 million iteration loop by 48 bytes
+and changed registers. Same 95 opcodes through the outer comparison,
+seven stack accesses, 160-byte frame. Omitting the copy while keeping
+144,426 hits in Ball construction restored the loop offset. Bounce
+0.944, Storage 0.896, CD 0.980, Havlak 0.974. CD loses 1,787,341
+inline hits. With the redundant general sequence removed, Bounce
+0.978–1.045. Layout sensitivity remains a hypothesis. Keep the
+sequence at its defining site. No workload or size cutoffs.
+
+**Separate loop cost.** Each bounce edge exits a speculative expansion
+and repeats the coordinate updates from the original inputs. Of
+2,148,001 private calls, 1,996,500 are the full collision method
+(1,331 per round), the rest are 100 ball constructors and the
+benchmark call per round plus the outer call. A separate hand CLIF
+loop on 100 prebuilt references used 344 bytes, no frame or replay.
+It stored x before the checked y addition, then handled each axis
+with an unsigned comparison against 500. Checked 1,331 in 50 steps,
+zero trips, y overflow after x and minimum velocity after resetting
+x. About 16 ms for 1,500 resets and runs after warming. Excludes
+construction, GC, SDK and precise fault reconstruction. NA05 owns
+complete effect-aware expansion. These extra operations cannot explain
+the timing change between two versions of the same loop.
+
+**Final comparison.** The linked layout supplies a diagnostic counter
+offset only for an instrumented worker. [Physical counts](../benchmarks/suites/awfy/README.md)
+include inline slots. Callback counts exclude them. A failed charge
+now goes straight to recovery, avoiding a repeated check in Rust.
+Same artifact bytes, two warmups, one diagnostic sample each.
+Same objects, charges, roots, edge slots, pages, collections, retained
+peaks, publications, helper opcodes and counts as the shared leaf.
+Pause totals include instrumentation. No pause improvement inferred.
+
+| Input | Inline slots | Callback attempts / misses | Direct charge misses | Pause ms |
+| --- | ---: | ---: | ---: | ---: |
+| Storage | 5,288,502 | 171,499 / 42,999 | 2,000 | 32.16 |
+| Havlak | 2,792,569 | 1,709,221 / 9,656 | 23 | 45.12 |
+| CD | 1,262,746 | 1,866,131 / 11,050 | 1,172 | 12.04 |
+| Bounce | 144,426 | 7,010 / 1,826 | 64 | 0.073 |
+
+The escape case had 48,782 inline hits and 1,209 callbacks, 403
+of which missed. Twelve more charges missed directly. Six GCs,
+8,192 bytes retained, 220.74 to 175.68 us (0.792–0.800).
+Recording without counters gave a 528 to 604 byte loop body
+with the original 64-byte frame. The success path adds one load
+of the exclusive heap projection to the hand version. Total
+image 1,900 to 2,308 bytes including four constructors in the cold initializer.
+Storage's recursive frame stayed at 96 bytes. Its body grew from
+3,644 to 4,456 bytes, its general version shrank from 2,168 to
+1,444 bytes.
+
+Four unobserved alternating AWFY process pairs as above, same
+artifact bytes, warm baseline and cold candidate caches. Storage
+151.93 to 137.35 ms, median paired ratio 0.899 (0.876–0.927).
+[Process differencing](#na04-initialized-references-at-stores)
+estimated 1,636 to 1,484 million instructions and 481–484 to
+446–449 million cycles. Havlak 0.966 (0.865–0.969, including a
+slow baseline), CD 0.968 (0.959–0.984). Bounce 1.021 (0.975–1.033).
+Keep the Bounce regression open. Prioritize replay and surviving
+calls before considering another form of heap reservation.
+
+**Preparation.** Separate ordinary Release harness with the same
+benchmark SDK and checked bytes. Four alternating process pairs.
+Each worker loads Bounce, Storage, CD and Havlak in order using one
+eager engine. For each, two warmups and median of five fresh artifact
+verifications and links. No execution or source compilation. Link
+includes JIT preparation. Median milliseconds before and after,
+paired link range, and complete native text reported by the SDK.
+
+| Input | Verify | Link | Link ratio range | Native bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Bounce | 5.80 / 5.81 | 41.15 / 41.13 | 0.976–1.000 | 62,868 / 62,916 |
+| Storage | 0.45 / 0.45 | 4.67 / 4.77 | 0.995–1.042 | 9,704 / 9,872 |
+| CD | 24.66 / 24.50 | 112.00 / 111.93 | 0.993–1.007 | 173,592 / 175,832 |
+| Havlak | 13.19 / 13.04 | 89.34 / 89.07 | 0.982–1.005 | 148,528 / 149,712 |
+
+**Local boundary checks.** Reused the mixed-field test. At zero
+trips two separately initialized samples now have identical fixed
+fields. Require distinct identity and require equal identity on
+the alias route. Reused the publication test after two publications.
+On a fresh 96-byte actor diagnostics show one ordinary 48-byte
+counter then one inline hit. With both roots held, collection
+preserves both and rejects the third at its constructor PC.
+Dropping one root allows recovery on the same actor. Confirmed
+the kept mutable field and the new value. Verified both forms
+of closure registration cannot bypass the owner. Runtime page,
+pacing, quarantine, weak lease, JIT root, compiled origin and
+substitution tests passed. SDK alias, Buffer, pending effects,
+closure, Host retention and cancellation samples passed. Fixture
+format, diagnostic Clippy and local implementation checks passed.
+
+The [callable](#na03-dynamic-receiver-ownership) and [interface
+proofs](#na03-inherited-interface-calls) already select exact live
+receivers and published methods. Keep those owners. NA05 must
+still address repeated binding loads, closure and iterator escape,
+effects across publication and surviving private calls. The local
+sample does not cover the full feature, platform or CI matrices.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

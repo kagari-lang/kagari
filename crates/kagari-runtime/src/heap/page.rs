@@ -2,14 +2,18 @@
 
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
+use kagari_exec::jit::BitmapSlot;
+#[cfg(feature = "jit-dump")]
+use kagari_exec::jit::JitBanks;
 use std::{
     alloc::Layout,
+    mem::offset_of,
     sync::{Arc, Mutex},
 };
 
 use crate::heap::storage::{Block, GcPtr};
 
-use super::GcError;
+use super::{GcError, GcHeap};
 
 pub(super) const PAGE_BYTES: usize = 4096;
 pub(super) const DATA_OFFSET: usize = 128;
@@ -156,7 +160,10 @@ impl Page {
         let offset = self.word * MASK_BITS * usize::from(self.header().slot_size);
         // SAFETY: a nonempty word begins at a complete slot in this page.
         let base = unsafe { self.block.slot_ptr(DATA_OFFSET + offset) };
-        ActiveWord { base, free }
+        ActiveWord {
+            base: Some(base),
+            free,
+        }
     }
 
     fn commit_word(&mut self, free: u64) {
@@ -212,8 +219,11 @@ impl Page {
 
 // The sole uncommitted occupancy word in a class. The base names the
 // first slot it describes, independent of moves of the page owner.
+// Generated code may read free before testing availability, so even
+// the inactive state owns an initialized zero mask.
+#[derive(Default)]
 struct ActiveWord {
-    base: GcPtr,
+    base: Option<GcPtr>,
     free: u64,
 }
 
@@ -222,7 +232,7 @@ struct Class {
     pages: Vec<Page>,
     // Available pages are a prefix; allocation never scans full pages.
     available: usize,
-    active: Option<ActiveWord>,
+    active: ActiveWord,
 }
 
 impl Class {
@@ -248,11 +258,15 @@ impl Class {
     }
 
     fn activate(&mut self) {
-        self.active = self.pages[..self.available].last().map(Page::active_word);
+        self.active = self.pages[..self.available]
+            .last()
+            .map(Page::active_word)
+            .unwrap_or_default();
     }
 
     fn take_slot(&mut self, class: usize) -> Option<GcPtr> {
-        let word = self.active.as_mut()?;
+        let word = &mut self.active;
+        let base = word.base?;
         debug_assert_ne!(word.free, 0);
         debug_assert_eq!(
             usize::from(self.pages[self.available - 1].header().slot_size),
@@ -262,7 +276,7 @@ impl Class {
         word.free &= word.free - 1;
         // SAFETY: the mask covers only complete slots of this class.
         // The page stays attached through the last allocation in it.
-        let ptr = unsafe { word.base.word_slot(bit * SLOT_SIZES[class]) };
+        let ptr = unsafe { base.word_slot(bit * SLOT_SIZES[class]) };
         if word.free == 0 {
             self.advance();
         }
@@ -284,7 +298,7 @@ impl Class {
     }
 
     fn sweep(&mut self, pool: Option<&PagePool>, available_bytes: &mut usize) -> usize {
-        self.active = None;
+        self.active = ActiveWord::default();
         self.available = 0;
         let mut empty = 0;
         let mut bytes = 0;
@@ -322,8 +336,8 @@ impl Class {
 
     // Only the last available page can have an uncommitted word.
     fn commit_active(&mut self) {
-        if let Some(word) = &self.active {
-            self.pages[self.available - 1].commit_word(word.free);
+        if self.active.base.is_some() {
+            self.pages[self.available - 1].commit_word(self.active.free);
         }
     }
 
@@ -347,6 +361,30 @@ impl Class {
 
 #[derive(Default)]
 pub(super) struct Classes([Class; SLOT_SIZES.len()]);
+
+impl GcHeap {
+    // Link these process-local offsets from the actual owner. A class
+    // holds its word in place while the page vector can move or grow.
+    pub(super) fn bitmap(index: usize) -> Option<BitmapSlot> {
+        let stride = SLOT_SIZES[index];
+        let word = offset_of!(Self, classes)
+            + offset_of!(Classes, 0)
+            + index * size_of::<Class>()
+            + offset_of!(Class, active);
+        Some(BitmapSlot {
+            stride: stride.try_into().ok()?,
+            live: offset_of!(Self, live_bytes).try_into().ok()?,
+            base: (word + offset_of!(ActiveWord, base)).try_into().ok()?,
+            free: (word + offset_of!(ActiveWord, free)).try_into().ok()?,
+            #[cfg(feature = "jit-dump")]
+            counter: (offset_of!(JitBanks, inline_hits) + index * size_of::<usize>())
+                .try_into()
+                .ok(),
+            #[cfg(not(feature = "jit-dump"))]
+            counter: None,
+        })
+    }
+}
 
 impl Classes {
     #[cfg(feature = "jit-dump")]

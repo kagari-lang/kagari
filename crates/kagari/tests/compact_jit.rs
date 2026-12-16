@@ -232,7 +232,7 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
         include_str!("../../kagari-runtime/tests/fixtures/compact-kernel-value-reflection.kgr");
     let cancel = CancellationToken::default();
     let product = compile("memory:///jit-struct.kgr", SOURCE, &cancel);
-    opcode_pc(&product, "fresh", Opcode::MakeStruct);
+    let constructor = opcode_pc(&product, "fresh", Opcode::MakeStruct);
     let draft = product.program().clone();
     let program = with_jit(core_engine(&cancel).unwrap())
         .unwrap()
@@ -294,6 +294,30 @@ fn native_struct_fields_follow_allocation_epochs_across_publication_and_gc() {
     ));
     assert_eq!(
         actor.get_struct_field(&second, &field2, &cancel).unwrap(),
+        9
+    );
+
+    // After adoption two five-word counters fit exactly. Their page
+    // still has holes when the next charge has to fail.
+    let mut tight = program.runtime(RuntimeLimits {
+        max_heap_bytes: 96,
+        ..RuntimeLimits::default()
+    });
+    let kept = tight.call_struct(&fresh, (), &cancel).unwrap();
+    tight.set_struct_field(&kept, &field2, 37, &cancel).unwrap();
+    let held = tight.call_struct(&fresh, (), &cancel).unwrap();
+    let Err(error) = tight.call_struct(&fresh, (), &cancel) else {
+        panic!("a third live counter exceeds the quota")
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+    assert_eq!(error.location().unwrap().word_pc(), constructor);
+    drop(held);
+    let replacement = tight.call_struct(&fresh, (), &cancel).unwrap();
+    assert_eq!(tight.get_struct_field(&kept, &field2, &cancel).unwrap(), 37);
+    assert_eq!(
+        tight
+            .get_struct_field(&replacement, &field2, &cancel)
+            .unwrap(),
         9
     );
 }

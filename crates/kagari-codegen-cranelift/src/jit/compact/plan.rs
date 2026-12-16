@@ -53,6 +53,8 @@ pub(super) enum Expansion {
 #[derive(Default)]
 pub(super) struct Plan {
     pub(super) direct_heap: bool,
+    /// Only a linked current entry can receive a reservation callback.
+    pub(super) may_reserve: bool,
     pub(super) expansion: Expansion,
     pub(super) core: Option<Target>,
     pub(super) calls: Vec<(Site, Call)>,
@@ -181,7 +183,12 @@ pub(super) fn prepare(
 ) -> Result<Compilation, BackendCompileError> {
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
-    let mut plans: Vec<_> = (0..bodies.len()).map(|_| Plan::new(direct_heap)).collect();
+    let mut plans: Vec<_> = (0..bodies.len())
+        .map(|_| Plan {
+            may_reserve: direct_heap,
+            ..Plan::new(direct_heap)
+        })
+        .collect();
     let mut overflow = None;
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;

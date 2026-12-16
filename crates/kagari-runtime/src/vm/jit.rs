@@ -5,7 +5,7 @@ mod direct;
 mod effect;
 
 #[cfg(feature = "jit-dump")]
-use crate::jit_metrics;
+use crate::{heap::GcHeap, jit_metrics};
 use std::{
     any::Any,
     ffi::c_void,
@@ -333,6 +333,8 @@ impl Execution<'_> {
         // The entry never retains pointers or unwinds through the ABI.
         let status = unsafe { native.invoke(&mut context, args, &mut result) };
         #[cfg(feature = "jit-dump")]
+        GcHeap::record_inline(state.banks.inline_hits);
+        #[cfg(feature = "jit-dump")]
         if active
             && state.execution.scratch.frames.len() == 1
             && env::var_os("KAGARI_JIT_DUMP").is_some()
@@ -509,6 +511,8 @@ impl Execution<'_> {
             .scalars
             .as_mut_ptr()
             .wrapping_add(frame.scalar_base as usize);
+        banks.ceiling = self.heap.reservation_ceiling();
+        banks.heap = ptr::from_mut(self.heap).cast();
     }
 }
 
@@ -731,7 +735,11 @@ fn leaf(
     state: &mut Invocation<'_, '_>,
     run: impl FnOnce(&mut Execution<'_>, &JitBanks) -> Option<*mut u8>,
 ) -> *mut u8 {
-    match catch_unwind(AssertUnwindSafe(|| run(state.execution, &state.banks))) {
+    let result = catch_unwind(AssertUnwindSafe(|| run(state.execution, &state.banks)));
+    // Renew after the Rust reborrow, including a miss. Leaf operations
+    // cannot collect, change limits or quarantine a heap.
+    state.banks.heap = ptr::from_mut(state.execution.heap).cast();
+    match result {
         Ok(slot) => slot.unwrap_or(ptr::null_mut()),
         Err(panic) => {
             state.stopped = Some(Stopped::Panic(panic));

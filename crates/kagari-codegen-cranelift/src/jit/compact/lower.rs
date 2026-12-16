@@ -774,7 +774,7 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
-    // Only pointer-sized fields in JitVmCtx and the JitBanks prefix.
+    // Pointer-sized context fields and linked heap words on 64-bit targets.
     // Reload at the point of use. Stateful calls can relocate the banks.
     fn header_word(&mut self, base: ir::Value, offset: usize) -> ir::Value {
         self.builder
