@@ -154,11 +154,18 @@ impl Plan {
     }
 }
 
+pub(super) struct Compilation {
+    pub(super) plans: Vec<Plan>,
+    pub(super) tables: Tables,
+    /// Every reserved callee precedes all callers that charge it.
+    pub(super) stack_order: Vec<usize>,
+}
+
 pub(super) fn prepare(
     module: &mut impl Module,
     bodies: &[Option<JitBody>],
     cancel: &CancellationToken,
-) -> Result<(Vec<Plan>, Tables), BackendCompileError> {
+) -> Result<Compilation, BackendCompileError> {
     let mut tables = Tables::default();
     let direct_heap = Plan::direct_heap(module);
     let mut plans: Vec<_> = (0..bodies.len()).map(|_| Plan::new(direct_heap)).collect();
@@ -172,7 +179,11 @@ pub(super) fn prepare(
         plans[i].scan(module, body, &mut tables, cancel)?;
     }
     if !direct_heap {
-        return Ok((plans, tables));
+        return Ok(Compilation {
+            plans,
+            tables,
+            stack_order: Vec::new(),
+        });
     }
     // Resolve complete expansions first. A surviving call may have to
     // publish even if the child itself needs no frame. Its declaration
@@ -184,11 +195,16 @@ pub(super) fn prepare(
         let calls = select_expansions(i, body, bodies, &mut plans, cancel)?;
         pending.push((i, body, calls));
     }
+    let stack_order = resolve_exposure(&pending, &mut plans, cancel)?;
     for (i, body, calls) in pending {
         check_cancel(cancel)?;
         link_calls(module, i, body, calls, bodies, &mut plans, cancel)?;
     }
-    Ok((plans, tables))
+    Ok(Compilation {
+        plans,
+        tables,
+        stack_order,
+    })
 }
 
 struct Pending<'a> {
@@ -250,7 +266,9 @@ fn select_expansions<'a>(
                 };
                 plan.calls.push(((site.pc, site.target), route));
             } else {
-                plans[i].exposure = FrameExposure::DuringCall;
+                if EXECUTION_CANCELLATION {
+                    plans[i].exposure = FrameExposure::DuringCall;
+                }
                 surviving.push((site, dynamic));
             }
         }
@@ -259,6 +277,57 @@ fn select_expansions<'a>(
         remaining,
         surviving,
     })
+}
+
+/// Close the unframed proof over surviving direct edges. Calls left by
+/// the expansion budget alone need no publication. A cycle has no finite
+/// peak, so neither it nor a caller that reaches it can be discharged.
+fn resolve_exposure(
+    pending: &[(usize, &JitBody, Pending<'_>)],
+    plans: &mut [Plan],
+    cancel: &CancellationToken,
+) -> Result<Vec<usize>, BackendCompileError> {
+    if EXECUTION_CANCELLATION {
+        return Ok(Vec::new());
+    }
+    let mut callers = vec![Vec::new(); plans.len()];
+    let mut unresolved = vec![0usize; plans.len()];
+    let mut order = Vec::with_capacity(pending.len());
+    for &(i, _, ref calls) in pending {
+        check_cancel(cancel)?;
+        if plans[i].exposure == FrameExposure::DuringCall {
+            continue;
+        }
+        unresolved[i] = calls.surviving.len();
+        if unresolved[i] == 0 {
+            order.push(i);
+        }
+        for (call, _) in &calls.surviving {
+            check_cancel(cancel)?;
+            callers[call.target].push(i);
+        }
+    }
+    let mut cursor = 0;
+    while cursor < order.len() {
+        for &caller in &callers[order[cursor]] {
+            check_cancel(cancel)?;
+            unresolved[caller] -= 1;
+            if unresolved[caller] == 0 {
+                order.push(caller);
+            }
+        }
+        cursor += 1;
+    }
+    // Framed callers may still reserve unframed siblings. Charge them
+    // after all unframed peaks, independently of wire order.
+    for &(i, _, _) in pending {
+        check_cancel(cancel)?;
+        if unresolved[i] != 0 || plans[i].exposure == FrameExposure::DuringCall {
+            plans[i].exposure = FrameExposure::DuringCall;
+            order.push(i);
+        }
+    }
+    Ok(order)
 }
 
 /// All entry obligations are now fixed, even for forward references.

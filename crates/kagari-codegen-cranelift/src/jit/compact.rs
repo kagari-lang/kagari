@@ -14,7 +14,7 @@ use self::plan::Call;
 use self::{
     lower::Definition,
     origins::{Maps, Output},
-    plan::{Expansion, Plan},
+    plan::{Compilation, Expansion, Plan},
 };
 use super::CodeMemory;
 #[cfg(feature = "jit-dump")]
@@ -56,11 +56,13 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let module = &mut unsafe { Recording::new(module) }
             .map_err(|e| internal_error(format!("open diagnostic image {e}")))?;
         let mut entries = vec![None; bodies.len()];
-        let (plans, tables) = plan::prepare(module, bodies, cancel)?;
+        let Compilation {
+            plans,
+            tables,
+            stack_order,
+        } = plan::prepare(module, bodies, cancel)?;
         let mut maps = Maps::default();
-        let mut reservations = Vec::new();
-        let mut linkage = Vec::with_capacity(bodies.len());
-        for (i, (body, plan)) in bodies.iter().zip(plans).enumerate() {
+        for (i, (body, plan)) in bodies.iter().zip(&plans).enumerate() {
             check_cancel(cancel)?;
             if let Some(body) = body {
                 #[cfg(feature = "jit-dump")]
@@ -79,18 +81,15 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     .collect::<Vec<_>>();
                 // Expansions and calls reserved in the caller's bound
                 // require a current binding even with no spare capacity.
-                let children: Vec<_> = plan.reserved_children().collect();
-                let general = plan.expansion != Expansion::None || !children.is_empty();
-                if !children.is_empty() {
-                    reservations.push((i, children));
-                }
+                let general =
+                    plan.expansion != Expansion::None || plan.reserved_children().next().is_some();
                 maps.body = i as u32;
                 let current = lower::define_linked(
                     module,
                     Output::Image(&mut maps),
                     body,
                     cancel,
-                    &plan,
+                    plan,
                     bodies,
                     &tables,
                 )?;
@@ -119,18 +118,12 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                         &routes,
                     )
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
-                let export = plan
-                    .core
-                    .filter(|c| body.export_leaf.is_some() && !c.framed());
-                linkage.push((
-                    export,
-                    body.ssa.local_roots.as_ref().map(|facts| facts.map.clone()),
-                ));
                 entries[i] = Some((current, base));
-            } else {
-                linkage.push((None, None));
             }
         }
+        let reservations = stack_order
+            .into_iter()
+            .map(|i| (i, plans[i].reserved_children()));
         reserve_children(&mut entries, reservations, cancel)?;
         check_cancel(cancel)?;
         module
@@ -139,9 +132,14 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
 
         let entries = entries
             .into_iter()
-            .zip(linkage)
-            .map(|(entry, (export, local_roots))| {
+            .zip(bodies.iter().zip(plans))
+            .map(|(entry, (body, plan))| {
                 let (current, general) = entry?;
+                let body = body.as_ref().expect("compiled body");
+                let export = plan
+                    .core
+                    .filter(|c| body.export_leaf.is_some() && !c.framed());
+                let local_roots = body.ssa.local_roots.as_ref().map(|facts| facts.map.clone());
                 let resolve = |code: Definition| {
                     let bounds = code.bounds;
                     let pointer = module.get_finalized_function(code.id);
@@ -184,29 +182,30 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
     }
 }
 
-/// Unframed children cannot have surviving calls of their own. Add
-/// the maximum simultaneous child requirement, excluding its C adapter.
-/// Both public admission and the image's private divisor use this peak.
+/// Fold the deepest simultaneous path into the public and private
+/// bounds. A machine child skips the public adapter at every level.
 fn reserve_children(
     entries: &mut [Option<(Definition, Option<Definition>)>],
-    reservations: Vec<(usize, Vec<usize>)>,
+    reservations: impl IntoIterator<Item = (usize, impl IntoIterator<Item = usize>)>,
     cancel: &CancellationToken,
 ) -> Result<(), BackendCompileError> {
     for (i, children) in reservations {
+        check_cancel(cancel)?;
         let mut peak = 0;
         for child in children {
             check_cancel(cancel)?;
             let stack = entries[child]
                 .and_then(|(code, _)| code.core_stack)
-                .ok_or_else(|| internal_error("missing reserved scalar core"))?;
+                .ok_or_else(|| internal_error("missing reserved private core"))?;
             peak = peak.max(stack);
         }
         let (code, _) = entries[i].as_mut().expect("compiled caller");
-        code.bounds.stack_bytes = code
-            .bounds
-            .stack_bytes
-            .checked_add(peak)
-            .ok_or_else(|| internal_error("reserved scalar stack bound overflow"))?;
+        let reserve = |own: u32| {
+            own.checked_add(peak)
+                .ok_or_else(|| internal_error("reserved private stack bound overflow"))
+        };
+        code.bounds.stack_bytes = reserve(code.bounds.stack_bytes)?;
+        code.core_stack = code.core_stack.map(reserve).transpose()?;
     }
     Ok(())
 }

@@ -51,12 +51,17 @@ fn terminal_calls_share_the_largest_private_stack_reservation() {
         Some((code(0, 16_384, Some(32)), None)),
         Some((code(1, 192, Some(128)), Some(code(2, 96, None)))),
         Some((code(3, 8_320, Some(8_208)), None)),
+        Some((code(4, 96, Some(48)), None)),
     ];
     let cancel = CancellationToken::default();
-    reserve_children(&mut entries, vec![(1, vec![0, 2, 0])], &cancel).unwrap();
+    reserve_children(&mut entries, [(1, vec![0, 2, 0]), (3, vec![1])], &cancel).unwrap();
     let (current, general) = entries[1].unwrap();
     assert_eq!(current.bounds.stack_bytes, 8_400);
     assert_eq!(general.unwrap().bounds.stack_bytes, 96);
+    assert_eq!(current.core_stack, Some(8_336));
+    let (ancestor, _) = entries[3].unwrap();
+    assert_eq!(ancestor.bounds.stack_bytes, 8_432);
+    assert_eq!(ancestor.core_stack, Some(8_384));
     entries[1] = Some((code(1, u32::MAX - 31, None), None));
     let error = reserve_children(&mut entries, vec![(1, vec![0])], &cancel).unwrap_err();
     assert_eq!(error.diagnostics.len(), 1);
@@ -66,7 +71,7 @@ fn terminal_calls_share_the_largest_private_stack_reservation() {
     );
     assert_eq!(
         error.diagnostics[0].message,
-        "reserved scalar stack bound overflow"
+        "reserved private stack bound overflow"
     );
 }
 

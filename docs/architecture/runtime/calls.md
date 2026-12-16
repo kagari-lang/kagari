@@ -317,13 +317,13 @@ child's outgoing starts. A shortfall follows the original call, which
 can grow Scratch, report a fault or enter another backend. A
 leaf that cannot publish needs only permission and machine headroom.
 
-Without cancellation, the current caller reserves its largest such
-child once. After emission add the maximum final child core bound,
-including linkage and probes but excluding the child's unused C
-adapter. This is a single level. The child has no further machine
-edges or pending frames. Siblings and loop iterations reuse the
-reservation. A private caller itself enters under the image's largest
-bound. A public caller too close to the thread stack limit can take
+Without cancellation, reserve the deepest unframed call path once.
+After emission process callees before callers. Add the maximum final
+child core bound to both the public and private caller bounds. Include
+linkage, probes and nested reservations at every level. Exclude the
+unused C adapters of all children. Siblings and loop iterations reuse
+the reservation. A private caller itself enters under the image's
+largest bound. A public caller too close to the thread stack limit can take
 the general entry from the start. That implementation admits each
 original call only when reached. Cancellation keeps the original
 poll and admission boundary.
@@ -567,15 +567,19 @@ requires exposure from entry.
 
 Determine exposure after selecting complete regions and before declaring
 any machine target. Start with local operations. Include the effects
-of every nested expansion. A remaining call has a possible admission
-miss. This order also covers forward calls and recursive groups.
+of every nested expansion. A surviving direct edge to a proven
+unframed core needs no separate admission when included in the
+caller's bound. Propagate this proof from callees to callers until
+no more qualify. Cycles and all paths to a possible admission miss
+keep their frames. This order also covers forward calls.
 
 For example, if the middle frame calls an unframed child at word 8
 and the child expands another add at word 14, overflow in that add
 reports its own body and fault word. Replace only the low half of
-the failure result with the encoded call at 8. If the child runs
-through its public adapter, its frame is physical and the call stays
-at 14. A scalar fault has no successful output. A public exit writes
+the failure result with the encoded call at 8. If the middle
+caller is also unframed and entered at word 3, propagate the same
+failure to its parent with call word 3. If the child runs through
+its public adapter, its frame is physical and the call stays at 14. A scalar fault has no successful output. A public exit writes
 the origin in the invocation context, leaving the return PC and
 result untouched. An expanded trap first restores the physical
 caller's root state for publication.
