@@ -4743,6 +4743,76 @@ SDK cases per ordinary, counted and cancellation build covered stripped
 wrapping, checked results and traps, completed writes, retained aliases,
 array faults and live roots. Implementation gates passed. CI pending.
 
+### NA05 enum carriers and cursor control
+
+In [vec_iter](../benchmarks/suites/matched/micro_ops/abstraction.kgr)
+word 11 returns a scalar Option. Word 13 tests the ordinal. Both
+arms of the inlined next operation and its recovery path wrote the
+result to shadow slot two. The join immediately reloaded it.
+The [operation effect](../crates/kagari-exec/src/jit.rs) charged
+the tag test as a transfer on both sides of the instruction.
+
+**From scratch** use the verified representation. Constructing an
+immediate or forwarding a direct payload needs no allocation. Reading
+a valid carrier's ordinal is total. Classify both as local. Keep
+physical staging, boxed construction and checked payload extraction
+separate. The result has two potential exposures instead of four.
+The existing placement now carries it through x0 at the join. The
+1,252-byte body no longer touches slot two on the hot path.
+
+**Hand control.** Same M1 Max and toolchain as
+[private frame arguments](#na05-private-frame-arguments). Compile
+checked CLIF once with the same settings. Pass a bank with one Vec
+of eight packed i32s, length, revision, Guard and Buffer plus storage
+for 6,250 consecutive four-word cursors. Check Guard on creation and
+advance, revision even at end, logical length, capacity, index step
+and signed sum. Check 225,000 for 50,000 items, empty input, rejected
+access, insufficient capacity and sum overflow. Two warmups then
+eight samples of 128 calls reversing order each round. No allocator
+admission, collection, callback or diagnostic recovery. Median µs
+and machine bytes were 122.65 / 288 through the shadow slot,
+120.16 / 264 with an SSA Option, 122.01 / 248 with direct control
+flow and 50.42 / 140 with the cursor fields also in SSA. In the last
+case the index stays in a register and the revision comparison folds
+because the loop has no alias write. This isolates the cursor cost.
+
+**SDK.** Compared to `8b638b3c6` using workspace Release, checked eager
+JIT, default build parallelism, one executing thread. Run
+[jit_pair.py](../benchmarks/tools/jit_pair.py) micro with separately
+precompiled identical KBC, four alternating process pairs, three
+warmups and eleven samples. Full native entry checks. Median µs.
+
+| Case | Before / after | Paired ratio and range |
+| --- | ---: | ---: |
+| vec_iter | 170.85 / 154.98 | 0.902 (0.860–0.933) |
+| vec_each | 199.52 / 185.08 | 0.925 (0.867–0.935) |
+| vec_get | 66.19 / 60.13 | 0.907 (0.904–0.916) |
+| vec_index | 50.25 / 50.35 | 1.002 (0.990–1.014) |
+| option_chain | 71.60 / 71.50 | 0.999 (0.977–1.022) |
+| result_chain | 71.54 / 71.63 | 0.999 (0.989–1.003) |
+
+Summed per-image medians were 245.38 / 243.27 ms native preparation
+and 413,376 / 413,152 bytes. Separate counted checks including
+array_index and buffer_read matched entries, heap work and GC counts
+on the four vector cases and two access controls. vec_iter still
+allocates 6,254 objects and charges 200,160 bytes. A miss in next can
+still require the actual cursor at the original call. Resolve the
+installed effects and escape proof before removing its storage.
+
+Same pair method with the [collection example](../benchmarks/examples/script_collections/main.rs),
+fresh source setup outside timing. For 1,000 items vec_std reserved
+took 5.71 / 5.65 µs and map_std full 239.25 / 238.85 µs. Candidate
+expanded controls took 4.31 and 7.29 µs. A separate checked
+[raw](../benchmarks/examples/raw_cranelift/main.rs) SpeedAndSize
+collections run gave 2.26 and 4.96 µs. These simplified algorithms
+do not include the library's full contracts. Both gaps remain open.
+
+**Local checks.** Backend substitution, origin, call and loop tests
+and thirteen SDK cases per ordinary, counted and cancellation build
+passed, including signed payloads, direct aliases, failed propagation,
+nested commits and pending collection. Implementation gates passed.
+Full suites and platforms remain in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
