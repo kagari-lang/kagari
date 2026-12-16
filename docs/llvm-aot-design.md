@@ -743,6 +743,48 @@ Structure, formatting, workspace all-target Clippy and diff checks passed.
 Windows symbol lookup, mixed execution, overflow diagnostics and independent
 host execution await CI. The existing sema graph failure is separate.
 
+### LA03 surviving private machine edges
+
+**Decision.** From scratch, measure the graph that survived optimization.
+[LLVM fastcc](https://llvm.org/docs/LangRef.html#calling-conventions) permits
+a private convention with matching prototypes. On the pinned 22.1.8 x64
+target a checked i64 add with two i64 results used RCX/RDX inputs and
+RAX/RDX outputs. Use [notail](https://llvm.org/docs/LangRef.html#call-instruction)
+for ordinary private calls and keep exported entries on the platform ABI.
+The [machine inspector](../crates/kagari-codegen-llvm/src/win64.rs) follows
+local AMD64 REL32 calls from the DLL exports, reconciles each surviving
+section and frame once and propagates maximum simultaneous stack use.
+Count private text once against its owner. Repeated references must agree
+on its address. An unresolved dependency fails the build. The producer
+must independently rule out recursion without admission, including local
+branches that need no relocation.
+
+**Rejected design.** An unconditional internal pair of payload and control
+for every body increased total COFF text for
+[scalar.kgr](../benchmarks/tests/fixtures/llvm/scalar.kgr) from 225 to
+336 bytes checked and 223 to 268 wrapping. Compare the same stripped
+KBC, Windows baseline O2 flags and llvm-objdump -dr on both sides.
+A hand-written Windows x64 Cranelift 0.137.1 speed control for compute
+used checked sub, mul and two adds with failure PCs 3, 11, 12 and 13,
+success PCs 4 and 15 and the same context and output pointers. Its
+failure edges return the status directly. It retains the index overflow
+check and repeats epilogues. LLVM eliminates that check in both versions.
+The experimental LLVM adapter disappeared into the body but left an
+aggregate phi joining five paths. It loaded two 64-bit fault controls
+before the loop and tested status again after it. The public ABI needs
+neither operation. Keep direct public exits when there is no private
+caller. No elapsed speedup is inferred. Machine comparison on M1 Max,
+Rust 1.100.0, workspace dev profile, default parallelism, cancellation
+off, cached dependencies and fresh object emission.
+
+**Evidence.** The escaping-frame control now reaches its 8 KiB allocation
+through a real private call. The bound includes a 40-byte adapter,
+8232-byte core and three return addresses. The seven LLVM controls,
+cancellation scalar differential, three SDK deployment tests, scoped
+graphs and local gates passed. Disassembly for both scalar policies,
+floating and table controls matched the pre-experiment output. Actual
+Kagari private lowering, Windows execution and CI are still open.
+
 ### Performance objectives
 
 These are proposed steady-state targets for comparable native work.
