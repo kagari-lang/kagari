@@ -60,6 +60,11 @@ impl BodyLowering<'_> {
                 storage,
                 expected,
             } => {
+                if let Some((condition, _)) = self.flow.pending_branch {
+                    debug_assert_eq!(condition, dst);
+                    let yes = self.builder.ins().iconst(types::I8, 1);
+                    return self.write(dst, ValueType::Bool, yes);
+                }
                 let word = self.load_root(receiver)?;
                 if let Some(tag) = expected {
                     let matches = self.has_tag(word, storage, tag);
@@ -84,6 +89,12 @@ impl BodyLowering<'_> {
             EnumOp::Scalar { receiver, tag } => {
                 let miss =
                     (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
+                if miss.is_none()
+                    && let Some(payload) = self.flow.payload(receiver)
+                {
+                    let bits = self.builder.use_var(payload);
+                    return self.write_bits(dst, bits);
+                }
                 let word = self.load_root(receiver)?;
                 // The selected ordinal has exactly one scalar payload.
                 if let Some(miss) = miss {

@@ -26,6 +26,7 @@ enum Binding {
         // A typed input or stable projection chain is valid from the
         // point its outer receiver was admitted. A guarded cast is not.
         admitted: Option<ir::Block>,
+        payload: Option<Variable>,
     },
     // StageRoot already preserved the incoming value in the outgoing
     // window. The type witness has no address the consumer can load.
@@ -36,6 +37,9 @@ pub(super) struct Flow<'a> {
     pub(super) blocks: Vec<ir::Block>,
     pub(super) body: &'a JitBody,
     values: Vec<Binding>,
+    // The current continuation handles the matched arm. Consume the
+    // other edge at the immediate terminator, even if the test lives on.
+    pub(super) pending_branch: Option<(u32, ir::Block)>,
 }
 
 impl<'a> Flow<'a> {
@@ -62,6 +66,7 @@ impl<'a> Flow<'a> {
                 }
                 Home::Root(home) if usize::from(home) < body.refs.len() => Binding::Root {
                     home: home.into(),
+                    payload: None,
                     admitted: if inputs.contains(&values.len()) {
                         builder.current_block()
                     } else {
@@ -79,6 +84,7 @@ impl<'a> Flow<'a> {
             blocks: Vec::with_capacity(body.blocks.len()),
             body,
             values,
+            pending_branch: None,
         };
         for index in 0..body.blocks.len() {
             check_cancel(cancel)?;
@@ -163,6 +169,20 @@ impl<'a> Flow<'a> {
             Binding::Root { .. } | Binding::RootWindow => {
                 Err(internal_error("missing scalar home"))
             }
+        }
+    }
+
+    pub(super) fn bind_payload(&mut self, dst: u32, value: Variable) {
+        let Binding::Root { payload, .. } = &mut self.values[dst as usize] else {
+            unreachable!()
+        };
+        *payload = Some(value);
+    }
+
+    pub(super) fn payload(&self, id: u32) -> Option<Variable> {
+        match self.values[id as usize] {
+            Binding::Root { payload, .. } => payload,
+            _ => None,
         }
     }
 

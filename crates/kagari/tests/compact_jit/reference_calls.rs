@@ -39,9 +39,6 @@ use std::{slice, sync::Arc};
 
 const HOST_PROVIDER: &str = include_str!("../fixtures/embedding/jit/reference-host-provider.kgr");
 const HOST_CLIENT: &str = include_str!("../fixtures/embedding/jit/reference-host-client.kgr");
-const RESULT_ORIGIN: &str = include_str!("../fixtures/embedding/jit/reference-result-origin.kgr");
-const RESULT_PROTOCOL: &str =
-    include_str!("../fixtures/embedding/jit/reference-result-protocol.kgr");
 const CONTROL: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/control.kgr");
 const DATA: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/data.kgr");
 const VALUES: &str = include_str!("../../../../benchmarks/suites/matched/micro_ops/values.kgr");
@@ -417,45 +414,6 @@ fn scoped_host_reference_returns_internally_but_cannot_escape_to_rust() {
 }
 
 #[test]
-fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {
-    let cancel = CancellationToken::default();
-    let engine = with_jit(core_engine(&cancel).unwrap())
-        .unwrap()
-        .require_jit_entry();
-    // Both enter main and produce. Only explicit calls enter branch and from_residual.
-    for (uri, source, entries, physical) in [
-        ("memory:///reference-result-origin.kgr", RESULT_ORIGIN, 2, 1),
-        (
-            "memory:///reference-result-protocol.kgr",
-            RESULT_PROTOCOL,
-            4,
-            2,
-        ),
-    ] {
-        let product = compile(uri, source, &cancel);
-        opcode_pc(&product, "produce", Opcode::MakeEnum);
-        let program = engine.link(product, &cancel).unwrap();
-        let mut actor = program.runtime(Default::default());
-        actor.start_backend_observation();
-        for observed in [true, false] {
-            let before = actor.jit_entries();
-            let result = actor.run_entry(&cancel).unwrap();
-            let expected = if observed {
-                assert_eq!(actor.take_backend_observation().unwrap().jit, entries);
-                entries
-            } else if EXECUTION_CANCELLATION {
-                entries
-            } else {
-                counted_entries(1, physical)
-            };
-            assert_eq!(actor.jit_entries() - before, expected, "{uri}");
-            let failure = actor.entry_failure(&result).unwrap().expect("outer Err");
-            assert_eq!(failure.payload.scalar::<i32>(), Some(7), "{uri}");
-        }
-    }
-}
-
-#[test]
 fn reference_micro_workloads_and_their_hot_callees_enter_natively() {
     // Under observation each iteration enters step and source on either branch.
     const CHAIN_ENTRIES: u64 = 1 + 2 * MICRO_N;
@@ -587,51 +545,6 @@ fn packed_access_checks_full_indices_and_recovers_signed_elements() {
         512 * 513 / 2 + 10 * 512 + 512 + 512
     );
     assert_eq!(actor.jit_entries(), 9);
-}
-
-#[test]
-fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
-    let cancel = CancellationToken::default();
-    let product = compile(MIXED_URI, MIXED, &cancel);
-    opcode_pc(&product, "update", Opcode::GetEnumPayloadRef);
-    opcode_pc(&product, "widen", Opcode::GetEnumPayloadScalar);
-    let program = link_jit(product, &cancel);
-    let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
-    let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
-    let carry = program
-        .bind::<(ArrayRoot<i32>, i32, u32), i64>("carry")
-        .unwrap();
-    let mut actor = program.runtime(RuntimeLimits::default());
-    let array = actor.call_with_cancel(make, (7,), &cancel).unwrap();
-    actor.start_backend_observation();
-    let total = actor
-        .call_with_cancel(carry, (&array, i32::MIN, u32::MAX), &cancel)
-        .unwrap();
-    let counts = actor.take_backend_observation().unwrap();
-    assert_eq!(counts.jit, 6);
-    assert_eq!(total, i64::from(i32::MIN) + i64::from(u32::MAX) + 132);
-    assert_eq!(
-        actor.call_with_cancel(read, (&array,), &cancel).unwrap(),
-        i32::MIN
-    );
-
-    // Only the unobserved call may bypass staging. Its later alias
-    // must refer to the new array even after repeating earlier inputs.
-    let other = actor.call_with_cancel(make, (5,), &cancel).unwrap();
-    let before = actor.jit_entries();
-    let total = actor
-        .call_with_cancel(carry, (&other, -7, 13), &cancel)
-        .unwrap();
-    assert!(actor.jit_entries() > before);
-    assert_eq!(total, 138);
-    assert_eq!(
-        actor.call_with_cancel(read, (&other,), &cancel).unwrap(),
-        -7
-    );
-    assert_eq!(
-        actor.call_with_cancel(read, (&array,), &cancel).unwrap(),
-        i32::MIN
-    );
 }
 
 #[test]

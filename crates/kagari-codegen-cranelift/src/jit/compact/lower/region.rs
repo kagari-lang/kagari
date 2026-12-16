@@ -15,7 +15,7 @@ use crate::{
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{compact::guards::VariantBranch, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{DirectCall, JitInstruction, JitSlot, ScalarTerminator},
@@ -47,6 +47,15 @@ pub(super) struct Region {
     writes: Vec<(ir::Value, i32, ir::Value)>,
 }
 
+// A complete expansion may enter the caller on two distinct edges.
+// Keep the test and the scalar payload bound to their own SSA definitions.
+// The original root still serves every opaque use and publication.
+struct Branch {
+    test: VariantBranch,
+    unmatched: ir::Block,
+    payload: Variable,
+}
+
 // Suspend emission at a nested call without recursing on the compiler
 // stack. The enclosing body owns its bindings and uncommitted stores.
 struct Expansion<'a> {
@@ -57,6 +66,7 @@ struct Expansion<'a> {
     flow: Flow<'a>,
     destination: Destination,
     join: ir::Block,
+    branch: Option<Branch>,
     order: Option<&'a [usize]>,
     defer_entry: bool,
     prefix: usize,
@@ -286,7 +296,26 @@ impl<'a> BodyLowering<'a> {
                 }
             }
         };
+        let branch = if matches!(failure, Failure::Trap { .. })
+            && let Destination::Root(dst, _) = destination
+            && let Some(test) = self.operation_plan().summary.guards.variant_branch(site.pc)
+            && !self.compilation.plans[site.target]
+                .summary
+                .returned_variants
+                .is_empty()
+        {
+            let payload = self.builder.declare_var(types::I64);
+            self.flow.bind_payload(dst, payload);
+            Some(Branch {
+                test,
+                unmatched: self.builder.create_block(),
+                payload,
+            })
+        } else {
+            None
+        };
         let expansion = Expansion {
+            branch,
             parent: self.region.replace(region),
             lengths: mem::replace(&mut self.array_lengths, lengths),
             root_bindings: mem::replace(&mut self.root_bindings, root_bindings),
@@ -305,16 +334,29 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn leave_region(&mut self, scope: Expansion<'a>) -> Result<(), BackendCompileError> {
-        self.builder.switch_to_block(scope.join);
         self.region = scope.parent;
         self.array_lengths = scope.lengths;
         self.root_bindings = scope.root_bindings;
         self.outgoing_refs = scope.outgoing;
         self.flow = scope.flow;
-        if let Destination::Root(dst, var) = scope.destination {
+        if let Some(branch) = scope.branch {
+            // Both returns retire arguments and commit the canonical root.
+            // The caller supplies the simultaneous edge arguments later.
+            self.builder.switch_to_block(branch.unmatched);
+            self.complete_exit(scope.destination)?;
+            let next = self.builder.create_block();
+            self.builder.ins().jump(next, &[]);
+            self.flow.pending_branch = Some((branch.test.condition, next));
+        }
+        self.builder.switch_to_block(scope.join);
+        self.complete_exit(scope.destination)
+    }
+
+    fn complete_exit(&mut self, destination: Destination) -> Result<(), BackendCompileError> {
+        if let Destination::Root(dst, var) = destination {
             let word = self.builder.use_var(var);
             self.store_root(dst, word)?;
-        } else if let Destination::Fields(dst, _) = scope.destination {
+        } else if let Destination::Fields(dst, _) = destination {
             // The private reference fields are initialized on this edge
             // and the field-use proof excludes later reference stores.
             self.flow.set_admission(dst, self.builder.current_block());
@@ -422,7 +464,23 @@ impl<'a> BodyLowering<'a> {
                     }
                     _ => return Err(internal_error("mismatched expanded return slot")),
                 }
-                self.builder.ins().jump(scope.join, &[]);
+                let join = match (&scope.branch, value) {
+                    (Some(branch), JitSlot::Root(src)) => {
+                        let variant = self.operation_plan().summary.returned_variants[&src];
+                        let bits = match variant.payload {
+                            Some(id) => self.read_bits(id)?,
+                            None => self.builder.ins().iconst(types::I64, 0),
+                        };
+                        self.builder.def_var(branch.payload, bits);
+                        if variant.tag == branch.test.tag {
+                            scope.join
+                        } else {
+                            branch.unmatched
+                        }
+                    }
+                    _ => scope.join,
+                };
+                self.builder.ins().jump(join, &[]);
             } else {
                 self.terminator(index, &block.terminator, cancel)?;
             }

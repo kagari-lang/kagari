@@ -567,6 +567,15 @@ impl<'a> BodyLowering<'a> {
                 self.edge(from, target)?.jump(&mut self.builder);
             }
             ScalarTerminator::Branch { condition, yes, no } => {
+                if let Some((id, unmatched)) = self.flow.pending_branch.take() {
+                    debug_assert!(matches!(condition, ScalarCondition::Truthy(test) if test == id));
+                    self.edge(from, yes)?.jump(&mut self.builder);
+                    self.builder.switch_to_block(unmatched);
+                    let zero = self.builder.ins().iconst(types::I8, 0);
+                    self.write(id, ValueType::Bool, zero)?;
+                    self.edge(from, no)?.jump(&mut self.builder);
+                    return Ok(());
+                }
                 let (yes, no) = (self.edge(from, yes)?, self.edge(from, no)?);
                 let condition = self.condition(condition)?;
                 Edge::branch(&mut self.builder, condition, &yes, &no);

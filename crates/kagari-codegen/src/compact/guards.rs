@@ -2,8 +2,8 @@
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     jit::{
-        ArrayBounds, EnumOp, InstalledOp, Intrinsic, JitBody, JitInstruction, NativeEffect,
-        ScalarCondition, ScalarOperand, ScalarTerminator, TagStorage,
+        ArrayBounds, EnumOp, InstalledOp, Intrinsic, JitBody, JitInstruction, JitSlot,
+        NativeEffect, ScalarCondition, ScalarOperand, ScalarTerminator, TagStorage,
     },
     numeric_exec::payload::{
         comparison::{Comparison, ComparisonDomain},
@@ -23,6 +23,16 @@ enum Proof {
     InRange,
     Fits,
     Selected,
+    Branch(VariantBranch),
+}
+
+/// Branch immediately consuming the returned variant. Both successors
+/// start with an empty outgoing window.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct VariantBranch {
+    pub tag: u16,
+    /// SSA definition of the boolean test in the caller.
+    pub condition: u32,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -66,6 +76,15 @@ impl Guards {
         self.0.get(&pc) == Some(&Proof::Selected)
     }
 
+    /// A call followed only by a test of its own immediate result and a
+    /// branch on that test. The yes and no edges need no staged arguments.
+    pub fn variant_branch(&self, pc: usize) -> Option<VariantBranch> {
+        match self.0.get(&pc)? {
+            Proof::Branch(branch) => Some(*branch),
+            _ => None,
+        }
+    }
+
     /// Effect at an original operation after applying its checked guards.
     pub fn effect(&self, op: &JitInstruction) -> NativeEffect {
         if let JitInstruction::Enum {
@@ -91,7 +110,12 @@ impl Guards {
                     op,
                     JitInstruction::Array { .. }
                         | JitInstruction::Enum {
-                            operation: EnumOp::Scalar { .. } | EnumOp::Direct { .. },
+                            operation: EnumOp::Scalar { .. }
+                                | EnumOp::Direct { .. }
+                                | EnumOp::Tag {
+                                    expected: Some(_),
+                                    ..
+                                },
                             ..
                         }
                 ) {
@@ -144,17 +168,33 @@ impl Guards {
             }
         }
 
+        let mut proven = Self::default();
         let mut edges = Vec::new();
         for (from, block) in body.blocks.iter().enumerate() {
             cancel.check()?;
             if let ScalarTerminator::Branch {
                 condition: ScalarCondition::Truthy(id),
                 yes,
-                ..
+                no,
             } = block.terminator
                 && let Some(test) = tests.get(&id)
                 && let Some(guard) = Guard::positive(test, &limits)
             {
+                if let Fact::Scalar(tag) = guard.fact
+                    && let [
+                        ..,
+                        JitInstruction::Direct(site),
+                        JitInstruction::Enum { dst, .. },
+                    ] = block.instructions.as_slice()
+                    && *dst == id
+                    && site.result == JitSlot::Root(guard.subject)
+                    && body.blocks[yes].staged_entry == 0
+                    && body.blocks[no].staged_entry == 0
+                {
+                    proven
+                        .0
+                        .insert(site.pc, Proof::Branch(VariantBranch { tag, condition: id }));
+                }
                 edges.push((from, yes, guard));
             }
         }
@@ -162,7 +202,6 @@ impl Guards {
         // Count each incoming edge once. Both arms of a branch to the
         // same destination count, but only one can carry a proof. Entry
         // has an implicit ABI edge. A cycle cannot prove itself.
-        let mut proven = Self::default();
         while let Some((from, to, guard)) = edges.pop() {
             cancel.check()?;
             if to == 0 {
