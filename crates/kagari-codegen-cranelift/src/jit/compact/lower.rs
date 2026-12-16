@@ -335,7 +335,7 @@ struct BodyLowering<'a> {
     calls: CallLowering,
     site_signature: Option<ir::SigRef>,
     direct_calls: DirectCalls,
-    region: Option<Region<'a>>,
+    region: Option<Region>,
     array_lengths: BTreeMap<u32, Variable>,
     bodies: &'a [Option<JitBody>],
     module: &'a dyn Module,

@@ -342,9 +342,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        if let Some(parent) = &self.region {
-            return self.expand(site, parent.failure, parent.path, false, cancel);
-        }
+        debug_assert!(self.region.is_none());
         let Some(route) = self.plan.route(site) else {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);

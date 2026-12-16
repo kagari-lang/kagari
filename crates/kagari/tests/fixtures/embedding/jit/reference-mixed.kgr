@@ -151,7 +151,8 @@ pub fn use_saved(values: [i32], divisor: i32) -> i32 {
 
 fn divide_saved(values: [i32], divisor: i32) -> i32 {
     val saved = relay_saved(values, divisor);
-    saved.values[0] / saved.divisor
+    val history = [saved];
+    history[0].values[0] / saved.divisor
 }
 
 fn consume(value: [i32], spare: [i32], divisor: i32) -> [i32] {
