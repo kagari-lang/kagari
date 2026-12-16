@@ -115,11 +115,14 @@ impl Execution<'_> {
             (RootSite::Suspended, RootSite::Inputs)
         };
         let batch = {
-            let eligible = debug.is_none() && self.host.is_none();
+            let eligible = debug.is_none();
             #[cfg(test)]
             let eligible = eligible && self.before_instruction.is_none();
             eligible
         };
+        #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+        let needs_host_checks = !self.no_host_handles();
+        let substitute = batch && !observing && self.scratch.reentry_failure.is_none();
         'frame: loop {
             // Only the bank bases of this snapshot survive a step. Read the
             // live frame for the current PC and return or guard metadata.
@@ -169,9 +172,12 @@ impl Execution<'_> {
                 #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
                 if batch {
                     // SAFETY: selection and resume bind both loans to this
-                    // verified frame. No Host or stepping hook is active.
+                    // verified frame. Stepping is inactive. Retaining stores
+                    // stop before mutation when Host checks may be needed.
                     // The segment returns before any enabled poll or effect.
-                    suffix = unsafe { arm64::advance(body, suffix, &mut registers, self.heap) };
+                    suffix = unsafe {
+                        arm64::advance(body, suffix, &mut registers, self.heap, needs_host_checks)
+                    };
                 }
                 let pc = body.position(suffix);
                 if let Some(debug) = &mut debug {
@@ -404,11 +410,7 @@ impl Execution<'_> {
                                     .select_native_entry(&image.code, target.index)
                                     .is_some())
                         {
-                            if instruction.dispatch != Word(CallDirect)
-                                && batch
-                                && !observing
-                                && !native_enabled
-                            {
+                            if instruction.dispatch != Word(CallDirect) && substitute {
                                 match result {
                                     ResultSlot::Scalar(dst) => {
                                         if let Some(bits) = handoff.try_inline(
@@ -463,8 +465,8 @@ impl Execution<'_> {
                     }
                     Word(Opcode::CallInterface) => {
                         let caller = self.publish_site(pc, call);
-                        let mode = if batch && !observing && !native_enabled && caller.image == 0 {
-                            InterfaceMode::Batch
+                        let mode = if substitute && caller.image == 0 {
+                            InterfaceMode::Batch { native_enabled }
                         } else {
                             InterfaceMode::Interpreter
                         };
@@ -472,7 +474,7 @@ impl Execution<'_> {
                             InterfaceDispatch::CompletedNative(_) => {
                                 registers = self.scratch.registers(frame);
                             }
-                            InterfaceDispatch::Script if matches!(mode, InterfaceMode::Batch) => {
+                            InterfaceDispatch::InBatch => {
                                 let entered = current!();
                                 resume!(entered, entered.pc);
                             }
@@ -482,17 +484,22 @@ impl Execution<'_> {
                         }
                     }
                     Word(Opcode::CallClosure) => {
+                        poll!({
+                            self.publish_pc(pc);
+                        });
                         self.publish_site(pc, call);
-                        poll!({});
-                        if batch
-                            && !observing
-                            && !native_enabled
-                            && self.try_call_active_closure(body, instruction)
+                        if substitute
+                            && self.try_call_active_closure(body, instruction, native_enabled)
                         {
                             let entered = current!();
                             resume!(entered, entered.pc);
                         }
-                        self.call_closure(body, instruction, false)?;
+                        if let Err(fault) = self.call_closure(body, instruction, false) {
+                            // Admission left the receiver and arguments in the
+                            // caller. Its suspended root mask cannot apply.
+                            self.publish_pc(pc);
+                            return Err(fault);
+                        }
                         break 'dispatch;
                     }
                     Word(ReturnUnit | ReturnScalar | ReturnRef) => {

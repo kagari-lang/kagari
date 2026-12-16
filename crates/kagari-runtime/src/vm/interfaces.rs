@@ -15,14 +15,18 @@ use super::{
 };
 
 pub(super) enum InterfaceDispatch {
+    /// Continue in the active interpreter after substitution or frame setup.
+    InBatch,
     Script,
     CompletedNative(ResultSlot),
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum InterfaceMode {
-    /// Interpreter in the active image, with no observers or native tier.
-    Batch,
+    /// Active, unobserved interpreter. Resolve the actual target before batching.
+    Batch {
+        native_enabled: bool,
+    },
     Interpreter,
     Native,
 }
@@ -158,7 +162,7 @@ impl Execution<'_> {
         // The site is frame-local, but every boxed witness selects its target
         // in the current execution image. Actor heaps cannot cross lineages.
         let image = self.image;
-        let target = if matches!(mode, InterfaceMode::Batch)
+        let target = if matches!(mode, InterfaceMode::Batch { .. })
             && let Some(body) = call.known(caller.pc, application)
         {
             InterfaceTarget::Script(ClosureTarget::Exact(body))
@@ -196,7 +200,9 @@ impl Execution<'_> {
         };
         // A miss cannot commit the receiver prefix or consume user arguments.
         // Ordinary admission then owns bank growth and precise failures.
-        if !matches!(mode, InterfaceMode::Batch)
+        let batch = matches!(mode, InterfaceMode::Batch { native_enabled } if
+            !native_enabled || self.select_native_entry(&image.code, index).is_none());
+        if !batch
             || self
                 .call_handoff(caller, bases)
                 .try_enter_active(self.scratch, self.heap, script(), result)
@@ -209,6 +215,10 @@ impl Execution<'_> {
                 matches!(mode, InterfaceMode::Native),
             )?;
         }
-        Ok(InterfaceDispatch::Script)
+        Ok(if batch {
+            InterfaceDispatch::InBatch
+        } else {
+            InterfaceDispatch::Script
+        })
     }
 }

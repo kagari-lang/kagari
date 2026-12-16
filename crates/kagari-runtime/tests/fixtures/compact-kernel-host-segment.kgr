@@ -1,0 +1,10 @@
+struct Holder {
+    var count: i32,
+    var value: [i32]
+}
+
+fn publish(holder: Holder, entries: [[i32]], next: [i32]) {
+    holder.count += 1;
+    entries[0] = next;
+    holder.value = next;
+}

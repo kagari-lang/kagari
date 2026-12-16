@@ -1,11 +1,12 @@
 // Leaf AAPCS64. x0 first record, x1 current, x2 scalar bank, x3 ref bank,
-// x4 constants, x5 table base, x6 stride, x7-x17 and d0-d1 temporary.
+// x4 constants, w5 Host storage checks, x6 stride, x7 table base,
+// x8-x17 and d0-d1 temporary. Keep w5 intact through every handler.
 // Keep x1 on the current record through the last fallible check.
 
 .macro kg_fetch
-    ldrb w7, [x1, #11]
-    ldrsw x8, [x5, x7, lsl #2]
-    add x8, x5, x8
+    ldrb w8, [x1, #11]
+    ldrsw x8, [x7, x8, lsl #2]
+    add x8, x7, x8
     br x8
 .endm
 
@@ -24,7 +25,7 @@
     ldrh w11, [x1, #8]
 .endm
 
-    adr x5, Lkg_table
+    adr x7, Lkg_table
     mov x6, #12
     kg_fetch
 
@@ -364,6 +365,7 @@ Lkg_array_set_scalar:
 3:  kg_next
 
 Lkg_array_set_ref:
+    cbnz w5, Lkg_stop
     kg_array
     cmp w14, #{ref_kind}
     b.ne Lkg_stop
@@ -442,6 +444,7 @@ Lkg_set_scalar:
     kg_next
 
 Lkg_set_ref:
+    cbnz w5, Lkg_stop
     kg_field 0, 1, 0
     ldr x13, [x3, x10, lsl #3]
     str x13, [x12, x17, lsl #3]

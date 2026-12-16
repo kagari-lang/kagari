@@ -267,12 +267,7 @@ impl Execution<'_> {
             };
             *count = count.saturating_add(1);
         }
-        // Only retention of new edges needs the stronger proof. The first
-        // handle can be issued only outside this synchronous activation.
-        let no_host_handles = self
-            .host
-            .as_ref()
-            .is_none_or(|host| !host.has_issued_handles());
+        let no_host_handles = self.no_host_handles();
         // Every admitted frame already owns its byte-checked allocation.
         // A pending call needs one spare CallFrame for both its temporary
         // PC and eventual publication. Expansion uses neither.

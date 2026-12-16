@@ -101,18 +101,22 @@ impl Execution<'_> {
             })
     }
 
-    /// Fast admission for interpreter-only activations, without a machine stack check.
+    /// Stay in the interpreter only when the exact active target has no native entry.
     #[inline(never)]
     pub(super) fn try_call_active_closure(
         &mut self,
         caller_body: &PreparedFunc,
         instruction: &PreparedInstruction,
+        native_enabled: bool,
     ) -> bool {
         let caller = *self.scratch.frames.last().expect("active caller");
         let receiver = self.scratch.refs[caller.ref_base as usize + instruction.a() as usize];
         let Some(index) = self.active_closure(caller_body, caller, instruction, receiver) else {
             return false;
         };
+        if native_enabled && self.select_native_entry(&self.image.code, index).is_some() {
+            return false;
+        }
         let body = self
             .image
             .code

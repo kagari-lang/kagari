@@ -6391,12 +6391,31 @@ are µs per entry, before and after registration. Ratios above one are slower.
 | [Towers](../benchmarks/suites/awfy/micro/towers.kgr), 600 | 916286 → 1490471 | 1.63× | 28638 → 28624 | 1.00× |
 | [Ray sampling](../examples/numeric-sampling.kgr) | 41.51 → 50.62 | 1.22× | 32.77 → 32.82 | 1.00× |
 
-[VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs) uses the presence
+Before the repair, [VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs) used the presence
 of a Host store to disable the entire macOS arm64 segment and several
 call shortcuts. Even arithmetic loses the segment. The array case also
 enters [storage checks](../crates/kagari-runtime/src/vm/host.rs). These
 timings do not isolate each contribution. [Native entry](../crates/kagari-runtime/src/vm/jit.rs)
 already distinguishes registration from handle issuance for guarded writes.
+
+**Implemented 2026-12-16.** VM and JIT share the first-handle check.
+Registering a schema leaves scalar and verified call operations eligible.
+The ARM64 segment continues after handle issuance but exits at either
+retaining reference store before mutation. The existing Rust handler
+checks the original rooted values at the original PC. Revocation never
+resets issuance history. The first handle cannot appear inside one
+synchronous activation. Stepping still uses the portable path.
+
+Repeat the same checked KBC with and without the unused schema. Median
+VM µs without/with were arithmetic 198.06/192.40, helper 661.81/662.22,
+array exchange 502.95/502.08, ray sampling 41.81/42.34 and Towers
+919924/917424. The four short JIT ratios were 0.994–1.005. Same M1 Max
+Release setup as above. Four fresh processes per side in balanced order,
+one warmup and five timed batches (50, 40, 70 and 160 calls respectively).
+Towers used two processes per side and single-entry batches. For arrays
+the matched pre-change VM control without registration was 497–507 µs,
+versus 498–502 µs after the change. Do not infer absolute speedup against
+the older 451 µs measurement.
 
 Split eligibility by operation. Let scalar work proceed with an installed
 schema. For potentially retaining operations, prove admission for the
@@ -6762,8 +6781,9 @@ changes. Report cold start, foreground latency, native coverage and
 cross-batch throughput. A faster already-compiled function cannot close P0.
 
 **Mixed execution, separate control.** [VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
-can suppress verified substitutions in an interpreted caller after any
-unrelated publication. This is a code finding with no isolated timing yet.
+formerly suppressed verified substitutions in an interpreted caller after
+any unrelated publication. The [paired SDK control](../crates/kagari/tests/compact_jit/tiered.rs)
+reproduced a stack overflow at the direct call after only A published.
 Hold B's compilation and compare B calling a small helper before A publishes,
 after only A publishes and after the helper publishes. Select the actual
 target in the pinned snapshot before choosing a VM shortcut. Preserve
@@ -6772,6 +6792,31 @@ interface and closure transfers as well as direct calls. Measure unobserved
 substitutions and time separately from frame probes. [HotSpot 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/oops/method.cpp#L1251-L1288)
 switches method entries individually. Kagari must keep activation visibility
 fixed even when a new native entry appears.
+
+**Implemented 2026-12-16.** Resolve direct, interface and active closure
+targets individually. Admit a selected native body normally. Otherwise,
+an unobserved VM can still use its verified substitution. Each control
+fits one caller frame before and after unrelated publication, also with
+an unused Host schema. Publishing the helper produces one JIT entry.
+A rejected closure previously left the suspended GC mask installed.
+Restore the caller's fault PC and full roots when transfer never commits.
+The unchanged reservation test then passed with cancellation off and on.
+
+For the same [stripped source](../crates/kagari/tests/fixtures/embedding/jit/mixed-tier.kgr)
+input with later compilation requests rejected, repeat calls with argument
+41. With only A published the direct, interface and closure calls took
+101/186–187/186–189 ns before and 91/149–154/139–144 ns after. With no
+publication the new costs were 84/144–148/134 ns. With the helper published
+all 150,000 direct calls entered JIT and cost 154–155 ns. Two fresh
+processes per configuration on the same local Release setup, 5000 warmup
+calls and median of five unobserved groups of 30,000, including SDK ingress.
+These times do not justify ignoring native selection.
+
+Local validation covered seven SDK tiered cases, Host reentry, all four
+ARM64 segment cases, sampled borrowing, storage, revocation, retained
+closures and interfaces, debugger, exclusions and cancellation controls.
+Structure, formatting, workspace Clippy and diff checks passed. CI owns
+other targets and the full feature matrix.
 
 #### NA05-A Nonallocating enum construction
 

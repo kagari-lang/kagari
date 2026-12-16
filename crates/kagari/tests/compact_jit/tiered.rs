@@ -2,7 +2,10 @@
 //! control ordering independently of compiler speed and machine load.
 #[cfg(feature = "stdlib")]
 use super::release_lowering;
-use super::{AFTER, BEFORE, URI, compile, counted_entries, opcode_pc, scratch_for};
+use super::{
+    AFTER, BEFORE, URI, compile, counted_entries, effect_calls::unused_host_engine, opcode_pc,
+    scratch_for,
+};
 #[cfg(feature = "stdlib")]
 use kagari::engine::source::{prepare, standard};
 use kagari::engine::{core_engine, with_tiered_jit};
@@ -15,7 +18,10 @@ use kagari_exec::{
     jit::{JitBody, JitImage},
 };
 use kagari_runtime::{
-    compact::jit::{JitPreparation, JitPreparationError},
+    compact::{
+        Program,
+        jit::{JitPreparation, JitPreparationError},
+    },
     error::RuntimeErrorKind,
 };
 #[cfg(feature = "stdlib")]
@@ -431,4 +437,61 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     install(OLD);
     assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 27);
     assert_eq!(actor.run_entry(&cancel).unwrap().scalar::<i32>(), Some(3));
+}
+
+#[test]
+fn unrelated_publication_keeps_interpreted_calls_in_their_caller() {
+    let cancel = CancellationToken::default();
+    let product = compile(
+        "memory:///mixed-tier.kgr",
+        include_str!("../fixtures/embedding/jit/mixed-tier.kgr"),
+        &cancel,
+    );
+    let cases = [("direct", 42), ("indirect", 41), ("captured", 43)];
+    let limits = cases.map(|(name, _)| scratch_for(&product, &[name]));
+    let host = unused_host_engine(&cancel)
+        .link(
+            VerifiedCompactProgram::new(product.program().clone(), &cancel).unwrap(),
+            &cancel,
+        )
+        .unwrap();
+    let (backend, receive, release) = gated_backend();
+    let program = core_engine(&cancel)
+        .unwrap()
+        .with_tiered_jit(backend)
+        .unwrap()
+        .link(product, &cancel)
+        .unwrap();
+    let mut warm = program.runtime(Default::default());
+    let mut publish = |name, expected, count| {
+        let root = program.bind::<(i32,), i32>(name).unwrap();
+        for _ in 0..80 {
+            assert_eq!(warm.call(root, (41,)).unwrap(), expected);
+        }
+        receive.recv_timeout(WAIT).unwrap();
+        release.send(true).unwrap();
+        until(|| program.tiered_stats().unwrap().entries == count);
+    };
+    // Only enough space for the caller. A second physical frame would fail.
+    let check = |program: &Program| {
+        for ((name, expected), limit) in cases.into_iter().zip(limits) {
+            let root = program.bind::<(i32,), i32>(name).unwrap();
+            let mut actor = program.runtime(limit);
+            assert_eq!(
+                actor
+                    .call(root, (41,))
+                    .unwrap_or_else(|err| panic!("{name}: {err:?}")),
+                expected
+            );
+        }
+    };
+    check(&program);
+    check(&host);
+    publish("unrelated", 40, 1);
+    check(&program);
+    publish("helper", 42, 2);
+    let direct = program.bind::<(i32,), i32>("direct").unwrap();
+    let mut actor = program.runtime(Default::default());
+    assert_eq!(actor.call(direct, (41,)).unwrap(), 42);
+    assert_eq!(actor.jit_entries(), 1);
 }

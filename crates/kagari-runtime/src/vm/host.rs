@@ -331,10 +331,19 @@ impl Execution<'_> {
         Ok(true)
     }
 
+    /// Issuance is an outer actor operation. Synchronous reentry cannot
+    /// introduce the first handle, and revocation never clears this history.
+    #[inline]
+    pub(super) fn no_host_handles(&self) -> bool {
+        self.host
+            .as_ref()
+            .is_none_or(|host| !host.has_issued_handles())
+    }
+
     /// Tuples are transparent values for ordinary storage. Do not follow the
     /// retention edges of closures, interfaces, native objects, or other owners.
     pub(super) fn reject_host_storage(&self, slots: &[GcSlot]) -> Result<(), Fault> {
-        if self.host.is_none() {
+        if self.no_host_handles() {
             return Ok(());
         }
         let mut pending = Vec::new();

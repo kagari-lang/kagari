@@ -143,6 +143,9 @@ impl Execution<'_> {
                         Ok(self.completed_jit_call(caller, result))
                     }
                     InterfaceDispatch::Script => self.finish_jit_child(floor, origin),
+                    InterfaceDispatch::InBatch => {
+                        unreachable!("native calls cannot batch VM frames")
+                    }
                 }
             }
             _ => Err(Fault::InvalidEntry),

@@ -3,17 +3,17 @@ use kagari_bytecode::{
     program::{Origin, PcOrigin},
     word::{Opcode, Operands},
 };
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
+use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, heap::ArrayKind, ids::FunctionRef};
 use kagari_types::arithmetic::OverflowPolicy;
 
 use super::advance;
 use crate::{
     code::{
         ExecPc, StagedProgram,
-        tests::{calling_product, emit, i32_constant, verify},
+        tests::{authored, calling_product, emit, i32_constant, verify},
     },
-    heap::GcHeap,
-    vm::{RuntimeLimits, Value, Vm, scratch::Registers},
+    heap::{GcError, GcHeap, GcSlot, arrays::ArrayInit},
+    vm::{RuntimeLimits, Value, Vm, scratch::Registers, tests::function},
 };
 
 #[test]
@@ -54,16 +54,17 @@ fn wide_update_stops_at_the_poll_or_first_uncommitted_record() {
         scalars: &mut [0; 257],
         refs: &mut [],
     };
+    let start = body.suffix(body.entry_pc);
     // SAFETY: the verified helper has no inputs or managed values. Its
     // complete bank and selected body stay live for both calls.
-    let mut rest = unsafe { advance(body, body.suffix(body.entry_pc), &mut registers, &mut heap) };
+    let mut rest = unsafe { advance(body, start, &mut registers, &mut heap, false) };
     if EXECUTION_CANCELLATION {
         assert_eq!(body.word_pc(body.position(rest)), back);
         assert_eq!(registers.scalars[256], (i32::MIN + 1) as u64);
         // SAFETY: emulate a successful poll and take its exact verified
         // edge. The frame and the loans are unchanged.
         let target = ExecPc::branch(&rest[0]);
-        rest = unsafe { advance(body, body.suffix(target), &mut registers, &mut heap) };
+        rest = unsafe { advance(body, body.suffix(target), &mut registers, &mut heap, false) };
     }
     assert_eq!(body.word_pc(body.position(rest)), update);
     assert_eq!(registers.scalars[256], (i32::MIN + 1) as u64);
@@ -109,8 +110,9 @@ fn counted_step_returns_before_a_polling_update_or_overflow() {
         scalars: &mut [0; 3],
         refs: &mut [],
     };
+    let start = body.suffix(body.entry_pc);
     // SAFETY: verified, input-free helper with its full scalar window.
-    let rest = unsafe { advance(body, body.suffix(body.entry_pc), &mut registers, &mut heap) };
+    let rest = unsafe { advance(body, start, &mut registers, &mut heap, false) };
     assert_eq!(body.word_pc(body.position(rest)), update);
     // A taken edge can require a poll after the write. In that build
     // Rust owns the entire update. Otherwise the second update overflows.
@@ -175,8 +177,77 @@ fn signed_remainder_and_product_stop_before_an_overlapping_overflow() {
         scalars: &mut [0; 2],
         refs: &mut [],
     };
+    let start = body.suffix(body.entry_pc);
     // SAFETY: the input-free helper has its entire verified scalar bank.
-    let rest = unsafe { advance(body, body.suffix(body.entry_pc), &mut registers, &mut heap) };
+    let rest = unsafe { advance(body, start, &mut registers, &mut heap, false) };
     assert_eq!(body.word_pc(body.position(rest)), product);
     assert_eq!(registers.scalars, &[(-65539_i64 * 21) as u64, 21]);
+}
+
+#[test]
+fn host_checks_stop_at_each_reference_store_after_the_scalar_prefix() {
+    let cancel = CancellationToken::default();
+    let product = verify(authored(
+        "compact-kernel-host-segment.kgr",
+        include_str!("../../../../tests/fixtures/compact-kernel-host-segment.kgr"),
+        &cancel,
+    ));
+    let (entry, _) = function(&product, "publish");
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let body = image.image.function(entry).unwrap();
+
+    for needs_host_checks in [true, false] {
+        let mut heap = GcHeap::new();
+        let mut empty = || {
+            heap.alloc_array(ArrayKind::I32, 0, |_, _| Ok::<_, GcError>(()))
+                .unwrap()
+        };
+        let original = empty();
+        let next = empty();
+        // SAFETY: both [i32] values stay live in this heap. No allocation
+        // poll collects, and the segment cannot collect or reenter.
+        let entries =
+            unsafe { heap.init_array(ArrayInit::Refs(&[original]), |_, _| Ok::<_, GcError>(())) }
+                .unwrap();
+        let holder = unsafe { heap.alloc_struct(image.image.epoch(), &[original], &[0]) }.unwrap();
+        let [refs, scalars] = body.bank_extents;
+        let mut registers = Registers {
+            refs: &mut vec![GcSlot::NULL; refs],
+            scalars: &mut vec![0; scalars],
+        };
+        registers.refs[..3].copy_from_slice(&[holder, entries, next]);
+
+        // SAFETY: the banks hold the exact verified parameters and full
+        // frame. There are no observers or actual Host proxies here.
+        let mut rest = unsafe {
+            advance(
+                body,
+                body.suffix(body.entry_pc),
+                &mut registers,
+                &mut heap,
+                needs_host_checks,
+            )
+        };
+        if needs_host_checks {
+            assert_eq!(rest[0].opcode(), Opcode::ArraySetRef);
+            // SAFETY: the live mutable array still has its original element.
+            // Emulate Rust admitting the store and resume at its successor.
+            unsafe {
+                assert_eq!(heap.scalars(holder).unwrap(), &[1]);
+                assert_eq!(heap.array_ref(entries, 0).unwrap(), original);
+                heap.array_set_ref(entries, 0, next).unwrap();
+                rest = advance(body, &rest[1..], &mut registers, &mut heap, true);
+            }
+            assert_eq!(rest[0].opcode(), Opcode::SetStructFieldRef);
+        } else {
+            assert_eq!(rest[0].opcode(), Opcode::ReturnUnit);
+        }
+        // SAFETY: both destinations remain live in this noncollecting scope.
+        unsafe {
+            assert_eq!(heap.scalars(holder).unwrap(), &[1]);
+            assert_eq!(heap.array_ref(entries, 0).unwrap(), next);
+            let expected = if needs_host_checks { original } else { next };
+            assert_eq!(heap.refs(holder).unwrap(), &[expected]);
+        }
+    }
 }

@@ -34,9 +34,9 @@ use kagari_exec::{
 };
 use kagari_runtime::{
     compact::{
-        CompactProviders, DebugPoint, DriveStatus, ErrorSource, HostCtx, HostDeclaration, HostFn,
-        HostPackage, HostRoot, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter, Runtime,
-        RuntimeLimits, StringRoot, TypedFunc, UniqueHost, typed,
+        CompactProviders, DebugPoint, DriveStatus, Engine, ErrorSource, HostCtx, HostDeclaration,
+        HostFn, HostPackage, HostRoot, NativeCtx, NativeFault, NativeFn, NativeRef, Parameter,
+        Runtime, RuntimeLimits, StringRoot, TypedFunc, UniqueHost, typed,
     },
     error::RuntimeErrorKind,
 };
@@ -253,6 +253,19 @@ impl NativeFn for CallerPc {
         }
         Ok(trace.frames()[1].word_pc() as i32)
     }
+}
+
+pub(super) fn unused_host_engine(cancel: &CancellationToken) -> Engine {
+    let mut contract = host_contract();
+    contract.native_declarations.clear();
+    let (engine, _) = HostPackage::install_with_providers(
+        CompactProviders::core(cancel).unwrap(),
+        &[contract],
+        cancel,
+        |package| package.bind_type::<DriverState>(&Driver::declaration()),
+    )
+    .unwrap();
+    engine
 }
 
 fn host_contract() -> ExecutableModule {

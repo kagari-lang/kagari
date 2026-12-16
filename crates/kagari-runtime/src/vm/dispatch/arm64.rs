@@ -32,15 +32,17 @@ use crate::{
 /// # Safety
 /// The active frame must own these initialized windows for this exact
 /// body and the suffix must end at its final record. Every managed word
-/// is live in the borrowed heap or an immutable lease. Host storage
-/// checks and single stepping must be inactive. With cancellation enabled,
-/// the dispatch table hands all backward transfers back to Rust.
+/// is live in the borrowed heap or an immutable lease. Single stepping
+/// must be inactive. If Host proxies may exist, `needs_host_checks` must
+/// be true so every retaining store returns to Rust before committing.
+/// With cancellation enabled, Rust also owns all backward transfers.
 #[inline]
 pub(super) unsafe fn advance<'a>(
     body: &'a PreparedFunc,
     suffix: &'a [PreparedInstruction],
     registers: &mut Registers<'_>,
     _heap: &mut GcHeap,
+    needs_host_checks: bool,
 ) -> &'a [PreparedInstruction] {
     let (first, constants) = body.segment_bases();
     // SAFETY: instruction verification proves the lanes (including staged
@@ -54,6 +56,7 @@ pub(super) unsafe fn advance<'a>(
             registers.scalars.as_mut_ptr(),
             registers.refs.as_mut_ptr().cast(),
             constants,
+            u32::from(needs_host_checks),
         )
     }
     .cast::<PreparedInstruction>();
@@ -120,6 +123,7 @@ unsafe extern "C" fn run(
     scalars: *mut u64,
     refs: *mut c_void,
     constants: *const u8,
+    needs_host_checks: u32,
 ) -> *const u8 {
     segment! {
         LoadImmI => immediate,
