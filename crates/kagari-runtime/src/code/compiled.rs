@@ -9,8 +9,8 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, JitBody,
-        JitEntry, JitImage, JitInstruction, JitSlot, ScalarPrimitive, ScalarTerminator,
+        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
+        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, ScalarTerminator,
     },
 };
 
@@ -21,7 +21,7 @@ use crate::{
     heap::{GcHeap, storage::NativeTail},
     native::{
         array::PreparedBuffer,
-        binding::{NativeInvoker, PreparedNativeResult, PreparedRefResult},
+        binding::{NativeInvoker, PreparedNativeResult, PreparedRefResult, ScalarPrimitive},
     },
     vm::native::guard::GuardOperation,
 };
@@ -209,8 +209,6 @@ impl CodePreparation<'_> {
             body.export_leaf = slots.wire_to_stable[wire]
                 .filter(|slot| tiered || slot.index() < slots.inherited)
                 .map(|slot| slot.index() as u32);
-            // Installed primitives replay the original call through the bank ABI.
-            let banked = body.banked();
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
             // Only a non-repeating entry may consume the surplus guaranteed
@@ -266,7 +264,7 @@ impl CodePreparation<'_> {
                             args,
                             result,
                             ..
-                        }) if banked && !EXECUTION_CANCELLATION => {
+                        }) if !EXECUTION_CANCELLATION => {
                             // Linking remaps the module import to its installed slot.
                             let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
@@ -318,8 +316,15 @@ impl NativeDispatch {
                     dst: Some(dst),
                 }
             }
-            (NativeInvoker::Sqrt(width), JitSlot::Scalar(dst)) => InstalledOp::Sqrt(*width, dst),
-            (NativeInvoker::Scalar(kind), JitSlot::Scalar(dst)) => InstalledOp::Scalar(*kind, dst),
+            (NativeInvoker::Sqrt(width), JitSlot::Scalar(dst)) => {
+                InstalledOp::Intrinsic(Intrinsic::Sqrt(*width), dst)
+            }
+            (NativeInvoker::Scalar(kind), JitSlot::Scalar(dst)) => match kind {
+                ScalarPrimitive::StringLength | ScalarPrimitive::ArrayLength => {
+                    InstalledOp::Intrinsic(Intrinsic::Length, dst)
+                }
+                ScalarPrimitive::Read(element) => InstalledOp::ReadScalar(*element, dst),
+            },
             (NativeInvoker::Guard(operation), JitSlot::Empty)
                 if matches!(linked.result, PreparedNativeResult::Unit) =>
             {
@@ -344,7 +349,7 @@ impl NativeDispatch {
                         InstalledOp::NativeLeaf { slot, dst: None }
                     }
                     (BufferMethod::Capacity, _, JitSlot::Scalar(dst)) => {
-                        InstalledOp::Scalar(ScalarPrimitive::ArrayLength, dst)
+                        InstalledOp::Intrinsic(Intrinsic::Length, dst)
                     }
                     (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(dst)) => {
                         InstalledOp::ReadRoot(dst)
@@ -353,7 +358,7 @@ impl NativeDispatch {
                     (BufferMethod::Read, element, JitSlot::Scalar(dst))
                         if element != ArrayKind::Ref =>
                     {
-                        InstalledOp::Scalar(ScalarPrimitive::Read(element), dst)
+                        InstalledOp::ReadScalar(element, dst)
                     }
                     (BufferMethod::Write, element, JitSlot::Empty) => InstalledOp::Write(element),
                     _ => return None,

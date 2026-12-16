@@ -3802,6 +3802,48 @@ cancellation builds including real stack exhaustion, collection,
 retention and traps. Structure, format, workspace Clippy, links
 and diff passed. Full suites and platforms remain in CI.
 
+### NA03 total installed operations
+
+A captured `49.0` reaches a function returning `value.sqrt() + 2.0`.
+On adoption remove the addition. The old and new closures must both
+sum 5,000 sevens. The [linker](../crates/kagari-runtime/src/code/compiled.rs)
+used the presence of a root bank to decide whether to inspect the
+installed adapter. With only f64 parameters it missed the sealed
+operation. Even with roots, a per-operation installation check forced
+an observable cold exit. Hand CLIF passed d0 to `fsqrt`. Kagari
+stored d0 on the stack and called Runtime.
+
+From scratch keep the exact provider at link and the resulting
+operation in the common native input. Go 1.27.3 [selects an SSA
+operation](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssagen/intrinsics.go#L737-L743)
+by target and package symbol, then [selects the machine width](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/internal/ssa/_gen/ARM64.rules#L54-L62).
+Kagari's declaration alone cannot prove the provider. Expand a
+sealed square root or header length only for a current binding.
+Use normal call recovery in the general entry. Remove the duplicate
+context permission. Discard old generated products because the
+Host-handle byte moved. Guarded reads and writes still check bounds,
+vacancy and retention where applicable.
+
+Same [read protocol](#na03-adopted-interface-leaves) against
+`5f8d98808`. Retained 705.527 to 17.346 us (17.336–17.384),
+fresh 431.222 to 4.806 us (4.804–4.808). Total dumped text for
+both images grew from 7,204 to 7,552 bytes. No Native callbacks
+or publications in either loop. The old closure made 5,000 private
+calls and the new loop moved the square root above the first test.
+Hand CLIF with a preadmitted indirect call took 17.061 us. Both
+targets use four instructions including `fsqrt`, return packing and
+return. The retained loop still costs 3.61 times the fresh loop.
+NA05 owns invariant bindings and lost inlining. A seven-element array
+in the same successor scenario returned 35,000 with an unframed
+header load. No before timing for that case.
+
+Preserve both float widths, signed zero, NaN and preceding writes
+while exercising a root-free helper with observation on and off.
+Passed 13 SDK cases and six each with counting and cancellation,
+15 backend cases and three polled, four projection and five Runtime
+cases. Fixture format, structure, workspace format and Clippy, links
+and diff passed. Full suites and platform coverage stay in CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the

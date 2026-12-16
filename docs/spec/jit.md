@@ -30,7 +30,11 @@ are linked, exact installed adapters may authorize length, capacity,
 packed reads, Buffer reads and writes, and width-specific square roots.
 Only the exact active unobserved installation without exclusions, sticky
 failure or execution cancellation may take that route. It requires no
-spare Script frame. Where a store bypasses the Host retention checks,
+spare Script frame. A selected square root or length operation can
+execute without any Runtime transition, including inside an adopted
+private call. The general entry preserves the original Native call
+whether its arguments use scalar snapshots or rooted banks.
+Where a store bypasses the Host retention checks,
 the verified input and activation must rule out a violation. Registering
 a schema alone creates no proxies. On a failed guard,
 call the original operation at the same word PC and preserve its outgoing

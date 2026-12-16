@@ -182,7 +182,7 @@ impl BodyLowering<'_> {
         site: &InlineCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
-        if !self.direct_heap && matches!(site.args, InlineArgs::Banks(_)) {
+        if !self.plan.direct_heap && matches!(site.args, InlineArgs::Banks(_)) {
             self.prepare_outgoing()?;
             return self.original_call(site, cancel);
         }

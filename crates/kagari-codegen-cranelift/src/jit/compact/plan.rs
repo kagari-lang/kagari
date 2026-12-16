@@ -15,7 +15,7 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     jit::{
         DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
-        JitCapacity, JitInstruction, ScalarPrimitive, ScalarTerminator, Transfer,
+        JitCapacity, JitInstruction, ScalarTerminator, Transfer,
     },
 };
 use std::slice;
@@ -114,6 +114,19 @@ impl Plan {
                 // effects below. Dispatch always has a Runtime miss.
                 if !matches!(op, JitInstruction::Direct(_)) && op.requires_frame() {
                     self.local = FrameExposure::DuringCall;
+                }
+                // A sealed total Native call is a complete expansion.
+                // Only the current entry may assume its installed adapter.
+                if self.direct_heap
+                    && matches!(
+                        op,
+                        JitInstruction::Primitive {
+                            kind: InstalledOp::Intrinsic(..),
+                            ..
+                        }
+                    )
+                {
+                    self.expansion = Expansion::Acyclic;
                 }
                 // All verified literal indices in this body use one table.
                 if let JitInstruction::Literal { owner, .. } = op {
@@ -713,7 +726,7 @@ fn qualify(
                     ..
                 }
                 | JitInstruction::Primitive {
-                    kind: InstalledOp::Scalar(ScalarPrimitive::Read(_), _) | InstalledOp::ReadRoot(_),
+                    kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_),
                     ..
                 } => {
                     // Charge every pending write, even when its width differs.
@@ -757,7 +770,7 @@ fn qualify(
                 JitInstruction::Allocate(_) if terminal => continue,
                 JitInstruction::Hash { .. }
                 | JitInstruction::Primitive {
-                    kind: InstalledOp::Sqrt(..) | InstalledOp::Scalar(..),
+                    kind: InstalledOp::Intrinsic(..),
                     ..
                 } => continue,
                 JitInstruction::Direct(child) if order.is_none() => {

@@ -19,7 +19,6 @@ use kagari_exec::{
         reference::ReferenceAccess,
     },
     heap::ArrayKind,
-    jit::ScalarPrimitive,
     native_import::NativeImport,
     numeric_exec::payload::operation::FloatType,
 };
@@ -348,6 +347,15 @@ impl Operation {
 }
 
 type HostTextSink = dyn Fn(&str, &CancellationToken) -> Result<(), HostError> + Send + Sync;
+
+/// The provider distinguishes text and array inputs even though the
+/// linked code can use the same physical length operation for both.
+#[derive(Clone, Copy)]
+pub(crate) enum ScalarPrimitive {
+    StringLength,
+    ArrayLength,
+    Read(ArrayKind),
+}
 
 #[derive(Clone)]
 pub(crate) enum NativeInvoker {

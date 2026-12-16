@@ -6,7 +6,7 @@ use kagari_exec::{
     jit::{
         DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
         JitInstruction::{Direct, Enum, Inline, Literal, Primitive},
-        ScalarPrimitive, TagStorage,
+        TagStorage,
     },
 };
 
@@ -428,7 +428,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
                     StageRoot { src: 2, dst: 65 },
                     Primitive {
                         pc: 3,
-                        kind: InstalledOp::Scalar(ScalarPrimitive::Read(ArrayKind::I16), 3),
+                        kind: InstalledOp::ReadScalar(ArrayKind::I16, 3),
                         args: CallArgs {
                             deferred: true,
                             ref_base: 33,
@@ -451,10 +451,22 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
     let header = (2u64 << 32) | ((ArrayKind::I16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
     let mut object = [header, 0xff80_0001u64];
     let ptr = object.as_mut_ptr().cast();
-    for (installed_primitives, index, expected) in [
-        (0, 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
-        (1, (1u64 << 32) + 1, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN)),
-        (1, 1, (JIT_STATUS_OK, (-128i64) as u64)),
+    for (capacity, index, expected) in [
+        (
+            JitCapacity::RETAINED,
+            1,
+            (JIT_STATUS_ENGINE_FAULT, UNWRITTEN),
+        ),
+        (
+            JitCapacity::available(0, 0, [0, 0]),
+            (1u64 << 32) + 1,
+            (JIT_STATUS_ENGINE_FAULT, UNWRITTEN),
+        ),
+        (
+            JitCapacity::available(0, 0, [0, 0]),
+            1,
+            (JIT_STATUS_OK, (-128i64) as u64),
+        ),
     ] {
         let mut roots = [ptr::null_mut(); 66];
         roots[0] = ptr;
@@ -471,7 +483,7 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
             unexpected_call,
             unexpected_effect,
         );
-        context.installed_primitives = installed_primitives;
+        context.capacity = capacity;
         assert_eq!(invoke_native(entry, &[index], context), expected);
         let staged = if expected.0 == JIT_STATUS_OK {
             ptr::null_mut()
@@ -556,7 +568,7 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             unexpected_call,
             unexpected_effect,
         );
-        context.installed_primitives = 1;
+        context.capacity = JitCapacity::available(0, 0, [0, 0]);
         context.no_host_handles = u8::from(clear);
         let result = invoke_native(entry, &[0], context);
         if clear {

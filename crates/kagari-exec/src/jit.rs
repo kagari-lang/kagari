@@ -292,7 +292,7 @@ pub enum JitInstruction {
     Dispatch(Box<[DirectCall]>),
     /// A bounded substitution in the exact image, with its original call on a miss.
     Inline(Box<InlineCall>),
-    /// An installed, non-reentrant operation on a rooted outgoing window.
+    /// An installed, non-reentrant operation on evaluated arguments.
     Primitive {
         pc: usize,
         kind: InstalledOp,
@@ -336,7 +336,11 @@ impl JitInstruction {
     /// of terminal expansions until their commit order is represented.
     pub fn requires_frame(&self) -> bool {
         match self {
-            Self::CopyRoot { .. }
+            Self::Primitive {
+                kind: InstalledOp::Intrinsic(..),
+                ..
+            }
+            | Self::CopyRoot { .. }
             | Self::Equal { text: false, .. }
             | Self::Field {
                 layout:
@@ -425,8 +429,8 @@ impl Allocation {
 /// Sealed adapter and exact result bank from the linked call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstalledOp {
-    Sqrt(FloatType, u32),
-    Scalar(ScalarPrimitive, u32),
+    Intrinsic(Intrinsic, u32),
+    ReadScalar(ArrayKind, u32),
     ReadRoot(u32),
     Write(ArrayKind),
     /// Installed Native slot completing without a safepoint on a hit.
@@ -437,12 +441,13 @@ pub enum InstalledOp {
     },
 }
 
-/// Scalar operations selected by the installed adapter, never by name.
+/// A total scalar operation under the selected installation. The
+/// general entry must still issue the original Native call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScalarPrimitive {
-    StringLength,
-    ArrayLength,
-    Read(ArrayKind),
+pub enum Intrinsic {
+    Sqrt(FloatType),
+    /// UTF-8 byte length, array length or Buffer capacity in the header.
+    Length,
 }
 
 /// Immutable capture layout of one exact generated body.
@@ -1075,9 +1080,6 @@ pub struct JitVmCtx {
     /// Noncollecting leaf for equal-length string tails within one poll batch.
     /// Both pointers must address the supplied byte count. Zero means equal.
     pub compare_bytes: unsafe extern "C" fn(*const c_void, *const c_void, usize) -> c_int,
-    /// The exact installation is active and its sealed Native operations
-    /// can skip the callback even with no spare Script frames.
-    pub installed_primitives: u8,
     /// No Host capability has been issued in this actor. Required when
     /// a constructor lacks an opaque-input proof or a Buffer accepts
     /// a new reference. Read-only operations need no such proof.
@@ -1129,7 +1131,6 @@ impl JitVmCtx {
             bindings: ptr::null(),
             method_rows: ptr::null(),
             capacity: JitCapacity::INACTIVE,
-            installed_primitives: 0,
             no_host_handles: 0,
             constant_owner: u32::MAX,
             reserve: None,

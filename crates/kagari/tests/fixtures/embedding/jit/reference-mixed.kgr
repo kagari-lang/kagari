@@ -338,9 +338,13 @@ pub fn small_root(items: [i32], value: f32) -> f32 {
     value.sqrt()
 }
 
+fn scalar_root(value: f64) -> f64 {
+    value.sqrt()
+}
+
 pub fn wide_root(items: [i32], value: f64) -> f64 {
     items[0] += 1;
-    value.sqrt()
+    scalar_root(value)
 }
 
 fn through(callback: fn(i32) -> i32, value: i32) -> i32 {

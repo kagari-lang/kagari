@@ -16,7 +16,7 @@ impl BodyLowering<'_> {
         dst: u32,
         op: EnumOp,
     ) -> Result<(), BackendCompileError> {
-        if !self.direct_heap {
+        if !self.plan.direct_heap {
             self.prepare_outgoing()?;
             let output = match op {
                 EnumOp::Construct { payload, .. } => {

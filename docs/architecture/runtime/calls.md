@@ -543,8 +543,8 @@ For a complete adjacent sequence of outgoing root copies, the
 [argument proof](../../../crates/kagari-exec/src/jit.rs)
 can identify each original local. The bytecode projector keeps this
 mapping on a call. After linking, physical planning and lowering use
-the same bounded scan for installed primitives, fixed constructors and
-immediate variants. The hit consumes locals directly. Construction
+the same evaluated operands for installed primitives, fixed constructors
+and immediate variants. The hit consumes locals directly. Construction
 reads the final input before replacing even an aliased destination.
 Before an uncommitted miss, rebuild the original arguments in both
 banks. An intervening effect or incomplete input keeps the physical
@@ -673,6 +673,17 @@ occupy spare bits above the verified result or linked static slot.
 They add no Rust frames to the script trace.
 
 ## Native call, prepared slots and mutable services
+
+An exact [installed operation](../../../crates/kagari-exec/src/jit.rs)
+can be total for its checked arguments. A square root takes the
+declared floating-point width even in a function with no managed
+arguments. String byte length, array length and Buffer capacity
+all read the same header field. A current entry can expand these
+operations without a miss or additional root slots. This includes
+an adopted core reached through a retained caller's binding. The
+general entry of the enclosing body still has the original Native
+call and its evaluated operands. Guarded operations in a shared
+entry use the same current-image check as ordinary substitutions.
 
 An [installed Native leaf](../../../crates/kagari-runtime/src/code/compiled.rs)
 can return a root or commit a Unit operation without publishing pending
