@@ -40,7 +40,7 @@ impl Target {
 
 pub(super) fn inputs(body: &JitBody, ctx: ir::Value, credit: Option<ir::Value>) -> Vec<ir::Value> {
     let mut values = Vec::with_capacity(
-        2 + body.param_count + if credit.is_none() { body.ref_count } else { 0 },
+        1 + body.param_count + if credit.is_none() { body.ref_count } else { 3 },
     );
     values.push(ctx);
     values.extend(credit);
@@ -120,7 +120,8 @@ pub(super) fn core_signature(module: &dyn Module, framed: bool, refs: usize) -> 
     sig.params
         .push(AbiParam::new(module.target_config().pointer_type()));
     if framed {
-        sig.params.push(AbiParam::new(types::I64));
+        // Remaining credit, this frame's root base, unpublished depth.
+        sig.params.extend([AbiParam::new(types::I64); 3]);
     } else {
         sig.params
             .extend(iter::repeat_n(AbiParam::new(types::I64), refs));
@@ -210,6 +211,18 @@ pub(super) fn publish(b: &mut FunctionBuilder, ctx: ir::Value, pc: ir::Value) {
     b.ins().return_(&[ok]);
 }
 
+/// Zero returns directly to a private caller. Bias every published
+/// PC (including word zero) and failure control by one. A verified
+/// PC fits the low word and failures have zero low bits before bias.
+pub(super) fn framed_control(b: &mut FunctionBuilder, control: ir::Value) -> ir::Value {
+    b.ins().iadd_imm_s(control, 1)
+}
+
+/// Only adapters and the nonzero edge of a private return decode this.
+pub(super) fn runtime_control(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
+    b.ins().iadd_imm_s(code, -1)
+}
+
 /// An unframed core can fail only with a negative native trap status.
 /// Success carries the verified PC below and the u16 source home of
 /// a returned reference above. A framed child can also fail with a
@@ -255,6 +268,17 @@ pub(super) fn adapter(
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
     let available = core.framed().then(|| credit(&mut b, ctx));
     let mut inputs = inputs(body, ctx, available);
+    if core.framed() {
+        // A scalar entry need not even have a Runtime bank. Only an
+        // admitted machine edge can require one in that case.
+        let zero = b.ins().iconst(types::I64, 0);
+        let roots = if body.banked() {
+            root_bank(&mut b, ctx)
+        } else {
+            zero
+        };
+        inputs.extend([roots, zero]);
+    }
     let receiver = !core.framed() && body.scalar_receiver;
     if receiver {
         inputs.push(parameter_word(&mut b, args, 0, body.slots[0])?);
@@ -285,6 +309,11 @@ pub(super) fn adapter(
     let error = b.create_block();
     let ok = b.create_block();
     b.set_cold_block(error);
+    let code = if core.framed() {
+        runtime_control(&mut b, code)
+    } else {
+        code
+    };
     let high = high_word(&mut b, code);
     let failure = if core.framed() {
         high

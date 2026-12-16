@@ -140,6 +140,7 @@ impl<'a> BodyLowering<'a> {
             .block_params(exit)
             .first_chunk()
             .expect("expanded failure");
+        self.expose_frame();
         self.return_failure(status, origin);
         self.builder.switch_to_block(next);
         Ok(())

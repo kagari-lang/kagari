@@ -1007,7 +1007,9 @@ pub type JitCallFn = unsafe extern "C" fn(*mut c_void, usize, *const u64, *mut u
 pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 
 /// Prefix of the Runtime invocation for entries that use managed operations.
-/// Roots follow the current frame, including admitted child windows in spare
+/// The prefix names the published frame between transfers. Private calls
+/// carry their own depth and root pointer. At a stateful callback or
+/// native fault they expose the youngest frame, including windows in spare
 /// Scratch capacity. Initialize every local before entry and start with
 /// null outgoing roots on public entry. Only an unstaged suffix of a
 /// pending root window may remain uninitialized. A staged prefix must also
@@ -1027,7 +1029,7 @@ pub type JitEffectFn = unsafe extern "C" fn(*mut c_void, usize) -> i32;
 #[repr(C)]
 #[derive(Default)]
 pub struct JitBanks {
-    /// Outstanding direct children since the last stateful transfer.
+    /// Direct children to publish at this transfer, oldest first.
     pub pending: usize,
     pub roots: *mut *mut c_void,
     pub scalars: *mut u64,
@@ -1153,12 +1155,15 @@ pub struct JitVmCtx {
     pub reserve: Option<unsafe extern "C" fn(*mut c_void, usize) -> *mut u8>,
     /// Pure builtin hash. Takes no execution state and cannot observe roots.
     pub hash_scalar: extern "C" fn(ScalarHash, u64) -> u64,
-    /// Try an installed Native slot with two frame-relative argument bases.
+    /// Try an installed Native slot with the exact initialized root and
+    /// scalar argument windows and the private depth for Guard ownership.
     /// Null leaves the call untouched. On success, root a reference result
     /// before any transfer. Unit uses its non-null receiver only
     /// to signal a committed edit. The leaf cannot collect, reenter or
     /// change the banks, and must never report a miss after a commit.
-    pub native_leaf: Option<unsafe extern "C" fn(*mut c_void, u32, u32, u32) -> *mut u8>,
+    pub native_leaf: Option<
+        unsafe extern "C" fn(*mut c_void, u32, *const *mut c_void, *const u64, usize) -> *mut u8,
+    >,
     /// Only on a native trap escaping the public entry. Zero names the
     /// physical frame. Otherwise [JitTrapOrigin] names its expanded callee.
     pub trap_origin: u64,

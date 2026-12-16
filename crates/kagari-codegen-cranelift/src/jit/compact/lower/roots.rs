@@ -9,7 +9,7 @@ use crate::{
     internal_error,
     jit::compact::banks::{bank_word, clear_words},
 };
-use cranelift_codegen::ir;
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData};
 use cranelift_frontend::Variable;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -52,12 +52,108 @@ impl BodyLowering<'_> {
 
     pub(super) fn roots(&mut self) -> ir::Value {
         debug_assert!(self.region.is_none());
-        if self.outgoing_refs.start == 0 {
-            self.physical_roots()
-        } else {
-            self.builder
-                .use_var(self.root_base.expect("physical frame"))
+        if self.pending.is_none() && !self.flow.body.banked() {
+            return self.physical_roots();
         }
+        let base = self
+            .builder
+            .use_var(self.root_base.expect("physical frame"));
+        if self.flow.body.banked() {
+            return base;
+        }
+        // A scalar-only frame needs storage only for an admitted child
+        // or a managed operation. Its public adapter cannot borrow it.
+        let published = self.physical_roots();
+        let pending = self.pending_depth();
+        self.builder.ins().select(pending, base, published)
+    }
+
+    pub(super) fn pending_depth(&mut self) -> ir::Value {
+        match self.pending {
+            Some(depth) => self.builder.use_var(depth),
+            None => self.builder.ins().iconst(self.pointer, 0),
+        }
+    }
+
+    pub(super) fn reset_depth(&mut self) {
+        if let Some(depth) = self.pending {
+            let zero = self.builder.ins().iconst(self.pointer, 0);
+            self.builder.def_var(depth, zero);
+        }
+    }
+
+    // A banked body always has an admitted prefix. A scalar public
+    // entry can have opaque callback state, so it can only project
+    // a pending frame admitted by its private caller.
+    fn with_frame_banks(&mut self, emit: impl FnOnce(&mut Self, ir::Value)) {
+        let Some(depth) = self.pending else { return };
+        let pending = self.builder.use_var(depth);
+        if self.flow.body.banked() {
+            emit(self, pending);
+            return;
+        }
+        let expose = self.builder.create_block();
+        let next = self.builder.create_block();
+        if self
+            .builder
+            .current_block()
+            .is_some_and(|b| self.builder.func.layout.is_cold(b))
+        {
+            self.builder.set_cold_block(expose);
+            self.builder.set_cold_block(next);
+        }
+        self.builder.ins().brif(pending, expose, &[], next, &[]);
+        self.builder.switch_to_block(expose);
+        emit(self, pending);
+        self.builder.ins().jump(next, &[]);
+        self.builder.switch_to_block(next);
+    }
+
+    fn set_frame(&mut self, pending: ir::Value, roots: ir::Value) {
+        let flags = MemFlagsData::trusted();
+        self.builder.ins().store(
+            flags,
+            pending,
+            self.runtime,
+            offset_of!(JitBanks, pending) as i32,
+        );
+        self.builder.ins().store(
+            flags,
+            roots,
+            self.runtime,
+            offset_of!(JitBanks, roots) as i32,
+        );
+    }
+
+    fn store_frame(&mut self, pending: ir::Value) {
+        let roots = self.builder.use_var(self.root_base.expect("framed entry"));
+        self.set_frame(pending, roots);
+    }
+
+    pub(super) fn expose_frame(&mut self) {
+        self.with_frame_banks(Self::store_frame);
+    }
+
+    // Cancellation consumes the chain. A successful poll leaves both
+    // the published prefix and the private continuation unchanged.
+    pub(super) fn expose_poll(&mut self) -> Variable {
+        let saved = self.builder.declare_var(self.pointer);
+        let zero = self.builder.ins().iconst(self.pointer, 0);
+        self.builder.def_var(saved, zero);
+        self.with_frame_banks(|this, pending| {
+            let published = this.physical_roots();
+            this.builder.def_var(saved, published);
+            this.store_frame(pending);
+        });
+        saved
+    }
+
+    pub(super) fn restore_poll(&mut self, saved: Variable) {
+        self.with_frame_banks(|this, _| {
+            let roots = this.builder.use_var(saved);
+            let zero = this.builder.ins().iconst(this.pointer, 0);
+            this.set_frame(zero, roots);
+        });
     }
 
     pub(super) fn enter_roots(
@@ -95,6 +191,9 @@ impl BodyLowering<'_> {
             } else {
                 Root::Bank
             });
+        }
+        if self.pending.is_none() && body.banked() {
+            self.renew_base();
         }
         self.reload_roots(Point::before(0))
     }
@@ -138,7 +237,17 @@ impl BodyLowering<'_> {
     }
 
     pub(super) fn refresh_roots(&mut self, pc: usize) -> Result<(), BackendCompileError> {
+        self.reset_depth();
+        if self.flow.body.banked() {
+            self.renew_base();
+        }
         self.reload_roots(Point::after(pc as u32))
+    }
+
+    fn renew_base(&mut self) {
+        let base = self.physical_roots();
+        self.builder
+            .def_var(self.root_base.expect("physical frame"), base);
     }
 
     fn reload_roots(&mut self, point: Point) -> Result<(), BackendCompileError> {
@@ -146,9 +255,7 @@ impl BodyLowering<'_> {
         if self.root_bindings.is_empty() {
             return Ok(());
         }
-        let base = self.physical_roots();
-        self.builder
-            .def_var(self.root_base.expect("physical frame"), base);
+        let base = self.roots();
         self.live_roots(point, |this, slot, var, _| {
             let value = bank_word(&mut this.builder, base, slot)?;
             this.builder.def_var(var, value);

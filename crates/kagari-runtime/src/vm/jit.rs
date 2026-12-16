@@ -634,7 +634,7 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
     // SAFETY: admission pins this image. Generated code proves storage
     // by type or excludes Host handles, including for captures. It
     // completes initialization before any transfer or safepoint.
-    let slot = leaf(state, |e, _| unsafe {
+    let slot = leaf(state, |e| unsafe {
         e.heap.reserve_native(request, &e.image.code)
     });
     #[cfg(feature = "jit-dump")]
@@ -650,20 +650,15 @@ unsafe extern "C" fn reserve(runtime: *mut c_void, request: usize) -> *mut u8 {
 unsafe extern "C" fn native_leaf(
     runtime: *mut c_void,
     slot: u32,
-    ref_base: u32,
-    scalar_base: u32,
+    roots: *const *mut c_void,
+    args: *const u64,
+    pending: usize,
 ) -> *mut u8 {
     // SAFETY: as for reserve. The pinned image owns this installed slot.
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.leaves += 1);
-    leaf(state, |e, banks| {
-        let scalars = if banks.pending == 0 {
-            banks.scalars.cast_const()
-        } else {
-            banks.staged.cast_const()
-        };
-        let args = scalars.wrapping_add(scalar_base as usize);
+    leaf(state, |e| {
         let linked = e.image.native_call(slot);
         match &linked.invoker {
             NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
@@ -672,7 +667,7 @@ unsafe extern "C" fn native_leaf(
             }
             NativeInvoker::StringCompare => {
                 let layout = linked.result.ordering_leaf()?;
-                let roots = banks.roots.cast::<GcSlot>().wrapping_add(ref_base as usize);
+                let roots = roots.cast::<GcSlot>();
                 // SAFETY: the sealed adapter takes exactly two rooted Strings.
                 // Neither input loan survives the noncollecting reservation.
                 let order = unsafe {
@@ -684,21 +679,15 @@ unsafe extern "C" fn native_leaf(
                 e.heap.try_enum_leaf(layout.tag(order), layout.wrapper)
             }
             NativeInvoker::Guard(operation) => {
-                let receiver = banks.roots.wrapping_add(ref_base as usize);
                 // SAFETY: this installed Unit operation takes one rooted
                 // Guard. Read it before committing an acquisition or release.
-                let (owner, committed) = unsafe {
-                    (
-                        receiver.cast::<GcSlot>().read(),
-                        NonNull::new(receiver.read())?,
-                    )
-                };
-                e.try_guard_leaf(owner, *operation, banks.pending)?;
+                let (owner, committed) =
+                    unsafe { (roots.cast::<GcSlot>().read(), NonNull::new(roots.read())?) };
+                e.try_guard_leaf(owner, *operation, pending)?;
                 Some(committed.as_ptr().cast())
             }
             NativeInvoker::Buffer(buffer) => {
                 let [refs, scalars] = linked.argument_counts;
-                let roots = banks.roots.wrapping_add(ref_base as usize);
                 // SAFETY: the linked edit has a rooted receiver and both
                 // windows are initialized even in a pending child. The heap
                 // is disjoint from these windows. Capture success up front.
@@ -718,7 +707,7 @@ unsafe extern "C" fn native_leaf(
                 // SAFETY: the checked receiver and both offsets remain in
                 // their original slots. The shared heap loan excludes GC.
                 let (source, start, end) = unsafe {
-                    let input = banks.roots.cast::<GcSlot>().add(ref_base as usize).read();
+                    let input = roots.cast::<GcSlot>().read();
                     (e.heap.string(input).ok()?, args.read(), args.add(1).read())
                 };
                 let text = source.get(usize::try_from(start).ok()?..usize::try_from(end).ok()?)?;
@@ -733,9 +722,9 @@ unsafe extern "C" fn native_leaf(
 
 fn leaf(
     state: &mut Invocation<'_, '_>,
-    run: impl FnOnce(&mut Execution<'_>, &JitBanks) -> Option<*mut u8>,
+    run: impl FnOnce(&mut Execution<'_>) -> Option<*mut u8>,
 ) -> *mut u8 {
-    let result = catch_unwind(AssertUnwindSafe(|| run(state.execution, &state.banks)));
+    let result = catch_unwind(AssertUnwindSafe(|| run(state.execution)));
     // Renew after the Rust reborrow, including a miss. Leaf operations
     // cannot collect, change limits or quarantine a heap.
     state.banks.heap = ptr::from_mut(state.execution.heap).cast();

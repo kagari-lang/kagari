@@ -103,7 +103,7 @@ impl BodyLowering<'_> {
         }
         // A private body may have entered from its external C adapter,
         // or published its chain during an earlier stateful transfer.
-        let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
+        let pending = self.pending_depth();
         let staged = self.scalar_stage();
         self.builder.ins().select(pending, staged, physical)
     }
@@ -167,10 +167,7 @@ impl BodyLowering<'_> {
     pub(super) fn spill_window(
         &mut self,
         snapshot: ScalarSnapshot,
-    ) -> Result<(), BackendCompileError> {
-        if snapshot.count == 0 {
-            return Ok(());
-        }
+    ) -> Result<ir::Value, BackendCompileError> {
         let bank = self.scalar_bank();
         for (i, operand) in self.arguments(snapshot)?.enumerate() {
             check_cancel(self.cancel)?;
@@ -180,7 +177,10 @@ impl BodyLowering<'_> {
                 .ins()
                 .store(MemFlagsData::trusted(), bits, bank, offset(slot, 8)?);
         }
-        Ok(())
+        Ok(self
+            .builder
+            .ins()
+            .iadd_imm_s(bank, i64::from(snapshot.base) * 8))
     }
 
     pub(super) fn consumer_inputs(

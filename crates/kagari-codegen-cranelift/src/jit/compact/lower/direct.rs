@@ -51,12 +51,6 @@ impl DirectCalls {
     }
 }
 
-/// Only a pending child must restore the parent root base on success.
-struct Child {
-    parent_roots: Option<ir::Value>,
-    inputs: Vec<ir::Value>,
-}
-
 struct LeafCall {
     pc: usize,
     result: JitSlot,
@@ -313,7 +307,7 @@ impl BodyLowering<'_> {
                 // and result. Only ingress and the callee depend on the arm.
                 let exit = *returned.get_or_insert_with(|| {
                     let exit = self.builder.create_block();
-                    for ty in [types::I64, types::I64, self.pointer] {
+                    for ty in [types::I64; 2] {
                         self.builder.append_block_param(exit, ty);
                     }
                     exit
@@ -387,7 +381,7 @@ impl BodyLowering<'_> {
         route: &Call,
         miss: ir::Block,
         cancel: &CancellationToken,
-    ) -> Result<Option<[ir::Value; 3]>, BackendCompileError> {
+    ) -> Result<Option<[ir::Value; 2]>, BackendCompileError> {
         let (target, demand) = match *route {
             Call::Terminal => return Err(internal_error("terminal expansion in dispatch")),
             Call::Expand { defer_entry } => {
@@ -428,8 +422,8 @@ impl BodyLowering<'_> {
         } else {
             None
         };
-        let frame = self.child_inputs(site, credit, cancel)?;
-        let call = self.builder.ins().call(function, &frame.inputs);
+        let inputs = self.child_inputs(site, credit, cancel)?;
+        let call = self.builder.ins().call(function, &inputs);
         self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self
             .builder
@@ -439,8 +433,8 @@ impl BodyLowering<'_> {
         if COUNT_PRIVATE_ENTRIES {
             self.count_child();
         }
-        if let Some(roots) = frame.parent_roots {
-            return Ok(Some([bits, terminal, roots]));
+        if target.framed() {
+            return Ok(Some([bits, terminal]));
         }
 
         self.complete_terminal(
@@ -509,6 +503,7 @@ impl BodyLowering<'_> {
             let status = abi::high_word(&mut self.builder, terminal);
             self.return_failure(status, origin);
         } else {
+            self.expose_frame();
             self.finish_child(pc, terminal, origin)?;
             self.builder.ins().jump(done, &[]);
         }
@@ -521,32 +516,27 @@ impl BodyLowering<'_> {
         self.retire_staged()
     }
 
-    /// The third word remains opaque until the pending and status checks
-    /// prove that Runtime did not move or publish this caller's roots.
     fn complete_child(
         &mut self,
         site: &DirectCall,
-        [bits, terminal, roots]: [ir::Value; 3],
+        [bits, terminal]: [ir::Value; 2],
     ) -> Result<(), BackendCompileError> {
-        let pending = self.header_word(self.runtime, offset_of!(JitBanks, pending));
-        // A stateful transfer consumed the chain. Only an unpublished
-        // success can pop a PC and resume with the saved root base.
-        let status = abi::high_word(&mut self.builder, terminal);
-        let failed = self.builder.ins().icmp_imm_u(IntCC::NotEqual, status, 0);
-        let published = self.builder.ins().icmp_imm_u(IntCC::Equal, pending, 0);
-        let finish = self.builder.ins().bor(failed, published);
         let ordinary = self.builder.create_block();
         let publish = self.builder.create_block();
         self.builder.set_cold_block(publish);
-        self.builder.ins().brif(finish, publish, &[], ordinary, &[]);
+        self.builder
+            .ins()
+            .brif(terminal, publish, &[], ordinary, &[]);
 
         self.builder.switch_to_block(publish);
+        let terminal = abi::runtime_control(&mut self.builder, terminal);
         // Published references are read from their original rooted source.
         // On failure all result types can carry an expanded trap origin.
         let scalar = if matches!(site.result, JitSlot::Scalar(_)) {
             bits
         } else {
             let zero = self.builder.ins().iconst(types::I64, 0);
+            let failed = abi::high_word(&mut self.builder, terminal);
             self.builder.ins().select(failed, bits, zero)
         };
         self.finish_child(site.pc, terminal, scalar)?;
@@ -555,8 +545,6 @@ impl BodyLowering<'_> {
 
         self.builder.switch_to_block(ordinary);
         // Only this edge guarantees the caller root base is still live.
-        let previous = self.builder.ins().iadd_imm_s(pending, -1);
-        self.set_banks(site, previous, roots);
         if let JitSlot::Root(dst) = site.result {
             self.store_root(dst, bits)?;
         }
@@ -589,7 +577,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         credit: Option<ir::Value>,
         cancel: &CancellationToken,
-    ) -> Result<Child, BackendCompileError> {
+    ) -> Result<Vec<ir::Value>, BackendCompileError> {
         let (captured_refs, captured_scalars) = match site.captures {
             Some(inputs) => self.captures(inputs)?,
             None => (Vec::new(), Vec::new()),
@@ -603,7 +591,7 @@ impl BodyLowering<'_> {
             return Err(internal_error("inconsistent direct root arity"));
         }
         let mut inputs = abi::inputs(body, self.vmctx, credit);
-        let parent_roots = if credit.is_some() {
+        if credit.is_some() {
             self.publish_roots(site.pc)?;
             let roots = self.roots();
             let top = self
@@ -616,13 +604,11 @@ impl BodyLowering<'_> {
                 body.refs.len()
             };
             self.populate_roots(site, top, root_count, &captured_refs, cancel)?;
-            self.push_child(site, top);
-            Some(roots)
+            inputs.extend([top, self.push_child(site)]);
         } else {
             inputs.extend(captured_refs);
             self.root_arguments(site.args, &mut inputs)?;
-            None
-        };
+        }
         self.bind_scalars(site, body, &captured_scalars, |_, _, value| {
             inputs.push(value);
             Ok(())
@@ -632,10 +618,7 @@ impl BodyLowering<'_> {
             inputs[first] = self.pack_scalar(body.slots[0], inputs[first]);
             inputs[1..=first].rotate_right(1);
         }
-        Ok(Child {
-            parent_roots,
-            inputs,
-        })
+        Ok(inputs)
     }
 
     // Deferred operands name their original definitions. Other arguments
@@ -652,9 +635,9 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn push_child(&mut self, site: &DirectCall, top: ir::Value) {
+    fn push_child(&mut self, site: &DirectCall) -> ir::Value {
         let flags = MemFlagsData::trusted();
-        let previous = self.header_word(self.runtime, offset_of!(JitBanks, pending));
+        let previous = self.pending_depth();
         let sites = self.header_word(self.runtime, offset_of!(JitBanks, sites));
         // Publication capacity guarantees a free PC word. A verified word
         // start fits u32, independently of the host pointer width.
@@ -662,8 +645,7 @@ impl BodyLowering<'_> {
         let address = self.builder.ins().iadd(sites, offset);
         let pc = self.builder.ins().iconst(types::I32, site.pc as i64);
         self.builder.ins().store(flags, pc, address, 0);
-        let pending = self.builder.ins().iadd_imm_u(previous, 1);
-        self.set_banks(site, pending, top);
+        self.builder.ins().iadd_imm_u(previous, 1)
     }
 
     fn populate_roots(
@@ -695,24 +677,6 @@ impl BodyLowering<'_> {
             self.store_word(top, (captures.len() + i) as u32, word)?;
         }
         clear_words(&mut self.builder, top, args as u32..roots as u32)
-    }
-
-    fn set_banks(&mut self, site: &DirectCall, pending: ir::Value, roots: ir::Value) {
-        let flags = MemFlagsData::trusted();
-        self.builder.ins().store(
-            flags,
-            pending,
-            self.runtime,
-            offset_of!(JitBanks, pending) as i32,
-        );
-        if site.args.ref_base != 0 {
-            self.builder.ins().store(
-                flags,
-                roots,
-                self.runtime,
-                offset_of!(JitBanks, roots) as i32,
-            );
-        }
     }
 
     fn finish_child(

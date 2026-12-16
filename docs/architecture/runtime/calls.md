@@ -370,7 +370,7 @@ flowchart LR
     L -->|Success| R
     L -->|Fault| X[Pass child origin and parent PC]
     X --> M
-    P --> C[Private entry with remaining credit]
+    P --> C[Pass remaining credit, root base and private depth]
     C -->|Unpublished success| R[Protect result and retire outgoing roots]
     C -->|Stateful transition or failure| M[Publish frames oldest first]
     B --> M
@@ -535,7 +535,7 @@ region owns its own values. Scalar slots still count against the
 original limits. No scalar spill can replace a GC root.
 A successful scalar return defines the caller's typed SSA
 variable at that exit. A reference first merges in a private pointer
-variable. Restore the parent root window before assigning the result.
+variable. Use the continuing parent root window for the result.
 A miss cannot reach the success join. Unit carries no result word.
 
 For [scalar snapshots](../../spec/codegen-backend.md), one ordered
@@ -591,8 +591,18 @@ caller's root state for publication.
 The first observable Runtime transition
 [publishes the chain](../../../crates/kagari-runtime/src/vm/jit/direct.rs)
 oldest first. Runtime reserves one word PC per spare frame at the high
-end of the same allocation. The backend only appends a word and
-increments the pending count. Publication consumes PCs in order and
+end of the same allocation. A framed call appends its PC there.
+Pass the child root base and incremented depth as private arguments.
+The public adapter starts at depth zero. A scalar-only public entry
+may have opaque callback state, so it borrows a root base only when
+an admitted operation needs one.
+
+Before a stateful transfer or native fault, the youngest pending
+frame supplies its depth and root base in `JitBanks`. A successful
+poll restores the published prefix. A successful stateful callback
+resets depth to zero, including a scalar tail restart. Never write a
+suspended parent's pointer over a child's fault or a renewed bank.
+Publication consumes PCs in order and
 writes full frames from the low end. Each remaining frame has room for
 at least one word, so this cannot overwrite an unread PC.
 Each step clears skipped parent roots and records the exact logical
@@ -624,9 +634,10 @@ share the same ordinary call. Machine arms that entered with a pending
 frame share a completion block. Expanded arms and unframed arms handle their own results. No return or failure
 of an actual child can retry the call.
 
-When that shared block sees nonzero pending depth on success, no collecting
-or reentrant operation intervened. Restore the parent root base and
-depth and protect the returned word at its destination. A standalone
+A framed child returns zero control only on unpublished success.
+No collecting or reentrant operation intervened. The parent still
+has its own base and depth and can immediately protect the returned
+word at its destination. A standalone
 entry or polling build clears its outgoing roots. A private core
 logically retires the suffix even when it entered from Runtime.
 An ordinary continuation in that core cannot inspect the dead words.
@@ -635,8 +646,10 @@ Before a stateful transfer it initializes the suffix as above. Its
 clears the whole outgoing window through the renewed bank on success.
 A child returning through a published frame gets the same protection
 from Runtime's non-collecting return and caller-window restoration.
-The completion test checks status and the pending count independently.
-Only an unpublished success decrements the count.
+Published returns and failures encode the Runtime control word plus
+one. This reserves zero even for a return at word zero. Decode on the
+completion edge and at the public adapter. Unframed children keep
+their separate result-home and trap encoding.
 
 The completion callback receives the control word. Its second payload
 is scalar bits on scalar success, a [trap origin](../../../crates/kagari-exec/src/jit.rs)
@@ -691,7 +704,9 @@ entry use the same current-image check as ordinary substitutions.
 
 An [installed Native leaf](../../../crates/kagari-runtime/src/code/compiled.rs)
 can return a root or commit a Unit operation without publishing pending
-callers. The linker requires a sealed adapter and a direct result without
+callers. Generated code passes the initialized argument addresses and
+private depth directly. The leaf can use that depth for Guard ownership
+without inspecting unpublished frames. The linker requires a sealed adapter and a direct result without
 an interface conversion. It stores the installed slot in the JIT projection. No
 function name or provider address is a proof. Like other installed
 primitives this requires the current image, no execution cancellation,

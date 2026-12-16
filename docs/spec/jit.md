@@ -285,8 +285,12 @@ headroom independently of VM limits.
 References never travel through the public scalar ABI. An internal reference return
 writes to the caller's protected slot before clearing the callee's bank. Only an
 external return applies the Host escape check. The Runtime invocation begins with
-`JitBanks`. Its reference base follows each active child. The
-scalar base identifies the last published frame. Pending machine
+`JitBanks`. Between transfers its bases identify the last published
+frame. A private framed entry receives its own reference base and
+unpublished depth. Expose these to Runtime on a stateful transfer
+or native fault. A successful poll preserves the original bases and
+private depth. A noncollecting Native leaf receives the exact argument
+addresses and depth for that operation only. Pending machine
 children consume ingress values before reusing the admitted outgoing
 storage. Staged scalars can remain in SSA across a collection. Only
 initialized operands may be read from borrowed scalar storage. A
