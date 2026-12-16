@@ -227,9 +227,9 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
         .unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
     let mut actor = program.runtime(RuntimeLimits {
-        // Only one 8 KiB payload fits on the pending route. The polled
-        // route has no pending handoff and gets room for both arrays.
-        max_heap_bytes: if EXECUTION_CANCELLATION { 20 } else { 12 } * 1024,
+        // Only one 8 KiB payload fits. The first must die at an effect
+        // in this frame, the second on the call that allocates the third.
+        max_heap_bytes: 12 * 1024,
         ..RuntimeLimits::default()
     });
     actor.start_backend_observation();
@@ -250,9 +250,6 @@ fn pending_caller_releases_dead_locals_before_child_collection() {
         counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 2 })
     );
     assert_eq!(actor.call(read, (&held,)).unwrap(), 37);
-    if EXECUTION_CANCELLATION {
-        return;
-    }
 
     let Err(error) = actor.call(replace, (9, 2048)) else {
         panic!("externally rooted array must still occupy the heap")

@@ -75,8 +75,8 @@ pub enum Home {
 /// `ref_count` reference inputs. Window bases remain adapter coordinates.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct NativeSsa {
-    /// Recovery at the original call word after child argument handoff.
-    pub suspended: Option<Arc<roots::SuspendedRoots>>,
+    /// Local liveness at original operations and pending calls.
+    pub local_roots: Option<Arc<roots::LocalRoots>>,
     /// A local declaration supplies a definition's type and recovery
     /// offset. For a window join only the type is relevant.
     pub homes: Box<[Home]>,
@@ -1166,7 +1166,7 @@ pub struct JitScalarBinding {
 pub struct JitEntry {
     general: JitCode,
     current: JitCode,
-    suspended: Option<Arc<roots::SuspendedRoots>>,
+    local_roots: Option<Arc<roots::LocalRoots>>,
     imports: Box<[FunctionRef]>,
     scalar: Option<(JitScalarFn, usize)>,
     code_bytes: usize,
@@ -1195,7 +1195,7 @@ impl JitEntry {
         Self {
             general,
             current: general,
-            suspended: None,
+            local_roots: None,
             imports: Box::default(),
             scalar: None,
             code_bytes,
@@ -1230,23 +1230,24 @@ impl JitEntry {
     /// signatures. Null bindings preserve the original call. The export
     /// must implement [JitScalarFn] for this exact body with the supplied
     /// stack bound, no frame publication, literals or stateful transitions.
-    /// At each pending call the suspended map must cover all local roots
-    /// that can be read before a write on any continuation.
+    /// An attached map must match the exact local prefix and cover every
+    /// root readable before replacement, including active operands until
+    /// the operation has transferred control to a pending child.
     pub unsafe fn with_linkage(
         mut self,
-        suspended: Option<Arc<roots::SuspendedRoots>>,
+        local_roots: Option<Arc<roots::LocalRoots>>,
         imports: Box<[FunctionRef]>,
         scalar: Option<(JitScalarFn, usize)>,
     ) -> Self {
-        self.suspended = suspended;
+        self.local_roots = local_roots;
         self.imports = imports;
         self.scalar = scalar;
         self
     }
 
-    /// Absent for entries without precise pending call handoff.
-    pub fn suspended(&self) -> Option<&roots::SuspendedRoots> {
-        self.suspended.as_deref()
+    /// Absent for entries without local root maps.
+    pub fn local_roots(&self) -> Option<&roots::LocalRoots> {
+        self.local_roots.as_deref()
     }
 
     pub fn imports(&self) -> &[FunctionRef] {

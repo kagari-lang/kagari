@@ -122,13 +122,8 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     )
                     .map_err(|e| internal_error(format!("write projected body {e}")))?;
                 let export = plan.core.filter(|c| body.inherited && !c.framed());
-                let suspended = if plan.can_suspend() {
-                    body.ssa.suspended.clone()
-                } else {
-                    None
-                };
                 let imports = general.unwrap_or(plan).imports.into_boxed_slice();
-                linkage.push((imports, export, suspended));
+                linkage.push((imports, export, body.ssa.local_roots.clone()));
                 entries[i] = Some((current, base));
             } else {
                 linkage.push((Box::default(), None, None));
@@ -143,7 +138,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
         let entries = entries
             .into_iter()
             .zip(linkage)
-            .map(|(entry, (imports, export, suspended))| {
+            .map(|(entry, (imports, export, local_roots))| {
                 let (current, general) = entry?;
                 let resolve = |code: Definition| {
                     let bounds = code.bounds;
@@ -175,7 +170,7 @@ unsafe impl CompactJitCompiler for CraneliftBackend {
                     } else {
                         JitEntry::new(function, stack, bytes)
                     };
-                    entry.with_linkage(suspended, imports, scalar)
+                    entry.with_linkage(local_roots, imports, scalar)
                 })
             })
             .collect();

@@ -1,16 +1,13 @@
-//! Compute shadow slots at the original call continuation. A pending
-//! call has already transferred the entire window. A local can have
-//! different reaching definitions on different incoming edges.
+//! Derive shadow slots at original word PCs, before substitutions.
+//! A pending call has transferred the window and consumed its receiver.
+//! An active callback still needs the instruction's local operands.
 use super::{ProjectionError, VerifiedFlow, check};
 use crate::{
     verify::operands::{Operation, Outgoing, Slot},
     word::{DecodedInstruction, Opcode},
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::jit::{
-    JitBlock, JitInstruction,
-    roots::{Run, SuspendedRoots},
-};
+use kagari_exec::jit::roots::{LocalRoots, Point, Run};
 use std::{collections::VecDeque, sync::Arc};
 
 fn root(slot: Slot) -> Option<usize> {
@@ -110,7 +107,7 @@ fn solve(
     Ok(states)
 }
 
-/// Record only changed lanes in descending PC order. Adjacent calls
+/// Record only changed lanes in descending PC order. Adjacent sites
 /// in a wide frame share all unchanged declarations.
 #[derive(Default)]
 struct Snapshot {
@@ -119,87 +116,101 @@ struct Snapshot {
     runs: Vec<Run>,
 }
 
-fn change(lanes: &mut [Snapshot], dirty: &mut Vec<usize>, slot: usize, set: bool) {
-    let index = slot / 64;
-    let lane = &mut lanes[index];
-    if !lane.dirty {
-        lane.dirty = true;
-        dirty.push(index);
+struct Recorder {
+    lanes: Vec<Snapshot>,
+    dirty: Vec<usize>,
+}
+
+impl Recorder {
+    fn begin(
+        &mut self,
+        successors: &[u32],
+        states: &[Lane],
+        cancel: &CancellationToken,
+    ) -> Result<(), ProjectionError> {
+        let width = self.lanes.len();
+        self.dirty.clear();
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
+            lane.live = 0;
+            lane.dirty = true;
+            self.dirty.push(index);
+        }
+        for &next in successors {
+            check(cancel)?;
+            let start = next as usize * width;
+            for (lane, state) in self.lanes.iter_mut().zip(&states[start..]) {
+                lane.live |= state.input;
+            }
+        }
+        Ok(())
     }
-    let bit = 1 << (slot % 64);
-    if set {
-        lane.live |= bit;
-    } else {
-        lane.live &= !bit;
+
+    fn touch(&mut self, slot: usize) -> &mut u64 {
+        let index = slot / 64;
+        let lane = &mut self.lanes[index];
+        if !lane.dirty {
+            lane.dirty = true;
+            self.dirty.push(index);
+        }
+        &mut lane.live
+    }
+
+    fn record(&mut self, through: Point) {
+        for index in self.dirty.drain(..) {
+            let lane = &mut self.lanes[index];
+            lane.dirty = false;
+            if lane.runs.last().map_or(0, |r| r.live) != lane.live {
+                lane.runs.push(Run {
+                    through,
+                    live: lane.live,
+                });
+            }
+        }
     }
 }
 
 pub(in crate::native) fn derive(
     flow: &VerifiedFlow,
     code: &[DecodedInstruction],
-    blocks: &[JitBlock],
     locals: usize,
     cancel: &CancellationToken,
-) -> Result<Option<Arc<SuspendedRoots>>, ProjectionError> {
-    if locals == 0
-        || !blocks
-            .iter()
-            .flat_map(|b| &b.instructions)
-            .any(|op| matches!(op, JitInstruction::Direct(_) | JitInstruction::Dispatch(_)))
-    {
+) -> Result<Option<Arc<LocalRoots>>, ProjectionError> {
+    if locals == 0 {
         return Ok(None);
     }
     let width = locals.div_ceil(64);
     let states = solve(flow, width, cancel)?;
-    let mut lanes: Vec<_> = (0..width).map(|_| Snapshot::default()).collect();
-    let mut dirty = Vec::with_capacity(width);
+    let mut recorder = Recorder {
+        lanes: (0..width).map(|_| Snapshot::default()).collect(),
+        dirty: Vec::with_capacity(width),
+    };
     for id in (0..flow.len()).rev() {
         check(cancel)?;
-        dirty.clear();
-        for (index, lane) in lanes.iter_mut().enumerate() {
-            lane.live = 0;
-            lane.dirty = true;
-            dirty.push(index);
-        }
-        for &next in flow.successors(id) {
-            check(cancel)?;
-            let start = next as usize * width;
-            for (lane, state) in lanes.iter_mut().zip(&states[start..]) {
-                lane.live |= state.input;
-            }
-        }
+        recorder.begin(flow.successors(id), &states, cancel)?;
         for ordinal in flow.operations(id).rev() {
             check(cancel)?;
             let op = &flow.operands.operations[ordinal];
-            for slot in writes(op) {
-                change(&mut lanes, &mut dirty, slot, false);
-            }
             let instruction = &code[ordinal];
+            let pc = instruction.start_pc as u32;
+            for slot in writes(op) {
+                *recorder.touch(slot) &= !(1 << (slot % 64));
+            }
             if matches!(instruction.opcode, Opcode::CallDirect | Opcode::CallClosure) {
-                // Old destinations are dead. Last-use receivers and
-                // arguments still matter for earlier calls.
-                for index in dirty.drain(..) {
-                    let lane = &mut lanes[index];
-                    lane.dirty = false;
-                    if lane.runs.last().map_or(0, |r| r.live) != lane.live {
-                        lane.runs.push(Run {
-                            through: instruction.start_pc as u32,
-                            live: lane.live,
-                        });
-                    }
-                }
+                recorder.record(Point::suspended(pc));
             }
             for slot in reads(op) {
-                change(&mut lanes, &mut dirty, slot, true);
+                *recorder.touch(slot) |= 1 << (slot % 64);
             }
+            recorder.record(Point::before(pc));
         }
     }
-    let lanes = lanes
+    let lanes = recorder
+        .lanes
         .into_iter()
         .map(|mut lane| {
             lane.runs.reverse();
             lane.runs.into_boxed_slice()
         })
         .collect();
-    Ok(Some(Arc::new(SuspendedRoots { lanes })))
+    Ok(Some(Arc::new(LocalRoots { locals, lanes })))
 }

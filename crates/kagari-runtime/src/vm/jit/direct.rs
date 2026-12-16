@@ -1,6 +1,6 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. Roots stay in place. Only the innermost scalar stage is live.
-use super::{Invocation, scalar_trap};
+use super::{Invocation, clear_dead, local_roots, scalar_trap};
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use crate::{
@@ -12,7 +12,7 @@ use kagari_bytecode::word::Opcode;
 use kagari_exec::{
     abi::native_call::JIT_STATUS_OK,
     ids::FunctionRef,
-    jit::{JitImage, JitTrapOrigin, ScalarTrap, ScalarWindow},
+    jit::{JitImage, JitTrapOrigin, ScalarTrap, ScalarWindow, roots::Point},
 };
 use std::{ffi::c_void, mem::MaybeUninit, slice};
 
@@ -91,23 +91,14 @@ pub(super) unsafe fn publish(
         // The receiver has selected the target and the child owns the
         // inputs. Clear dead locals before the first possible collection.
         // Never extend these masks into a descendant's overlapping bank.
-        if let Some(roots) = image
-            .and_then(|image| image.entry(caller.body.index() as usize))
-            .and_then(|entry| entry.suspended())
-        {
+        if let Some(roots) = local_roots(image, caller.body) {
             let start = caller.ref_base as usize;
             let base = scratch.refs.as_mut_ptr().wrapping_add(start);
             // SAFETY: the admitted caller initialized all local roots.
             // A pending prefix can extend into spare storage. Publication
             // owns it exclusively until the callback resumes generated code.
             let locals = unsafe { slice::from_raw_parts_mut(base, from.local_refs) };
-            for (slots, live) in locals.chunks_mut(64).zip(roots.masks(pc)) {
-                for (bit, slot) in slots.iter_mut().enumerate() {
-                    if live & (1 << bit) == 0 {
-                        *slot = GcSlot::NULL;
-                    }
-                }
-            }
+            clear_dead(locals, roots, Point::suspended(pc));
         }
         // A child tail may already contain its running descendant's inputs.
         for slot in skipped {
@@ -194,7 +185,7 @@ pub(super) unsafe extern "C" fn finish(runtime: *mut c_void, control: u64, resul
     let state = unsafe { &mut *runtime.cast::<Invocation<'_, '_>>() };
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.finishes += 1);
-    state.helper(|e, origin| {
+    state.helper(None, |e, origin| {
         let status = (control >> 32) as i32;
         if let Some((trap, word)) = ScalarTrap::from_status(status) {
             if let Some(site) = JitTrapOrigin::decode(result) {

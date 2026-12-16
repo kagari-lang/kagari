@@ -32,7 +32,8 @@ pub fn staged_repeat(spare: [i32], bump: i32, count: u64) -> [i32] {
 pub fn replace_repeat(seed: i32, count: u64) -> [i32] {
     val only_here = [seed + 1];
     val spare = [2];
-    val old = [seed; count];
+    val first = [seed; count];
+    val old = [first[0]; count];
     val result = repeat_then_call(spare, 5, old[0], count);
     result[0] += only_here[0] + spare[0];
     result
