@@ -1205,7 +1205,7 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     );
     assert_eq!(
         actor.jit_entries() - before,
-        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 2 })
+        counted_entries(1, if EXECUTION_CANCELLATION { 3 } else { 1 })
     );
     let error = actor
         .call_with_cancel(choose, (&items, 11, 0, true), &cancel)
@@ -1237,4 +1237,27 @@ fn dynamic_closure_selects_live_captures_and_publishes_a_failing_child() {
     assert_eq!(actor.call(replace, (29, 1440)).unwrap(), 34);
     assert_eq!(actor.jit_entries() - before, counted_entries(1, 3));
     assert_eq!(actor.call(read, (&items,)).unwrap(), 32);
+
+    // Both calls inside compose reach the same dispatch PC with different
+    // targets and layouts. The first store must precede the second trap.
+    let ratio = program
+        .bind::<(ArrayRoot<i32>, i32, i32), i32>("update_ratio")
+        .unwrap();
+    actor.start_backend_observation();
+    assert_eq!(actor.call(ratio, (&items, 8, 4)).unwrap(), 10);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted), (6, 0));
+    let before = actor.jit_entries();
+    let error = actor.call(ratio, (&items, 7, 0)).unwrap_err();
+    assert_eq!(
+        actor.jit_entries() - before,
+        counted_entries(1, if EXECUTION_CANCELLATION { 6 } else { 1 })
+    );
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        mixed_expression(error.location().unwrap().source().unwrap()),
+        "sum / divisor"
+    );
+    assert_eq!(actor.call(read, (&items,)).unwrap(), 47);
+    assert_eq!(actor.call(ratio, (&items, 3, 2)).unwrap(), 25);
 }

@@ -3,14 +3,84 @@ use super::guards::Guards;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBody, JitInstruction, NativeEffect, ScalarTerminator},
+    jit::{ConstructorKind, DirectCall, JitBody, JitInstruction, NativeEffect, ScalarTerminator},
 };
+use std::collections::BTreeMap;
 
 /// The complete effect and its local branch proofs share a binding lifetime.
 #[derive(Default)]
 pub struct Summary {
-    pub effect: NativeEffect,
+    // Without a binding, any unresolved callback requires Runtime.
+    required: Requirements,
+    /// Exact definitions supplied by generated closure constructors.
+    pub closures: Closures,
     pub guards: Guards,
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+struct Requirements {
+    unconditional: NativeEffect,
+    callbacks: bool,
+}
+
+impl Summary {
+    /// Effect without caller-specific knowledge of closure arguments.
+    pub fn effect(&self) -> NativeEffect {
+        if self.required.callbacks {
+            NativeEffect::Runtime
+        } else {
+            self.required.unconditional
+        }
+    }
+}
+
+/// Generated bodies known from exact reference definitions in one
+/// invocation. Never keep a receiver address or a captured value.
+#[derive(Default)]
+pub struct Closures(BTreeMap<u32, usize>);
+
+impl Closures {
+    /// Start an ordered expansion if all unconditional effects allow it.
+    /// Forward only explicit SSA arguments. A conditional expansion must
+    /// still resolve every dispatch and admit each selected body.
+    pub fn bind(
+        &self,
+        caller: &JitBody,
+        site: &DirectCall,
+        child: &JitBody,
+        summary: &Summary,
+    ) -> Option<Self> {
+        if summary.required.unconditional == NativeEffect::Runtime {
+            return None;
+        }
+        if !summary.required.callbacks {
+            return Some(Self::default());
+        }
+        if self.0.is_empty() {
+            return None;
+        }
+        let base = child.param_count + site.captures.map_or(0, |c| usize::from(c.refs));
+        let mut inputs = BTreeMap::new();
+        for (i, src) in site
+            .args
+            .deferred_roots(&caller.ssa.operands)
+            .iter()
+            .enumerate()
+        {
+            if let Some(&target) = self.0.get(src) {
+                inputs.insert((base + i) as u32, target);
+            }
+        }
+        (!inputs.is_empty()).then_some(Self(inputs))
+    }
+
+    /// A singleton list or matching signature alone proves nothing.
+    /// Only a generated constructor in this installation pins a body.
+    pub fn select(&self, group: &[DirectCall]) -> Option<usize> {
+        let receiver = group.first()?.captures?.receiver;
+        let target = *self.0.get(&receiver)?;
+        group.iter().position(|site| site.target == target)
+    }
 }
 
 /// Summarize every body under its exact current bindings and direct
@@ -29,22 +99,27 @@ pub fn summarize(
         let mut summary = Summary::default();
         if let Some(body) = body {
             summary.guards = Guards::derive(body, cancel)?;
-            summary.effect = local(body, i, &summary.guards, &mut callers, cancel)?;
+            local(body, i, &mut summary, &mut callers, cancel)?;
         }
-        if summary.effect != NativeEffect::Local {
+        if summary.effect() != NativeEffect::Local {
             work.push(i);
         }
         summaries.push(summary);
     }
 
-    // Propagate increases only. Each body can rise at most twice, even
-    // in a recursive group. A cycle alone does not imply a heap effect.
+    // Propagate increases only. Each effect can rise twice and the
+    // callback requirement once, even in a recursive group. A cycle
+    // alone does not imply a heap effect.
     while let Some(child) = work.pop() {
         cancel.check()?;
         for &caller in &callers[child] {
             cancel.check()?;
-            if summaries[caller].effect < summaries[child].effect {
-                summaries[caller].effect = summaries[child].effect;
+            let inherited = summaries[child].required;
+            let parent = &mut summaries[caller].required;
+            let old = *parent;
+            parent.unconditional = parent.unconditional.max(inherited.unconditional);
+            parent.callbacks |= inherited.callbacks;
+            if old != *parent {
                 work.push(caller);
             }
         }
@@ -55,11 +130,12 @@ pub fn summarize(
 fn local(
     body: &JitBody,
     caller: usize,
-    guards: &Guards,
+    summary: &mut Summary,
     callers: &mut [Vec<usize>],
     cancel: &CancellationToken,
-) -> Result<NativeEffect, Cancelled> {
-    let mut effect = NativeEffect::Local;
+) -> Result<(), Cancelled> {
+    let required = &mut summary.required;
+    required.unconditional = NativeEffect::Local;
     for block in &body.blocks {
         cancel.check()?;
         if EXECUTION_CANCELLATION
@@ -68,23 +144,33 @@ fn local(
                 ScalarTerminator::Jump { poll: Some(_), .. } | ScalarTerminator::ForLoop { .. }
             )
         {
-            return Ok(NativeEffect::Runtime);
+            required.unconditional = NativeEffect::Runtime;
+            return Ok(());
         }
         for op in &block.instructions {
             cancel.check()?;
+            // Installation admits only generated entries for this allocation.
+            // Named function values keep their ordinary selection semantics.
+            if let JitInstruction::Allocate(plan) = op
+                && let ConstructorKind::Closure(wire) = plan.site.kind
+            {
+                summary.closures.0.insert(plan.site.dst, wire.index());
+            }
+            if required.unconditional == NativeEffect::Runtime {
+                continue;
+            }
             if let JitInstruction::Direct(site) = op
                 && !EXECUTION_CANCELLATION
                 && site.captures.is_none()
                 && let Some(edges) = callers.get_mut(site.target)
             {
                 edges.push(caller);
+            } else if matches!(op, JitInstruction::Dispatch(_)) && !EXECUTION_CANCELLATION {
+                required.callbacks = true;
             } else {
-                effect = effect.max(guards.effect(op));
-                if effect == NativeEffect::Runtime {
-                    return Ok(effect);
-                }
+                required.unconditional = required.unconditional.max(summary.guards.effect(op));
             }
         }
     }
-    Ok(effect)
+    Ok(())
 }

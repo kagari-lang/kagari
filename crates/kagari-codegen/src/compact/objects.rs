@@ -155,7 +155,7 @@ fn returned_fields<'a, 'b>(
         for op in prefix {
             let effect = match op {
                 JitInstruction::Direct(child) if child.captures.is_none() => {
-                    summary(child.target).effect
+                    summary(child.target).effect()
                 }
                 _ => summary(call.target).guards.effect(op),
             };

@@ -347,8 +347,8 @@ impl BodyLowering<'_> {
             self.prepare_outgoing()?;
             return self.fallback_call(site, cancel);
         };
-        if matches!(route, Call::Terminal) {
-            return self.expand_terminal(site, cancel);
+        if let Call::Terminal(selections) = route {
+            return self.expand_terminal(site, selections, cancel);
         }
         let miss = self.miss_block();
         let call = |this: &mut Self| {
@@ -359,7 +359,14 @@ impl BodyLowering<'_> {
         };
         if let Call::Machine(_, _, Some(partial)) = route {
             let slow = self.miss_block();
-            self.expand(site, Failure::Replay(slow), Some(partial), false, cancel)?;
+            self.expand(
+                site,
+                Failure::Replay(slow),
+                Some(partial),
+                false,
+                &[],
+                cancel,
+            )?;
             self.recover(slow, call)?;
         } else {
             call(self)?;
@@ -381,9 +388,9 @@ impl BodyLowering<'_> {
         cancel: &CancellationToken,
     ) -> Result<Option<[ir::Value; 2]>, BackendCompileError> {
         let (target, demand) = match *route {
-            Call::Terminal => return Err(internal_error("terminal expansion in dispatch")),
+            Call::Terminal(_) => return Err(internal_error("terminal expansion in dispatch")),
             Call::Expand { defer_entry } => {
-                self.expand(site, Failure::Replay(miss), None, defer_entry, cancel)?;
+                self.expand(site, Failure::Replay(miss), None, defer_entry, &[], cancel)?;
                 return Ok(None);
             }
             Call::Machine(target, demand, _) => (target, demand),

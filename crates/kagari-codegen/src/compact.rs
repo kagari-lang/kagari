@@ -31,7 +31,9 @@ use kagari_exec::jit::{JitBody, JitImage};
 /// safepoint or fallible operation.
 /// Closure dispatch must resolve the live, rooted receiver in this
 /// invocation. Only the exact current generated body may match a
-/// projected alternative. The resolver cannot collect, reenter, change
+/// projected alternative. A constructor in this installation can prove
+/// the body through exact SSA arguments. All captures still come from
+/// the live receiver. The resolver cannot collect, reenter, change
 /// the pending chain or retain a pointer to either bank.
 /// A linked callee using literals must match the invocation's actual
 /// constant table owner before entry. All such indices are image-local.

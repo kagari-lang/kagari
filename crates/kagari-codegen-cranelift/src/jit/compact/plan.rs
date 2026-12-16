@@ -13,7 +13,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         FrameExposure,
-        effects::{self, Summary},
+        effects::{self, Closures, Summary},
         objects,
     },
     diagnostic::BackendCompileError,
@@ -45,7 +45,7 @@ pub(super) enum Admission {
 
 pub(super) enum Call {
     /// The entire region can only return or deliver a native trap.
-    Terminal,
+    Terminal(Box<[Selection]>),
     Expand {
         defer_entry: bool,
     },
@@ -205,7 +205,7 @@ pub(super) fn prepare(
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
         let Some(body) = body else { continue };
-        if plans[i].summary.effect == NativeEffect::Local {
+        if plans[i].summary.effect() == NativeEffect::Local {
             plans[i].exposure = FrameExposure::Never;
         }
         let calls = select_expansions(i, body, bodies, &mut plans, cancel)?;
@@ -264,26 +264,27 @@ fn select_expansions<'a>(
             if dynamic && site.captures.is_none_or(|c| c.dispatch_tag == 0) {
                 continue;
             }
-            if !matches!(bodies.get(site.target), Some(Some(_))) {
+            let Some(Some(child)) = bodies.get(site.target) else {
                 plans[i].exposure = FrameExposure::DuringCall;
                 continue;
-            }
+            };
             // Charge only growth. A full expansion replaces one operation.
             // Neither a rejected candidate nor a shrinking one can fund
             // a larger expansion at another site.
             let mut budget = remaining + 1;
-            let commit = if !dynamic
-                && site.captures.is_none()
-                && plans[site.target].summary.effect != NativeEffect::Runtime
-            {
-                Commit::InOrder
+            let bindings = if !dynamic && site.captures.is_none() {
+                plans[i]
+                    .summary
+                    .closures
+                    .bind(body, site, child, &plans[site.target].summary)
             } else {
-                Commit::OnReturn
+                None
             };
+            let ordered = bindings.is_some();
             // Runtime grants no private machine credit with cancellation.
             // An expansion takes no machine credit and would skip its poll.
             if !EXECUTION_CANCELLATION
-                && let Some(effects) = qualify(bodies, plans, site, commit, &mut budget, None)
+                && let Some(effects) = qualify(bodies, plans, site, bindings, &mut budget, None)
             {
                 remaining = remaining.min(budget);
                 let plan = &mut plans[i];
@@ -292,8 +293,8 @@ fn select_expansions<'a>(
                 } else if plan.expansion == Expansion::None {
                     plan.expansion = Expansion::Acyclic;
                 }
-                let route = if commit == Commit::InOrder {
-                    Call::Terminal
+                let route = if ordered {
+                    Call::Terminal(effects.selections.into_boxed_slice())
                 } else {
                     if !dynamic && !effects.skipped && matches!(site.result, JitSlot::Root(_)) {
                         factories.push((plan.calls.len(), site));
@@ -316,7 +317,7 @@ fn select_expansions<'a>(
         let mut terminal = BTreeSet::new();
         for &((pc, _), ref route) in &plans[i].calls {
             check_cancel(cancel)?;
-            if matches!(route, Call::Terminal) {
+            if matches!(route, Call::Terminal(_)) {
                 terminal.insert(pc);
             }
         }
@@ -332,7 +333,7 @@ fn select_expansions<'a>(
         .map_err(|_| internal_error("Compact native compilation cancelled"))?;
         for object in replacements {
             check_cancel(cancel)?;
-            plans[i].calls[object.producer].1 = Call::Terminal;
+            plans[i].calls[object.producer].1 = Call::Terminal(Box::default());
             plans[i].fields.insert(object.home, object.words);
         }
     }
@@ -454,14 +455,7 @@ fn link_calls(
         check_cancel(cancel)?;
         let mut budget = remaining;
         if let Some(path) = Path::choose(bodies, site, budget)
-            && let Some(effects) = qualify(
-                bodies,
-                plans,
-                site,
-                Commit::OnReturn,
-                &mut budget,
-                Some(&path),
-            )
+            && let Some(effects) = qualify(bodies, plans, site, None, &mut budget, Some(&path))
             && !effects.has_loop
         {
             remaining = budget;
@@ -669,7 +663,23 @@ enum Commit {
     Forbidden,
 }
 
+// One choice per expanded dispatch in emission order. The same body
+// may occur several times with different bindings in a single region.
+pub(super) struct Selection {
+    pub(super) site: Site,
+    pub(super) arm: usize,
+}
+
+struct Visit<'a> {
+    site: &'a DirectCall,
+    commit: Commit,
+    bindings: Closures,
+    arm: Option<usize>,
+}
+
+#[derive(Default)]
 struct RegionEffects {
+    selections: Vec<Selection>,
     // Replay may omit a trap prefix. Such a region cannot become terminal.
     skipped: bool,
     has_loop: bool,
@@ -685,7 +695,7 @@ fn qualify(
     bodies: &[Option<JitBody>],
     plans: &[Plan],
     site: &DirectCall,
-    commit: Commit,
+    bindings: Option<Closures>,
     budget: &mut usize,
     path: Option<&Path>,
 ) -> Option<RegionEffects> {
@@ -696,9 +706,25 @@ fn qualify(
         path,
         pending: Vec::new(),
     };
-    let mut effects = work.visit(site, commit, true)?;
-    while let Some((site, commit)) = work.pending.pop() {
-        let nested = work.visit(site, commit, false)?;
+    let root = Visit {
+        site,
+        commit: if bindings.is_some() {
+            Commit::InOrder
+        } else {
+            Commit::OnReturn
+        },
+        bindings: bindings.unwrap_or_default(),
+        arm: None,
+    };
+    let mut effects = work.visit(root, true)?;
+    while let Some(visit) = work.pending.pop() {
+        if let Some(arm) = visit.arm {
+            effects.selections.push(Selection {
+                site: (visit.site.pc, visit.site.target),
+                arm,
+            });
+        }
+        let nested = work.visit(visit, false)?;
         effects.has_loop |= nested.has_loop;
         effects.skipped |= nested.skipped;
     }
@@ -713,11 +739,18 @@ struct Qualification<'a, 'b> {
     plans: &'b [Plan],
     budget: &'b mut usize,
     path: Option<&'b Path>,
-    pending: Vec<(&'a DirectCall, Commit)>,
+    pending: Vec<Visit<'a>>,
 }
 
 impl Qualification<'_, '_> {
-    fn visit(&mut self, site: &DirectCall, commit: Commit, outer: bool) -> Option<RegionEffects> {
+    fn visit(&mut self, visit: Visit<'_>, outer: bool) -> Option<RegionEffects> {
+        let Visit {
+            site,
+            commit,
+            bindings,
+            ..
+        } = visit;
+        let start = self.pending.len();
         let budget = &mut *self.budget;
         let path = self.path;
         let body = self.bodies.get(site.target)?.as_ref()?;
@@ -731,11 +764,7 @@ impl Qualification<'_, '_> {
         if site.args.roots != 0 && !site.args.deferred {
             return None;
         }
-        let mut effects = RegionEffects {
-            skipped: false,
-            has_loop: false,
-            prefix: 0,
-        };
+        let mut effects = RegionEffects::default();
         let mut returns = false;
         let order = path.and_then(|p| p.blocks(site));
         let mut writes = 0;
@@ -804,7 +833,27 @@ impl Qualification<'_, '_> {
                 // The complete graph already proved each non-call operation
                 // can finish or trap in place. Only growth and argument binding
                 // remain to be checked in nested bodies.
-                if commit == Commit::InOrder && !matches!(op, JitInstruction::Direct(_)) {
+                if commit == Commit::InOrder {
+                    let (child, arm) = match op {
+                        JitInstruction::Direct(child) => (child.as_ref(), None),
+                        JitInstruction::Dispatch(group) => {
+                            let arm = bindings.select(group)?;
+                            (&group[arm], Some(arm))
+                        }
+                        _ => continue,
+                    };
+                    let callee = self.bodies.get(child.target)?.as_ref()?;
+                    self.pending.push(Visit {
+                        site: child,
+                        commit,
+                        bindings: bindings.bind(
+                            body,
+                            child,
+                            callee,
+                            &self.plans[child.target].summary,
+                        )?,
+                        arm,
+                    });
                     continue;
                 }
                 // In a replayable region a child or reservation can commit
@@ -882,12 +931,12 @@ impl Qualification<'_, '_> {
                         ..
                     } => continue,
                     JitInstruction::Direct(child) if order.is_none() => {
-                        let child_commit = if commit == Commit::InOrder || terminal {
-                            commit
-                        } else {
-                            Commit::Forbidden
-                        };
-                        self.pending.push((child, child_commit));
+                        self.pending.push(Visit {
+                            site: child,
+                            commit: if terminal { commit } else { Commit::Forbidden },
+                            bindings: Closures::default(),
+                            arm: None,
+                        });
                     }
                     JitInstruction::Inline(child) if !EXECUTION_CANCELLATION => {
                         match &child.body {
@@ -907,6 +956,8 @@ impl Qualification<'_, '_> {
                 }
             }
         }
+        // The lowering suspends a parent at its first nested call.
+        self.pending[start..].reverse();
         (returns && (order.is_none() || writes != 0)).then_some(effects)
     }
 }
