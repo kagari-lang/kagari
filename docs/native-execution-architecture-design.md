@@ -6944,6 +6944,30 @@ MIR normalization separately from C's verified input handling. For i32,
 normalize `n <= 1` to `n < 2`. Check the maximum signed operand without
 forming an overflowing successor. Preserve evaluation order and origins.
 
+**Scalar controls implemented 2026-12-16.** The
+[division pair](../crates/kagari-compiler/tests/fixtures/checked-scalar-reuse.kgr)
+first showed 2 versus 1 divisions at both MIR and Compact. Reuse direct
+scalar snapshots across synchronous calls in Release. Cells and mutable
+reads still lose their facts. Dominator CSE now owns checked scalar
+results, keyed by operation, exact operand definitions and result type
+under the function's arithmetic policy. Keep the first check in place.
+Both bodies now contain one division and one call. The VM checks the
+answer, original failure and effects. Bypass and changed-field controls
+retain two divisions. No machine-time claim.
+
+After SCCP convergence, canonicalize inclusive signed i32 cutoffs only
+when the successor exists. Insert a fresh bound with the original
+comparison's span and scope. Do not change another user of the bound.
+The [pair](../crates/kagari-compiler/tests/fixtures/signed-cutoff.kgr)
+went from register versus immediate to two immediate branches at 2.
+The maximum and narrower types stay intact. MIR constant, rotation,
+copy cleanup, CSE and memory tests passed. One cleanup count moved
+to DCE after earlier edge rewriting. Compiler pass tests exposed an
+obsolete positive shift trap expectation. Keep the fault control with
+a negative count and check masking separately per D07. Both affected
+cases passed on rerun. Fixture format, structure, formatting, workspace
+Clippy and diff checks passed. CI owns the remaining matrix.
+
 Extend [constructor simplification](../crates/kagari-mir/src/passes/memory/constructors.rs).
 It already folds some projections from private scalar constructors. Add the
 reverse direction where justified. Track the exact instantiated enum, variant

@@ -13,7 +13,7 @@ use kagari_exec::{
     operations::{BinaryOp, UnaryOp},
     slots::SemanticSlots,
 };
-use kagari_types::{scalar::BuiltinType, ty::TyKind};
+use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::TyKind};
 use std::{
     collections::HashMap,
     mem::{Discriminant, discriminant},
@@ -165,10 +165,17 @@ enum Expression {
     Literal(u64),
     Unary(Discriminant<UnaryOp>, TempId),
     Binary(Discriminant<BinaryOp>, TempId, TempId),
+    Numeric(Discriminant<IntegerOp>, TempId, Option<TempId>),
+    Convert(TempId),
 }
 
 impl Key {
     fn of(instruction: &Instruction, semantic: &SemanticSlots) -> Option<(Self, MirValue)> {
+        // A dominating check succeeded on every path to this use. Keep the
+        // first operation at its original location, even when its result dies.
+        if !matches!(instruction.legality().reuse, Reuse::Pure | Reuse::Checked) {
+            return None;
+        }
         let scalar = |value| scalar_type(value, semantic);
         let (dst, ty, expression) = match *instruction {
             Instruction::LoadConst { dst, ref constant } => (
@@ -181,11 +188,37 @@ impl Key {
                 let input = scalar(operand)?;
                 match op {
                     UnaryOp::Not if input == BuiltinType::Bool && ty == input => {}
-                    UnaryOp::Neg if is_float(input) && ty == input => {}
+                    UnaryOp::Neg if ty == input => {}
                     _ => return None,
                 }
                 (dst, ty, Expression::Unary(discriminant(&op), operand.temp))
             }
+            // One function has one overflow policy. Verified SSA operands fix
+            // all input domains, including shift widths. Key.ty fixes the
+            // result domain, including the exact target of a conversion.
+            Instruction::Convert { dst, src, .. } => {
+                (dst, scalar(dst)?, Expression::Convert(src.temp))
+            }
+            Instruction::Numeric {
+                dst,
+                operation,
+                lhs,
+                rhs,
+            } => (
+                dst,
+                scalar(dst)?,
+                Expression::Numeric(discriminant(&operation.op), lhs.temp, rhs.map(|v| v.temp)),
+            ),
+            Instruction::Binary {
+                dst,
+                op: BinaryOp::Numeric(operation),
+                lhs,
+                rhs,
+            } => (
+                dst,
+                scalar(dst)?,
+                Expression::Numeric(discriminant(&operation.op), lhs.temp, Some(rhs.temp)),
+            ),
             Instruction::Binary { dst, op, lhs, rhs } => {
                 let ty = scalar(dst)?;
                 let input = scalar(lhs)?;
@@ -205,7 +238,7 @@ impl Key {
                     | BinaryOp::Mul
                     | BinaryOp::Div
                     | BinaryOp::Rem
-                        if is_float(input) && ty == input => {}
+                        if ty == input => {}
                     _ => return None,
                 }
                 // Only payload-free operations reach here. Preserve operand
@@ -218,7 +251,7 @@ impl Key {
             }
             _ => return None,
         };
-        (instruction.legality().reuse == Reuse::Pure).then_some((Self { ty, expression }, dst))
+        Some((Self { ty, expression }, dst))
     }
 }
 
@@ -229,10 +262,6 @@ fn scalar_type(value: MirValue, semantic: &SemanticSlots) -> Option<BuiltinType>
     (!matches!(ty, BuiltinType::Never | BuiltinType::String)
         && value.ty == builtin_representation(*ty))
     .then_some(*ty)
-}
-
-fn is_float(ty: BuiltinType) -> bool {
-    matches!(ty, BuiltinType::F32 | BuiltinType::F64)
 }
 
 fn literal_bits(constant: &Constant) -> Option<u64> {

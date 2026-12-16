@@ -6,14 +6,16 @@
 //! convergence: a loop backedge may invalidate a provisional branch condition.
 
 use crate::{
-    function::{BasicBlock, MirFunction, MirModule},
+    function::{BasicBlock, MirFunction, MirModule, MirTemp},
     ids::TempId,
-    instruction::{Instruction, MirValue, Terminator},
+    instruction::{Constant, Instruction, MirValue, Terminator},
     passes::{PassStatistics, Work, compaction, dead::RemovalPlan, scalar::Scalar},
     verify::{MirVerificationError, constant_fits},
 };
+use kagari_exec::{operations::BinaryOp, slots::SemanticSlots};
 use kagari_types::{
     arithmetic::OverflowPolicy,
+    scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 use std::{collections::VecDeque, mem};
@@ -336,7 +338,8 @@ impl Sccp {
             if !self.executable_blocks[index] {
                 continue;
             }
-            for instruction in &mut block.instructions {
+            let mut comparisons = Vec::new();
+            for (position, instruction) in block.instructions.iter_mut().enumerate() {
                 work.charge(1)?;
                 if !matches!(instruction, Instruction::LoadConst { .. })
                     && let Some(dst) = instruction.output()
@@ -354,6 +357,20 @@ impl Sccp {
                         statistics.constants_folded += 1;
                     }
                 }
+                if self.release
+                    && let Some(comparison) = strict_comparison(
+                        instruction,
+                        &self.facts,
+                        &mut function.semantic,
+                        &mut function.temps,
+                    )
+                {
+                    work.charge(3)?;
+                    comparisons.push((position, comparison));
+                }
+            }
+            if !comparisons.is_empty() {
+                compaction::expand_block(block, comparisons.into_iter(), work)?;
             }
             if let Some(Terminator::Branch { cond, .. }) = &block.terminator
                 && let Fact::Constant(Scalar::Bool(condition)) = self.facts[cond.temp.index()]
@@ -365,6 +382,51 @@ impl Sccp {
         }
         Ok(folded)
     }
+}
+
+// Canonicalize x <= k and k >= x after convergence. Keep all operand
+// evaluations and the original bound for other users. The fresh literal and
+// comparison both inherit the comparison's source location.
+fn strict_comparison(
+    instruction: &mut Instruction,
+    facts: &[Fact],
+    semantic: &mut SemanticSlots,
+    temps: &mut Vec<MirTemp>,
+) -> Option<Instruction> {
+    let Instruction::Binary { dst, op, lhs, rhs } = *instruction else {
+        return None;
+    };
+    let (input, limit) = match op {
+        BinaryOp::Le => (lhs, rhs),
+        BinaryOp::Ge => (rhs, lhs),
+        _ => return None,
+    };
+    let Fact::Constant(Scalar::I32(k)) = facts[limit.temp.index()] else {
+        return None;
+    };
+    let ty = semantic.registers.get(&limit.temp.index())?;
+    if !matches!(ty.kind(), TyKind::Builtin(BuiltinType::I32))
+        || temps.len() >= usize::from(u16::MAX)
+    {
+        return None;
+    }
+    let constant = Constant::I32(k.checked_add(1)?);
+    let bound = MirValue {
+        temp: TempId::new(temps.len()),
+        ty: limit.ty,
+    };
+    semantic.registers.insert(bound.temp.index(), ty.clone());
+    temps.push(MirTemp { ty: bound.ty });
+    *instruction = Instruction::LoadConst {
+        dst: bound,
+        constant,
+    };
+    Some(Instruction::Binary {
+        dst,
+        op: BinaryOp::Lt,
+        lhs: input,
+        rhs: bound,
+    })
 }
 
 pub(super) fn select_arm(block: &mut BasicBlock, condition: bool) {

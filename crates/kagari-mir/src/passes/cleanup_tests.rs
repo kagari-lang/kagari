@@ -177,7 +177,8 @@ fn forwarding_collapses_only_the_agreeing_column_and_retains_the_first_trap() {
         &cancel,
     )
     .unwrap();
-    assert_eq!(result.statistics.copies_removed, 1);
+    // CSE rewrites both edge arguments before the sweep sees the redundant move.
+    assert_eq!(result.statistics.dead_operations_removed, 1);
     let [entry, join] = result.module.functions[0].blocks.as_slice() else {
         panic!("expected branch and join")
     };

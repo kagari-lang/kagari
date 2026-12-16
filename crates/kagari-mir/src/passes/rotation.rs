@@ -5,10 +5,9 @@ use crate::{
     function::{BasicBlock, MirFunction, MirModule, MirTemp, dominance::BlockDominance},
     ids::{BlockId, TempId},
     instruction::{Instruction, MirValue, Terminator},
-    passes::Work,
+    passes::{Work, scalar::is_scalar},
     verify::MirVerificationError,
 };
-use kagari_exec::abi::representation::ValueType;
 use std::{collections::BTreeMap, ops::Range};
 
 #[cfg(test)]
@@ -348,20 +347,6 @@ impl Plan {
     }
 }
 
-fn scalar(ty: ValueType) -> bool {
-    matches!(
-        ty,
-        ValueType::Unit
-            | ValueType::Bool
-            | ValueType::Char
-            | ValueType::I32
-            | ValueType::I64
-            | ValueType::U64
-            | ValueType::F32
-            | ValueType::F64
-    )
-}
-
 fn closed_condition(
     block: &BasicBlock,
     header: usize,
@@ -369,7 +354,7 @@ fn closed_condition(
     work: &mut Work<'_>,
 ) -> Result<bool, MirVerificationError> {
     work.charge(block.parameters.len())?;
-    if block.parameters.iter().any(|p| !scalar(p.ty)) {
+    if block.parameters.iter().any(|p| !is_scalar(p.ty)) {
         return Ok(false);
     }
     let mut outputs = BTreeMap::new();
@@ -393,7 +378,7 @@ fn closed_condition(
         ) || inputs.iter().any(|input| {
             // External SSA scalars already dominate the verified header, so
             // they also dominate every selected latch (e.g. a loop limit).
-            !scalar(input.ty)
+            !is_scalar(input.ty)
                 || (block.parameters.is_empty() && !outputs.contains_key(&input.temp.index()))
         }) {
             return Ok(false);
@@ -404,7 +389,7 @@ fn closed_condition(
             Users::OneBlock(id) => id == header,
             _ => false,
         };
-        if !scalar(dst.ty) || !confined {
+        if !is_scalar(dst.ty) || !confined {
             return Ok(false);
         }
         outputs.insert(dst.temp.index(), dst.ty);

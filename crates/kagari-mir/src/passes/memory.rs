@@ -1,4 +1,4 @@
-//! Forward successful evaluations without moving their checks or effects.
+//! Forward memory reads while their contents are unchanged.
 use super::{PassStatistics, Work, compaction, constants};
 use crate::{
     function::{BasicBlock, MirFunction, dominance::BlockDominance},
@@ -9,14 +9,10 @@ use crate::{
 use kagari_base::identity::definition::DefinitionId;
 use kagari_exec::{
     layout::{EnumLayout, EnumVariantLayout, StructFieldLayout, StructLayout},
-    operations::BinaryOp,
     slots::SemanticSlots,
 };
-use kagari_types::{integer::IntegerOp, scalar::BuiltinType, ty::Ty};
-use std::{
-    collections::HashMap,
-    mem::{Discriminant, discriminant},
-};
+use kagari_types::ty::Ty;
+use std::collections::HashMap;
 
 mod constructors;
 
@@ -92,15 +88,6 @@ enum Location {
     Field(usize, usize),
     Elements,
     Cells,
-    Checked(Checked),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Checked {
-    Neg,
-    Binary(Discriminant<BinaryOp>),
-    Numeric(Discriminant<IntegerOp>),
-    Convert(BuiltinType),
 }
 
 type Inputs = (TempId, Option<TempId>);
@@ -261,7 +248,7 @@ fn forward_loads(
     for instruction in &mut block.instructions {
         work.charge(1)?;
         let legality = instruction.legality();
-        if !matches!(legality.reuse, Reuse::Checked | Reuse::Read) {
+        if legality.reuse != Reuse::Read {
             record_effect(instruction, layouts, available);
             continue;
         }
@@ -288,11 +275,6 @@ fn expression(
     instruction: &Instruction,
     layouts: &Layouts<'_>,
 ) -> Option<(Location, Inputs, MirValue)> {
-    // Verified SSA operand identities fix the exact input domains, including
-    // shift-count widths. A conversion also needs its exact target domain.
-    let checked = |op, lhs: MirValue, rhs: Option<MirValue>, dst| {
-        (Location::Checked(op), (lhs.temp, rhs.map(|v| v.temp)), dst)
-    };
     Some(match *instruction {
         Instruction::ReadAggregateField {
             dst,
@@ -303,32 +285,6 @@ fn expression(
             (Location::Elements, (base.temp, Some(index.temp)), dst)
         }
         Instruction::ReadCell { dst, cell } => (Location::Cells, (cell.temp, None), dst),
-        Instruction::Unary { dst, operand, .. } => checked(Checked::Neg, operand, None, dst),
-        Instruction::Binary {
-            dst,
-            op: BinaryOp::Numeric(operation),
-            lhs,
-            rhs,
-        } => checked(
-            Checked::Numeric(discriminant(&operation.op)),
-            lhs,
-            Some(rhs),
-            dst,
-        ),
-        Instruction::Numeric {
-            dst,
-            operation,
-            lhs,
-            rhs,
-        } => checked(Checked::Numeric(discriminant(&operation.op)), lhs, rhs, dst),
-        Instruction::Binary { dst, op, lhs, rhs } => {
-            checked(Checked::Binary(discriminant(&op)), lhs, Some(rhs), dst)
-        }
-        Instruction::Convert {
-            dst,
-            src,
-            conversion,
-        } => checked(Checked::Convert(conversion.target), src, None, dst),
         _ => return None,
     })
 }

@@ -9,7 +9,7 @@ use crate::{
         AggregateFieldRef, CallTarget, Constant, Instruction as I, MirValue, OperationResult,
         Reuse, StructFieldInit, Terminator,
     },
-    passes::constants,
+    passes::{constants, cse},
     verify::{MirVerificationErrorKind, verify_mir},
 };
 use kagari_base::{
@@ -487,7 +487,11 @@ fn reuses_only_successful_checked_results_and_kills_just_the_written_field() {
     }
     function.effects = function.effects.union(ops[5].effects());
     *entry = block(ops, Terminator::Return(Some(int(8))));
-    let (output, _) = transform(input);
+    let (mut output, _) = transform(input);
+    let cancel = CancellationToken::default();
+    let mut work = Work::checked(&cancel, true, 10_000);
+    cse::apply(&mut output.functions, &mut work).unwrap();
+    let output = verify_mir(output, &cancel).unwrap();
     let entry = &output.functions[0].blocks[0];
     let body = &entry.instructions;
     assert!(matches!(

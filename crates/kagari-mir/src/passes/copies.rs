@@ -5,7 +5,7 @@ use crate::{
     function::{MirFunction, MirModule},
     ids::TempId,
     instruction::{Constant, Instruction, MirValue},
-    passes::{PassStatistics, Work},
+    passes::{PassStatistics, Work, scalar::is_scalar},
     verify::MirVerificationError,
 };
 
@@ -108,7 +108,7 @@ fn simplify_function(
         work.charge(function.locals.len())?;
         // Meet immutable snapshots, never mutable referents. Every incoming edge
         // must already prove the same definition. Loop backedges or unprocessed
-        // predecessors decline forwarding; a call below kills the facts.
+        // predecessors decline forwarding.
         let mut locals = vec![None; function.locals.len()];
         if index != function.entry.index()
             && !predecessors[index].is_empty()
@@ -200,9 +200,20 @@ fn simplify_function(
                 }
                 _ => {}
             }
-            if instruction.effects().calls {
+            let effects = instruction.effects();
+            if effects.calls {
                 work.charge(locals.len())?;
-                locals.fill(None);
+                // Only StoreLocal can change a caller's direct scalar slot.
+                // Captured mutable locals have a cell carrier, even for i32.
+                if work.release && !effects.may_suspend {
+                    for fact in &mut locals {
+                        if fact.is_some_and(|v| !is_scalar(v.ty)) {
+                            *fact = None;
+                        }
+                    }
+                } else {
+                    locals.fill(None);
+                }
             }
             changed |= remove;
             if remove && !work.release && function.debug.observes_statement(span) {

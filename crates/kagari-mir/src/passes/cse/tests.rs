@@ -260,7 +260,7 @@ fn literals_require_exact_semantic_type_and_bits() {
 }
 
 #[test]
-fn retains_trapping_arithmetic_and_mutable_local_reads() {
+fn retains_the_first_trapping_operation_and_distinct_local_reads() {
     use BuiltinType::{I32, Unit};
 
     let local = LocalId::new(0);
@@ -305,15 +305,9 @@ fn retains_trapping_arithmetic_and_mutable_local_reads() {
     assert!(matches!(
         &ops[6..],
         [
-            I::Binary {
-                op: BinaryOp::Div,
-                ..
-            },
-            I::Binary {
-                op: BinaryOp::Div,
-                ..
-            }
-        ]
+            I::Binary { dst: first, op: BinaryOp::Div, .. },
+            I::Move { dst, src }
+        ] if *first == int(4) && *dst == int(5) && *src == *first
     ));
 }
 

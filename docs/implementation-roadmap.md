@@ -442,8 +442,9 @@ representative pressure measurements into E.
 MIR reachability before promotion (B) is in place. Exact forwarded
 closure identity now survives dispatch budgets (C). Dynamic receiver
 selection remains open. Host and mixed eligibility are implemented.
-Linked unboxed enum construction (A) is implemented. Continue with
-checked scalar reuse and comparison normalization (B). The
+Linked unboxed enum construction (A) is implemented. Checked scalar
+reuse and comparison normalization (B) are implemented. Continue with
+enum reconstruction and the loop controls. The
 [fast path review](native-execution-architecture-design.md#na05-fast-path-review)
 assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
 nonallocating enum execution, MIR simplification and loop reads. NA05-C

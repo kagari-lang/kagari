@@ -3,7 +3,7 @@
 //! all joins and loops. No pointer or alias can observe the new home.
 use super::{Constructor, Layouts, Point, admit, admitted_struct_field, count_uses, same_type};
 use crate::{
-    function::{BasicBlock, MirFunction, MirLocal},
+    function::{MirFunction, MirLocal},
     ids::{LocalId, TempId},
     instruction::{Instruction, MirValue},
     passes::{Work, compaction, promotion},
@@ -204,7 +204,16 @@ fn place(
         available = left;
     }
     for group in groups() {
-        expand(&mut function.blocks[group[0].block], group, work)?;
+        let stores = group.iter().map(|extra| {
+            (
+                extra.pos,
+                Instruction::StoreLocal {
+                    local: extra.local,
+                    src: extra.src,
+                },
+            )
+        });
+        compaction::expand_block(&mut function.blocks[group[0].block], stores, work)?;
     }
     if promotion::try_commit(function, original, ceiling, work)? {
         return Ok(true);
@@ -219,41 +228,6 @@ fn place(
         compaction::compact_block(&mut function.blocks[group[0].block], indices, work)?;
     }
     Ok(false)
-}
-
-fn expand(
-    block: &mut BasicBlock,
-    extras: &[Extra],
-    work: &mut Work<'_>,
-) -> Result<(), MirVerificationError> {
-    let size = block.instructions.len() + extras.len();
-    work.charge(3 * size)?;
-    let rows = mem::take(&mut block.instructions)
-        .into_iter()
-        .zip(mem::take(&mut block.instruction_spans))
-        .zip(mem::take(&mut block.instruction_scopes));
-    block.instructions.reserve_exact(size);
-    block.instruction_spans.reserve_exact(size);
-    block.instruction_scopes.reserve_exact(size);
-    let mut pending = extras.iter().peekable();
-    for (pos, ((op, span), scope)) in rows.enumerate() {
-        let mut push = |instruction| {
-            block.instructions.push(instruction);
-            block.instruction_spans.push(span);
-            block.instruction_scopes.push(scope);
-        };
-        work.charge(3)?;
-        push(op);
-        while let Some(extra) = pending.next_if(|extra| extra.pos == pos) {
-            work.charge(3)?;
-            push(Instruction::StoreLocal {
-                local: extra.local,
-                src: extra.src,
-            });
-        }
-    }
-    debug_assert!(pending.next().is_none());
-    Ok(())
 }
 
 fn eligible(

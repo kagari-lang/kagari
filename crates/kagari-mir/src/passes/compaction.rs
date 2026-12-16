@@ -1,14 +1,15 @@
-//! Stable, aligned deletion of instructions, parameters and blocks.
+//! Stable, aligned editing of instructions, parameters and blocks.
 use crate::{
     function::{BasicBlock, MirFunction},
     ids::BlockId,
-    instruction::{MirValue, Terminator},
+    instruction::{Instruction, MirValue, Terminator},
     passes::{
         Work, copies,
         dead::{BlockEdit, RemovalPlan},
     },
     verify::MirVerificationError,
 };
+use std::mem;
 
 /// Mutate only unpublished MIR, using the exact grouped output of `dead::find`.
 /// Errors may leave raw blocks partially compacted; the caller must discard them.
@@ -47,6 +48,40 @@ fn apply_instructions(
         )?;
         removals = &removals[end..];
     }
+    Ok(())
+}
+
+/// Insert operations after ascending original positions, inheriting their spans
+/// and scopes. Multiple operations at the same position keep their input order.
+pub(super) fn expand_block(
+    block: &mut BasicBlock,
+    extras: impl ExactSizeIterator<Item = (usize, Instruction)>,
+    work: &mut Work<'_>,
+) -> Result<(), MirVerificationError> {
+    let size = block.instructions.len() + extras.len();
+    work.charge(3 * size)?;
+    let rows = mem::take(&mut block.instructions)
+        .into_iter()
+        .zip(mem::take(&mut block.instruction_spans))
+        .zip(mem::take(&mut block.instruction_scopes));
+    block.instructions.reserve_exact(size);
+    block.instruction_spans.reserve_exact(size);
+    block.instruction_scopes.reserve_exact(size);
+    let mut pending = extras.peekable();
+    for (pos, ((op, span), scope)) in rows.enumerate() {
+        let mut push = |instruction| {
+            block.instructions.push(instruction);
+            block.instruction_spans.push(span);
+            block.instruction_scopes.push(scope);
+        };
+        work.charge(3)?;
+        push(op);
+        while let Some((_, instruction)) = pending.next_if(|(after, _)| *after == pos) {
+            work.charge(3)?;
+            push(instruction);
+        }
+    }
+    debug_assert!(pending.next().is_none());
     Ok(())
 }
 

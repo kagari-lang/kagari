@@ -10,6 +10,21 @@ use kagari_types::{
 };
 use std::cmp::Ordering;
 
+/// Values with no indirect storage or managed roots, including narrow integers.
+pub(super) fn is_scalar(ty: ValueType) -> bool {
+    matches!(
+        ty,
+        ValueType::Unit
+            | ValueType::Bool
+            | ValueType::Char
+            | ValueType::I32
+            | ValueType::I64
+            | ValueType::U64
+            | ValueType::F32
+            | ValueType::F64
+    )
+}
+
 /// Copyable, bounded facts. Strings/heap values/floating-point payloads are not
 /// copied or interpreted by these portable scalar passes.
 #[derive(Clone, Copy)]

@@ -128,10 +128,10 @@ fn module(functions: Vec<MirFunction>) -> MirModule {
     }
 }
 
-fn run(module: MirModule) -> (MirModule, PassStatistics) {
+fn run(module: MirModule, release: bool) -> (MirModule, PassStatistics) {
     let cancel = CancellationToken::default();
     let mut module = verify_mir(module, &cancel).unwrap().into_unverified();
-    let mut work = Work::checked(&cancel, false, 1_000);
+    let mut work = Work::checked(&cancel, release, 1_000);
     let mut statistics = PassStatistics::default();
     simplify(&mut module, &mut statistics, &mut work).unwrap();
     (
@@ -203,7 +203,7 @@ fn same_target_arms_keep_their_arguments_and_calls_do_not_kill_ssa_facts() {
                 Terminator::Return(Some(flag)),
             )],
         );
-        let (module, statistics) = run(module(vec![main, callee]));
+        let (module, statistics) = run(module(vec![main, callee]), false);
         let blocks = &module.functions[0].blocks;
         assert!(
             matches!(blocks[0].instructions.last(), Some(Instruction::Call { dst: OperationResult::Value(dst), .. }) if *dst == call_result)
@@ -270,7 +270,7 @@ fn folded_casts_use_the_semantic_width_before_changing_carriers() {
         BuiltinType::U64,
         vec![body],
     );
-    let (module, _) = run(module(vec![main]));
+    let (module, _) = run(module(vec![main]), false);
     let block = &module.functions[0].blocks[0];
     assert!(matches!(
         block.instructions[1],
@@ -303,9 +303,9 @@ fn a_backedge_revokes_a_provisional_constant_and_revisits_executable_arguments()
     let mut header = block(
         vec![Instruction::Binary {
             dst: flag,
-            op: BinaryOp::Eq,
-            lhs: int(3),
-            rhs: int(0),
+            op: BinaryOp::Ge,
+            lhs: int(0),
+            rhs: int(3),
         }],
         Terminator::Branch {
             cond: flag,
@@ -342,10 +342,21 @@ fn a_backedge_revokes_a_provisional_constant_and_revisits_executable_arguments()
         BuiltinType::I32,
         vec![entry, header, latch, exit],
     );
-    let (module, statistics) = run(module(vec![function]));
+    let (module, statistics) = run(module(vec![function]), true);
     let blocks = &module.functions[0].blocks;
     assert_eq!(statistics.branches_simplified, 0);
     assert_eq!(statistics.constants_folded, 1);
+    // The initial index and the inclusive bound share one SSA definition.
+    // Only the comparison may consume its successor.
+    assert!(matches!(blocks[0].instructions[0], Instruction::LoadConst {
+        dst, constant: Constant::I32(0)
+    } if dst == int(0)));
+    assert_eq!(blocks[0].edge_arguments[0], [int(0), int(2)]);
+    assert!(matches!(blocks[1].instructions.as_slice(), [
+        Instruction::LoadConst { dst, constant: Constant::I32(1) },
+        Instruction::Binary { op: BinaryOp::Lt, lhs, rhs, .. }
+    ] if *lhs == int(3) && *rhs == *dst));
+    assert_eq!(blocks[1].instruction_spans, [Span::new(0, 1); 2]);
     assert!(matches!(
         blocks[1].terminator,
         Some(Terminator::Branch { .. })
@@ -470,7 +481,7 @@ fn a_dead_predecessor_does_not_poison_a_join_or_lose_its_construction_evidence()
         span: Span::default(),
     });
 
-    let (module, statistics) = run(module(vec![main, body]));
+    let (module, statistics) = run(module(vec![main, body]), false);
     let blocks = &module.functions[0].blocks;
     assert_eq!(blocks.len(), 4);
     assert_eq!(statistics.constants_folded, 1);

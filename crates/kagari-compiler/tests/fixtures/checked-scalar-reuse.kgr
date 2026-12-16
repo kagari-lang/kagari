@@ -1,0 +1,45 @@
+static var calls: i32 = 0;
+
+pub fn count() -> i32 {
+    calls
+}
+
+fn add(q: i32) -> i32 {
+    calls += 1;
+    q + 1
+}
+
+pub fn before(x: i32, y: i32) -> i32 {
+    val q = x / y;
+    val r = x / y;
+    val t = add(q);
+    t + r
+}
+
+pub fn across(x: i32, y: i32) -> i32 {
+    val q = x / y;
+    val t = add(q);
+    t + x / y
+}
+
+pub fn bypass(x: i32, y: i32, take: bool) -> i32 {
+    if take {
+        add(x / y);
+    }
+    x / y
+}
+
+struct Cell {
+    var x: i32,
+}
+
+fn replace(cell: Cell) {
+    cell.x = 9;
+}
+
+pub fn changed(y: i32) -> i32 {
+    val cell = Cell { x: 16 };
+    val q = cell.x / y;
+    replace(cell);
+    q + cell.x / y
+}

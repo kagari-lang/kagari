@@ -11,10 +11,14 @@ use kagari_bytecode::{
     program::{CompactProgram, Origin},
     verify::VerifiedCompactProgram,
     wire,
-    word::Opcode,
+    word::{
+        DecodedInstruction, Opcode, Operands,
+        numeric::{NumericBinaryOp, NumericOp},
+    },
 };
 use kagari_exec::{ids::FunctionRef, operations::BinaryOp};
 use kagari_mir::{
+    function::MirFunction,
     instruction::{CallTarget, Constant, Instruction, Terminator},
     passes::{OptLevel, PassOptions, PassResult, optimize},
     program::optimize_program,
@@ -43,6 +47,24 @@ fn compile(input: &CheckedProgram, level: OptLevel) -> (VerifiedMirModule, Verif
 
 fn checked(source: &str) -> VerifiedMirModule {
     lower_root(&common::program_ok(source), &Default::default()).unwrap()
+}
+
+fn compiled_body<'a>(
+    module: &'a VerifiedMirModule,
+    verified: &'a VerifiedCompactProgram,
+    name: &str,
+) -> (&'a MirFunction, &'a [DecodedInstruction]) {
+    let function = module.functions.iter().find(|f| f.name == name).unwrap();
+    let index = verified
+        .program()
+        .functions
+        .iter()
+        .position(|body| body.identity == function.instance)
+        .unwrap();
+    (
+        function,
+        verified.instructions(FunctionRef::new(index)).unwrap(),
+    )
 }
 
 fn optimized(module: VerifiedMirModule) -> PassResult {
@@ -112,14 +134,7 @@ fn folded_branch_preserves_private_loop_promotion_and_capture_evidence() {
     ));
     let (module, verified) = compile(&input, OptLevel::Release);
     let work = |name: &str| {
-        let function = module.functions.iter().find(|f| f.name == name).unwrap();
-        let index = verified
-            .program()
-            .functions
-            .iter()
-            .position(|body| body.identity == function.instance)
-            .unwrap();
-        let compact = verified.instructions(FunctionRef::new(index)).unwrap();
+        let (function, compact) = compiled_body(&module, &verified, name);
         let mut mir_counts = [0; 3];
         for op in function.blocks.iter().flat_map(|block| &block.instructions) {
             match op {
@@ -163,6 +178,151 @@ fn folded_branch_preserves_private_loop_promotion_and_capture_evidence() {
         folded, baseline,
         "MIR and Compact [construct, read, capture]"
     );
+}
+
+#[test]
+fn checked_division_reuses_only_a_dominating_result_across_a_call() {
+    let source = include_str!("../../tests/fixtures/checked-scalar-reuse.kgr");
+    let (module, verified) = compile(&common::program_ok(source), OptLevel::Release);
+    let work = |name| {
+        let (function, compact) = compiled_body(&module, &verified, name);
+        let divisions = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter(|op| {
+                matches!(
+                    op,
+                    Instruction::Binary {
+                        op: BinaryOp::Div,
+                        ..
+                    }
+                )
+            })
+            .count();
+        let pcs = compact
+            .iter()
+            .filter_map(|op| {
+                matches!(
+                    op.operands,
+                    Operands::Numeric {
+                        op: NumericOp::Binary {
+                            op: NumericBinaryOp::Div,
+                            ..
+                        },
+                        ..
+                    }
+                )
+                .then_some(op.start_pc)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            compact
+                .iter()
+                .filter(|op| op.opcode == Opcode::CallDirect)
+                .count(),
+            1,
+            "{name}"
+        );
+        assert_eq!(divisions, pcs.len(), "{name}");
+        pcs
+    };
+    let before = work("before");
+    let across = work("across");
+    let bypass = work("bypass");
+    assert_eq!(work("changed").len(), 2);
+    assert_eq!(bypass.len(), 2);
+    let cancel = CancellationToken::default();
+    let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
+    let mut actor = linked.runtime(Default::default());
+    let count = linked.bind::<(), i32>("count").unwrap();
+    for name in ["before", "across"] {
+        let f = linked.bind::<(i32, i32), i32>(name).unwrap();
+        assert_eq!(actor.call_with_cancel(f, (16, 3), &cancel).unwrap(), 11);
+    }
+    let f = linked.bind::<(i32, i32), i32>("across").unwrap();
+    for args in [(1, 0), (i32::MIN, -1)] {
+        let trap = actor.call_with_cancel(f, args, &cancel).unwrap_err();
+        assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+        let at = trap.location().unwrap();
+        assert_eq!(at.word_pc(), across[0]);
+        let first = source.find("fn across").unwrap();
+        assert_eq!(
+            at.source().unwrap().span().start as usize,
+            first + source[first..].find("x / y").unwrap()
+        );
+    }
+    assert_eq!(actor.call_with_cancel(count, (), &cancel).unwrap(), 2);
+    let trap = actor
+        .call_with_cancel(f, (i32::MAX, 1), &cancel)
+        .unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        trap.location().unwrap().function().declaration.name(),
+        Some("add")
+    );
+    assert_eq!(actor.call_with_cancel(count, (), &cancel).unwrap(), 3);
+    let branch = linked.bind::<(i32, i32, bool), i32>("bypass").unwrap();
+    let trap = actor
+        .call_with_cancel(branch, (1, 0, false), &cancel)
+        .unwrap_err();
+    assert_eq!(trap.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(trap.location().unwrap().word_pc(), bypass[1]);
+    let changed = linked.bind::<(i32,), i32>("changed").unwrap();
+    assert_eq!(actor.call_with_cancel(changed, (3,), &cancel).unwrap(), 8);
+    assert_eq!(before.len(), 1);
+    assert_eq!(
+        across.len(),
+        before.len(),
+        "checked divisions across the call"
+    );
+}
+
+#[test]
+fn signed_cutoff_preserves_the_limit_and_uses_a_strict_comparison_when_possible() {
+    let source = include_str!("../../tests/fixtures/signed-cutoff.kgr");
+    let (module, verified) = compile(&common::program_ok(source), OptLevel::Release);
+    let cutoff = |name| {
+        let (function, compact) = compiled_body(&module, &verified, name);
+        let strict = function
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|op| {
+                matches!(
+                    op,
+                    Instruction::Binary {
+                        op: BinaryOp::Lt,
+                        ..
+                    }
+                )
+            });
+        let bound = compact.iter().find_map(|op| match op.operands {
+            Operands::CompareBranchImm { imm, .. } => Some(imm),
+            _ => None,
+        });
+        (strict, bound)
+    };
+    let strict = cutoff("strict");
+    let inclusive = cutoff("inclusive");
+    let cancel = CancellationToken::default();
+    let linked = standard::engine(&cancel).link(verified, &cancel).unwrap();
+    let mut actor = linked.runtime(Default::default());
+    let maximum = linked.bind::<(i32,), bool>("maximum").unwrap();
+    let narrow = linked.bind::<(i8,), bool>("narrow").unwrap();
+    assert!(actor.call_with_cancel(narrow, (i8::MAX,), &cancel).unwrap());
+    for n in [i32::MIN, 1, 2, i32::MAX] {
+        assert!(actor.call_with_cancel(maximum, (n,), &cancel).unwrap());
+        for name in ["strict", "inclusive"] {
+            let test = linked.bind::<(i32,), i32>(name).unwrap();
+            assert_eq!(
+                actor.call_with_cancel(test, (n,), &cancel).unwrap(),
+                if n < 2 { n } else { 0 }
+            );
+        }
+    }
+    assert_eq!(strict, (true, Some(2)));
+    assert_eq!(inclusive, strict, "MIR strict predicate and Compact bound");
 }
 
 #[test]
@@ -242,7 +402,7 @@ fn checked_traps_calls_and_allocations_are_not_discarded() {
     for expression in [
         "2147483647 + 1",
         "1 / 0",
-        "1i8 << 8",
+        "1i8 << -1",
         "127i8 + 1i8",
         "18446744073709551615u64 + 1u64",
     ] {
@@ -582,7 +742,7 @@ fn compiler_options_apply_the_public_frontend_free_pass_pipeline() {
 fn folded_integers_respect_width_signedness_and_shift_rules() {
     for (source, expected) in [
         ("fn main() -> i8 { 126i8 + 1i8 }", Constant::I32(127)),
-        ("fn main() -> u8 { 255u8 << 1 }", Constant::I64(254)),
+        ("fn main() -> u8 { 255u8 << 9 }", Constant::I64(254)),
         ("fn main() -> i8 { -128i8 >> 7 }", Constant::I32(-1)),
         (
             "fn main() -> u64 { 18446744073709551614u64 + 1u64 }",

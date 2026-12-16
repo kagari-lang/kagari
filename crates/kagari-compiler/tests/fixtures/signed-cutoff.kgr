@@ -1,0 +1,23 @@
+pub fn strict(n: i32) -> i32 {
+    if n < 2 {
+        n
+    } else {
+        0
+    }
+}
+
+pub fn inclusive(n: i32) -> i32 {
+    if n <= 1 {
+        n
+    } else {
+        0
+    }
+}
+
+pub fn maximum(n: i32) -> bool {
+    n <= 2147483647
+}
+
+pub fn narrow(n: i8) -> bool {
+    n <= 127
+}
