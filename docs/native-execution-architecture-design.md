@@ -9,8 +9,12 @@ and [JIT ABI](spec/jit.md) describe the running system until the corresponding
 migrations land. The [product decisions](#product-decisions) govern the target.
 
 The [runtime workload plan](native-runtime-workloads-plan.md) tracks the
-separate Windows investigations, implementation boundaries and handoffs.
-This plan owns shared NA milestones and the final scorecard.
+workload experiments and platform evidence. Follow the [single-machine
+order](#na05-execution-order) below. NA owns shared contracts, interpreter
+and Cranelift JIT delivery, and the [JIT scorecard](#scorecard).
+[NA06](#na06-llvm-integration) protects existing LLVM consumers.
+[LA00–LA09](llvm-aot-design.md#implementation-and-evidence) own LLVM
+backend development and AOT acceptance independently.
 
 ## Final architecture
 
@@ -18,8 +22,9 @@ Kagari compiles the same verified program to an optimizing Cranelift JIT
 and an offline LLVM AOT image. Both execute synchronous functions and async
 state machines natively, including across compatible updates. The interpreter
 remains an independent execution engine, diagnostic oracle and explicit
-mixed-mode option. The [migration](#migration-and-acceptance) can deliver
-these capabilities in stages. Every row below must hold in the final product.
+mixed-mode option. This table describes the long-term product across
+both plans. The [migration table](#migration-and-acceptance) defines
+which outcomes gate NA. LLVM delivery follows the LA plan.
 
 | Required outcome | Evidence in the delivered system |
 | --- | --- |
@@ -255,6 +260,24 @@ selection. VM-only linking skips native projection. JIT and offline AOT
 build transient SSA from verified operations even with all source stripped.
 Keep direct MIR input experimental.
 
+**Classify a miss before changing KBC.** Use the same stripped product
+with expansion enabled and disabled. Compare the first differing decision
+with the [proof owner](#semantic-facts-and-proof-ownership) and the work
+that actually survives. Record the following distinction in the owning step.
+
+| Finding | First action | Evidence for closing the issue |
+| --- | --- | --- |
+| The fact still follows from the verified operations | Repair the producer or consumer. Follow definitions through joins, copies and equivalent encodings. | The transformed pair recovers the same fact and removes the intended work. A conflicting definition keeps the check. |
+| The target or effect depends on the installed code | Bind it at installation or guard the selected target. Keep the ordinary edge on a miss. | Replacing only a dependency invalidates the affected assumption. An unrelated update preserves it. |
+| A known fact survives but code selection discards its benefit | Inspect admission, expansion, layout and final code separately. | Vary the budget or unrelated code. Preserve the legal surviving route and measure its cost. |
+| The executable cannot express the required value or transfer | Change the owning contract with its verifier and consumers, as in [VL2](value-layout-design.md#vl2-small-groups-through-real-calls). | Demonstrate correct transport across a real call with substitution and expansion disabled. |
+
+A proposed hint must identify the precise pre-emission fact and show
+why it cannot be recovered reliably or cheaply. Reject a claim based
+only on lost temporary names, a missed optimization or an absent profile.
+Separate a change to executable semantics or layout from an experiment
+that merely saves analysis time.
+
 OpenJDK 21u C2 updates its [value mapping during parsing](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/opto/parse2.cpp#L1695-L1702)
 and [merges incoming definitions](https://github.com/openjdk/jdk21u/blob/master/src/hotspot/share/opto/parse1.cpp#L1802-L1826).
 Kagari already has typed local and outgoing banks. Its [join resolver](../crates/kagari-bytecode/src/native/ssa/joins.rs)
@@ -270,6 +293,10 @@ material gap. Include compressed bytes, decoding, verification including
 correspondence, peak memory, projection, linking and code generation.
 Charge any reconstruction needed to check agreement. Two valid graphs and
 matching hashes alone cannot establish equivalent effects or failures.
+Keep Compact authoritative. A missing hint must leave the checked path
+usable. Never trust contradictory metadata or let a hint authorize an
+otherwise invalid product. Record the measured decision here before
+proposing a format change.
 
 ## Product decisions
 
@@ -754,10 +781,11 @@ Eligible synchronous helpers can already execute natively. Record this as
 mixed execution. An interpreted state machine calling a compiled helper
 does not satisfy native async acceptance.
 
-**NA08 delivery and NA09 acceptance.** Both Cranelift JIT and LLVM AOT must compile
-async state machines, including async functions, blocks and closure bodies.
-Lower verified entry, await and resume operations once in the shared
-compiler. Runtime retains the [driver](../crates/kagari-runtime/src/vm/driver.rs),
+**NA08 delivery and NA09 acceptance.** Define the shared continuation
+contract and compile async functions, blocks and closure bodies with
+Cranelift JIT. Lower verified entry, await and resume operations once in
+the shared compiler. LA owns [LLVM entry and resume emission](llvm-aot-design.md#compiled-async-state-machines).
+Runtime retains the [driver](../crates/kagari-runtime/src/vm/driver.rs),
 ready queue, wakeups, task ownership and [parked state](../crates/kagari-runtime/src/vm/parking.rs).
 Keep ordinary synchronous calls free of a suspension protocol.
 
@@ -775,13 +803,12 @@ Keep ordinary synchronous calls free of a suspension protocol.
   owned resources exactly once on completion, cancellation or failure.
 
 **Acceptance.** Use [the interpreter contract](spec/execution.md#owned-interpreter-driving)
-as the oracle. For each backend prove actual compiled entry and resume PCs
+as the oracle. Prove actual Cranelift JIT entry and resume PCs
 on stripped input, with a ready await, multiple real suspensions, forced
 GC while parked, external wakeup, failure and cancellation. Check a v1
 Future resumed after v2 adoption calls the v2 helper without replaying a
-pre-await write. Cover Static AOT without updates and Reloadable AOT with
-the old library kept alive until retirement. Compare completion, ordering,
-roots, cleanup and actor reuse. Report fallback separately.
+pre-await write. Compare completion, ordering, roots, cleanup and actor
+reuse. Report fallback separately.
 
 ## Managed storage and collection
 
@@ -925,16 +952,11 @@ These probes establish no throughput result.
 These checkpoints take over the [JIT v2 review](jit-v2-architecture-design.md#acceptance-and-working-order).
 Keep its reference studies, interpreter regression, scalar staging cliff,
 retained dispatch gap and pending platform checks in scope.
-Keep [LLVM deployment](llvm-aot-design.md#implementation-and-evidence)
-as the owner of LA00–LA09 packaging, toolchain and loader acceptance.
-An LLVM scalar prototype can use the existing projection independently.
-Integrate the shared scalar input after NA01 and the managed contract after
-NA03. Keep one production verifier and one shared native input. Begin JIT
-performance work as soon as each path runs. The two backends can advance
-in parallel once their shared contracts exist. A delay in LLVM packaging
-does not block JIT optimization or the shared async lowering work.
-NA07 evaluates the synchronous product, NA08 delivers compiled async
-state machines and NA09 rechecks the integrated product.
+Keep one production verifier and one shared native input. Check affected
+LLVM consumers as contracts change under [NA06](#na06-llvm-integration).
+[LA00–LA09](llvm-aot-design.md#implementation-and-evidence) can progress
+independently. No new LLVM capability, packaging milestone or AOT
+performance result is a prerequisite for NA acceptance.
 Land D07 and D14 as independent semantic changes before optimizing the
 affected operations. Refresh controls on both sides of each comparison.
 Keep changes in language behavior separate from backend performance.
@@ -946,11 +968,42 @@ Keep changes in language behavior separate from backend performance.
 | NA02 | Remove frame quotas and move precise private counts to diagnostics in separate changes. Deliver private scalar calls with native argument passing and separate platform helpers. | Migrate specs, SDK and consumers together. Exercise real storage exhaustion, machine stack, reentry, recursion, cancellation and retained selection. Check 26/27 and 128/129 against an unchanged interpreter storage layout. Measure counters separately from ABI changes. Inspect surviving recursive and wide calls for interpreter staging and per-call version checks. Keep managed handoff intact. |
 | NA03 | Introduce managed calls, precise shadow roots, code leases, fault metadata and mixed-stack transitions. | Pass the handoff case, Host panic and reentry, forced GC, diagnostic capture, v1/v2 closures, stored interfaces, queued and parked work. Demonstrate private managed calls and [cold retained calls](#native-routes-after-adoption) without per-call interpreter publication or Runtime dispatch for pure native edges. Remove superseded frame machinery on these paths. |
 | NA04 | Lower proven field, array, callable and interface accesses. Simplify the shared reservation leaf before selective bitmap or cursor experiments. | Check [D03](#d03-field-stability) with all-`val` and mixed structs, alias writes, distinct identities, Host retention, mixed sizes, page boundaries, holes, tiny quotas and collection. Recheck allocation after publication. Compare Storage, Havlak, CD and allocation kernels including pause and memory costs. |
-| NA05 | Repair [tiered publication](#na05-p0-tiered-jit-publication) at P0. Deliver [NA05-A through E](#na05-shared-optimization-and-interpreter-acceptance) alongside native inlining, devirtualization, loop optimization and scalar replacement. Rebind hot retained JIT code. | Demonstrate reduced VM work with JIT off. Change a pure helper to one that collects and verify roots and effects. Compare surviving and expanded calls, checked and wrapping kernels, `map_std`, `vec_std`, `vec_each` and `vec_iter`. Check identity, side effects, trap order and code growth. Inspect emitted code for eliminated dispatch, allocations and checks. Retire duplicate proof paths after migrating all consumers, including the interpreter. |
-| NA06 | Integrate LLVM with shared contracts and precise roots. | Stress shadow roots. Compare physical maps only if justified. Inspect final machine bounds and adapters per target. Demonstrate actual compiler-free Static and Reloadable execution under the relevant LA gates, including native retained calls, mixed fallback and unload. |
-| NA07 | Close synchronous gaps against the final native model. Optimize current and retained code and remove temporary synchronous bridges. | Run the synchronous scorecard and sustained ticks. Meet the JIT [reload budgets](#hot-reload-acceptance) and first AWFY milestone. Report mixed async execution explicitly. Carry every remaining performance miss into NA09 with a measured cause or open hypothesis. |
-| NA08 | Deliver [async native lowering](#async-native-lowering) for Cranelift JIT and LLVM AOT on the shared continuation contract. | Prove native entry and resume on both backends, including stripped input, real suspension, collection, cancellation, failure and v1/v2 resumption with current native callees. Verify no suspension bookkeeping appears on ordinary synchronous edges. |
-| NA09 | Meet final performance and coverage requirements on the integrated product. Remove remaining migration bridges and obsolete paths. | Recheck the scorecard, [multi-update server run](#sustained-server-run), semantics, target ABI, mixed stacks, AOT deployment and retirement. Resolve regressions and obtain required independent and CI evidence before closing the plan. |
+| NA05 | Follow the [execution order](#na05-execution-order). Establish efficient surviving calls and shared proofs before tuning expansion. Keep [tiered publication](#na05-p0-tiered-jit-publication) and retained binding controls. | Demonstrate reduced VM work with JIT off. Change a pure helper to one that collects and verify roots and effects. Compare surviving and expanded calls, checked and wrapping kernels, `map_std`, `vec_std`, `vec_each` and `vec_iter`. Check identity, side effects, trap order and code growth. Inspect emitted code for eliminated dispatch, allocations and checks. Retire duplicate proof paths after migrating all consumers, including the interpreter. |
+| NA06 | [Integrate existing LLVM consumers](#na06-llvm-integration) with shared contracts. | Check source and stripped input, proof reuse, layouts, precise roots, call and fault handoff on supported paths. Preserve checked fallback and rejection. |
+| NA07 | Close synchronous Cranelift JIT gaps for current and retained code. Remove temporary synchronous bridges. | Run the synchronous scorecard and sustained ticks. Meet the JIT [reload budgets](#hot-reload-acceptance) and first AWFY milestone. Report mixed async execution explicitly. Carry every remaining performance miss into NA09 with a measured cause or open hypothesis. |
+| NA08 | Define shared continuations and deliver [Cranelift JIT async lowering](#async-native-lowering). | Prove native entry and resume on stripped input through real suspension, collection, cancellation, failure and v1/v2 adoption with current native callees. Keep synchronous edges free of suspension bookkeeping. |
+| NA09 | Accept the integrated interpreter and Cranelift JIT. Retire migration bridges and obsolete paths. | Recheck the scorecard, [multi-update server run](#sustained-server-run), semantics, target ABI, mixed stacks, code retirement and affected NA06 contracts. Obtain independent and CI evidence under [closing the plan](#closing-the-plan). |
+
+### NA06 LLVM integration
+
+Keep the existing LLVM producer working as shared contracts evolve.
+Use the [implemented LA paths](llvm-aot-design.md#implementation-and-evidence)
+as the baseline. A change that breaks an already supported path blocks
+the responsible NA checkpoint. Record missing LLVM features under LA.
+Do not add placeholder interfaces for future lowering.
+
+- **Input and analysis.** Trace source and stripped KBC through the same
+  verifier and `NativeSsa` projection. Share call targets, effects, alias
+  and range facts with their validity conditions. The [LLVM planner](../crates/kagari-codegen-llvm/src/plan.rs)
+  consumes checked facts independently of JIT expansion choices. Keep
+  private calling conventions and machine locations backend-specific.
+- **Runtime and layout.** Recheck affected scalar calls, managed handoff,
+  fields and arrays against the same linked VL decisions. Preserve live
+  roots, exact fault PCs, committed writes and cleanup. For a shape
+  outside existing coverage, verify the permitted fallback or required
+  rejection. Never count an interpreted path as native execution.
+- **Exit.** Compare supported coverage before and after the shared change.
+  For example, the [stripped checked-add control](../crates/kagari/tests/compact_jit/scalar_cfg.rs)
+  must keep the overflow check on the changed input and eliminate it
+  on the three proven inputs in both projections. For a changed root
+  contract, use the [existing managed handoff](llvm-aot-design.md#la04-effect-handoff-in-published-frames)
+  and its failure controls. Distinguish IR, object and actual execution
+  evidence. Keep required platform regressions open until verified.
+
+LA owns additional instruction and ABI coverage, target linking, LLVM
+optimization, Static and Reloadable deployment, library retirement and
+compiled async execution. Keep their evidence and outstanding work in
+the [LLVM plan](llvm-aot-design.md#implementation-and-evidence).
 
 ### NA00 baseline and attribution
 
@@ -3263,7 +3316,7 @@ Only script and stateful transitions and adapter calls carry origins.
 Total recurrence workers and stateless leaves need no safepoints.
 Keep explicit trap statuses. Instruction origins inside expanded
 regions, physical roots and native segment transitions remain open.
-AOT needs addresses after final linking in NA06.
+LA owns AOT address resolution after final linking.
 
 ### NA03 pending caller roots
 
@@ -4402,7 +4455,7 @@ class word. No unused credit or extra backing. Keep the reservation
 and Host guards for shared bodies. A distinct general entry never
 receives the callback. Compile it directly to the window effect.
 Discard generated images with the old invocation layout. Physical
-offsets are unsuitable for portable AOT. NA06 owns target linking.
+offsets are unsuitable for portable AOT. The LA plan owns target linking.
 
 **Where to emit it.** Same checked full AWFY and escape protocols
 against `baba14eab`. Copying the sequence into expanded calls gave
@@ -6366,7 +6419,7 @@ with its rollback, reentry and quota rules.
 
 ### NA05 shared optimization and interpreter acceptance
 
-**Local integration, 2026-12-17.** Baseline `777a453cf`. The three P0
+**Local integration, 2026-12-17.** Baseline `777a453cf`. The first three P0
 repairs have reproductions and local controls. See [stability checks](#na05-optimization-stability)
 and the [integrated screen](#na05-e-workload-and-regression-acceptance)
 for the limits of that evidence. Native expansion retains [private struct
@@ -6380,7 +6433,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Forwarded binding controls landed. Shared range, field and recursive cutoff controls are in place. |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Forwarded binding controls landed. Next P0 is the [native call protocol](#na05-c-p0-native-call-protocol). Pass its no-inlining checks with E before [JIT inline budget allocation](#na05-c-jit-inline-budget-allocation). |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6388,6 +6441,70 @@ Apply the [fast path review](#na05-fast-path-review) within A–E.
 Keep Compact as the only executable KBC representation. Reuse MIR,
 verified Compact facts and the existing native SSA projection. C defines
 the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
+
+#### NA05 execution order
+
+**Single machine, 2026-12-17.** Work from the integrated tree in the
+order below. A–E identify owners. E runs at each checkpoint. Start with
+the first failing control, keep the other variables fixed and record
+the result before moving on. Run timed processes serially without
+concurrent builds or tracing. Keep historical Windows results separate.
+
+1. **P0 — surviving calls.** Run the [four preparation modes](#na05-c-p0-native-call-protocol)
+   on identical stripped KBC. Start with a direct call, then a forwarded
+   closure and an interface. Trace the actual transfer before changing
+   the protocol. On each eligible hit require 50,003 transfers for 50,003
+   iterations, zero Runtime dispatches and zero interpreted entries at
+   that edge with both substitutions disabled. Verify the misses and
+   the matched called-CLIF limit separately. Keep the two budgets fixed.
+2. **P0 — shared analysis and binding.** Use the [proof owners](#scope-of-the-shared-optimizer)
+   for target selection, read and write effects, aliasing, escape,
+   range and invalidation. Require the [field control](#na05-c-shared-call-effects-and-binding)
+   to read once across the pure call and observe both values after a
+   write through an alias. Check actual VM and native work with stripped
+   input. Enforce [fixed infrastructure](#fixed-infrastructure-across-updates)
+   before relying on library implementations. Check both ordinary calls
+   and calls from retained closures and resumed frames. Both P0 exits
+   block NA05 acceptance.
+3. **P1 — [VL1](value-layout-design.md#vl1-direct-managed-payloads).**
+   Establish one linked decision for direct managed payloads. Reproduce
+   and eliminate per-value wrappers for eligible Buffer and user enum
+   cases. Retain the one-word ABI and verify the fallback and GC controls.
+4. **P1 — [W2 iteration](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source).**
+   Reproduce DeltaBlue and an independent game loop. Eliminate cursor,
+   tuple and interface work on eligible integer ranges. Keep endpoint
+   order, zero trips, inclusive maxima and custom iteration. Where proof
+   arrives only at binding, leave the protocol in Compact. Recheck W4
+   separately with cancellation enabled before extending that route.
+5. **P1 — [VL2](value-layout-design.md#vl2-small-groups-through-real-calls).**
+   Start with a wide Option across an ordinary and a generic call.
+   Require zero wrapper growth without inlining, independent decoding,
+   precise roots and correct fallback. Recheck P0 on the new call shape.
+6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
+   Measure the work saved over the surviving route. Compare ordering at
+   128 before varying the cap. Keep the current policy if no candidate
+   passes the independent workload and regression checks.
+7. **P2 — [VL3 then VL4](value-layout-design.md#delivery-sequence).**
+   Revisit [W5](native-runtime-workloads-plan.md#w5-materialize-escaping-keys-once)
+   with shared escape proofs. Check zero materializations on the rejected
+   path and one identity on the escaping path. Then measure persistent
+   element bytes, root scans and allocation slopes. Apply the layout
+   plan's [measurement gates](value-layout-design.md#measurement-gates).
+8. **P2 — remaining allocation and GC costs.** Recount necessary
+   allocations, slow reservations, collections and retained bytes after
+   elimination. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
+   before changing constructors. Keep W3's production settings until
+   matched evidence justifies a change. W6 remains an NA07 study.
+
+Run [NA06 regression checks](#na06-llvm-integration) on affected shared
+contracts. Track unavailable platform checks at their owner. LA owns
+new LLVM deployment evidence.
+The order above schedules work across plans. VL1–VL4 retain their own
+exits and combined NA09 acceptance. The [scorecard](#scorecard) governs
+NA07 synchronous and NA09 final results. Keep the tiered Host budget and
+CLI follow-up separate from eager JIT attribution.
+
+#### Towers reconstruction baseline
 
 **Why investigate.** In [Towers](../benchmarks/suites/awfy/micro/towers.kgr),
 `pop_disk_from` reads an option, updates the pile, clears the disk link and
@@ -6889,6 +7006,31 @@ owner release with [tiered integration tests](../crates/kagari/tests/compact_jit
 Show retained space scales with indexed bodies, installed code and live
 changes. Report cold start, foreground latency, native coverage and
 cross-batch throughput. A faster already-compiled function cannot close P0.
+
+**Queued follow-up, 2026-12-16. Host budgets and run modes.** The
+[SDK](../crates/kagari/src/engine.rs) already offers background JIT.
+The [worker](../crates/kagari-runtime/src/compact/jit/tier.rs) fixes
+text and table limits at 8 MiB each per tiered product. The
+[CLI](../crates/kagari-cli/src/compact.rs) currently requests eager
+preparation with a required entry for `--jit`.
+
+- Expose separate text and table byte limits on the Engine before linking.
+  Document defaults, units, zero handling and exhaustion diagnostics.
+  Evaluate a shared Engine ceiling across linked programs and reloads.
+  Two live versions can each consume a full per-product allowance.
+  Count shared allocations once and release charges with the final owner.
+  Report executable page rounding, pinned old pages and compiler scratch
+  separately before promising a total memory bound. Test a small configured
+  limit, fallback, continued use of admitted code and release after reload.
+- Replace the [run flag](../crates/kagari-cli/src/args.rs) with one mode
+  carried through source, project and stripped KBC execution. Proposed
+  syntax is `kg run --jit=off|eager|tiered`. Default to `off` (interpreter).
+  Keep required-entry checks for `eager`. For `tiered`, use
+  `with_tiered_jit` without `require_jit_entry`, which forces eager linking.
+  Check that cold calls can interpret and later calls can enter published
+  code. A single long invocation need not switch tiers. Test actual routes,
+  invalid modes, builds without JIT and conflicts with `--aot`. Update CLI
+  help and the [JIT spec](spec/jit.md) at implementation.
 
 **Mixed execution, separate control.** [VM dispatch](../crates/kagari-runtime/src/vm/dispatch.rs)
 formerly suppressed verified substitutions in an interpreted caller after
@@ -7409,6 +7551,150 @@ assumptions explicit. Check both surviving and expanded calls. Remove a
 duplicate analysis only after all its consumers have migrated and negative
 cases still reach the intended checked path.
 
+##### NA05-C P0 Native call protocol
+
+**Open, 2026-12-17.** Block inline budget tuning and NA05 acceptance on
+this checkpoint. In `apply(f, x)`, an unexpanded caller may enter compiled
+`apply` directly while each invocation of `f` still crosses Runtime. The
+historical 8/9 closure cliff had zero interpreted entries on both sides.
+Reproduce the current surviving edges before changing them. Distinguish
+missing compiled bodies, Runtime-mediated native calls, private machine
+calls and eliminated calls at each site. Keep eager compilation coverage
+independent of specialization. A required entry checks only that entry.
+
+**Protocol.** [HotSpot 25 C2](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/doCall.cpp#L272-L370)
+can generate a guarded call with a virtual miss and retain direct or
+virtual calls when inlining fails. Kagari must keep the original call
+available before effects and cannot rely on JVM frame deoptimization.
+Extend the existing [private ABI](#entry-and-private-calls) in this order.
+
+1. Keep verified PC, evaluated inputs, result home, target evidence and
+   effects available through [projection](../crates/kagari-bytecode/src/native/jit/substitute.rs).
+   Plan the legal surviving route independently of spending either budget.
+   Reuse [machine admission](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+   and recompute frame exposure and stack bounds over the final surviving
+   graph. Use a direct private call for a compatible exact local target.
+   Reserve unframed paths only with a finite proof. Keep checked framed
+   calls for roots, collecting descendants and recursive edges where legal.
+2. For a forwarded closure, first check whether the existing
+   [guarded machine arms](../crates/kagari-codegen-cranelift/src/jit/compact/lower/direct.rs)
+   can consume the live tag and captures in the receiving body. For an
+   interface, resolve the receiver view and method slot. Where a measured
+   gap remains, bind a compatible typed indirect entry through the owning
+   installation. Validate signature, layout, lease, generation and capacity.
+   Ordinary calls follow current bindings. Closures keep their defining
+   body and captures. Never bake a caller's prediction into a shared callee.
+   Reuse the binding directory where its ABI fits. No per-site clone tree.
+3. Preserve the [ordinary call](../crates/kagari-runtime/src/vm/jit/call.rs)
+   on a guard miss, incompatible ABI, unavailable body or required Runtime
+   service. Classify each miss. Do not charge Host work or GC helpers as
+   script dispatch. Admit before effects using the staged arguments once.
+   Preserve polls, logical depth, root publication and cleanup, exact
+   caller/callee fault PCs and committed writes. Never restart a callee
+   after entry. Keep mixed execution and observation available.
+
+**No-inlining experiment under [E](#na05-e-workload-and-regression-acceptance).**
+Add diagnostic preparation controls to the same eager Cranelift pipeline.
+Run normal, summary substitution off, region expansion off and both off.
+Disable full and partial expansion explicitly, including zero-growth cases.
+Keep SSA, target discovery, dispatch guards, ordinary calls, checks and
+backend optimization identical where applicable. `CallPolicy::Canonical`
+alone also changes target indexing. A zero growth cap still permits free
+expansions. Neither isolates the protocol. Reject a folded or tail-restarted
+edge as evidence for a surviving call.
+
+- Start with the same stripped checked KBC before and after each repair.
+  Use 50,003 iterations of direct scalar and managed helpers, exact and
+  forwarded captures, and stable and alternating interface receivers.
+  Include the existing 1/8/9 and 128/129 reordered controls, a collection
+  callback and a game tick. Reuse controls where possible. Pair an unseen
+  receiver with a guard miss, replace a pure target with a collecting writer
+  and exercise retained callers, cancellation, low stack and traps.
+- In a separate diagnostic run inspect the actual loop call and callee
+  in CLIF and machine code. Correlate wire and PC with physical entries,
+  Runtime transitions by reason, interpreted entries and helper calls.
+  For one eligible call per iteration require 50,003 actual transfers
+  at that edge, zero interpreted entries and zero Runtime dispatches on
+  proven hits after warmup. Account for wrappers separately. Assert the
+  expected miss, result, effects and cleanup on negative controls.
+  Gate CI on these facts, keeping elapsed time off shared runners.
+- On dedicated hardware alternate fresh unobserved Release processes.
+  Report paired ratios and ranges, ns per iteration, preparation, text
+  bytes and peak memory. Compare both-off before/after and against normal
+  to quantify dependence on inlining. Compare surviving edges with the
+  fastest equivalent **called** hand-CLIF control, matching direct or
+  indirect transfer, work and checks under [JIT isolation](../benchmarks/README.md#jit-isolation-controls).
+  Apply the [scorecard](#scorecard) ceiling of 1.25× for matched ordinary
+  calls. List unmatched managed costs and unresolved regressions separately.
+  Confirm normal production routes independently. Keep failed, ambiguous
+  or unmeasured required cases open. Record the first expensive transition
+  and its owner before reconsidering budgets.
+
+##### NA05-C JIT inline budget allocation
+
+**Queued after the [native call P0](#na05-c-p0-native-call-protocol).**
+Keep 128 as the provisional per-caller limit.
+`b96e6d6da` introduced it for read-only regions. [Growth accounting](#na02-scalar-expansion-ownership)
+now credits the replaced call and first return. The unit estimates projected
+growth. No recorded sweep establishes 128 as optimal. The 128/129 test
+exercises placement sensitivity. The 8/9 receiver limit is independent.
+
+The [Cranelift planner](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+tries forwarded bindings first, then other complete regions in traversal
+order. A cold callback can still displace a hot arithmetic call, or another
+callback. Reproduce both before changing policy. Keep exact target discovery
+in shared analysis. A rejected expansion must preserve every independently
+valid direct edge and proof. Never export caller-only bindings into the
+generic callee. Keep guarded misses and ordinary reload selection intact.
+
+**Allocation experiment.** [OpenJDK 21 C2](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/bytecodeInfo.cpp#L147-L180)
+uses call-site frequency to vary size thresholds and separately checks
+[graph size and recursion](https://github.com/openjdk/jdk/blob/jdk-21%2B35/src/hotspot/share/opto/bytecodeInfo.cpp#L340-L450).
+Kagari eager compilation often has no profile. Test the following policy
+locally in the planner, keeping KBC and the VM unchanged.
+
+1. Collect legal complete regions before spending growth. Bound discovery
+   work separately, including rejected candidates. Keep stack, GC, poll,
+   trap and dependency checks mandatory. Charge nested work and guards
+   once per emitted copy. Partial paths use the same remaining allowance.
+2. Rank by estimated executions times work saved over the surviving route,
+   divided by `max(1, net growth)`. Estimate Runtime transfers, machine
+   calls, checks and allocations actually removable. Record assumptions
+   and calibrate against isolated controls. Give no bonus for closure syntax.
+   Use loop context as a weak static estimate. Only use measured frequencies
+   tied to the same caller, site and binding generation. Function entry
+   counts alone cannot distinguish two sites. Fall back on missing or stale data.
+3. Break ties deterministically by lower growth then site and target.
+   Recheck overlapping benefits before committing. Skip an oversized
+   candidate and continue. Never refund shrinking regions into extra budget.
+   Extend the existing remarks with estimated benefit, evidence, cost,
+   rank, rejection reason and final surviving route.
+
+**Acceptance under [E](#na05-e-workload-and-regression-acceptance).**
+
+- Extend the [SDK boundary control](../crates/kagari/tests/compact_jit/fields.rs)
+  with competing hot and cold sites, reverse their order and swap which
+  runs frequently. Include a cold loop, two forwarded calls and an
+  oversized candidate followed by a small one. Where evidence distinguishes
+  the winner, require the same useful work reduction in either order.
+  With indistinguishable sites report sensitivity. Check results, faults,
+  reload and cancellation independently of remarks. Count surviving Runtime
+  and private calls separately. Gate CI on behavior and work.
+- First hold 128 fixed and compare the current two passes with ranked
+  selection. Then freeze the policy and sweep the region limit at 64/128/256
+  with the separate projection limit fixed. Reuse the P0 disabled controls.
+  Use identical stripped inputs, binding and compiler
+  options. Include callback, ordinary scalar, collection and game workloads.
+  Reserve independent workloads for validation. Follow [paired measurement](#na05-optimization-stability)
+  with diagnostics off. Report per-case variation, planning and total JIT
+  time, peak memory, emitted bytes and warm execution.
+- Set acceptable compile, space and per-case regression limits before timing.
+  Prefer the smallest cap within those limits whose warm results are
+  indistinguishable from the best feasible cap within a predeclared margin.
+  Require repeatable gains beyond the motivating case before replacing the
+  two passes. Remove the superseded ordering on adoption. Otherwise keep
+  the baseline and record inconclusive results or remaining cliffs here.
+
 #### NA05-D Guarded VM inlining
 
 After A–C, measure surviving calls against the current [VM substitutions](../crates/kagari-runtime/src/code/inline.rs)
@@ -7482,6 +7768,28 @@ Clippy and diff checks passed locally.
 Run the [automated stability checks](#na05-optimization-stability) for
 each repair. The results below are diagnostic baselines. They do not
 establish automated coverage.
+
+**Checkpoint decision.** In the owning step record the input pair,
+negative control, independent application, [first lost fact](#compact-and-ssa-reconstruction),
+changed work, cost and disposition. Reject incorrect behavior or loss
+of a required work invariant in CI regardless of timing. On dedicated
+hardware investigate a repeatable slowdown above 5% on an unrelated
+JIT route or a matched variant. This is an investigation threshold.
+Keep stricter [scorecard](#scorecard), reload and layout gates. A
+reproducible cliff blocks adoption until resolved. Treat a noisy or
+single-round result as a screen. Revert a candidate that moves cost
+into a different application and keep its counterexample here.
+
+Use [three-way controls](../benchmarks/suites/awfy/go/README.md#comparison-protocol)
+to select investigations. DeltaBlue exercises surviving callbacks and
+iteration, Havlak tests wrapper and collection pressure, JSON tests
+substring copies and calls, and Storage tests necessary allocations.
+Check CD for partial escape and Towers for residual field and enum work.
+Keep unchanged official inputs and an independent game tick. Reproduce
+the rejected cold-division experiment below before changing global
+optimization selection. Report checked and wrapping, fixed and live,
+JIT and any available LLVM evidence separately. Never infer a regression
+by comparing a quick round with a different warmup protocol.
 
 **Integrated checked screen, 2026-12-17.** Run `uv run python scripts/bench.py run awfy --full --engines vm,jit,java-jit --overflow-checks on`
 at `f22aeb48f` (only documentation dirty). Same M1 Max and Release
@@ -7841,7 +8149,7 @@ untimed run with normal private dispatch when observation changes it.
 | Fields, loops and abstractions | Stable `val` chains, aliased `var` writes, equal and unequal extents, zero trips, late array replacement and checked failure after a committed prefix. Compare concrete, generic, closure, interface and collection forms against equivalent direct work. |
 | Allocation and roots | Compare nonescaping and escaping objects, mixed size classes, tight quotas, rollover, rollback and reused holes. Force GC during argument evaluation, nested calls, Host reentry and return. Verify subsequent actor reuse. |
 | Host and reload | Separate unused registration, active loans, past use, revoked handles and actual Host callbacks. Run retained and fresh closures, interfaces, queued calls and resumed tasks after repeated updates. Check code release after the last owner drops. |
-| Native async and deployment | Distinguish ready, cold, parked and resumed work. Trace the async body itself and each executed resume target. Validate source-free JIT, Static and Reloadable AOT, real library load and unload, and allowed mixed routes separately. |
+| Native async execution | Distinguish ready, cold, parked and resumed work. Trace the async body itself and each executed resume target on stripped JIT input. Report mixed routes separately. |
 
 ### Scorecard
 
@@ -7878,7 +8186,7 @@ cannot establish an absolute theoretical ceiling.
 | Production JIT vs equivalent hand-written Cranelift | Geometric mean ≤1.10×. Compute ≤1.05×, branches and proven fields ≤1.10×, arrays ≤1.15×, surviving calls ≤1.25× and recursion ≤1.30×. Match widths, work, checks and call shape. List unmatched managed costs separately. |
 | Full checked AWFY vs warmed HotSpot | NA07 micro / macro / overall ≤1.30× / 1.80× / 1.50×. Track ≤1.30× overall on the way to **NA09 ≤1.20× overall across all 14 cases**. Retain the group bounds. Parity remains the ambition. |
 | Stability | Keep unrelated hot routes stable across 16, 32 and 128 boundaries with cold and rare arms. Unused Host registration ≤1.10× its matched control. Apply the separate [reload budgets](#hot-reload-acceptance). Investigate repeatable interpreter increases above 3% overall or 5% individually. |
-| Go and LLVM | Repeat the [matched Go controls](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes) and document representation and arithmetic differences. Check [LLVM objectives](llvm-aot-design.md#performance-objectives) for Static and Reloadable separately. Report both against Go and warmed HotSpot where workloads match. LLVM results cannot satisfy a JIT gate. |
+| Go controls | Repeat the [matched Go controls](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes) and document representation and arithmetic differences. Score [LLVM performance](llvm-aot-design.md#performance-objectives) independently under LA. |
 
 Score the ordinary release JIT with normal collection and supported
 reload semantics, using the declared script overflow policy. Record any
@@ -7891,9 +8199,10 @@ a native result. Retain failed and unsupported rows as open evidence.
 
 These targets replace the earlier 1.10× current-code reload screen in
 this migration. NA00 freezes the matched workloads and sampling protocol.
-NA07 must meet the synchronous JIT rows. NA09 requires the integrated
-product, including native resumes and the LLVM comparison. Measure warm
-elapsed time per workload, separately per platform. Use the median of
+NA07 must meet the synchronous JIT rows. NA09 includes native JIT
+resumes. [LA performance objectives](llvm-aot-design.md#performance-objectives)
+own the separate LLVM comparisons. Measure warm elapsed time per workload
+and platform. Use the median of
 paired process ratios and report ranges. Keep the AWFY scoring rule above.
 
 | Warm work, numerator / denominator | Maximum ratio |
@@ -7904,10 +8213,8 @@ paired process ratios and report ranges. Keep the AWFY scoring rule above.
 | Current code after repeated updates / one update to the same final version | 1.05× |
 | Current code with many old computations live / equivalent fresh state | 1.05× |
 | Warm retained JIT handler / equivalent fresh handler | 1.20× |
-| Reloadable LLVM AOT / Static LLVM AOT, current business tick | 1.05× |
 
-Apply the three current-code update and retention comparisons to both
-reloadable producers. Match inputs, executed work, results, safety policy,
+Match inputs, executed work, results, safety policy,
 Scratch strategy, actor count and live state size. Update an unrelated
 body for the unchanged control. For the retained comparison keep the
 handler's work identical while replacing its ordinary callee. Check the
@@ -7920,7 +8227,7 @@ target. Count native entries, surviving calls and Runtime transfers in
 a separate run that preserves the measured dispatch choices. Inspect
 generated calls when observation changes them. A pure native loop that
 returns to Runtime for every retained call fails even if both ends are
-compiled. For cold paths and offline retained calls report ns per
+compiled. For cold paths and retained calls report ns per
 surviving call and whole-handler latency against the same work. The
 JIT target applies even if the general route needs no specialization.
 
@@ -7935,8 +8242,9 @@ JIT target applies even if the general route needs no specialization.
    once-only effects. Repeat updates at a fixed live workload and compare
    with a matched run without publication.
 3. Release owners in stages, collect and verify retirement of roots,
-   type environments, specialized code and libraries after the last real
-   dependency ends. Account for any remaining layout or provider leases.
+   type environments and specialized code after the last real dependency
+   ends. Account for any remaining layout or provider leases. LA repeats
+   this control with library retirement for Reloadable AOT.
 
 Record workload sizes, duration, sample counts and update cadence. Split
 preparation, publication, per-actor adoption and first tick from warm
@@ -7956,21 +8264,24 @@ An explanation diagnoses the gap. The failed target stays open until
 met or explicitly revised by the user. Keep the original baseline and
 decision visible if a method or target changes.
 
-Complete NA09 only when all of the following hold together on the final
-implementation. Reuse still-valid evidence for unchanged paths. Repeat
-affected measurements after any change to shared lowering, register use,
-allocation, root publication or deployment that could alter the result.
+Complete NA09 when the following hold together for the interpreter and
+Cranelift JIT. Reuse still-valid evidence for unchanged paths. Repeat
+affected measurements after changes to shared lowering, register use,
+allocation, root publication or code installation.
 
 - The [NA05 interpreter evidence](#na05-shared-optimization-and-interpreter-acceptance)
   holds with JIT off on the integrated product.
-- All required native routes, including retained code and both async
-  producers, execute correctly. No synchronous bridge or duplicate
+- Required JIT routes, including retained code and compiled async entry
+  and resume, execute correctly. No synchronous bridge or duplicate
   production pipeline remains to perform migrated work.
-- The live JIT meets the hand-CLIF and full HotSpot gates. Both producers
-  meet their [reload budgets](#hot-reload-acceptance). Go controls,
-  LLVM deployment and performance, and sustained application results
-  have been independently reviewed. Resolve or explicitly adjudicate
-  regressions in preparation, footprint, pauses and tail latency.
+- The live JIT meets the hand-CLIF and full HotSpot targets and the
+  [reload budgets](#hot-reload-acceptance).
+  Go controls and sustained application results have been independently
+  reviewed. Resolve or explicitly adjudicate regressions in preparation,
+  footprint, pauses and tail latency.
+- [NA06](#na06-llvm-integration) shows no regression in existing LLVM
+  consumers of changed contracts. LA delivery and acceptance remain
+  independent when this plan closes.
 - Required platform and CI results are available. Missing, unstable,
   unsupported or unrun checks remain open. Record local passes and
   pending CI separately.

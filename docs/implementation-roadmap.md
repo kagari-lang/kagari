@@ -423,47 +423,48 @@ execution, the real Windows DLL and full CI remain separate gates.
 
 [Unified native execution](native-execution-architecture-design.md#migration-and-acceptance)
 owns the active NA00–NA09 migration and [NA00 controls](native-execution-architecture-design.md#na00-baseline-and-attribution).
-[LLVM deployment](llvm-aot-design.md#implementation-and-evidence) owns
-the LA00–LA09 toolchain, packaging and compiler-free loader gates. Keep the
-verified scalar prototype on the shared executable input for NA06.
+[NA06](native-execution-architecture-design.md#na06-llvm-integration)
+checks existing LLVM consumers of shared SSA, proofs, layouts and Runtime
+contracts. Regressions in supported paths block the affected change.
+[LA00–LA09](llvm-aot-design.md#implementation-and-evidence) independently
+own new LLVM lowering, optimization, async code generation, deployment,
+reload, retirement and AOT performance. NA can close before LA.
+
 [Call admission](native-execution-architecture-design.md#call-depth-and-storage)
 uses actual execution storage and machine stack capacity across the
 interpreter, JIT and AOT. Eliminated calls consume no extra Scratch.
 [D07 shift counts](native-execution-architecture-design.md#product-decisions)
 and [D14 compound assignment](native-execution-architecture-design.md#d14-compound-assignment)
 landed independently. [NA05 is active](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance).
-[Automated stability controls](native-execution-architecture-design.md#na05-optimization-stability)
-pair behavior and work assertions with opt-in MIR and JIT diagnostics.
-Keep elapsed-time comparisons on dedicated hardware.
-[Tiered JIT](native-execution-architecture-design.md#na05-p0-tiered-jit-publication)
-publishes incrementally and prioritizes resampled roots in bounded groups.
-The 17-root order control passed. Pressure probes covered 257 roots,
-compiler memory, executable mappings, DeltaBlue and Towers.
-MIR reachability before promotion (B) is in place. Exact forwarded
-closure identity now survives dispatch budgets (C). Guarded dynamic
-selection uses incoming arguments after SSA projection. Host and mixed eligibility are implemented.
-Linked unboxed enum construction (A) is implemented. Checked scalar
-reuse and comparison normalization (B) are implemented. Enum reconstruction now
-reuses unchanged returns, and guarded loop reads cover replacement on
-the backedge. Shared range, recursive cutoff and field controls (C)
-are implemented. Guarded scalar choices (D) are implemented. The
-[fast path review](native-execution-architecture-design.md#na05-fast-path-review)
-assigns Host eligibility to A and recursive bounds to B/C. A/B also cover
-nonallocating enum execution, MIR simplification and loop reads. NA05-C
-shares verified call effects and separates reusable proofs from backend
-expansion policy with NA06. [General value layout](#general-value-layout)
-owns eligibility and transport for additional shapes.
-Keep general VM inlining deferred.
-[NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
-records hash hit savings, the retained string array, the rejected
-Cranelift selector and the checked 14-case screen. On macOS ARM64 the
-JIT/HotSpot time ratio was 1.618× overall. Track the JSON VM cost across
-builds and cold-edge sensitivity in field update loops.
-Keep Compact as the sole KBC executable representation.
-Earlier retained-call, performance and platform gaps remain open. NA07 is a
-synchronous checkpoint. NA08 delivers [async native lowering](native-execution-architecture-design.md#async-native-lowering)
-for Cranelift JIT and LLVM AOT. NA09 requires the [integrated product](native-execution-architecture-design.md#closing-the-plan)
-to meet the [JIT scorecard](native-execution-architecture-design.md#scorecard),
+Follow the [single-machine execution order](native-execution-architecture-design.md#na05-execution-order).
+The first three P0 repairs cover tiered publication, MIR reachability
+and forwarded closures. Keep their [automated controls](native-execution-architecture-design.md#na05-optimization-stability).
+General VM inlining remains deferred after the guarded scalar choice.
+P0–P2 set priorities within NA05. VL and W identify the corresponding
+layout and workload steps.
+
+1. **P0 now.** Measure [surviving native calls](native-execution-architecture-design.md#na05-c-p0-native-call-protocol)
+   with summary substitution and region expansion independently disabled.
+   Then close shared effect, alias and [installation proofs](native-execution-architecture-design.md#fixed-infrastructure-across-updates).
+2. **P1.** Deliver [VL1](#general-value-layout), proven integer iteration,
+   then VL2 through actual calls. Evaluate [inline budgets](native-execution-architecture-design.md#na05-c-jit-inline-budget-allocation)
+   only against the measured cost of the surviving route.
+3. **P2.** Eliminate temporary aggregates, then improve persistent
+   storage. Measure remaining allocation and GC costs before changing
+   the shared heap.
+
+Apply [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
+at every step. Keep Compact authoritative. Classify [information loss](native-execution-architecture-design.md#compact-and-ssa-reconstruction)
+before considering extra KBC metadata. Carry the JSON VM and cold-edge
+field-loop regressions into the affected controls. Recheck shared
+contracts with NA06. Keep [Windows evidence](native-runtime-workloads-plan.md)
+separate from local results.
+
+Earlier retained-call, performance and platform gaps remain open.
+NA07 evaluates synchronous Cranelift JIT performance. NA08 delivers the
+[shared continuation contract and compiled JIT entry and resume](native-execution-architecture-design.md#async-native-lowering).
+NA09 verifies the [integrated interpreter and JIT](native-execution-architecture-design.md#closing-the-plan)
+and requires the [JIT scorecard](native-execution-architecture-design.md#scorecard),
 including ≤1.10× matched hand-CLIF and ≤1.20× warmed HotSpot across all
 14 checked AWFY workloads. Keep unresolved performance and coverage gaps
 in this migration until accepted.
@@ -3334,9 +3335,10 @@ checked fallback and independent source-free verification.
 Then deliver multi-component calls, temporary elimination and persistent
 layouts with compositional niches in the [specified order](value-layout-design.md#delivery-sequence).
 Share representation facts across VM, Cranelift and LLVM. NA05-A owns
-dispatch, B/C own shared optimization and NA06 owns LLVM integration.
-Keep current P0 work and the two-machine split intact. Recheck the combined
-product at NA09. The [measurement gates](value-layout-design.md#measurement-gates)
+dispatch, B/C own shared optimization and NA06 checks existing LLVM
+consumers. LA owns additional LLVM layout support.
+Follow the [single-machine sequence](native-execution-architecture-design.md#na05-execution-order).
+Recheck the combined product at NA09. The [measurement gates](value-layout-design.md#measurement-gates)
 require wrapper counts, retained storage, preparation and execution evidence.
 The historical model alone cannot close these steps.
 

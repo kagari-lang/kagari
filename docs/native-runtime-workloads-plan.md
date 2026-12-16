@@ -1,24 +1,25 @@
 # Native runtime workloads on Windows
 
-**Scope on 2026-12-16.** This work starts from `e804b5469` on
-`codex/na05-runtime-workloads`. The [native plan](native-execution-architecture-design.md)
-owns shared phases, semantics and acceptance. Record Windows progress here.
-The following split keeps two machines from changing the same optimizer.
+**Single-machine execution, 2026-12-17.** Follow the [native plan](native-execution-architecture-design.md#na05-execution-order)
+on the integrated tree. This document retains the Windows experiments
+from `e804b5469` onward. Reproduce relevant controls locally. Record
+the revision, platform and input hashes. Keep Windows-specific results
+pending until verified on that target. No second machine or branch is
+required to begin shared work.
 
-| Owner | Work and handoff |
+| Study | Next action in the shared sequence |
 | --- | --- |
-| Main branch (other machine) | Continue [NA05-A through E](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance) and NA06 in their existing order. This includes tiered publication, Host eligibility, enum execution, MIR reachability, loop proofs, closure selection, shared effects, guarded VM inlining, diagnostics and LLVM integration. |
-| Windows, independent | Start with W1, then W2 and W3. Own feature isolation, workload baselines, integer range source lowering within the agreed semantics, and heap reuse experiments. Keep probes under ignored `target/`. Do not change official workloads. |
-| Windows, coordinated | Collect W4 and W5 controls now. Integrate only after the relevant NA05-C facts land and ownership of the affected files is agreed. W6 is a later NA07 study. None of these blocks ongoing NA06 delivery. |
+| W1 | Reuse the build isolation and route checks. Refresh affected baselines on the measured product. |
+| W2 | After fixed infrastructure and VL1, test integer loops against the installed implementation. The Windows prototype remains diagnostic. |
+| W3 | Retain the existing heap decisions. Isolate Buffer wrappers at VL1. Repeat page and reservation measurements after VL3 and VL4. |
+| W4 | Compare cancellation on and off after the surviving-call and shared-effect controls. Keep required polls. |
+| W5 | Use the same escape and identity proofs as VL3. Keep one implementation in the existing shared optimizer. |
+| W6 | Evaluate young collection in NA07 only after remeasuring surviving work. |
 
-Before each checkpoint fetch main, compare changes since the common base and
-record the tested revision and input hashes. If the other machine has changed
-a shared owner, reuse its implementation and rerun the affected control.
-Record the reproducer and required fact here for the owner of shared
-MIR passes, Compact projection, call planning, Exec ABI, backend lowering or
-publication. Avoid a second implementation. Recheck the combined product
-under [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance).
-Neither branch can close a shared phase in isolation.
+Keep probes under ignored `target/` and official workloads unchanged.
+Run [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
+at each affected checkpoint. Apply [NA06](native-execution-architecture-design.md#na06-llvm-integration)
+to affected LLVM consumers within existing coverage.
 
 ## Evidence and decisions
 
@@ -550,9 +551,10 @@ unproven paths, including observable changes to allocation failure order,
 stack admission, roots, Host exposure or reload selection. Test an identity
 comparison, a writing callback and failure after committed effects.
 
-Share proofs between JIT and LLVM. Leave expansion budgets and physical
-calling conventions to each backend. Compare surviving calls, allocations,
-reserve traffic, code size and execution time separately. Avoid general
+Share proofs between JIT and LLVM. LA owns additional LLVM lowering.
+Leave expansion budgets and physical calling conventions to each backend.
+Compare surviving calls, allocations, reserve traffic, code size and
+execution time separately. Avoid general
 loop-carried virtual object reconstruction unless new evidence requires it.
 
 ## W6. Evaluate young collections in NA07

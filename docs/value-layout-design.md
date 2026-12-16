@@ -1,7 +1,7 @@
 # General value layout
 
-**Active design, 2026-12-16.** Start VL1 now. VL2–VL4 are the delivery
-sequence for existing values. The [roadmap](implementation-roadmap.md#general-value-layout)
+**Active design, 2026-12-17.** VL1 is the first layout step after the
+native P0 controls. VL2–VL4 follow for existing values. The [roadmap](implementation-roadmap.md#general-value-layout)
 owns activation. This plan replaces the deferred enum-only proposal.
 It defines target behavior for the implementation, with current behavior
 identified separately below. No new syntax, public Native API or collector
@@ -337,12 +337,19 @@ unpublished products. No per-field epoch checks or routine version bump.
 
 ## Delivery sequence
 
-VL1 is the current implementation step. VL2–VL4 are planned. None has
-passed production acceptance. The [native plan](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
-owns shared optimization, dispatch and backend integration. Keep its P0
-order. The Windows workload branch can collect independent controls
-immediately. Coordinate changes to shared owners before editing them on
-either machine. Each step below has one owner for the fact it introduces.
+No VL step has passed production acceptance. Follow the [single-machine
+execution order](native-execution-architecture-design.md#na05-execution-order).
+Close the surviving-call and shared binding controls before VL1. Check
+integer iteration after VL1 and before VL2. Reuse the no-inlining
+controls to validate VL2 before tuning expansion. Then run VL3 with
+the W5 escape controls and VL4 before reassessing heap costs.
+
+Keep layout eligibility, executable transport and temporary elimination
+separate. A missing binding proof keeps the fallback. A missing analysis
+belongs at the [proof owner](native-execution-architecture-design.md#semantic-facts-and-proof-ownership).
+VL2 may change checked operand or entry contracts where the value
+cannot cross a real call. It does not require a second executable IR
+or an SSA section. Record each change at the affected owner.
 
 ### VL1. Direct managed payloads
 
@@ -376,7 +383,8 @@ either machine. Each step below has one owner for the fact it introduces.
   grouped operands or entry contracts change.
 - **Exit.** Demonstrate zero wrapper growth on the non-inlined paths
   above, including source-free reload. Exercise interpreter, actual JIT
-  and LLVM for supported signatures. Cover last-use aliasing, partial
+  and [existing LLVM consumers](native-execution-architecture-design.md#na06-llvm-integration)
+  for signatures LLVM already supports. Cover last-use aliasing, partial
   result rejection, GC during conversion, synchronous reentry, failure,
   cancellation, resume and ordinary inner calls from a retained body.
   Until VL4, explicitly count materialization at persistent storage
@@ -395,7 +403,8 @@ either machine. Each step below has one owner for the fact it introduces.
   and final code for a known match, unknown branch and escaping control.
   Show surviving code for the failure conversion, side effects and
   cancellation. A tuple containing an aliased object must return the
-  same object. Compare a matched hand-CLIF control and LLVM output.
+  same object. Compare a matched hand-CLIF control. Check LLVM output
+  for affected operations within existing coverage.
   Keep the VL2 non-inlined control to prevent inlining from hiding
   an incomplete ABI.
 
@@ -412,12 +421,12 @@ either machine. Each step below has one owner for the fact it introduces.
   vacancy, zero-sized bounds, overlap, shrinking, grow failure, forgotten
   roots, old objects after reload, incompatible successor rejection and
   metadata reclamation. Include the byte and time gates below.
-- NA06 and [LLVM deployment](llvm-aot-design.md#implementation-and-evidence)
-  own compiled coverage and loader evidence. NA08 owns native suspension.
-  Exercise interpreted parking before that work lands. Carry uncovered
-  native routes explicitly to integration. Require the complete VL1–VL4
-  contract on the delivered routes at NA09. Do not pause the current
-  scalar LLVM bring-up or replace NA05-A with this migration.
+- NA06 checks existing LLVM paths against shared layout decisions.
+  [LA00–LA09](llvm-aot-design.md#implementation-and-evidence) own new
+  LLVM coverage and loader evidence. NA08 owns shared continuations and
+  JIT suspension. Exercise interpreted parking before that work lands.
+  Require the complete VL1–VL4 contract on the interpreter and JIT at
+  NA09. Preserve NA05-A dispatch coverage.
 
 ### Future value structs
 

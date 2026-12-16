@@ -179,13 +179,16 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   retain their original scope.
 - [LLVM AOT design](llvm-aot-design.md) proposes offline Static and
   Reloadable builds with the managed Runtime, trusted deployment and
-  compiler-free hosts. LA00–LA09 own deployment evidence. [Script overflow settings](spec/toolchain-tools.md#script-integer-overflow) are shared across backends.
+  compiler-free hosts. LA00–LA09 own LLVM implementation and acceptance.
+  [Script overflow settings](spec/toolchain-tools.md#script-integer-overflow) are shared across backends.
 - [Unified native execution architecture](native-execution-architecture-design.md)
   defines the [final native model](native-execution-architecture-design.md#final-architecture)
-  and staged migration NA00–NA09. NA07 covers synchronous execution,
-  NA08 delivers compiled async entry and resume on both backends, and
-  NA09 requires [integrated acceptance](native-execution-architecture-design.md#closing-the-plan).
-  NA00 is active.
+  and staged migration NA00–NA09. [NA05](native-execution-architecture-design.md#na05-execution-order)
+  is active. [NA06](native-execution-architecture-design.md#na06-llvm-integration)
+  checks existing LLVM consumers of shared contracts. NA07 covers
+  synchronous JIT performance, NA08 delivers shared continuations and
+  compiled JIT entry and resume, and NA09 requires
+  [interpreter and JIT acceptance](native-execution-architecture-design.md#closing-the-plan).
 - [Numeric library CI acceptance](implementation-roadmap.md#numeric-standard-library):
   integer policies and bounded f32/f64 utilities/math are installed; the lasting
   contracts are indexed above. Full workspace and feature/backend/platform acceptance

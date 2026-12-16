@@ -23,7 +23,11 @@ leaves here? Keep those answers distinct across the [pipeline](#execution-owners
 The [NA00–NA09 migration](native-execution-architecture-design.md#migration-and-acceptance)
 takes over the A–G review. NA00 uses the baseline and reference studies
 (A–B). NA01–NA06 own proof tracing, alternatives and replacement (C–E).
-NA07–NA09 integrate both backends and require independent review (F–G).
+[NA06](native-execution-architecture-design.md#na06-llvm-integration)
+checks existing LLVM consumers. NA07–NA09 integrate the interpreter
+and Cranelift JIT and require independent review (F–G).
+[LA00–LA09](llvm-aot-design.md#implementation-and-evidence) own LLVM
+backend development and deployment.
 Use the [active scorecard](native-execution-architecture-design.md#scorecard)
 and [reload budgets](native-execution-architecture-design.md#hot-reload-acceptance)
 for new decisions. Earlier screens below describe their original experiments.

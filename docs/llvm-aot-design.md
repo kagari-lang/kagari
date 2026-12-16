@@ -1,8 +1,14 @@
 # LLVM AOT for Kagari
 
-**Deployment track, LA00–LA09.** The [unified migration](native-execution-architecture-design.md#migration-and-acceptance)
-owns shared execution contracts and timing of integration. The scalar producer
-can publish Static Windows bundles. Windows execution remains to be validated.
+**LLVM backend and deployment, LA00–LA09.** This plan owns LLVM
+lowering, optimization, target linking, Static and Reloadable delivery,
+library lifetime, async execution and performance. The [unified migration](native-execution-architecture-design.md#migration-and-acceptance)
+owns shared execution contracts. [NA06](native-execution-architecture-design.md#na06-llvm-integration)
+protects existing consumers when those contracts change. LA delivery
+proceeds independently of NA acceptance.
+
+The scalar producer can publish Static Windows bundles. Windows execution
+remains to be validated.
 [AOT deployment](spec/aot.md), [native code generation](spec/codegen-backend.md),
 [execution](spec/execution.md) and [module activation](spec/module-activation.md)
 remain authoritative. This proposal covers offline production builds.
@@ -74,7 +80,7 @@ publication. A required entry does not guarantee native callees.
 ```
 
 Both source and source-free builds pass through the same verification
-boundary. NA06 consumes the [shared native input](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
+boundary. LLVM consumes the [shared native input](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
 derived from verified Compact, including stripped KBC. Use the same
 definitions, use facts and candidate identities as the JIT. Apply only
 bindings justified by the deployment mode. LLVM owns its
@@ -371,9 +377,10 @@ async bodies and resumes. Native synchronous frames never suspend.
 ### Compiled async state machines
 
 [NA08](native-execution-architecture-design.md#async-native-lowering)
-requires compiled async execution for LLVM AOT as well as Cranelift JIT.
-Emit the shared verified
-state machine as native entry and resume code. Describe resume symbols,
+defines the shared continuation contract and delivers Cranelift JIT
+execution. LA owns LLVM emission and compiler-free validation for both
+deployment modes. Emit the shared verified state machine as native
+entry and resume code. Describe resume symbols,
 state layouts, live roots, origins and code ownership in the verified
 bundle contract. The Runtime owns parking, wakeups and cleanup. Never keep
 a native stack frame across a pending await.
@@ -382,15 +389,21 @@ Check actual compiled entry and resume in a compiler-free host. Exercise
 ready and pending paths, collection while parked, cancellation and failures.
 For Reloadable AOT retain the old library and type environment while
 parked, select current inner calls on resume and verify eventual release.
-LA00–LA09 own deployment acceptance. Carry this compiled async evidence
-into [NA09](native-execution-architecture-design.md#closing-the-plan)
-alongside deployment results. Both are required for final acceptance.
+Test Static without updates and Reloadable across adoption. A v1 Future
+must call the v2 helper on resume without replaying a pre-await write.
+Verify multiple suspensions, external wakeup, exact fault origins, once-only
+effects and cleanup against the interpreter on stripped input. Require
+compiled async evidence for LLVM acceptance here. NA08 and NA09 can
+close independently of this work.
 
 ## Implementation and evidence
 
 LA02 is active. LA00–LA02 establish a deployable scalar slice.
 These can proceed independently of the JIT redesign. Keep source-free
 verification, the interpreter and existing deployment operational throughout.
+The LA03 and LA04 results below document implemented paths while LA02
+deployment evidence remains open. Preserve their supported coverage when
+shared contracts change. LA owns further expansion and validation.
 
 | Phase | Scope | Evidence before advancing |
 | --- | --- | --- |
@@ -1030,10 +1043,14 @@ These are proposed steady-state targets for comparable native work.
 No LLVM AOT speedup has been measured. Use optimized Rust with matched
 widths, overflow policy, inputs, results and comparable memory semantics.
 Explain any unmatched Runtime or GC cost. Report Static and Reloadable
-separately. Apply the [shared reload budgets](native-execution-architecture-design.md#hot-reload-acceptance)
-in addition to the Rust comparisons. Compare the same native business
-tick in both products. For retained handlers report surviving indirect
-call costs, Runtime transfers, extra text and library lifetime through
+separately. LA owns the LLVM reload comparisons. Require Reloadable /
+Static ≤1.05× for the same warm native business tick. Apply the three
+[shared current-code comparisons](native-execution-architecture-design.md#hot-reload-acceptance)
+at ≤1.05× each for unrelated updates, repeated adoption and live old
+computations. Match work and live state, report paired medians and
+ranges by platform, and separate cold and first-use costs. For retained
+handlers report surviving indirect call costs, Runtime transfers,
+extra text and library lifetime through
 the [server run](native-execution-architecture-design.md#sustained-server-run).
 Keep bytecode-only successor measurements separate from native results.
 
