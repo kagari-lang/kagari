@@ -42,18 +42,20 @@ impl Pair {
             .unwrap()
             .into_parts();
         assert!(text.is_none());
-        let mut selected = project_image(&verified, CallPolicy::Canonical, cancel).unwrap();
+        let selected = project_image(&verified, CallPolicy::Canonical, cancel).unwrap();
         let mut wires = BTreeMap::new();
         for (i, function) in verified.program().functions.iter().enumerate() {
             let name = function.identity.declaration.name().unwrap();
-            if omit.contains(&name) {
-                selected[i] = None;
-            } else {
+            if !omit.contains(&name) {
                 wires.insert(name.to_owned(), i);
             }
         }
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
-        let (library, _) = windows::compile(dir.path(), &selected, cancel);
+        let (library, bounds) = windows::compile(dir.path(), &selected, cancel);
+        for (i, function) in verified.program().functions.iter().enumerate() {
+            let name = function.identity.declaration.name().unwrap();
+            assert_eq!(bounds[i].is_some(), !omit.contains(&name), "{name}");
+        }
         let program = core_engine(cancel).unwrap().link(verified, cancel).unwrap();
         let actor = program.runtime(Default::default());
         Self {

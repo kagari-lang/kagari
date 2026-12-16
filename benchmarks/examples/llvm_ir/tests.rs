@@ -2,7 +2,7 @@
 mod numeric;
 mod windows;
 
-use super::{CallPolicy, emit_ir, project_image};
+use super::{CallPolicy, Unsupported, emit_ir, project_image};
 use kagari::engine::{
     core_engine,
     source::{self, ArtifactOptions, SourceSession},
@@ -101,15 +101,21 @@ fn sparse_selection_preserves_wire_ids_and_cancellation_is_fatal() {
     let cancel = CancellationToken::default();
     let mut bodies = scalar_bodies(&cancel);
     bodies[1] = None;
-    let ir = emit_ir(&bodies, &cancel).unwrap();
-    let exports: Vec<_> = ir
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    assert_eq!(module.selected, [true, false, true]);
+    let exports: Vec<_> = module
+        .ir
         .lines()
         .filter_map(|line| line.strip_prefix("define i32 @"))
         .map(|line| line.split_once('(').unwrap().0)
         .collect();
     assert_eq!(exports, [symbol(0), symbol(2)]);
     cancel.cancel();
-    assert!(!emit_ir(&bodies, &cancel).unwrap_err().is_unsupported());
+    assert!(
+        !emit_ir(&bodies, Unsupported::Interpret, &cancel)
+            .unwrap_err()
+            .is_unsupported()
+    );
 }
 
 #[test]
