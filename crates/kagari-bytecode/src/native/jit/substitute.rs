@@ -49,7 +49,6 @@ struct Site<'a> {
     index: usize,
     call: CallSite,
     block: &'a [JitInstruction],
-    deferred: bool,
 }
 
 impl Projection<'_> {
@@ -57,41 +56,30 @@ impl Projection<'_> {
         &self,
         index: usize,
         call: CallSite,
-        block: &[JitInstruction],
+        block: &mut Vec<JitInstruction>,
         budget: &mut Budget,
-    ) -> (JitInstruction, usize) {
-        // The linker selects installed primitives. Keep their physical
-        // staging intact until that consumer is known.
+    ) -> JitInstruction {
         if call.self_tail || matches!(call.target, CallTarget::Native(_) | CallTarget::Helper(_)) {
-            return (JitInstruction::Call(call), 0);
+            return JitInstruction::Call(call);
         }
-        let deferred = JitInstruction::stages_roots::<{ InlineCall::MAX_ARGS }>(block, call.args);
-        let copies = if deferred {
-            usize::from(call.args.roots)
-        } else {
-            0
-        };
-        let site = Site {
-            index,
-            call,
-            block,
-            deferred,
-        };
+        let site = Site { index, call, block };
         if self.calls == CallPolicy::Inline
             && let Some(site) = self.inline_call(site, &mut budget.expansion)
         {
-            let constructor = usize::from(matches!(site.body, InlineBody::Fresh { .. }));
-            (JitInstruction::Inline(Box::new(site)), copies + constructor)
+            if matches!(site.body, InlineBody::Fresh { .. }) {
+                block.pop();
+            }
+            JitInstruction::Inline(Box::new(site))
         } else if let Some(direct) = self.direct_call(site, None) {
-            (JitInstruction::Direct(Box::new(direct)), copies)
+            JitInstruction::Direct(Box::new(direct))
         } else if budget.dispatch > 0
             && !self.targets.closures.is_empty()
             && let Some(group) = self.dispatch(site, budget.dispatch)
         {
             budget.dispatch -= group.len();
-            (JitInstruction::Dispatch(group), copies)
+            JitInstruction::Dispatch(group)
         } else {
-            (JitInstruction::Call(call), 0)
+            JitInstruction::Call(call)
         }
     }
 
@@ -121,12 +109,7 @@ impl Projection<'_> {
     }
 
     fn direct_call(&self, site: Site<'_>, candidate: Option<u32>) -> Option<DirectCall> {
-        let Site {
-            index,
-            call,
-            deferred,
-            ..
-        } = site;
+        let Site { index, call, .. } = site;
         let (target, captures) = match call.target {
             CallTarget::Current(target) => (target, None),
             CallTarget::Closure(receiver) => {
@@ -176,7 +159,7 @@ impl Projection<'_> {
         )?;
         args.ref_base = r;
         args.scalars.base = s;
-        if captures.is_some() && args.roots != 0 && !deferred {
+        if captures.is_some() && args.roots != 0 && !args.deferred {
             return None;
         }
         Some(DirectCall {
@@ -184,7 +167,6 @@ impl Projection<'_> {
             slot: None,
             captures,
             args,
-            deferred,
             pc: call.pc as usize,
             target: target as usize,
             result: call.result,
@@ -198,12 +180,7 @@ impl Projection<'_> {
     }
 
     fn inline_call(&self, site: Site<'_>, budget: &mut usize) -> Option<InlineCall> {
-        let Site {
-            index,
-            call,
-            block,
-            deferred,
-        } = site;
+        let Site { index, call, block } = site;
         // The image planner sees the complete scalar callee with its
         // original PCs. Preserve that edge even in a caller with roots.
         // The poll-aware leaf and managed receiver summaries still carry
@@ -233,7 +210,7 @@ impl Projection<'_> {
                 return None;
             }
             let args = if self.has_roots {
-                self.bank_args(call.args, target, deferred)?
+                self.bank_args(call.args, target)?
             } else {
                 InlineArgs::Snapshot(call.args.scalars)
             };
@@ -287,10 +264,9 @@ impl Projection<'_> {
         };
         let args = direct_sources(args)?;
         let operands = self.definitions.operands();
-        let sources = args.deferred_roots(operands);
+        let sources = args.inputs.deferred_roots(operands);
         let root = *sources.get(receiver as usize)?;
-        let before = &block[..block.len().checked_sub(sources.len())?];
-        if let Some(src) = stored_scalar(before.last()?, root, layout, operands) {
+        if let Some(src) = stored_scalar(block.last()?, root, layout, operands) {
             return Some(InlineBody::Forward { src, result });
         }
 
@@ -310,7 +286,7 @@ impl Projection<'_> {
             kind: ConstructorKind::Struct,
             requires_host_check: false,
             args,
-        }) = *before.last()?
+        }) = *block.last()?
         else {
             return None;
         };
@@ -463,7 +439,7 @@ impl Projection<'_> {
         }
     }
 
-    fn bank_args(&self, inputs: CallArgs, target: Target, deferred: bool) -> Option<InlineArgs> {
+    fn bank_args(&self, inputs: CallArgs, target: Target) -> Option<InlineArgs> {
         let callee = self.program.function(target.function)?;
         let scalars = usize::from(inputs.scalars.count);
         let prefix = target.prefix;
@@ -482,7 +458,6 @@ impl Projection<'_> {
             .map(|slot| scalar_type(slot.semantic_type()))
             .collect::<Option<Box<[_]>>>()?;
         let args = BankArgs {
-            deferred,
             inputs,
             prefix,
             types,
@@ -527,7 +502,13 @@ fn stored_scalar(
                 return None;
             };
             let args = direct_sources(&setter.args)?;
-            if layout != stored || *args.deferred_roots(operands).get(receiver as usize)? != root {
+            if layout != stored
+                || *args
+                    .inputs
+                    .deferred_roots(operands)
+                    .get(receiver as usize)?
+                    != root
+            {
                 return None;
             }
             *operands.get(args.inputs.scalars.first as usize + src as usize)?
@@ -539,7 +520,9 @@ fn stored_scalar(
 
 fn direct_sources(args: &InlineArgs) -> Option<&BankArgs> {
     match args {
-        InlineArgs::Banks(args) if args.prefix == Prefix::None && args.deferred => Some(args),
+        InlineArgs::Banks(args) if args.prefix == Prefix::None && args.inputs.deferred => {
+            Some(args)
+        }
         _ => None,
     }
 }

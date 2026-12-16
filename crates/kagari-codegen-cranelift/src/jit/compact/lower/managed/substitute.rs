@@ -60,8 +60,7 @@ impl BodyLowering<'_> {
                     ));
                     let index = u16::try_from(receiver - hidden)
                         .map_err(|_| internal_error("invalid receiver index"))?;
-                    let sources = args.deferred_roots(&self.flow.body.ssa.operands);
-                    self.root_input(sources, args.inputs.ref_base.into(), index)?
+                    self.root_input(args.inputs, index)?
                 }
             };
             match transfer {

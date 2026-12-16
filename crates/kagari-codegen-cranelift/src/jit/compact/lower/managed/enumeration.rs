@@ -15,14 +15,15 @@ impl BodyLowering<'_> {
         pc: usize,
         dst: u32,
         op: EnumOp,
-        sources: &[u32],
     ) -> Result<(), BackendCompileError> {
         if !self.direct_heap {
             self.prepare_outgoing()?;
             let output = match op {
                 EnumOp::Construct { payload, .. } => {
-                    if let EnumPayload::Scalar(scalars) = payload {
-                        self.consumer_inputs(scalars)?;
+                    match payload {
+                        EnumPayload::Scalar(scalars) => self.consumer_inputs(scalars)?,
+                        EnumPayload::Root(args) => self.stage_sources(args)?,
+                        EnumPayload::Empty => {}
                     }
                     None
                 }
@@ -38,7 +39,7 @@ impl BodyLowering<'_> {
                 let prefix = empty_variant(tag);
                 let word = match payload {
                     EnumPayload::Empty => self.builder.ins().iconst(self.pointer, prefix),
-                    EnumPayload::Root(args) => self.root_input(sources, args.ref_base.into(), 0)?,
+                    EnumPayload::Root(args) => self.root_input(args, 0)?,
                     EnumPayload::Scalar(scalars) => {
                         let bits = self.argument_bits(self.scalar_input(scalars, 0)?)?;
                         let high = self

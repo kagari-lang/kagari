@@ -9,13 +9,8 @@ use kagari_exec::{
 use std::mem::offset_of;
 
 impl BodyLowering<'_> {
-    pub(super) fn allocate(
-        &mut self,
-        plan: &Allocation,
-        sources: &[u32],
-    ) -> Result<(), BackendCompileError> {
+    pub(super) fn allocate(&mut self, plan: &Allocation) -> Result<(), BackendCompileError> {
         let args = plan.args;
-        let ref_base = u32::from(args.ref_base);
         let miss = self.miss_block();
         let flags = MemFlagsData::trusted();
         let reserve = self.header_word(self.vmctx, offset_of!(JitVmCtx, reserve));
@@ -25,7 +20,7 @@ impl BodyLowering<'_> {
             self.require_no_host_handles(miss);
         }
         for i in 0..args.roots {
-            let word = self.root_input(sources, ref_base, i)?;
+            let word = self.root_input(args, i)?;
             let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, word, 0);
             self.require(valid, miss);
         }
@@ -48,7 +43,7 @@ impl BodyLowering<'_> {
         self.builder.ins().store(flags, header, slot, 0);
         let mut offset = heap::HEADER;
         for i in 0..args.roots {
-            let word = self.root_input(sources, ref_base, i)?;
+            let word = self.root_input(args, i)?;
             self.builder.ins().store(flags, word, slot, offset);
             offset += 8;
         }
@@ -61,7 +56,7 @@ impl BodyLowering<'_> {
         self.store_root(plan.dst, slot)?;
         self.retire_staged()?;
         self.recover(miss, |this| {
-            this.stage_sources(sources, ref_base)?;
+            this.stage_sources(args)?;
             this.consumer_inputs(args.scalars)?;
             this.effect(plan.pc, [None, None], None)
         })

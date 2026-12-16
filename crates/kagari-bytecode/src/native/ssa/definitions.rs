@@ -26,6 +26,36 @@ pub(in crate::native) struct Definitions {
     bindings: Bindings,
 }
 
+/// The root operand range is freshly zeroed. Use it to mark each
+/// destination once before filling it with the reaching definitions.
+/// An intervening operation or a repeated destination needs real staging.
+fn defer_roots(
+    block: &mut Vec<JitInstruction>,
+    base: u16,
+    slots: &mut [u32],
+    cancel: &CancellationToken,
+) -> Result<bool, ProjectionError> {
+    if slots.is_empty() || slots.len() > block.len() {
+        return Ok(false);
+    }
+    for op in &block[block.len() - slots.len()..] {
+        check(cancel)?;
+        let JitInstruction::StageRoot { dst, .. } = op else {
+            return Ok(false);
+        };
+        let offset = dst.wrapping_sub(u32::from(base));
+        let Some(mark) = slots.get_mut(offset as usize) else {
+            return Ok(false);
+        };
+        if *mark != 0 {
+            return Ok(false);
+        }
+        *mark = 1;
+    }
+    block.truncate(block.len() - slots.len());
+    Ok(true)
+}
+
 impl Definitions {
     pub(in crate::native) fn new(
         flow: &VerifiedFlow,
@@ -85,6 +115,7 @@ impl Definitions {
     ) -> Result<CallArgs, ProjectionError> {
         let first = self.operands.len() as u32;
         let args = CallArgs {
+            deferred: false,
             ref_base: range.start,
             roots: range.end - range.start,
             scalars: ScalarSnapshot {
@@ -102,6 +133,7 @@ impl Definitions {
 
     pub(in crate::native) fn consume(
         &mut self,
+        block: &mut Vec<JitInstruction>,
         window: &WindowRange,
         inputs: &[Slot],
         cancel: &CancellationToken,
@@ -114,6 +146,7 @@ impl Definitions {
         let mut scalar = first as usize;
         let mut root = scalar + usize::from(count);
         self.operands.resize(scalar + inputs.len(), 0);
+        let deferred = defer_roots(block, ref_base, &mut self.operands[root..], cancel)?;
         for &slot in inputs {
             check(cancel)?;
             let next = match slot {
@@ -125,6 +158,7 @@ impl Definitions {
             *next += 1;
         }
         Ok(CallArgs {
+            deferred,
             ref_base,
             roots,
             scalars: ScalarSnapshot { first, base, count },

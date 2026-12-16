@@ -375,34 +375,6 @@ impl JitInstruction {
             | Self::Effect { .. } => true,
         }
     }
-
-    /// Can the consumer delay this whole suffix until it needs the
-    /// physical window? Each destination must occur exactly once.
-    /// The evaluated values already belong to the snapshot.
-    pub fn stages_roots<const N: usize>(block: &[JitInstruction], args: CallArgs) -> bool {
-        let count = usize::from(args.roots);
-        if count == 0 || count > block.len() {
-            return false;
-        }
-        let mut written = [false; N];
-        let Some(slots) = written.get_mut(..count) else {
-            return false;
-        };
-        for op in &block[block.len() - count..] {
-            let JitInstruction::StageRoot { dst, .. } = *op else {
-                return false;
-            };
-            let offset = dst.wrapping_sub(args.ref_base.into());
-            let Some(slot) = slots.get_mut(offset as usize) else {
-                return false;
-            };
-            if *slot {
-                return false;
-            }
-            *slot = true;
-        }
-        true
-    }
 }
 
 /// A verified constructor before Runtime supplies its image-specific header.
@@ -535,12 +507,24 @@ pub struct ScalarSnapshot {
 /// A private placement normalizes an unused base to the caller's outgoing start.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CallArgs {
+    /// All root moves immediately preceded the consumer and were removed.
+    /// Use their SSA values until a physical window is required.
+    pub deferred: bool,
     pub ref_base: u16,
     pub roots: u16,
     pub scalars: ScalarSnapshot,
 }
 
 impl CallArgs {
+    /// Nonempty only when the evaluated definitions can replace staging.
+    pub fn deferred_roots(self, operands: &[u32]) -> &[u32] {
+        if self.deferred {
+            self.root_values(operands)
+        } else {
+            &[]
+        }
+    }
+
     /// Read evaluated root IDs from the caller's SSA operand table.
     pub fn root_values(self, operands: &[u32]) -> &[u32] {
         let start = self.scalars.first as usize + usize::from(self.scalars.count);
@@ -583,24 +567,10 @@ pub struct DirectCall {
     pub target: usize,
     pub result: JitSlot,
     pub args: CallArgs,
-    /// The complete adjacent root copies were removed. Replay from
-    /// the caller's definitions if the physical window is needed.
-    pub deferred: bool,
     pub ends: [u32; 2],
     pub consumed: [u32; 2],
     /// Complete admitted windows, independent of the number of user arguments.
     pub extents: [u16; 2],
-}
-
-impl DirectCall {
-    /// Only delayed copies can still use the original local homes.
-    pub fn deferred_roots<'a>(&self, operands: &'a [u32]) -> &'a [u32] {
-        if self.deferred {
-            self.args.root_values(operands)
-        } else {
-            &[]
-        }
-    }
 }
 
 /// Shape and bank-local ordinal from the declaring function's verified layout.
@@ -704,23 +674,9 @@ pub enum Prefix {
 /// Deferred slots name caller locals that remain live until admission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankArgs {
-    /// The complete adjacent root copies were removed. Replay from
-    /// the caller's definitions if the physical window is needed.
-    pub deferred: bool,
     pub inputs: CallArgs,
     pub prefix: Prefix,
     pub types: Box<[ValueType]>,
-}
-
-impl BankArgs {
-    /// Only delayed copies can still use the original local homes.
-    pub fn deferred_roots<'a>(&self, operands: &'a [u32]) -> &'a [u32] {
-        if self.deferred {
-            self.inputs.root_values(operands)
-        } else {
-            &[]
-        }
-    }
 }
 
 /// A field transfer keeps the original callee's checked layout.

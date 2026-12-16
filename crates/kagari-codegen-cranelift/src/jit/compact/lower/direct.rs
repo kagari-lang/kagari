@@ -59,11 +59,10 @@ struct Child {
     inputs: Vec<ir::Value>,
 }
 
-struct LeafCall<'a> {
+struct LeafCall {
     pc: usize,
     result: JitSlot,
     args: CallArgs,
-    sources: &'a [u32],
 }
 
 enum LeafTarget {
@@ -97,8 +96,7 @@ impl BodyLowering<'_> {
             JitSlot::Scalar(slot) => Some(slot),
             _ => None,
         };
-        let sources = site.deferred_roots(&self.flow.body.ssa.operands);
-        self.replay(site.pc, site.args, sources, result, false, cancel)
+        self.replay(site.pc, site.args, result, false, cancel)
     }
 
     /// Runtime has admitted each non-null binding for the full invocation.
@@ -137,7 +135,6 @@ impl BodyLowering<'_> {
                 pc: site.pc,
                 result: site.result,
                 args,
-                sources: site.deferred_roots(&self.flow.body.ssa.operands),
             },
             binding,
             receiver,
@@ -150,30 +147,22 @@ impl BodyLowering<'_> {
     pub(super) fn ordinary_call(
         &mut self,
         site: CallSite,
-        sources: &[u32],
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         let pc = site.pc as usize;
         let replay = |this: &mut Self| {
-            this.replay(
-                pc,
-                site.args,
-                sources,
-                site.scalar_result(),
-                site.self_tail,
-                cancel,
-            )
+            this.replay(pc, site.args, site.scalar_result(), site.self_tail, cancel)
         };
-        if !self.direct_heap || EXECUTION_CANCELLATION {
-            return replay(self);
-        }
-        let CallTarget::Interface {
-            receiver,
-            method: Some(ordinal),
-            ..
-        } = site.target
-        else {
-            return replay(self);
+        let (receiver, ordinal) = match site.target {
+            CallTarget::Interface {
+                receiver,
+                method: Some(ordinal),
+                ..
+            } if self.direct_heap && !EXECUTION_CANCELLATION => (receiver, ordinal),
+            _ => {
+                self.prepare_outgoing()?;
+                return replay(self);
+            }
         };
         let miss = self.miss_block();
         let boxed = self.load_root(receiver)?;
@@ -184,7 +173,6 @@ impl BodyLowering<'_> {
                 pc,
                 result: site.result,
                 args: site.args,
-                sources,
             },
             binding,
             Some(receiver),
@@ -242,7 +230,7 @@ impl BodyLowering<'_> {
 
     fn bound_leaf(
         &mut self,
-        site: LeafCall<'_>,
+        site: LeafCall,
         binding: ir::Value,
         receiver: Option<ir::Value>,
         miss: ir::Block,
@@ -261,7 +249,7 @@ impl BodyLowering<'_> {
         );
         let mut inputs = vec![self.vmctx];
         inputs.extend(receiver);
-        self.root_arguments(site.args, site.sources, &mut inputs)?;
+        self.root_arguments(site.args, &mut inputs)?;
         for operand in self.arguments(site.args.scalars)? {
             check_cancel(self.cancel)?;
             let (ty, value) = self.argument(operand)?;
@@ -647,11 +635,7 @@ impl BodyLowering<'_> {
             Some(roots)
         } else {
             inputs.extend(captured_refs);
-            self.root_arguments(
-                site.args,
-                site.deferred_roots(&self.flow.body.ssa.operands),
-                &mut inputs,
-            )?;
+            self.root_arguments(site.args, &mut inputs)?;
             None
         };
         self.bind_scalars(site, body, &captured_scalars, |_, _, value| {
@@ -674,12 +658,11 @@ impl BodyLowering<'_> {
     fn root_arguments(
         &mut self,
         args: CallArgs,
-        sources: &[u32],
         inputs: &mut Vec<ir::Value>,
     ) -> Result<(), BackendCompileError> {
         for index in 0..args.roots {
             check_cancel(self.cancel)?;
-            inputs.push(self.root_input(sources, args.ref_base.into(), index)?);
+            inputs.push(self.root_input(args, index)?);
         }
         Ok(())
     }
@@ -713,7 +696,7 @@ impl BodyLowering<'_> {
         }
         // Roots already in place need no moves. A capture prefix shifts
         // every user argument and requires its original local source.
-        let sources = site.deferred_roots(&self.flow.body.ssa.operands);
+        let sources = site.args.deferred_roots(&self.flow.body.ssa.operands);
         if !captures.is_empty() && sources.len() != users {
             return Err(internal_error("incomplete direct root sources"));
         }

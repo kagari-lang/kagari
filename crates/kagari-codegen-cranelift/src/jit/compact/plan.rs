@@ -15,12 +15,11 @@ use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     jit::{
-        Allocation, DirectCall, EnumOp, EnumPayload, FieldShape, Home, InlineBody, InlineCall,
-        InstalledOp, JitBody, JitCapacity, JitInstruction, ScalarPrimitive, ScalarTerminator,
-        Transfer,
+        DirectCall, EnumOp, FieldShape, Home, InlineBody, InlineCall, InstalledOp, JitBody,
+        JitCapacity, JitInstruction, ScalarPrimitive, ScalarTerminator, Transfer,
     },
 };
-use std::{iter, mem, slice};
+use std::{mem, slice};
 
 pub(super) const REGION_BUDGET: usize = 128;
 pub(super) const MAX_LEVELS: usize = 3;
@@ -68,71 +67,6 @@ pub(super) struct Plan {
 
 // Word PC within this caller, then the concrete target in the same image.
 type Site = (usize, usize);
-
-fn deferred_roots<'a>(
-    op: &JitInstruction,
-    before: &[JitInstruction],
-    body: &'a JitBody,
-) -> Option<&'a [u32]> {
-    let args = match *op {
-        JitInstruction::Primitive {
-            kind: InstalledOp::NativeLeaf { .. },
-            ..
-        } => return None,
-        JitInstruction::Primitive { args, .. }
-        | JitInstruction::Enum {
-            operation:
-                EnumOp::Construct {
-                    payload: EnumPayload::Root(args),
-                    ..
-                },
-            ..
-        } => args,
-        JitInstruction::Allocate(ref plan) => plan.args,
-        _ => return None,
-    };
-    // Arrays may read a local range directly. Only an outgoing
-    // window may be suppressed and reconstructed on a miss.
-    if usize::from(args.ref_base) < body.refs.len()
-        || usize::from(args.roots) != before.len()
-        || !JitInstruction::stages_roots::<{ Allocation::MAX_INPUTS }>(before, args)
-    {
-        return None;
-    }
-    Some(args.root_values(&body.ssa.operands))
-}
-
-/// Physical lowering can consume complete adjacent root copies.
-/// The effect scan sees the original operations before this elision.
-pub(super) fn instructions<'a>(
-    mut ops: &'a [JitInstruction],
-    body: &'a JitBody,
-    direct_heap: bool,
-) -> impl Iterator<Item = (&'a JitInstruction, &'a [u32])> {
-    iter::from_fn(move || {
-        let (op, tail) = ops.split_first()?;
-        // A Runtime consumer needs the original moves, including
-        // the payload of a candidate immediate enum.
-        if !direct_heap {
-            ops = tail;
-            return Some((op, &[][..]));
-        }
-        let n = ops
-            .iter()
-            .take(Allocation::MAX_INPUTS)
-            .take_while(|op| matches!(op, JitInstruction::StageRoot { .. }))
-            .count();
-        if n != 0
-            && let Some(next) = ops.get(n)
-            && let Some(inputs) = deferred_roots(next, &ops[..n], body)
-        {
-            ops = &ops[n + 1..];
-            return Some((next, inputs));
-        }
-        ops = tail;
-        Some((op, &[][..]))
-    })
-}
 
 impl Plan {
     /// Both object and JIT emission use the target module's heap layout.
@@ -634,7 +568,7 @@ fn qualify(
     {
         return None;
     }
-    if site.args.roots != 0 && !site.deferred {
+    if site.args.roots != 0 && !site.args.deferred {
         return None;
     }
     let mut effects = RegionEffects {

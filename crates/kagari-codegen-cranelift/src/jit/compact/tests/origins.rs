@@ -85,6 +85,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             target,
             result: JitSlot::Scalar(2),
             args: CallArgs {
+                deferred: false,
                 ref_base: 0,
                 roots: 0,
                 scalars: ScalarSnapshot {
@@ -93,7 +94,6 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
                     count: 1,
                 },
             },
-            deferred: false,
             ends: [0, words],
             consumed: [0, 1],
             extents: [0, words as u16],
@@ -292,6 +292,7 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             target,
             result: JitSlot::Empty,
             args: CallArgs {
+                deferred: false,
                 ref_base: bases[0],
                 roots: 0,
                 scalars: ScalarSnapshot {
@@ -300,7 +301,6 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
                     count: 0,
                 },
             },
-            deferred: false,
             ends: [u32::from(words), scalars.into()],
             consumed: [u32::from(locals), scalars.into()],
             extents: [words, scalars],
