@@ -1,0 +1,104 @@
+use core::cmp::PartialOrd;
+
+fn increment(x: i32) -> i32 {
+    x + 1
+}
+
+pub fn direct(n: i32) -> i32 {
+    var total = 0;
+    var i = 0;
+    while i < n {
+        total += increment(i);
+        i += 1;
+    }
+    total
+}
+
+trait Counter {
+    fn read(self) -> i32;
+
+    fn next(self) -> i32;
+}
+
+struct Meter {
+    var value: i32
+}
+
+impl Counter for Meter {
+    fn read(self) -> i32 {
+        self.value
+    }
+
+    fn next(self) -> i32 {
+        self.value += 1;
+        self.value
+    }
+}
+
+pub fn getter(n: i32) -> i32 {
+    val counter: Counter = Meter { value: 1 };
+    var total = 0;
+    var i = 0;
+    while i < n {
+        total += counter.read();
+        i += 1;
+    }
+    total
+}
+
+pub fn writer(n: i32) -> i32 {
+    val counter: Counter = Meter { value: 0 };
+    var total = 0;
+    var i = 0;
+    while i < n {
+        total += counter.next();
+        i += 1;
+    }
+    total
+}
+
+type Callback = fn(i32, i32, i32, i32, i32, i32, i32, i32, i32) -> i32;
+
+fn walk(n: i32, f: Callback) -> i32 {
+    var total = 0;
+    var i = 0;
+    while i < n {
+        total += f(1, 2, 3, 4, 5, 6, 7, 8, i);
+        i += 1;
+    }
+    total
+}
+
+pub fn wide(n: i32) -> i32 {
+    val bias = n % 10;
+    walk(n, |a, b, c, d, e, f, g, h, i| i + h - g + bias - c)
+}
+
+fn dispatch(n: i32, cold: fn(i32) -> i32, hit: fn(i32) -> i32) -> i32 {
+    if n < 0 {
+        return cold(n);
+    }
+    var total = 0;
+    var i = 0;
+    while i < n {
+        total += hit(i);
+        i += 1;
+    }
+    total
+}
+
+fn relay(n: i32, f: fn(i32) -> i32) -> i32 {
+    dispatch(n, |x| -x, f)
+}
+
+pub fn forwarded(n: i32) -> i32 {
+    val bias = n % 2;
+    relay(n, |x| x + bias)
+}
+
+pub fn other(n: i32) -> i32 {
+    if n < 0 {
+        return dispatch(n, |x| x + 2, |x| x - 2);
+    }
+    relay(n, |x| x * 2)
+}

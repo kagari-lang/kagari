@@ -275,6 +275,11 @@ jobs:
           cargo test --locked -p kagari-codegen-cranelift --features kagari-exec/jit-entry-counts --lib jit::compact --no-fail-fast
           cargo test --locked -p kagari --no-default-features --features source,stdlib,jit-entry-counts --test compact_jit --no-fail-fast
 
+      - name: Check warmed calls with independent JIT substitutions
+        run: |
+          cargo build --locked -p kagari-bench --bin kagari-bench --features jit-dump
+          uv run --locked python benchmarks/tools/jit_calls.py target/debug/kagari-bench
+
       - name: Run source-free JIT consumer
         run: uv run --locked python scripts/check_features.py --jit-only
 

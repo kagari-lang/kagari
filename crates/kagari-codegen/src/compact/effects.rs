@@ -108,7 +108,7 @@ impl Closures {
         if !summary.required.callbacks {
             return Some(Self::default());
         }
-        if !self.has_bindings() {
+        if !site.args.deferred || !self.has_bindings() {
             return None;
         }
         let mut inputs = BTreeMap::new();

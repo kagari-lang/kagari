@@ -1,6 +1,6 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
-//! Only bounded, nonnegative benchmark inputs are executed. An unexpected
-//! checked overflow stops the process. There is no Runtime trap adapter.
+//! Only bounded, nonnegative benchmark inputs are executed. Except for the
+//! increment control, checked overflow stops the process. No Runtime adapter.
 use super::{BUCKETS, Cell, Edges, Method, PALETTE, READERS, Window, Wrapper};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
@@ -694,7 +694,57 @@ fn sites<const CHECKED: bool, const LATCH: bool>(
     sum
 }
 
+// Keep failure recoverable on the surviving edge. A successful checked sum
+// is nonnegative, so the outer entry can distinguish both overflow origins.
+fn return_on_overflow(b: &mut FunctionBuilder, overflow: Value, origin: i64) {
+    let failure = b.create_block();
+    let ok = b.create_block();
+    b.set_cold_block(failure);
+    b.ins().brif(overflow, failure, &[], ok, &[]);
+    b.switch_to_block(failure);
+    let error = b.ins().iconst(I32, origin);
+    b.ins().return_(&[error]);
+    b.switch_to_block(ok);
+}
+
+fn increment<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    n: Value,
+    step: FuncRef,
+) -> Value {
+    let zero = b.ins().iconst(I32, 0);
+    counted::<LATCH, _>(b, n, [zero], |b, i, [sum]| {
+        let inst = b.ins().call(step, &[i]);
+        let term = b.inst_results(inst)[0];
+        if !CHECKED {
+            return [b.ins().iadd(sum, term)];
+        }
+        let status = b.inst_results(inst)[1];
+        return_on_overflow(b, status, -1);
+        let (total, overflow) = b.ins().sadd_overflow(sum, term);
+        return_on_overflow(b, overflow, -2);
+        [total]
+    })[0]
+}
+
 pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
+    b: &mut FunctionBuilder,
+    name: &str,
+    args: &[Value],
+    target: Option<FuncRef>,
+) {
+    if name == "increment_step" && CHECKED {
+        let one = b.ins().iconst(I32, 1);
+        let (value, overflow) = b.ins().sadd_overflow(args[0], one);
+        let status = b.ins().uextend(I32, overflow);
+        b.ins().return_(&[value, status]);
+    } else {
+        let out = kernel_value::<CHECKED, LATCH>(b, name, args, target);
+        b.ins().return_(&[out]);
+    }
+}
+
+fn kernel_value<const CHECKED: bool, const LATCH: bool>(
     b: &mut FunctionBuilder,
     name: &str,
     args: &[Value],
@@ -702,6 +752,8 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
 ) -> Value {
     let n = args[0];
     match name {
+        "increment_step" => return b.ins().iadd_imm_s(n, 1),
+        "increment_direct" => return increment::<CHECKED, LATCH>(b, n, target.unwrap()),
         "sites_op" => return add::<CHECKED>(b, n, args[1]),
         "sites_inline" | "sites_direct" => return sites::<CHECKED, LATCH>(b, n, args[1], target),
         "reload_helper" => {

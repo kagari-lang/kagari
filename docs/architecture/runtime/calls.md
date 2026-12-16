@@ -118,7 +118,19 @@ edge needs the stronger exclusion or the full retention walk.
 `through(callback, value)` in the same fixture can see either a
 scalar capture or both an array and a scalar. Projection indexes
 generated bodies by signature once, then drops the index. Up to eight
-alternatives across a caller can use its existing call budget. Runtime
+alternatives across a caller can use its existing call budget.
+When the sites together exceed that limit, [projection](../../../crates/kagari-bytecode/src/native/jit/dispatch.rs)
+follows evaluated constructor IDs through explicit direct-call inputs.
+For example, two callback parameters of the same type may have five
+matching constructors but only one observed source each in the image.
+Propagate candidates separately for the two inputs. Pool them by
+signature for local choices. Stop propagating new IDs after one
+overflow witness. An overfull group cannot select an arbitrary prefix.
+The prediction survives argument staging, but exact expansion still
+requires access to the original definitions. Only summary substitution
+bounds its scalar snapshot by parameter count.
+
+Runtime
 [assigns a short identity](../../../crates/kagari-runtime/src/code/closure_tags.rs)
 to each projected target of a dynamic call before specialization.
 The interpreter and native constructor put the same value in the
@@ -575,8 +587,11 @@ inputs and returns a value or a terminal status. On success the parent
 retains its pending count and banks. On overflow the status carries
 the exact fault and word. The otherwise unused result identifies the
 child body and the parent's call site. Only the pending ancestors need
-publication. An enabled loop poll or a call with a stateful miss
-requires exposure from entry.
+publication. A checked write to an admitted field or element can
+commit in an unframed child. Its effect still prevents treating the
+operation as a pure read. Neither a normal return nor a terminal trap
+can replay that write. An enabled loop poll or a call with a stateful
+miss requires exposure from entry.
 
 Determine exposure after selecting complete regions and before declaring
 any machine target. Start with local operations. Include the effects

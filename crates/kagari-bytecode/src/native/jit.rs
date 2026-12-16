@@ -36,9 +36,8 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, InlineCall, JitBlock, JitBody, JitInstruction, JitSlot,
-        JumpKind, NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator,
-        Selection,
+        CallArgs, CallSite, CallTarget, JitBlock, JitBody, JitInstruction, JitSlot, JumpKind,
+        NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -47,6 +46,8 @@ use kagari_types::{
     ty::{Ty, TyKind},
 };
 use std::collections::{HashMap, VecDeque};
+#[cfg(feature = "jit-call-controls")]
+use std::env;
 
 /// Select the call contract of the consuming backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,10 +79,7 @@ pub fn project_image(
     if calls == CallPolicy::Inline && !EXECUTION_CANCELLATION {
         for (id, f) in functions.iter().enumerate() {
             check(cancel)?;
-            if !f.is_async
-                && program.closure_entry(FunctionRef::new(id)).is_some()
-                && f.signature.params.len() <= InlineCall::MAX_ARGS
-            {
+            if !f.is_async && program.closure_entry(FunctionRef::new(id)).is_some() {
                 let signature = (f.signature.params.as_slice(), &f.signature.result);
                 let group = targets.closures.entry(signature).or_default();
                 if group.len() <= DISPATCH_LIMIT {
@@ -101,6 +99,14 @@ pub fn project_image(
             }
         }
     }
+    // Disable summary substitution only after indexing dynamic targets.
+    // The ordinary image still receives its guarded machine candidates.
+    #[cfg(feature = "jit-call-controls")]
+    let calls = if env::var_os("KAGARI_JIT_NO_SUMMARY").is_some() {
+        CallPolicy::Canonical
+    } else {
+        calls
+    };
     let mut image = (0..functions.len())
         .map(|index| project_with(program, FunctionRef::new(index), calls, &targets, cancel))
         .collect::<Result<Vec<_>, _>>()?;

@@ -7,7 +7,8 @@ publish = false
 
 [features]
 diagnostics = []
-jit-dump = ["dep:kagari-codegen-cranelift", "kagari-codegen-cranelift/jit-dump", "kagari-runtime/jit-dump"]
+jit-call-controls = ["kagari-bytecode/jit-call-controls", "kagari-codegen-cranelift/jit-call-controls"]
+jit-dump = ["jit-call-controls", "dep:kagari-codegen-cranelift", "kagari-codegen-cranelift/jit-dump", "kagari-runtime/jit-dump"]
 
 [dependencies]
 kagari-base.workspace = true

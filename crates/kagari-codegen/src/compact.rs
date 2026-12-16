@@ -62,7 +62,8 @@ pub unsafe trait CompactJitCompiler {
 pub enum FrameExposure {
     /// Only the machine frame is live. A terminal native trap carries
     /// its own origin. References can live in registers. No polls,
-    /// visible writes or stateful transfers are possible.
+    /// recoverable misses or stateful transfers are possible. A direct
+    /// heap write commits in order even if a later operation traps.
     Never,
     /// The frame must be recoverable throughout the call.
     #[default]

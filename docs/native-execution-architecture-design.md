@@ -7726,6 +7726,156 @@ repeatable preparation controls, the matched called-CLIF bound, memory,
 remaining managed and lifecycle cases and independent workload checks.
 Windows and the full CI matrices remain unverified here.
 
+**Surviving callbacks and writers, 2026-12-17.** The
+[diagnostic worker](../benchmarks/README.md#surviving-jit-calls) now
+separates summary substitution from complete and partial expansion.
+Use the same stripped artifact in all four processes. The [CI probe](../benchmarks/tools/jit_calls.py)
+checks the ordinary observed frame count, then a separate actor's warmed
+physical entries and Runtime transfers. For 50,003 iterations the direct
+loop loses its calls only with regions on. The getter loses them only
+with summaries on. With both off the direct call, managed field increment,
+stable and alternating interface methods, and captured closures all
+made 50,003 private loop calls with zero Runtime script dispatches.
+Account separately for one public entry and zero to three private
+wrappers. The interface controls construct one or two boxes outside
+the loop. No interpreted entries in the coverage probes.
+
+At `821cabf11` four independent changes each caused 50,003 Runtime
+dispatches, even though every callee ran natively.
+
+- Give the cold-branch control above eight then nine scalar parameters
+  on the callback, passing zeros after the index. Only the summary
+  snapshot needs the arity limit. Remove it from indexing and guarded
+  machine selection. The [wide CI control](../benchmarks/tests/fixtures/jit-calls.kgr)
+  consumes stack arguments and a capture.
+- Give [walk](../crates/kagari/tests/fixtures/embedding/jit/forwarded-loop.kgr)
+  two call sites and four then five compatible closures. The first site
+  spent five of eight arms, leaving too few for the second. Nine worked
+  again. Compute demand across the whole body before enumerating any
+  group. Keep the 8/128 budgets. At pressure, narrow predictions by
+  formal, retaining the checked tag and ordinary miss. Local choices
+  still use pooled candidates.
+- With nine closures, insert `relay(n, f) { walk(n, f) }`. A constructor
+  only reached the first callee. [Projection](../crates/kagari-bytecode/src/native/jit/dispatch.rs)
+  now propagates evaluated SSA identities through direct argument edges.
+  Staging preserves origin. Exact capture substitution separately
+  requires deferred inputs. As in [Go 1.25 SSA propagation](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/ssa/sccp.go#L16-L55),
+  enqueue only changes in a finite domain. Here a formal accepts at
+  most eight IDs and one overflow witness, including on cycles.
+  Overflow propagates and disqualifies that set. Only pressured
+  signatures need the graph. It dies with projection. These are
+  predictions about inputs in this image, never constants or proof
+  that other callers cannot exist. Unlike [HotSpot 25 C2](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/opto/doCall.cpp#L272-L303),
+  no profile, deoptimization or uncommon trap is required.
+- Change an interface getter to increment the field before returning.
+  The installed summary already distinguished a committed store from a
+  possible transfer. [Frame selection](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+  rejected both. Supersede the private writer restriction in
+  [ordered writes](#na05-ordered-writes-in-complete-expansions).
+  A store alone cannot expose the frame. Keep its write effect for
+  aliasing, motion and replay decisions. Reserve the final acyclic
+  stack as for reads. Keep frame admission for potential Runtime
+  service, collection, cyclic calls and poll paths. A selected
+  [terminal writer](spec/jit.md#runtime-abi-and-safepoints) can commit
+  before a later trap. Test a retained closure after adoption of such
+  a writer, checking its location and the next result on two actors
+  to distinguish omission and replay. No change to VM, canonical LLVM
+  input, KBC or ABI. A shared design should keep target discovery,
+  effect classification and physical admission independent even
+  without expansion.
+
+**Local comparison.** Same M1 Max, Rust, Release, checked arithmetic,
+default parallelism, GC, actor limits and cancellation as above.
+Build A from `821cabf11` with just the worker and diagnostic switches.
+Build B with the repairs. Use warm file caches and identical KBC,
+serial fresh processes in forward, reverse, reverse, forward order.
+Double batches to 20 ms, warm six, measure eleven. Report median
+process medians per unit of input (50,003), paired B/A range, eager
+link after verification and whole-image text. Off disables both
+optimizations. On uses ordinary choices. All timings omit counters.
+The direct scalar increment returns 1,250,175,006.
+
+| Case | ns A → B | Paired B/A range | Link ms A → B | Text bytes A → B |
+| --- | ---: | ---: | ---: | ---: |
+| Direct off | 1.011 → 1.011 | 0.999–1.001 | 0.88 → 0.88 | 732 → 732 |
+| Eight arguments off | 1.866 → 1.865 | 0.982–1.001 | 1.70 → 1.69 | 2788 → 2788 |
+| Nine off | 115.503 → 1.904 | 0.0161–0.0167 | 1.36 → 1.71 | 1980 → 2816 |
+| Nine on | 115.605 → 0.937 | 0.0080–0.0082 | 1.37 → 1.77 | 1980 → 2420 |
+| Two sites, five closures off | 99.864 → 2.718 | 0.0269–0.0275 | 2.61 → 2.40 | 4488 → 3980 |
+| Relay off | 113.078 → 1.360 | 0.0118–0.0121 | 2.48 → 2.78 | 4248 → 4868 |
+| Relay on | 114.190 → 0.934 | 0.0081–0.0083 | 2.47 → 2.85 | 4248 → 4600 |
+| Interface writer off | 111.320 → 2.365 | 0.0212–0.0217 | 1.01 → 1.06 | 672 → 764 |
+| Player update off | 112.545 → 4.080 | 0.0357–0.0369 | 1.38 → 1.42 | 1504 → 1612 |
+| Player update on | 113.683 → 4.129 | 0.0360–0.0371 | 1.37 → 1.42 | 1504 → 1612 |
+| Vec off | 8.662 → 5.804 | 0.661–0.681 | 36.72 → 37.26 | 71320 → 71056 |
+| Vec on | 1.223 → 1.205 | 0.973–1.025 | 38.01 → 38.08 | 70644 → 70644 |
+| Vec through visit off | 121.653 → 6.156 | 0.0503–0.0507 | 36.98 → 37.08 | 71820 → 71884 |
+| Vec through visit on | 117.735 → 3.814 | 0.0319–0.0329 | 37.54 → 37.17 | 71256 → 71344 |
+
+Median process peak RSS from macOS `time -l` was 42.7–43.1 MiB for
+the small cases and 46.4–46.6 MiB for Vec, including SDK setup.
+Verification medians spanned 0.16–0.58 ms and 15.5–16.3 ms respectively.
+Source preparation was shared. No isolated allocator or compiler
+memory claim.
+
+**Direct reference.** In a prior four-process screen at none, speed,
+speed_and_size, header/latch ns were 1.285/0.958, 1.597/0.961 and
+1.596/0.962. Direct on/off was 0.323/1.042. Freeze none with latch.
+In the comparison above it took 0.932 ns (0.931–0.960), B off
+1.011 (1.011–1.012), paired median 1.085× (1.053–1.086).
+Both have a surviving call, checked i32 helper and sum, and a safe
+induction step. In separate dumps verify relocated AArch64 `bl`
+destinations against `perf.map`. Raw function 90 offset 52 calls 89.
+Direct wire 1 PC 5 calls wire 0 at function 2 offset 64. Nine arguments
+PC 20 and relay PC 11 call their guarded targets at offsets 168 and
+128. Both arms on the five-closure case survive. Writer PC 9 calls
+through the installed binding. Its core loads at +8, checks overflow
+and stores once. The raw helper returns an overflow flag without
+actor context or source positions. This meets the direct incremental
+control only. Managed and indirect costs are unmatched here.
+
+**Independent controls.** Alternate two controllers implementing
+[game tick](../benchmarks/examples/game_tick/world.kgr) resolve and
+commit in one interface method. Initialize (gear, base, buff, energy)
+as (5,23,0,45) and (8,30,3,90), pulse i modulo 31. Total points
+plus final energies and 200 times both buff counts is 572371.
+At wire 1 PC 38 each call now goes to the private writer. Separately
+the unchanged game_tick worker at 2 actors, 128 players, 40 ticks,
+seed 271 matched Rust scores and final state with JIT on and both
+substitutions off. The first off tick grew Scratch through Runtime.
+The other 79 ticks took 128 private calls each.
+
+With nine closures, insert `visit(v, f) { v.iter().for_each(f) }`
+into the Vec control above. At wire 106 PC 9 all 50,008 Runtime
+callback dispatches disappeared. With both off, 250,043 private calls
+and one public entry remain. Normal planning still costs more than
+the direct form. In the direct form wire 111 expands the iterator
+factory and the terminal consumer together, allowing scalar replacement.
+In visit the factory can allocate and its consumer has no exact callback.
+The two do not qualify together. The probe found 6,257 objects vs six,
+200,224 vs 192 bytes, one collection vs zero and 51 reservation misses
+with two Runtime direct calls each. Carry this interaction to shared
+escape and [VL3](value-layout-design.md#delivery-sequence). Keep P0 open
+for remaining call shapes, pressure, proof invalidation and fixed
+infrastructure. Do not raise the expansion budget.
+
+**Local checks.** Repeat the [128/129 control](../crates/kagari/tests/compact_jit/fields.rs)
+with the hot arm summing 50,003 calls to apply, the cold arm running
+127/128 steps starting at −1 and both placements. All four modes
+returned the correct sums. Regions off took 100,006 hot and 127/128
+cold private calls. Regions on took zero hot and zero/one cold.
+Only one Runtime entry in each run. The five new worker cases passed
+in all four modes. The probe also rejected the intermediate build
+before the writer repair at exactly 50,003 interface dispatches.
+Checked and wrapping raw increments passed, including the first
+overflowing sum. Fifteen focused SDK cases each in normal and
+entry-count builds, eight with cancellation and three backend
+ABI, reservation and fault cases passed. These cover the affected
+alias, reload, negative, stack, GC transition and guarded call paths.
+Fixture formatting, structure, Rust formatting, workspace Clippy and
+diff checks passed locally. CI, other platforms and integrated
+scorecards remain open.
+
 ##### NA05-C JIT inline budget allocation
 
 **Queued after the [native call P0](#na05-c-p0-native-call-protocol).**

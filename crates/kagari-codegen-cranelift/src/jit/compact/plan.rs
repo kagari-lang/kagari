@@ -27,6 +27,8 @@ use kagari_exec::{
         JitCapacity, JitInstruction, JitSlot, JumpKind, NativeEffect, ScalarTerminator, Transfer,
     },
 };
+#[cfg(feature = "jit-call-controls")]
+use std::env;
 #[cfg(feature = "jit-dump")]
 use std::fmt::Write;
 use std::{
@@ -254,14 +256,20 @@ pub(super) fn prepare(
     for (plan, summary) in plans.iter_mut().zip(summaries) {
         plan.summary = summary;
     }
+    let expand = !EXECUTION_CANCELLATION;
+    #[cfg(feature = "jit-call-controls")]
+    let expand = expand && env::var_os("KAGARI_JIT_NO_REGIONS").is_none();
     let mut pending = Vec::new();
     for (i, body) in bodies.iter().enumerate() {
         check_cancel(cancel)?;
         let Some(body) = body else { continue };
-        if plans[i].summary.effect() == NativeEffect::Local {
+        // A committed store is visible but cannot publish a frame. The
+        // terminal status carries subsequent traps without replay. Keep
+        // the Store effect for alias, motion and speculative decisions.
+        if plans[i].summary.effect() != NativeEffect::Runtime {
             plans[i].exposure = FrameExposure::Never;
         }
-        let calls = select_expansions(i, body, bodies, &mut plans, cancel)?;
+        let calls = select_expansions(i, body, bodies, &mut plans, expand, cancel)?;
         pending.push((i, body, calls));
     }
     // Select exact expansions across the image before spending any
@@ -310,6 +318,8 @@ pub(super) fn prepare(
 }
 
 struct Pending<'a> {
+    // A zero growth allowance still admits shrinking and free expansions.
+    expand: bool,
     remaining: usize,
     surviving: Vec<(&'a DirectCall, bool)>,
     predictions: Vec<&'a JitInstruction>,
@@ -321,9 +331,11 @@ fn select_expansions<'a>(
     body: &'a JitBody,
     bodies: &[Option<JitBody>],
     plans: &mut [Plan],
+    expand: bool,
     cancel: &CancellationToken,
 ) -> Result<Pending<'a>, BackendCompileError> {
     let mut pending = Pending {
+        expand,
         remaining: REGION_BUDGET,
         surviving: Vec::new(),
         predictions: Vec::new(),
@@ -446,7 +458,7 @@ fn select_sites<'a>(
             let ordered = bindings.is_some();
             // Runtime grants no private machine credit with cancellation.
             // An expansion takes no machine credit and would skip its poll.
-            if !EXECUTION_CANCELLATION
+            if pending.expand
                 && let Some(effects) = qualify(bodies, plans, site, bindings, &mut budget, None)
             {
                 #[cfg(feature = "jit-dump")]
@@ -494,6 +506,8 @@ fn select_sites<'a>(
                     let mut full = REGION_BUDGET + 1;
                     let reason = if EXECUTION_CANCELLATION {
                         "cancellation_poll"
+                    } else if !pending.expand {
+                        "regions_disabled"
                     } else if remaining < REGION_BUDGET
                         && qualify(bodies, plans, site, bind(plans), &mut full, None).is_some()
                     {
@@ -642,7 +656,7 @@ fn link_calls(
                 admission
             }
         };
-        if !dynamic && !EXECUTION_CANCELLATION {
+        if !dynamic && pending.expand {
             let candidate = (plans[i].calls.len(), site);
             if child.blocks.len() == 1 {
                 chains.push(candidate);

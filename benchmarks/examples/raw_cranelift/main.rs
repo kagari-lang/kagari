@@ -3,7 +3,7 @@
 mod kernels;
 
 use cranelift_codegen::{
-    ir::{AbiParam, InstBuilder, types::I32},
+    ir::{AbiParam, types::I32},
     settings::{self, Configurable, Flags},
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -136,6 +136,7 @@ const RELOAD: [(&str, i32, i32); 3] = [
 ];
 // Input is the runtime delta. The hot loop has exactly 15,000 iterations.
 const SITES: [(&str, i32, i32); 2] = [("sites_inline", 3, 45_000), ("sites_direct", 3, 45_000)];
+const INCREMENT: (&str, i32, i32) = ("increment_direct", 50_003, 1_250_175_006);
 const READERS: [&str; 3] = ["read_first", "read_second", "read_third"];
 static PALETTE: &[u8; 256] = b"\
     OAJDIBNGFLCKPEMHBFCIADOEMKJPGLNHLKCJBMIAHPGDFONEIMGFJDPHELOACNKB\
@@ -178,6 +179,7 @@ fn compile<const LATCH: bool>(
     opt: &str,
     overflow_checks: bool,
     sites: bool,
+    increment: bool,
 ) -> (JITModule, HashMap<&'static str, FuncId>) {
     let mut flags = settings::builder();
     flags.set("opt_level", opt).unwrap();
@@ -218,6 +220,8 @@ fn compile<const LATCH: bool>(
     .chain(RELOAD.map(|case| case.0))
     .chain(sites.then_some("sites_op"))
     .chain(SITES.into_iter().filter(|_| sites).map(|case| case.0))
+    .chain(increment.then_some("increment_step"))
+    .chain(increment.then_some(INCREMENT.0))
     {
         let name = label.strip_suffix("_bounded").unwrap_or(label);
         let mut ctx = module.make_context();
@@ -263,6 +267,9 @@ fn compile<const LATCH: bool>(
             sig.params.push(AbiParam::new(pointer));
         }
         sig.returns.push(AbiParam::new(I32));
+        if name == "increment_step" && overflow_checks {
+            sig.returns.push(AbiParam::new(I32));
+        }
         let id = module.declare_function(label, Linkage::Local, sig).unwrap();
         let callee = match label {
             "switch_call_bounded" => Some(ids["switch_step_bounded"]),
@@ -279,6 +286,7 @@ fn compile<const LATCH: bool>(
             "calls" => Some(ids["mix"]),
             "reload_direct" => Some(ids["reload_helper"]),
             "sites_direct" => Some(ids["sites_op"]),
+            "increment_direct" => Some(ids["increment_step"]),
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
             "forms_helper" => Some(ids["step"]),
@@ -297,8 +305,7 @@ fn compile<const LATCH: bool>(
         } else {
             kernels::emit::<false, LATCH>
         };
-        let out = emit(&mut b, name, &args, target);
-        b.ins().return_(&[out]);
+        emit(&mut b, name, &args, target);
         b.seal_all_blocks();
         b.finalize(module.target_config());
         ctx.verify(module.isa()).unwrap();
@@ -311,6 +318,7 @@ fn compile<const LATCH: bool>(
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
+        "increment_direct" => return (1..=n).sum(),
         "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
         "palette_call" | "palette_call_switch" | "palette_flat" | "palette_flat_switch" => {
@@ -482,6 +490,7 @@ fn main() {
     let mut recursion = false;
     let mut reload = false;
     let mut sites = false;
+    let mut increment = false;
     let mut reverse = false;
     let mut latch = false;
     for arg in args {
@@ -493,6 +502,7 @@ fn main() {
             "--recursion" => recursion = true,
             "--reload" => reload = true,
             "--sites" => sites = true,
+            "--increment" => increment = true,
             "--reverse" => reverse = true,
             "--latch" => latch = true,
             _ => panic!("unknown option {arg}"),
@@ -501,14 +511,16 @@ fn main() {
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
     assert!(
-        [collections, recursion, reload, sites]
+        [collections, recursion, reload, sites, increment]
             .into_iter()
             .filter(|&v| v)
             .count()
             <= 1,
         "select one kernel group"
     );
-    let mut cases = if sites {
+    let mut cases = if increment {
+        vec![INCREMENT]
+    } else if sites {
         SITES.to_vec()
     } else if reload {
         RELOAD.to_vec()
@@ -531,7 +543,7 @@ fn main() {
     } else {
         compile::<false>
     };
-    let (module, ids) = build(&opt, overflow_checks, sites);
+    let (module, ids) = build(&opt, overflow_checks, sites, increment);
     eprintln!("RAW_LOOP_LATCH,{latch}");
     eprintln!(
         "CLIF construction, verification and JIT setup (overflow checks {overflow_checks}): {:?}",
@@ -730,6 +742,12 @@ fn main() {
             }
             _ => {
                 let f: unsafe extern "C" fn(i32) -> i32 = unsafe { mem::transmute(ptr) };
+                if kernel == "increment_direct" {
+                    // The triangular sum first exceeds i32::MAX at 65,536.
+                    assert_eq!(unsafe { f(65_535) }, 2_147_450_880);
+                    let expected = if overflow_checks { -2 } else { -2_147_450_880 };
+                    assert_eq!(unsafe { f(65_536) }, expected);
+                }
                 measure(case, check, |n| unsafe { f(n) });
             }
         }

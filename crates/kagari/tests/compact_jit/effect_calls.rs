@@ -962,12 +962,15 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
 
     // The retained closure's interface call must report the adopted
     // method's fault, even when the method has no physical frame.
-    let division = "self.right / (self.left - 41)";
-    let failing = changed.replace("self.right", division);
+    // Both actors still own their original receiver at 41. Each call
+    // commits the increment before the division. A retry after a fault
+    // distinguishes a lost write or replay from exactly one commit.
+    let division = "self.right / (self.left - 42)";
+    let failing = changed.replace("self.right", &format!("self.left += 1; {division}"));
     publish(&failing);
-    actor.start_backend_observation();
-    let observed = actor.call_with_cancel(saved, (), &cancel).unwrap_err();
-    assert_eq!(actor.take_backend_observation().unwrap().jit, 3);
+    fresh.start_backend_observation();
+    let observed = fresh.call_with_cancel(saved, (), &cancel).unwrap_err();
+    assert_eq!(fresh.take_backend_observation().unwrap().jit, 3);
     let expected = observed.location().unwrap();
     let before = actor.jit_entries();
     let error = actor.call_with_cancel(saved, (), &cancel).unwrap_err();
@@ -982,6 +985,8 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
         source_expression(at.source().unwrap(), URI, &failing),
         division
     );
+    assert_eq!(actor.call(saved, ()).unwrap(), 73);
+    assert_eq!(fresh.call(saved, ()).unwrap(), 1073);
 }
 
 #[test]

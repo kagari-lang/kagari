@@ -647,6 +647,8 @@ pub struct DirectCall {
 impl DirectCall {
     /// Pair each explicit reference input in the callee with its evaluated
     /// SSA definition in the caller. Captures precede the explicit inputs.
+    /// Staged values still identify origins, but only deferred inputs
+    /// permit reading the original home instead of the outgoing window.
     pub fn forwarded_roots<'a>(
         &self,
         caller: &'a JitBody,
@@ -654,7 +656,7 @@ impl DirectCall {
     ) -> impl Iterator<Item = (u32, u32)> + 'a {
         let base = child.param_count + self.captures.map_or(0, |c| usize::from(c.refs));
         self.args
-            .deferred_roots(&caller.ssa.operands)
+            .root_values(&caller.ssa.operands)
             .iter()
             .enumerate()
             .map(move |(i, &src)| ((base + i) as u32, src))

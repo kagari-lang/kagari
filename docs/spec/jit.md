@@ -231,16 +231,20 @@ establish which edge ran in a different build.
 Backend observation selects the ordinary route. Use it to check
 coverage independently of unobserved execution and timing.
 
-A private read-only leaf without shared staging, polls or stateful
-transfers needs no additional Scratch frame or bank
-space. It can receive opaque references directly. No root word may
+A private leaf without shared staging, polls or stateful transfers
+needs no additional Scratch frame or bank space. A checked store
+can commit directly when no subsequent exit can replay the call.
+A later trap keeps the write. A store that needs a Runtime admission
+check still requires a recoverable frame.
+
+An unframed leaf can receive opaque references directly. No root word may
 outlive the noncollecting interval without a protected home. Its machine call leaves
 the pending chain and root base untouched. On a terminal trap, publish
 any pending ancestors, preserve the parent's call PC and identify the
 fault by the selected child's image-local body and faulting word.
 Check this obligation for each selected dispatch arm. A stateless
 scalar helper can satisfy it even if arithmetic can trap. Apply the
-same rule after full read-only expansion and across acyclic
+same rule after full terminal expansion and across acyclic
 private calls whose entire machine stack requirement is reserved
 before entry. A private failure result carries the original body
 through every unframed child and the call word of the nearest

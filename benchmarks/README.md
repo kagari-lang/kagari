@@ -121,6 +121,48 @@ those optimizations and cannot establish physical allocation counts.
 Java has no matching actor, Host capabilities, reload or VM stack quotas.
 Keep these per-case controls separate from the AWFY score.
 
+### Surviving JIT calls
+
+[Check dispatch](tools/jit_calls.py) on one stripped checked image in four
+fresh process configurations. The direct loop needs region expansion
+to eliminate its call. The interface getter needs summary substitution.
+The wide closure and the two-step forwarding chain exercise guarded
+machine calls. A mutable interface method must commit once per call.
+
+```sh
+cargo build --locked -p kagari-bench --bin kagari-bench --features jit-dump
+uv run python benchmarks/tools/jit_calls.py target/debug/kagari-bench
+```
+
+Only diagnostic builds with `jit-call-controls` (included by the benchmark's
+`jit-dump`) honor these presence switches. `KAGARI_JIT_NO_SUMMARY` disables
+summary substitution after indexing targets. `KAGARI_JIT_NO_REGIONS`
+disables complete and partial expansions including free ones. Set both
+to require surviving calls in these controls. Leave both unset for
+ordinary planning. Keep the settings fixed for the life of the process.
+Neither disables self-tail restart or the separate recursion worker.
+
+For timing, omit dumps and entry counting. Use a public `(i32) -> i32`
+export and an independent expected result. For example, compare the
+direct loop with the checked called increment at all three raw levels
+with and without `--latch`.
+
+```sh
+cargo build --locked --release -p kagari-bench --bin kagari-bench --example raw_cranelift --features jit-call-controls
+worker=target/release/kagari-bench
+"$worker" jit-calls compile benchmarks/tests/fixtures/jit-calls.kgr target/calls.kbc
+KAGARI_JIT_NO_SUMMARY=1 KAGARI_JIT_NO_REGIONS=1 "$worker" jit-calls target/calls.kbc direct 50003 1250175006
+target/release/examples/raw_cranelift none --increment --latch
+```
+
+`SETUP` gives KBC bytes, verification ns, eager link ns and total image
+text bytes. Divide each `SAMPLE` total ns by the preceding batch count.
+Both workers double to at least 20 ms, warm six batches and measure
+eleven. The raw checked helper returns a value and overflow flag. The
+caller distinguishes helper overflow from sum overflow, with no actor,
+managed values or source metadata. Keep this diagnostic group separate
+from the scored suites.
+
 ### Inspect JIT code
 
 Build a separate diagnostic worker and select an output root explicitly.

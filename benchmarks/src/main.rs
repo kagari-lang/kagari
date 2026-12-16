@@ -8,6 +8,7 @@ mod cost_breakdown;
 mod diagnostics;
 mod execution_controls;
 mod forms;
+mod jit_calls;
 mod micro_ops;
 mod numeric;
 mod profile;
@@ -27,6 +28,9 @@ use workloads::{WORKLOADS, Workload};
 
 fn main() {
     let (overflow_checks, args) = cli::arguments();
+    if args.first().is_some_and(|arg| arg == "jit-calls") {
+        return jit_calls::run(overflow_checks, &args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "awfy") {
         // Native Havlak DFS exceeds the default Windows main thread stack.
         Builder::new()
