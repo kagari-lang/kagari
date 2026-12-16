@@ -298,8 +298,12 @@ fn make_meter(sample: Sample, divisor: i32) -> Meter {
     Meter { sample, value: 12 / divisor }
 }
 
-fn advance(meter: Meter, alias: Meter) -> i32 {
+fn add_sample(meter: Meter) {
     meter.value += meter.sample.number;
+}
+
+fn advance(meter: Meter, alias: Meter) -> i32 {
+    add_sample(meter);
     alias.value
 }
 
@@ -321,9 +325,13 @@ pub fn meter_across_call(step: i32) -> i32 {
     first + saved + advance(meter, meter)
 }
 
+fn same_meter(first: Meter, second: Meter) -> bool {
+    first === second
+}
+
 fn match_meter(first: Meter, second: Meter) -> i32 {
     first.value += 1;
-    if first === second {
+    if same_meter(first, second) {
         return second.value;
     }
     0

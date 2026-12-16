@@ -5217,6 +5217,45 @@ cases and 35 SDK cases in each ordinary, counted and cancellation
 build passed, including retained selection, Host reentry and GC.
 Fixture formatting and local implementation gates passed. CI pending.
 
+### NA05 field uses through forwarded arguments
+
+After [binding the callback](#na05-closure-arguments-in-complete-expansions),
+for_each passes its cursor to next. The previous replacement proof
+stopped at the first argument even when the entire chain had already
+been selected. Moving one write from advance to add_sample reproduced
+a quota failure at make_meter with 48 bytes.
+
+**From scratch** follow the exact arguments of complete expansions.
+[Shared replacement](../crates/kagari-codegen/src/compact/objects.rs)
+accounts for each original read through an unchanged parameter until
+it reaches a field. The selected graph bounds this walk. One unaccounted
+use, including a nested identity comparison, retains the object. The
+existing emission of private fields already passes both aliases the
+same storage. The transfer and liveness rules remain unchanged.
+
+**Evidence.** Same M1 Max checked Release [four-pair protocol](#na05-enum-carriers-and-cursor-control),
+identical KBC. The vec_each caller shrank from 1,368 to 1,104 bytes.
+The reservation and recovery at word 13 disappeared. Objects fell
+from 6,256 to six, charged bytes from 200,192 to 192, collections
+from one to zero and outer entries from 103 to one. Three private
+entries remained. Median execution was 148.00 / 125.65 µs (0.841,
+0.804–0.889). The [handwritten scalar cursor](#na05-closure-arguments-in-complete-expansions)
+took 117.19 µs with simplified exits. The packed Option and captured
+cell writes remain. Five counted controls retained their routes and
+heap work. Eight images took 251.22 / 254.33 ms preparation and
+410,120 / 409,064 bytes. vec_iter stayed at the slower placement
+(68.46 / 69.63 µs). The other six ratios ranged from 1.000 to 1.060,
+including 1.060 for the multi-argument reference (0.954–1.083).
+Reserved Vec and full Map ratios were 1.016 and 0.985. Keep the
+placement, collection and retained call gaps open.
+
+**Local checks.** The nested write now gives 9 + 12 + 15 through
+the alias at the same quota. Nested identity, observation and a
+collecting call still require material storage. Eighteen backend
+cases and 26 SDK cases per ordinary, counted and cancellation build
+passed. Fixture format and local implementation gates passed. Full
+suites and platform coverage remain with CI.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
