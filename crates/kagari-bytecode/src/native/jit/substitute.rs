@@ -4,7 +4,7 @@ use super::{
     CallPolicy, DISPATCH_LIMIT, Projection, managed::Layouts, scalar_receiver, scalar_type,
 };
 use crate::{
-    program::{CompactFunction, CompactTarget},
+    program::CompactTarget,
     verify::{ReferenceFact, Supplier, VerifiedCompactProgram, inline::InlineTarget},
     word::Operands,
 };
@@ -65,7 +65,12 @@ impl Projection<'_> {
                 },
                 _ => None,
             };
-            match direct_call(self.program, self.function, call, candidate) {
+            match direct_call(
+                self.program,
+                [self.function.refs.len(), self.slots.len()],
+                call,
+                candidate,
+            ) {
                 Some(direct) => JitInstruction::Direct(Box::new(direct)),
                 None => JitInstruction::Call(call),
             }
@@ -390,7 +395,7 @@ fn getter_mutability(site: &mut InlineCall) -> Option<&mut bool> {
 
 pub(super) fn direct_call(
     program: &VerifiedCompactProgram,
-    function: &CompactFunction,
+    [ref_locals, scalar_locals]: [usize; 2],
     call: CallSite,
     candidate: Option<u32>,
 ) -> Option<DirectCall> {
@@ -416,12 +421,8 @@ pub(super) fn direct_call(
         return None;
     }
     let mut args = call.args;
-    args.ref_base = placement(args.roots, args.ref_base, function.refs.len())?;
-    args.scalars.base = placement(
-        args.scalars.count,
-        args.scalars.base,
-        function.scalars.len(),
-    )?;
+    args.ref_base = placement(args.roots, args.ref_base, ref_locals)?;
+    args.scalars.base = placement(args.scalars.count, args.scalars.base, scalar_locals)?;
     if captures.is_some() && args.roots != 0 && !args.deferred {
         return None;
     }
@@ -436,9 +437,8 @@ pub(super) fn direct_call(
     })
 }
 
-/// A user window with no arguments starts at the first outgoing word,
-/// even when the callee has a hidden prefix. Preserve nonempty bases
-/// for replay of banked calls.
+/// An empty user window starts after all projected locals, even when
+/// the callee has a hidden prefix. Preserve nonempty bases for replay.
 fn placement(users: u16, wire: u16, locals: usize) -> Option<u16> {
     let locals = u16::try_from(locals).ok()?;
     let base = if users == 0 { locals } else { wire };

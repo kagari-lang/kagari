@@ -1,0 +1,65 @@
+use core::option::{Option, None, Some};
+
+use core::iter::{Iterable, Iterator};
+
+use core::ops as _;
+
+fn damage(n: i32) -> i32 {
+    n + 10
+}
+
+fn save(start: i32) -> fn() -> i32 {
+    || {
+        var total = 0;
+        for i in start..5 {
+            total += damage(i);
+        }
+        total
+    }
+}
+
+static val SAVED: fn() -> i32 = save(1);
+
+pub fn score() -> i32 {
+    SAVED()
+}
+
+fn maybe(n: i32) -> Option<i32> {
+    if n < 0 {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+pub fn sweep(limit: i32) -> i32 {
+    val span = -2..limit;
+    var result = 0;
+    for n in span {
+        result += damage(n);
+    }
+    if limit < -2 && maybe(limit) == Some(limit) {
+        return limit;
+    }
+    for n in span {
+        result -= n;
+    }
+    for last in 18446744073709551614u64..=18446744073709551615u64 {
+        if last == 18446744073709551615u64 {
+            result += 1;
+            continue;
+        }
+    }
+    for n in 0i8..-128i8 {
+        return n as i32;
+    }
+    result
+}
+
+pub fn first(divisor: i32, index: u64) -> i32 {
+    val limits = [3];
+    for i in (1 / divisor)..limits[index] {
+        return i;
+    }
+    -1
+}

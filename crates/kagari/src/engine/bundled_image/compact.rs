@@ -127,7 +127,19 @@ pub(super) fn image_root<'a>(
             writeln!(text, "use {alias}::{} as _;", owner.segment(0).unwrap()).unwrap();
         }
     }
-    text.push_str("fn main() {}\n");
+    if stem == "core" {
+        // Demand the concrete Script bodies from the ordinary compiler.
+        // Explicit calls keep these witnesses independent of for-loop lowering.
+        text.push_str("use core::iter::{Iterable, Iterator};\nfn main() {\n");
+        for ty in ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"] {
+            for bounds in ["..", "..="] {
+                writeln!(text, "    (0{ty}{bounds}1{ty}).iter().next();").unwrap();
+            }
+        }
+        text.push_str("}\n");
+    } else {
+        text.push_str("fn main() {}\n");
+    }
     Ok(Arc::new(SourceFile::new(
         format!("memory://compact-{stem}-image.kgr"),
         text,

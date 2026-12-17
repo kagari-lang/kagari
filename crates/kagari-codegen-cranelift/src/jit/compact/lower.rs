@@ -497,6 +497,7 @@ impl<'a> BodyLowering<'a> {
                 dst,
                 lhs,
                 rhs,
+                ..
             } => {
                 let lhs = self.operand(lhs)?;
                 let rhs = rhs.map(|operand| self.operand(operand)).transpose()?;

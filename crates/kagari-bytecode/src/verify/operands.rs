@@ -7,6 +7,7 @@ use super::{
     Budget, VerifyError,
     flow::{Step, Window},
 };
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use std::ops::Range;
 
 /// A position within the named bank. Local and outgoing positions use
@@ -69,6 +70,22 @@ pub(crate) struct Operands {
 }
 
 impl Operands {
+    /// Insert private scalar locals before the outgoing bank. Staged slot
+    /// numbers are already relative. Only nonempty absolute bases move.
+    pub(super) fn shift_scalars(
+        &mut self,
+        extra: u16,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        for window in &mut self.windows {
+            cancel.check()?;
+            if window.counts[1] != 0 {
+                window.bases[1] += extra;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn seal(
         steps: &[Step],
         roots: u32,

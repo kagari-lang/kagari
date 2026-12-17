@@ -1166,6 +1166,7 @@ fn compact_jit_self_tail_restarts_from_the_parallel_snapshot_without_an_extra_po
                     staged_entry: 0,
                     instructions: vec![
                         Numeric {
+                            fits: false,
                             pc: 42,
                             op: ScalarOperation::Integer {
                                 domain: IntegerType::I32,

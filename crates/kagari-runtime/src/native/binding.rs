@@ -9,6 +9,7 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
+use kagari_bytecode::verify::VerifiedCompactProgram;
 use kagari_exec::{
     abi::representation::SlotBank,
     declarations::{
@@ -587,6 +588,8 @@ pub(crate) struct NativeBindings {
     /// Only verified provider cohorts restrict Script replacement. Membership
     /// does not authorize a callback or prove the contents of an application.
     pub(crate) library_modules: HashSet<ModuleIdentity>,
+    /// Trusted executable reference for comparing concrete applications.
+    pub(crate) official_core: Option<&'static VerifiedCompactProgram>,
     storage: ManagedStorage,
     pub(crate) dtos: DtoSchemas,
 }

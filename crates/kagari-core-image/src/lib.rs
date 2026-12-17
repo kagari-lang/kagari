@@ -7,10 +7,15 @@ use kagari_bytecode::{
 };
 use kagari_exec::declarations::executable::ExecutableModule;
 use kagari_image_data::CORE;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::{
+    ptr,
+    sync::{LazyLock, Mutex, OnceLock},
+};
 
 /// Bundled Compact artifact and its selector map.
 pub static PAIR: (&[u8], &str) = (CORE, include_str!("../core.map"));
+
+static IMAGE: EmbeddedImage = EmbeddedImage::new(PAIR.0);
 
 /// Independent verification of a fixed embedded image, shared by its readers.
 /// A cancelled or failed attempt does not publish a seal.
@@ -56,8 +61,18 @@ impl EmbeddedImage {
 pub fn verified(
     cancel: &CancellationToken,
 ) -> Result<&'static CompactArtifact, CompactArtifactError> {
-    static IMAGE: EmbeddedImage = EmbeddedImage::new(PAIR.0);
     IMAGE.verified(cancel)
+}
+
+/// Recover the official seal only if the installer actually selected it.
+/// Loading a separate image, even an internally consistent one, cannot
+/// grant implementation assumptions about the built-in library.
+#[doc(hidden)]
+pub fn official(artifact: &CompactArtifact) -> Option<&'static CompactArtifact> {
+    IMAGE
+        .verified
+        .get()
+        .filter(|image| ptr::eq(*image, artifact))
 }
 
 /// Callback-free Core and Alloc provider contracts from the verified Compact image.
@@ -90,7 +105,6 @@ pub fn owns(module: &ModuleIdentity) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ptr;
 
     #[test]
     fn cancelled_load_leaves_the_embedded_image_available_to_other_readers() {

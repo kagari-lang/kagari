@@ -213,6 +213,9 @@ pub enum JitInstruction {
     },
     Numeric {
         pc: usize,
+        /// The projected integer add, subtract or multiply is representable
+        /// for every execution at this PC. Other guards remain independent.
+        fits: bool,
         op: ScalarOperation,
         dst: u32,
         lhs: ScalarOperand,

@@ -19,7 +19,7 @@ use kagari_bytecode::{
     program::{CompactFunction, CompactModule, CompactProgram, DebugLocal},
     verify::{
         ClosureEntry, ParkLiveness, SelfTailCall, VerifiedCompactParts, VerifiedCompactProgram,
-        VerifyError, inline::InlineTarget, layout::ModuleLayout,
+        VerifyError, inline::InlineTarget, iteration::Iteration, layout::ModuleLayout,
     },
     word::{
         CompactOp, DecodedInstruction, Opcode, Operands,
@@ -46,7 +46,7 @@ use thiserror::Error;
 use self::{
     aggregate::{AggregateContracts, AggregateSite, ModuleAggregates, TupleSites},
     closure_tags::ClosureTags,
-    compiled::{CodePreparation, CompiledCode},
+    compiled::{CodePreparation, CompiledCode, ProjectionFacts},
     constants::Constants,
     control::Projection,
     demand::{PublicationDemands, RetainedDemands},
@@ -591,7 +591,8 @@ impl StagedProgram {
         }
         let fixed = FixedSelection::admit(
             native_bindings.as_deref(),
-            &program.update_evidence,
+            &product,
+            code.supports_iteration(),
             previous.map(|base| (&base.reload.fixed_bodies, &plan)),
             cancel,
         )?;
@@ -609,10 +610,17 @@ impl StagedProgram {
         let wire_entry = entry
             .and_then(|slot| slots.stable_to_body[slot.index()])
             .map(|body| FunctionRef::new(body.index() as usize));
-        let mut projected = code.project(&product, cancel)?;
-        let mut local_roots = code.local_roots(&product, &projected, cancel)?;
+        let providers = NativeProviders::link(program, native_bindings.as_deref(), cancel)?;
+        let (
+            parts,
+            ProjectionFacts {
+                mut projected,
+                mut local_roots,
+            },
+        ) = code.bind(product, &providers, &fixed, cancel)?;
         let VerifiedCompactParts {
             mut program,
+            iterations,
             layouts,
             decoded,
             owners,
@@ -624,8 +632,8 @@ impl StagedProgram {
             self_tail_calls,
             mut inline_targets,
             ..
-        } = product.into_parts();
-        let fixed_bodies = fixed.take(&mut program.update_evidence, cancel)?;
+        } = parts;
+        let fixed_bodies = fixed.take(&mut program, cancel)?;
         let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
 
         let (static_slots, statics) = StaticSlots::link(&program, previous, reload, cancel)?;
@@ -645,13 +653,11 @@ impl StagedProgram {
         let mut literals = previous
             .map(|base| base.image.literals.clone())
             .unwrap_or_default();
-        let providers = NativeProviders::link(&program, native_bindings.as_deref(), cancel)?;
         let mut modules = link_modules(
             &program.modules,
             layouts,
             &mut aggregates,
             &mut literals,
-            &providers,
             &host,
             cancel,
         )?;
@@ -705,6 +711,7 @@ impl StagedProgram {
                 body,
                 BodyFacts {
                     wire: FunctionRef::new(i),
+                    iteration: iterations.get(&FunctionRef::new(i)),
                     inline_target: inline_targets[i].take(),
                     decoded: &decoded[i],
                     closure: closures[i].as_ref(),
@@ -939,6 +946,7 @@ impl SlotPlan {
 
 struct BodyFacts<'a> {
     wire: FunctionRef,
+    iteration: Option<&'a Iteration>,
     inline_target: Option<InlineTarget>,
     decoded: &'a [DecodedInstruction],
     closure: Option<&'a ClosureEntry>,
@@ -1202,6 +1210,8 @@ impl PreparedFunc {
                 }
             }
         }
+        let local_scalars =
+            body.scalars.len() + facts.iteration.map_or(0, |plan| plan.locals().len());
         let projection =
             Projection::link(&body, facts, &aggregate_sites, &mut numeric_sites, cancel)?;
         let (ref_param_count, scalar_param_count) = body.param_counts();
@@ -1228,10 +1238,10 @@ impl PreparedFunc {
             }),
             local_refs: body.refs.len(),
             local_roots,
-            local_scalars: body.scalars.len(),
+            local_scalars,
             bank_extents: [
                 body.refs.len() + usize::from(body.max_out_refs),
-                body.scalars.len() + usize::from(body.max_out_scalars),
+                local_scalars + usize::from(body.max_out_scalars),
             ],
             ref_param_count,
             scalar_param_count,
@@ -1337,7 +1347,6 @@ fn link_modules<'a>(
     layouts: Vec<ModuleLayout>,
     aggregates: &mut AggregateContracts,
     literals: &mut StringLiteralPool,
-    providers: &NativeProviders<'_>,
     host: &'a HostInstallation,
     cancel: &CancellationToken,
 ) -> Result<Vec<LinkModule<'a>>, LinkError> {
@@ -1347,7 +1356,7 @@ fn link_modules<'a>(
 
         modules.push(LinkModule {
             constants: Constants::link(modules.len() as u32, module, literals, cancel)?,
-            aggregates: aggregates.module(module, layout, providers.has_buffer(), cancel)?,
+            aggregates: aggregates.module(module, layout, cancel)?,
             host: ModuleHostFields::new(module, host.bindings(), cancel)?,
         });
     }

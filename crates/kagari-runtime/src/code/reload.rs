@@ -237,7 +237,7 @@ impl ReloadPlan {
         let mut old = Inventory::new(&base.reload.facts, cancel)?;
         old.add(&base.reload.static_evidence)?;
         // Authors already belong to the named declaration inventory.
-        for (_, body) in &base.reload.fixed_bodies {
+        for (_, body) in &base.reload.fixed_bodies.records {
             old.add(body)?;
         }
         for (identity, &slot) in &base.reload.slots {

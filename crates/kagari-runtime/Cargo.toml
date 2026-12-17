@@ -8,6 +8,7 @@ license.workspace = true
 
 [features]
 default = []
+jit-call-controls = []
 jit-dump = ["kagari-exec/jit-entry-counts"]
 cancellation = ["kagari-exec/cancellation"]
 serde = ["dep:serde"]

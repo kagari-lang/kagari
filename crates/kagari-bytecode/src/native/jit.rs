@@ -1,6 +1,7 @@
 //! Project sealed Compact bodies into the synchronous JIT contract.
 
 mod dispatch;
+mod iteration;
 mod managed;
 mod substitute;
 
@@ -18,6 +19,7 @@ use crate::{
     verify::{
         ReferenceFact, SelfTailCall, Supplier, VerifiedCompactProgram,
         flow::VerifiedFlow,
+        iteration::Iteration,
         operands::{Operation, Outgoing, Slot},
         roots,
     },
@@ -172,7 +174,9 @@ fn project_with(
     }
     let flow = program.flow(id);
     let param_count = flow.inputs[1] as usize;
-    let mut slots = Vec::with_capacity(function.scalars.len());
+    let iteration = program.iteration(id);
+    let extra = iteration.map_or(&[][..], Iteration::locals);
+    let mut slots = Vec::with_capacity(function.scalars.len() + extra.len());
     for slot in &function.scalars {
         check(cancel)?;
         let SlotType::Value(ty) = slot else {
@@ -182,6 +186,10 @@ fn project_with(
             return Ok(None);
         };
         slots.push(ty);
+    }
+    for &ty in extra {
+        check(cancel)?;
+        slots.push(builtin_representation(ty));
     }
     let owner = program.owner_module(id).ok_or_else(invalid)?;
     let constants = &program
@@ -199,6 +207,7 @@ fn project_with(
             usize::from(function.max_out_scalars),
         ),
         flow,
+        iteration,
         targets,
         calls,
         managed: Layouts::new(program, owner, function),
@@ -265,6 +274,7 @@ impl BlockStarts {
 struct Projection<'a> {
     definitions: Definitions,
     flow: &'a VerifiedFlow,
+    iteration: Option<&'a Iteration>,
     targets: &'a Targets<'a>,
     managed: Layouts<'a>,
     calls: CallPolicy,
@@ -332,6 +342,15 @@ impl Projection<'_> {
             for index in range.start..limit {
                 check(self.cancel)?;
                 let instruction = self.code[index];
+                if let Some(action) = self.iteration.and_then(|plan| plan.action(index)) {
+                    iteration::project(
+                        action,
+                        instruction.start_pc,
+                        &mut self.definitions,
+                        &mut instructions,
+                    );
+                    continue;
+                }
                 let self_tail = instruction.opcode == Opcode::CallDirect
                     && self
                         .self_tail_calls
@@ -382,6 +401,16 @@ impl Projection<'_> {
                 target: starts.include(edges[0] as usize),
                 kind: JumpKind::Fallthrough,
             });
+            if self.iteration.is_some()
+                && let ScalarTerminator::Jump {
+                    kind: JumpKind::BackEdge(pc),
+                    ..
+                } = terminator
+                && let Some(rotated) =
+                    self.iteration_latch(edges[0] as usize, pc, &mut instructions, &mut starts)
+            {
+                terminator = rotated;
+            }
             self.definitions.terminator(&mut terminator);
             blocks.push(JitBlock {
                 parameters: Default::default(),
@@ -849,6 +878,7 @@ fn effect(pc: usize, op: &Operation) -> JitInstruction {
 fn project_numeric(instruction: DecodedInstruction) -> Option<JitInstruction> {
     let numeric = scalar_operation(instruction)?;
     Some(JitInstruction::Numeric {
+        fits: false,
         pc: instruction.start_pc,
         op: numeric.op,
         dst: numeric.dst,

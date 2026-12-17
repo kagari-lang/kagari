@@ -166,6 +166,7 @@ pub(super) fn specialize(
         check(cancel)?;
         let body = image[index].as_mut().expect("projected closure caller");
         let function = &functions[index];
+        let locals = [body.refs.len(), body.slots.len()];
         let mut remaining = DISPATCH_LIMIT;
         for op in body.blocks.iter_mut().flat_map(|b| &mut b.instructions) {
             check(cancel)?;
@@ -188,7 +189,7 @@ pub(super) fn specialize(
             }
             let group: Vec<_> = ids
                 .iter()
-                .filter_map(|&target| direct_call(program, function, call, Some(target)))
+                .filter_map(|&target| direct_call(program, locals, call, Some(target)))
                 .collect();
             if !group.is_empty() {
                 remaining -= group.len();

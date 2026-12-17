@@ -12,7 +12,7 @@ use thiserror::Error;
 use crate::{
     code::{
         PreparedFunc,
-        aggregate::{AggregateSite, FieldTag, direct_ordinal, field_operand},
+        aggregate::{AggregateSite, FieldTag, field_operand},
         reflection::{FieldSelection, ReflectedStruct},
     },
     heap::{GcError, GcHeap, GcSlot},
@@ -410,6 +410,12 @@ impl Execution<'_> {
         }
         Ok(())
     }
+}
+
+/// The linker has replaced the original enum payload position by a marker.
+#[inline]
+fn direct_ordinal(instruction: &PreparedInstruction) -> Option<u16> {
+    instruction.flags_c().checked_sub(1).map(u16::from)
 }
 
 /// # Safety

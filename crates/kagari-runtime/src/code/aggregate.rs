@@ -80,12 +80,6 @@ pub(crate) fn field_operand(instruction: &PreparedInstruction) -> (u16, usize) {
     ((bits >> 16) as u16, bits as u16 as usize)
 }
 
-/// Read the direct payload marker written by enum relocation.
-#[inline]
-pub(crate) fn direct_ordinal(instruction: &PreparedInstruction) -> Option<u16> {
-    instruction.flags_c().checked_sub(1).map(u16::from)
-}
-
 impl AggregateSite {
     pub(super) fn prepare(self, sites: &mut Vec<Self>) -> CompactOp {
         if let Self::Field { tag, offset, .. } = self {
@@ -253,22 +247,17 @@ impl AggregateContracts {
         &mut self,
         module: &CompactModule,
         plans: ModuleLayout,
-        has_buffer: bool,
         cancel: &CancellationToken,
     ) -> Result<ModuleAggregates, LinkError> {
-        let ModuleLayout {
-            structures,
-            mut enums,
-        } = plans;
+        let ModuleLayout { structures, enums } = plans;
         for layout in &module.structures {
             poll(cancel)?;
             self.insert(&layout.declaration, &layout.arguments, || {
                 LayoutContract::Struct(layout.fields.clone())
             });
         }
-        for (layout, plan) in module.enumerations.iter().zip(&mut enums) {
+        for (layout, plan) in module.enumerations.iter().zip(&enums) {
             poll(cancel)?;
-            plan.bind(usize::BITS, has_buffer);
             self.insert(&layout.declaration, &layout.arguments, || {
                 LayoutContract::Enum(EnumContract {
                     variants: layout.variants.clone(),

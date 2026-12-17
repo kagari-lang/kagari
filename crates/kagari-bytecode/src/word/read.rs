@@ -1,6 +1,6 @@
 //! Framing and field extraction shared by the wire decoder and execution.
 
-use std::mem::offset_of;
+use std::{mem::offset_of, ops::Range};
 
 use kagari_types::range::RangeKind;
 
@@ -293,7 +293,7 @@ pub struct PreparedInstruction {
     b: u16,
     c: u16,
     len: u8,
-    /// The selected action. Observers use [`Self::opcode`] for the original tag.
+    /// The selected action. Observers use [`Self::opcode`] for its executable tag.
     pub dispatch: Dispatch,
 }
 
@@ -332,6 +332,13 @@ pub enum Dispatch {
     EnumRef,
     /// Unboxed construction requiring the full outgoing root window.
     EnumPortable,
+    /// Two scalar copies, B to A and the payload slot to C.
+    RangeBounds,
+    /// Initialize cursor A from B and C. The payload selects an inclusive limit.
+    RangeOpenSigned,
+    RangeOpenUnsigned,
+    /// Apply the pending step to cursor B and yield its current item into A.
+    RangeYield,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -367,20 +374,50 @@ impl InstructionWords {
 }
 
 impl PreparedInstruction {
-    /// The verified opcode, including for specialized dispatch.
+    /// Executable opcode for observation. A bound cursor replaces managed
+    /// operations entirely. Report the principal scalar action of each record.
     #[inline]
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
             Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
+            Dispatch::RangeBounds => Opcode::MoveScalar,
+            Dispatch::RangeYield => Opcode::NumericBinaryImm,
             Dispatch::EnumTagOnly
             | Dispatch::EnumScalar
             | Dispatch::EnumRef
             | Dispatch::EnumPortable => Opcode::MakeEnum,
-            Dispatch::AddF64 | Dispatch::MulF64 | Dispatch::SubF64 | Dispatch::DivF64 => {
-                Opcode::NumericBinary
-            }
+            Dispatch::AddF64
+            | Dispatch::MulF64
+            | Dispatch::SubF64
+            | Dispatch::DivF64
+            | Dispatch::RangeOpenSigned
+            | Dispatch::RangeOpenUnsigned => Opcode::NumericBinary,
+        }
+    }
+
+    /// Replace the action at a verified instruction start without moving any
+    /// word or ordinal. The caller must bind the lanes to the projected frame.
+    pub fn replace_action(&mut self, dispatch: Dispatch, lanes: [u32; 3], payload: u32) {
+        [self.a, self.b, self.c] = lanes.map(|i| u16::try_from(i).expect("verified frame lane"));
+        self.dispatch = dispatch;
+        self.payload = payload;
+    }
+
+    /// Insert private scalar locals before the original outgoing window.
+    /// Empty bank operands need no relocation and can name no outgoing slot.
+    pub fn relocate_scalar_window(&mut self, outgoing: Range<usize>, extra: usize) {
+        let opcode = self.opcode();
+        let lane = match (opcode, opcode.form()) {
+            (Opcode::MoveToOutScalar, _) => &mut self.a,
+            (_, Form::Call | Form::Construct) | (Opcode::MakeArrayScalar, _) => &mut self.b,
+            (_, Form::CallClosure | Form::CallInterface) => &mut self.c,
+            _ => return,
+        };
+        let base = usize::from(*lane);
+        if outgoing.contains(&base) {
+            *lane = u16::try_from(base + extra).expect("verified projected scalar window");
         }
     }
 

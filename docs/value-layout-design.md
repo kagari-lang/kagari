@@ -389,8 +389,11 @@ It is independent of call expansion, module size and the Buffer's capacity.
 No per-object metadata, backend-specific type classifier, new cache,
 KBC change or call ABI change is required. The temporary plan carries a
 conditional ordinal. Offline projection uses original constructor and read
-effects for unresolved applications. [JIT preparation](../crates/kagari-runtime/src/code/compiled.rs)
-uses the relocated constructor and tag marker with the existing SSA names.
+effects for unresolved applications. With [W2](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source)
+the [installation boundary](../crates/kagari-bytecode/src/verify.rs)
+binds the admitted provider before projecting either engine. The JIT
+can use its ordinary constructor and read lowering directly. This removed
+the separate relocated-word rewrite and its runtime metadata.
 One image's private code cannot authorize a representation for another.
 
 **Reproduction.** Compare `33c6cd88d` and this change on Apple M1 Max

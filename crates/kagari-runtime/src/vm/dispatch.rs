@@ -273,6 +273,38 @@ impl Execution<'_> {
                     Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
                     }
+                    Dispatch::RangeBounds => {
+                        scalars!(instruction.a()) = scalars!(instruction.b());
+                        scalars!(instruction.c()) = scalars!(instruction.index());
+                    }
+                    Dispatch::RangeOpenSigned | Dispatch::RangeOpenUnsigned => {
+                        let cursor = instruction.a();
+                        let first = scalars!(instruction.b());
+                        let limit = scalars!(instruction.c());
+                        let inclusive = instruction.index() != 0;
+                        // Canonical integers already have their sign or zero
+                        // extension. Only a nonempty exclusive range needs
+                        // a predecessor, which then exists in that width.
+                        let before = if instruction.dispatch == Dispatch::RangeOpenSigned {
+                            (first as i64) < (limit as i64)
+                        } else {
+                            first < limit
+                        };
+                        scalars!(cursor) = first;
+                        scalars!(cursor + 3) = 0;
+                        scalars!(cursor + 1) = limit.wrapping_sub(u64::from(before && !inclusive));
+                        scalars!(cursor + 2) = u64::from(before || (inclusive && first == limit));
+                    }
+                    Dispatch::RangeYield => {
+                        let cursor = instruction.b();
+                        // Step only after a previous item below the last
+                        // one. Carrier wrap from signed -1 to 0 is exact.
+                        let current = scalars!(cursor).wrapping_add(scalars!(cursor + 3));
+                        scalars!(cursor) = current;
+                        scalars!(instruction.a()) = current;
+                        scalars!(cursor + 2) = u64::from(current != scalars!(cursor + 1));
+                        scalars!(cursor + 3) = 1;
+                    }
                     Word(MoveRef | MoveToOutRef) => {
                         registers.refs[instruction.a() as usize] =
                             registers.refs[instruction.b() as usize];

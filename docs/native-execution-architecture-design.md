@@ -682,7 +682,7 @@ or method cannot establish this.
 
 #### Fixed infrastructure across updates
 
-**Existing application enforcement, first-use proof pending.** Apply the [reload scope](spec/module-activation.md#reload-scope)
+**Existing application enforcement and first-use integer evidence.** Apply the [reload scope](spec/module-activation.md#reload-scope)
 before relying on a permanent implementation in [W2](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source)
 or any shared optimization.
 Keep this check in installation and update admission, outside ordinary calls.
@@ -758,15 +758,40 @@ instance also fails. Existing source-edit rejection, package and
 application dependency replacement, retained async demand and generic
 local static checks passed. No KBC or runtime ABI change.
 
+**Integer protocol admission, 2026-12-17.** The
+[Core generator](../crates/kagari/src/engine/bundled_image/compact.rs)
+now includes actual direct iter and dynamic next calls for both bounded
+ranges of every primitive integer. The compiler selects the implementations
+before this synthetic root is stripped. Demand all 16 pairs in the
+[image check](../crates/kagari/src/engine/bundled_image/candidate.rs).
+Rebuild products referencing the old Core supplier, including Std images.
+KBC and native ABI identifiers are unchanged.
+
+Only installation of the [embedded, independently verified Core](../crates/kagari-core-image/src/lib.rs)
+supplies reference bodies. The [comparator](../crates/kagari-runtime/src/code/fixed/ranges.rs)
+starts at the actual iter target and the selected Iterator slot. It checks
+the interface declaration, normalized applications and authors, signatures,
+captures, canonical instruction streams, resolved layouts and transitive
+direct, helper and vtable targets, including comparison and successor.
+Range construction and bound reads still depend on independent verifier
+and provider checks. Unknown operations or absent correspondence preserve
+the protocol. Publication reestablishes the proof on each prior application
+before accepting an update, covering retained callers and non-authored
+dependencies. No lookup is added to an iteration or to ordinary entry.
+
+[Stripped replacement](../crates/kagari/tests/compact_composition/fixed_library.rs)
+changes the real i32 successor to add two, refreshes its evidence and
+loads it independently. A new installation computes 11 + 13. An existing
+unit-step installation rejects the change and retains 50. A compatible
+user update yields 90 through the old closure and 190 through a fresh
+one. See [W2](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source)
+for the shared execution plan, cost and limits.
+
 **Remaining boundary.** Equality with the installed application proves
-continuity only. A previously unseen instantiation lacks an independent
-pre-monomorphization recipe. Distinct optimized instruction sequences
-for the same instantiation can conservatively fail equality. An image
-that only imports library modules does not instantiate every generic
-chain. Before W2 erases work, cover actual integer chains with trusted
-provider witnesses, including selected tables and intrinsic helpers
-outside the authored set. Preserve the protocol for unproved bindings.
-A fixed caller still has replaceable inner targets.
+continuity only. Outside the witnessed protocol a previously unseen
+instantiation lacks an independent pre-monomorphization recipe. Distinct
+optimized instruction sequences for one application can conservatively
+fail equality. A fixed caller still has replaceable inner targets.
 
 #### Assumptions across publication
 
@@ -6530,6 +6555,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    order, zero trips, inclusive maxima and custom iteration. Where proof
    arrives only at binding, leave the protocol in Compact. Recheck W4
    separately with cancellation enabled before extending that route.
+   The 2026-12-17 checked arm64 run removed all 60,162 DeltaBlue
+   interface calls and all 60,160 tuples. Both expansion controls off
+   still preserve 50,003 user calls in the game while retiring its
+   private iterator. The polled and offline paths retain the protocol.
 5. **P1 — [VL2](value-layout-design.md#vl2-small-groups-through-real-calls).**
    Start with a wide Option across an ordinary and a generic call.
    Require zero wrapper growth without inlining, independent decoding,

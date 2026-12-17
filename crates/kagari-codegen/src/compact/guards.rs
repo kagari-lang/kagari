@@ -147,6 +147,7 @@ impl Guards {
     /// Join branch predicates after simultaneous edge renaming.
     /// A missing predecessor proof leaves the original checked access.
     pub fn derive(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        let mut proven = Self::default();
         let mut checked_add = false;
         let mut comparison = false;
         for block in &body.blocks {
@@ -154,6 +155,9 @@ impl Guards {
             for op in &block.instructions {
                 cancel.check()?;
                 match op {
+                    JitInstruction::Numeric { pc, fits: true, .. } => {
+                        proven.0.insert(*pc, Proof::Fits);
+                    }
                     JitInstruction::Array { .. }
                     | JitInstruction::Enum {
                         operation:
@@ -187,10 +191,11 @@ impl Guards {
                 }
             }
         }
-        Ok(Self::default())
+        Ok(proven)
     }
 
     fn solve(body: &JitBody, cancel: &CancellationToken) -> Result<Self, Cancelled> {
+        let mut proven = Self::default();
         let mut defs = Definitions::default();
         let mut incoming = vec![Incoming::default(); body.blocks.len()];
         for block in &body.blocks {
@@ -201,13 +206,15 @@ impl Guards {
             }
             for op in &block.instructions {
                 cancel.check()?;
+                if let JitInstruction::Numeric { pc, fits: true, .. } = op {
+                    proven.0.insert(*pc, Proof::Fits);
+                }
                 if let Some((id, definition)) = Definition::from_op(op, &body.ssa.operands) {
                     defs.insert(id, definition);
                 }
             }
         }
 
-        let mut proven = Self::default();
         // Seed direct predicates before propagating more distant facts.
         let mut edges = VecDeque::new();
         for (from, block) in body.blocks.iter().enumerate() {
@@ -597,6 +604,7 @@ mod tests {
                         args,
                     },
                     JitInstruction::Numeric {
+                        fits: false,
                         pc: dst as usize + 1,
                         op: ScalarOperation::Compare {
                             domain: ComparisonDomain::U64,
@@ -725,6 +733,7 @@ mod tests {
         let mut joins = Vec::new();
         header.push(&mut joins, &[1, 2], 6, [5, 9]);
         let widen = |dst, lhs| JitInstruction::Numeric {
+            fits: false,
             pc: dst as usize,
             op: ScalarOperation::IntegerConvert {
                 source: IntegerType::I32,
@@ -818,6 +827,7 @@ mod tests {
 
     fn below_four(src: u32, dst: u32) -> JitInstruction {
         JitInstruction::Numeric {
+            fits: false,
             pc: dst as usize,
             op: ScalarOperation::Compare {
                 domain: ComparisonDomain::U64,
@@ -831,6 +841,7 @@ mod tests {
 
     fn increment(src: u32, dst: u32) -> JitInstruction {
         JitInstruction::Numeric {
+            fits: false,
             pc: dst as usize,
             op: ScalarOperation::Integer {
                 domain: IntegerType::U64,
@@ -933,6 +944,7 @@ mod tests {
                 bits: u64::MAX - 3,
             },
             JitInstruction::Numeric {
+                fits: false,
                 pc: 13,
                 op: ScalarOperation::Integer {
                     domain: IntegerType::U64,

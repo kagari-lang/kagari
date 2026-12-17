@@ -4,6 +4,7 @@ pub(super) mod closures;
 pub mod effects;
 pub(crate) mod flow;
 pub mod inline;
+pub mod iteration;
 pub mod layout;
 mod liveness;
 pub(crate) mod operands;
@@ -17,7 +18,9 @@ mod tail;
 #[cfg(test)]
 mod tests;
 
-use self::{layout::ModuleLayout, product::Product, structure::verify_function};
+use self::{
+    iteration::Iteration, layout::ModuleLayout, product::Product, structure::verify_function,
+};
 use crate::{
     catalog, evidence,
     program::{
@@ -27,7 +30,7 @@ use crate::{
     wire::archive::IntrinsicChecks,
     word::DecodedInstruction,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::SlotType,
     call_contracts::interface::InterfaceCallContract,
@@ -46,7 +49,7 @@ use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
-use std::mem;
+use std::{collections::HashMap, mem};
 use thiserror::Error;
 
 /// A synchronous Host call admits direct Host handles and scalars as parameters,
@@ -215,6 +218,7 @@ pub(crate) enum ReferenceFact {
 #[derive(Debug)]
 pub struct VerifiedCompactProgram {
     program: CompactProgram,
+    iterations: HashMap<FunctionRef, Iteration>,
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
@@ -236,6 +240,8 @@ pub struct VerifiedCompactProgram {
 #[non_exhaustive]
 pub struct VerifiedCompactParts {
     pub program: CompactProgram,
+    /// Execution-only private iteration plans indexed by original body.
+    pub iterations: HashMap<FunctionRef, Iteration>,
     pub layouts: Vec<ModuleLayout>,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
@@ -374,6 +380,7 @@ impl VerifiedCompactProgram {
         checks.commit();
         Ok(Self {
             inline_targets,
+            iterations: HashMap::new(),
             field_reuses,
             layouts,
             program,
@@ -391,6 +398,10 @@ impl VerifiedCompactProgram {
 
     pub(crate) fn flow(&self, id: FunctionRef) -> &flow::VerifiedFlow {
         &self.flow[id.index()]
+    }
+
+    pub(crate) fn iteration(&self, id: FunctionRef) -> Option<&Iteration> {
+        self.iterations.get(&id)
     }
 
     pub(crate) fn reused_scalar(&self, id: FunctionRef, read: usize) -> Option<u32> {
@@ -417,10 +428,49 @@ impl VerifiedCompactProgram {
         &self.layouts[module.index()]
     }
 
+    /// Resolve installed storage and proved iteration methods before projecting
+    /// native code and live roots. The installer supplies its admitted Buffer
+    /// provider and only those single-range iterator entries whose complete
+    /// dependency chain and Iterator.next slot match the official image.
+    /// The borrow cannot return an owned seal with
+    /// these installation-specific choices to an artifact writer or a new link.
+    pub fn prepare_for_link<T, E: From<Cancelled>>(
+        mut self,
+        has_buffer: bool,
+        iterators: &HashMap<FunctionRef, u32>,
+        cancel: &CancellationToken,
+        prepare: impl FnOnce(&Self) -> Result<T, E>,
+    ) -> Result<(VerifiedCompactParts, T), E> {
+        for module in &mut self.layouts {
+            cancel.check()?;
+            for plan in &mut module.enums {
+                cancel.check()?;
+                plan.bind(usize::BITS, has_buffer);
+            }
+        }
+        if !iterators.is_empty() {
+            for (index, body) in self.program.functions.iter().enumerate() {
+                cancel.check()?;
+                if let Some(plan) = iteration::bind(
+                    body,
+                    &mut self.flow[index],
+                    &self.decoded[index],
+                    iterators,
+                    cancel,
+                )? {
+                    self.iterations.insert(FunctionRef::new(index), plan);
+                }
+            }
+        }
+        let prepared = prepare(&self)?;
+        Ok((self.into_parts(), prepared))
+    }
+
     /// Consume the seal and transfer its executable and derived tables to a linker.
     pub fn into_parts(self) -> VerifiedCompactParts {
         VerifiedCompactParts {
             program: self.program,
+            iterations: self.iterations,
             layouts: self.layouts,
             decoded: self.decoded,
             known_receivers: self.known_receivers,

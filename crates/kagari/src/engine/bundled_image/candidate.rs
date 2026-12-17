@@ -6,7 +6,12 @@ use super::{
     generate_compact,
 };
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::artifact::{CompactArtifact, provider};
+use kagari_bytecode::{
+    artifact::{CompactArtifact, provider},
+    program::CompactTarget,
+    verify::VerifiedCompactProgram,
+    word::{Opcode, Operands},
+};
 use kagari_compiler::source::admission::{AdmissionError, CheckedCompilation};
 use kagari_core_image::PAIR as CORE_PAIR;
 use kagari_core_source::LIBRARY as FOUNDATION;
@@ -16,6 +21,7 @@ use kagari_exec::{
         native::{NativeStorageLayout, is_buffer_declaration},
     },
     exec_types::PublicItem,
+    ids::FunctionRef,
 };
 use kagari_runtime::{
     compact::NativeLinkFault,
@@ -33,8 +39,19 @@ use kagari_stdlib::{
     portable::{self, compact_installation},
     selection::{Selection, StdModule},
 };
-use kagari_types::{language::binding::future_declaration, ty::TyKind};
-use std::sync::{Arc, Mutex};
+use kagari_types::{
+    language::{
+        Protocol,
+        binding::{bound_declaration, future_declaration, option},
+    },
+    range::RangeKind,
+    ty::{Ty, TyKind},
+};
+use std::{
+    collections::HashSet,
+    slice,
+    sync::{Arc, Mutex},
+};
 
 #[test]
 fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
@@ -91,6 +108,7 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             .lines()
             .filter(|line| line.contains("\tkagari-core\ttask"));
         if image.stem == "core" {
+            check_range_witnesses(artifact.program());
             assert_eq!(
                 task_entries.collect::<Vec<_>>(),
                 [
@@ -112,6 +130,110 @@ fn compact_image_pairs_carry_the_buffer_and_evaluated_future_task_contracts() {
             );
         }
     }
+}
+
+// Follow the synthetic client's actual calls. A declaration or an unused
+// instantiation elsewhere in the image cannot supply this witness.
+fn check_range_witnesses(product: &VerifiedCompactProgram) {
+    let program = product.program();
+    let entry = program.exports.entry.as_ref().unwrap();
+    let main = FunctionRef::new(
+        program
+            .functions
+            .iter()
+            .position(|body| &body.identity.declaration == entry)
+            .unwrap(),
+    );
+    let bound = bound_declaration();
+    let mut seen = HashSet::new();
+    let mut pending = None;
+    for op in product.instructions(main).unwrap() {
+        match (op.opcode, op.operands) {
+            (Opcode::CallDirect, Operands::CallDirect { target, .. }) => {
+                assert!(pending.replace(FunctionRef::new(target as usize)).is_none());
+            }
+            (Opcode::CallInterface, Operands::CallInterface { contract, .. }) => {
+                let iter = pending.take().expect("iter before next");
+                let body = product.function(iter).unwrap();
+                assert_eq!(body.identity.module(), bound.module());
+                assert_eq!(body.identity.declaration.name(), Some("iter"));
+                let [receiver] = body.signature.params.as_slice() else {
+                    panic!("iter receiver")
+                };
+                let TyKind::Range(item, kind) = receiver.kind() else {
+                    panic!("range receiver")
+                };
+                let TyKind::Builtin(integer) = item.kind() else {
+                    panic!("integer item")
+                };
+                assert!(seen.insert((integer.integer_layout().unwrap(), *kind)));
+                let call = product.interface_call(main, contract).unwrap();
+                assert_eq!(call.interface.declaration, Protocol::Iterator.definition());
+                assert_eq!(body.signature.result, Ty::interface(call.interface.clone()));
+                check_cursor_target(product, iter, call.method_slot as usize, item);
+            }
+            _ => {}
+        }
+    }
+    assert!(pending.is_none());
+    for width in [8, 16, 32, 64] {
+        for signed in [false, true] {
+            assert!(seen.remove(&((width, signed), RangeKind::Exclusive)));
+            assert!(seen.remove(&((width, signed), RangeKind::Inclusive)));
+        }
+    }
+    assert!(seen.is_empty());
+}
+
+fn check_cursor_target(
+    product: &VerifiedCompactProgram,
+    iter: FunctionRef,
+    slot: usize,
+    item: &Ty,
+) {
+    let cursor = product
+        .instructions(iter)
+        .unwrap()
+        .iter()
+        .find_map(|op| {
+            let Operands::CallDirect { target, .. } = op.operands else {
+                return None;
+            };
+            let id = FunctionRef::new(target as usize);
+            (product.function(id)?.identity.declaration.name() == Some("range_cursor"))
+                .then_some(id)
+        })
+        .expect("concrete range_cursor");
+    let table = product
+        .instructions(cursor)
+        .unwrap()
+        .iter()
+        .find_map(|op| {
+            let Operands::MakeInterface { table, .. } = op.operands else {
+                return None;
+            };
+            product.interface_vtable(cursor, table)
+        })
+        .expect("cursor interface table")
+        .0;
+    let CompactTarget::Function(next) = table.targets[slot] else {
+        panic!("Script cursor target")
+    };
+    let body = product.function(next).unwrap();
+    assert_eq!(body.identity.declaration.name(), Some("next"));
+    assert_eq!(
+        body.identity.declaration.parent(),
+        table.application.key.authored()
+    );
+    let [receiver] = body.signature.params.as_slice() else {
+        panic!("next receiver")
+    };
+    let TyKind::Struct(cursor) = receiver.kind() else {
+        panic!("concrete cursor")
+    };
+    assert_eq!(cursor.declaration.name(), Some("RangeCursor"));
+    assert_eq!(cursor.arguments.as_slice(), slice::from_ref(item));
+    assert_eq!(body.signature.result, option(item.clone()));
 }
 
 #[test]

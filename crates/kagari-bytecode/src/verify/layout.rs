@@ -172,7 +172,7 @@ impl EnumPlan {
 
     /// Resolve once during relocation, after the Buffer provider and
     /// declaration have been matched. New applications use the same proof.
-    pub fn bind(&mut self, root_bits: u32, has_buffer: bool) {
+    pub(super) fn bind(&mut self, root_bits: u32, has_buffer: bool) {
         if let Some(tag) = self.buffer.take()
             && has_buffer
         {

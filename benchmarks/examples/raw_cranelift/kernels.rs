@@ -709,6 +709,37 @@ fn return_on_overflow(b: &mut FunctionBuilder, overflow: Value, origin: i64) {
     b.switch_to_block(ok);
 }
 
+// Two independent traversals of 1..=n followed by 0..n. The first sum
+// may overflow even though the second traversal subtracts the same terms.
+// Keep each checked exit and its origin. With 0 <= i < n, i+1 fits i32.
+fn ranges<const CHECKED: bool, const LATCH: bool>(b: &mut FunctionBuilder, n: Value) -> Value {
+    let mut total = b.ins().iconst(I32, 0);
+    for pass in 0..3 {
+        total = counted::<LATCH, _>(b, n, [total], |b, i, [sum]| {
+            let term = if pass < 2 {
+                b.ins().iadd_imm_s(i, 1)
+            } else {
+                i
+            };
+            if !CHECKED {
+                return [if pass == 1 {
+                    b.ins().isub(sum, term)
+                } else {
+                    b.ins().iadd(sum, term)
+                }];
+            }
+            let (value, overflow) = if pass == 1 {
+                b.ins().ssub_overflow(sum, term)
+            } else {
+                b.ins().sadd_overflow(sum, term)
+            };
+            return_on_overflow(b, overflow, -1 - pass);
+            [value]
+        })[0];
+    }
+    total
+}
+
 fn increment<const CHECKED: bool, const LATCH: bool>(
     b: &mut FunctionBuilder,
     n: Value,
@@ -756,6 +787,7 @@ fn kernel_value<const CHECKED: bool, const LATCH: bool>(
 ) -> Value {
     let n = args[0];
     match name {
+        "integer_ranges" => return ranges::<CHECKED, LATCH>(b, n),
         "increment_step" => return b.ins().iadd_imm_s(n, 1),
         "increment_direct" => return increment::<CHECKED, LATCH>(b, n, target.unwrap()),
         "sites_op" => return add::<CHECKED>(b, n, args[1]),

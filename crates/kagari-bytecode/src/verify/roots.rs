@@ -20,7 +20,7 @@ fn root(slot: Slot) -> Option<usize> {
     }
 }
 
-fn reads(op: &Operation) -> impl Iterator<Item = usize> {
+pub(super) fn reads(op: &Operation) -> impl Iterator<Item = usize> {
     // Staging reads the source at the move. A local array run reads
     // its source declarations at the constructor itself.
     let range = match &op.outgoing {
@@ -34,7 +34,7 @@ fn reads(op: &Operation) -> impl Iterator<Item = usize> {
         .chain(range.map(usize::from))
 }
 
-fn writes(op: &Operation) -> impl Iterator<Item = usize> {
+pub(super) fn writes(op: &Operation) -> impl Iterator<Item = usize> {
     [op.write, op.temporary]
         .into_iter()
         .flatten()

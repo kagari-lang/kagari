@@ -95,6 +95,7 @@ fn compact_jit_scalar_leaf_polls_once_on_the_selected_route() {
                         Constant { dst: 4, bits: 4 },
                         Inline(Box::new(site)),
                         Numeric {
+                            fits: false,
                             pc: 43,
                             op: ScalarOperation::Integer {
                                 domain: IntegerType::I32,

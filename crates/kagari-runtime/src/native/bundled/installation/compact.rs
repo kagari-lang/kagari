@@ -12,7 +12,7 @@ use kagari_bytecode::{
     artifact::{CompactArtifact, provider},
     program::CompactModule,
 };
-use kagari_core_image::owns as is_core;
+use kagari_core_image::{official, owns as is_core};
 use kagari_exec::{
     declarations::{NativeDeclaration, TypeDeclaration},
     exec_types::{PublicItem, bridges::InterfaceTableKey},
@@ -102,6 +102,7 @@ pub fn install<'a>(
         check_cancel(cancel)?;
         providers.0.library_modules.insert(owner.clone());
     }
+    providers.0.official_core = official(core_image).map(CompactArtifact::program);
     check_cancel(cancel)?;
     Ok(providers)
 }

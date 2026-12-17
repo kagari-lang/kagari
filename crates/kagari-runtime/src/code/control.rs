@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{KnownReceiver, ParkLiveness, effects::FieldReuse},
+    verify::{KnownReceiver, ParkLiveness, effects::FieldReuse, iteration::Action},
     word::{
         DecodedInstruction, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -114,6 +114,8 @@ pub(super) fn select_calls(
     interfaces: &InterfaceTables,
     cancel: &CancellationToken,
 ) -> Result<(), LinkError> {
+    // A known receiver has a sole MakeClosure or MakeInterface writer.
+    // Private cursors require a direct iterator-producing call instead.
     for site in receivers {
         poll(cancel)?;
         let caller = &mut bodies[site.function.index()];
@@ -150,7 +152,7 @@ pub(super) fn select_calls(
     for body in bodies.iter_mut() {
         for call in &mut body.projection.records {
             poll(cancel)?;
-            if call.opcode() == Opcode::CallDirect && !call.is_self_tail() {
+            if call.dispatch == Dispatch::Word(Opcode::CallDirect) && !call.is_self_tail() {
                 let slot = call.extension().function_target() as usize;
                 if eligible[slot] {
                     call.dispatch = Dispatch::InlineCall;
@@ -170,6 +172,40 @@ pub(super) fn select_calls(
     Ok(())
 }
 
+// Keep one record per Compact start, including targets of incoming loop
+// edges. A retired call or staging operation transfers to its successor.
+fn project_iteration(record: &mut PreparedInstruction, action: Action, ordinal: usize) {
+    let (dispatch, lanes, payload) = match action {
+        Action::Bounds {
+            first,
+            limit,
+            start,
+            end,
+        } => (Dispatch::RangeBounds, [first, start, limit], end),
+        Action::Skip => (Dispatch::Word(Opcode::Jump), [0; 3], ordinal as u32 + 1),
+        Action::Open {
+            cursor,
+            first,
+            limit,
+            ty,
+            inclusive,
+        } => {
+            let (_, signed) = ty.integer_layout().expect("verified integer cursor");
+            let dispatch = if signed {
+                Dispatch::RangeOpenSigned
+            } else {
+                Dispatch::RangeOpenUnsigned
+            };
+            (dispatch, [cursor, first, limit], u32::from(inclusive))
+        }
+        Action::Test { cursor, dst } => {
+            (Dispatch::Word(Opcode::MoveScalar), [dst, cursor + 2, 0], 0)
+        }
+        Action::Yield { cursor, dst, .. } => (Dispatch::RangeYield, [dst, cursor, 0], 0),
+    };
+    record.replace_action(dispatch, lanes, payload);
+}
+
 impl Projection {
     pub(super) fn link(
         body: &CompactFunction,
@@ -181,11 +217,21 @@ impl Projection {
         let starts = Starts::link(facts.decoded, body.words.len(), cancel)?;
         let mut records = Vec::with_capacity(facts.decoded.len());
         let mut switches = Vec::new();
-        for op in facts.decoded {
+        for (ordinal, op) in facts.decoded.iter().enumerate() {
             poll(cancel)?;
             let view = InstructionWords::at(&body.words, op.start_pc)
                 .expect("verified compact instruction framing");
             let mut record = view.resolve();
+            if let Some(iteration) = facts.iteration {
+                if let Some(action) = iteration.action(ordinal) {
+                    project_iteration(&mut record, action, ordinal);
+                    records.push(record);
+                    continue;
+                }
+                let base = body.scalars.len();
+                let outgoing = base..base + usize::from(body.max_out_scalars);
+                record.relocate_scalar_window(outgoing, iteration.locals().len());
+            }
             if op.opcode == Opcode::MakeEnum {
                 // Only these shapes can retire every staged root without
                 // consulting the frame bounds inside a register segment.

@@ -1,10 +1,12 @@
 use std::{mem, sync::Arc};
 
-use kagari_base::cancellation::CancellationToken;
+#[cfg(feature = "jit-call-controls")]
+use std::env;
+
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
-    verify::VerifiedCompactProgram,
-    word::Opcode,
+    verify::{VerifiedCompactParts, VerifiedCompactProgram},
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -12,9 +14,8 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp, EnumPayload,
-        InstalledOp, Intrinsic, JitBody, JitEntry, JitImage, JitInstruction, JitSlot,
-        ScalarTerminator, TagStorage,
+        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
+        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, ScalarTerminator,
     },
     roots::LocalRoots,
 };
@@ -36,9 +37,9 @@ use crate::{
 
 use super::{
     BodyIndex, LinkError, PreparedFunc, SlotPlan,
-    aggregate::{AggregateSite, direct_ordinal},
     aot::AotMount,
-    native::NativeDispatch,
+    fixed::FixedSelection,
+    native::{NativeDispatch, NativeProviders},
     poll,
 };
 
@@ -123,10 +124,53 @@ pub(super) enum CodePreparation<'a> {
     Aot(Option<AotMount>),
 }
 
+impl From<Cancelled> for LinkError {
+    fn from(_: Cancelled) -> Self {
+        Self::Cancelled
+    }
+}
+
+pub(super) struct ProjectionFacts {
+    pub(super) projected: Vec<Option<JitBody>>,
+    pub(super) local_roots: Vec<Option<Arc<LocalRoots>>>,
+}
+
 impl CodePreparation<'_> {
+    // Mounted code has its own physical frame. Preserve the protocol's
+    // cancellation points until the polled loop has its own proof.
+    pub(super) fn supports_iteration(&self) -> bool {
+        #[cfg(feature = "jit-call-controls")]
+        if env::var_os("KAGARI_NO_COUNTED_RANGES").is_some() {
+            return false;
+        }
+        !EXECUTION_CANCELLATION && matches!(self, Self::Jit(_))
+    }
+
+    pub(super) fn bind(
+        &self,
+        product: VerifiedCompactProgram,
+        providers: &NativeProviders<'_>,
+        fixed: &FixedSelection,
+        cancel: &CancellationToken,
+    ) -> Result<(VerifiedCompactParts, ProjectionFacts), LinkError> {
+        product.prepare_for_link(
+            providers.has_buffer(),
+            &fixed.iterations,
+            cancel,
+            |product| {
+                let projected = self.native_bodies(product, cancel)?;
+                let local_roots = self.local_roots(product, &projected, cancel)?;
+                Ok(ProjectionFacts {
+                    projected,
+                    local_roots,
+                })
+            },
+        )
+    }
+
     /// Project only when native preparation was requested. The seal can
     /// then move into the linker without retaining a second copy of KBC.
-    pub(super) fn project(
+    fn native_bodies(
         &self,
         product: &VerifiedCompactProgram,
         cancel: &CancellationToken,
@@ -141,7 +185,7 @@ impl CodePreparation<'_> {
 
     /// Each synchronous body owns one map for every engine. Borrow the
     /// projection's or mounted entry's map when already available.
-    pub(super) fn local_roots(
+    fn local_roots(
         &self,
         product: &VerifiedCompactProgram,
         projected: &[Option<JitBody>],
@@ -258,35 +302,8 @@ impl CodePreparation<'_> {
                             *slot = Some(prepared.instruction(pc).index());
                         }
                         JitInstruction::Construct(site) => {
-                            if let ConstructorKind::Variant(tag) = site.kind
-                                && matches!(
-                                    prepared.aggregate_site(
-                                        prepared.instruction(site.pc as usize).extension().bits()
-                                    ),
-                                    AggregateSite::DirectRef
-                                )
-                            {
-                                debug_assert!(!site.requires_host_check);
-                                *op = JitInstruction::Enum {
-                                    pc: site.pc as usize,
-                                    dst: site.dst,
-                                    operation: EnumOp::Construct {
-                                        tag,
-                                        payload: EnumPayload::Root(site.args),
-                                    },
-                                };
-                            } else if let Some(plan) = allocation(bodies, prepared, site) {
+                            if let Some(plan) = allocation(bodies, prepared, site) {
                                 *op = JitInstruction::Allocate(Box::new(plan));
-                            }
-                        }
-                        JitInstruction::Effect {
-                            pc,
-                            inputs: [JitSlot::Root(receiver), JitSlot::Empty, JitSlot::Empty],
-                            output,
-                        } => {
-                            if let Some(read) = direct_read(prepared, pc as usize, receiver, output)
-                            {
-                                *op = read;
                             }
                         }
                         // Only ordinary direct calls select the adopted slot.
@@ -337,41 +354,6 @@ impl CodePreparation<'_> {
         }
         Ok(())
     }
-}
-
-// Only the original enum opcodes have a relocated ordinal in the C byte.
-// Keep the projected SSA names, including for a guarded payload miss.
-fn direct_read(
-    body: &PreparedFunc,
-    pc: usize,
-    receiver: u32,
-    output: JitSlot,
-) -> Option<JitInstruction> {
-    let instruction = body.instruction(pc);
-    let (dst, operation) = match (instruction.opcode(), output) {
-        (Opcode::GetEnumPayloadRef, JitSlot::Root(dst))
-            if direct_ordinal(&instruction).is_some() =>
-        {
-            (dst, EnumOp::Direct { receiver })
-        }
-        (Opcode::EnumTag | Opcode::TestEnumVariant, JitSlot::Scalar(dst)) => {
-            let storage = TagStorage::Direct(direct_ordinal(&instruction)?);
-            let expected = match AggregateSite::tag(&instruction) {
-                AggregateSite::TestVariant { expected, .. } => Some(expected),
-                _ => None,
-            };
-            (
-                dst,
-                EnumOp::Tag {
-                    receiver,
-                    storage,
-                    expected,
-                },
-            )
-        }
-        _ => return None,
-    };
-    Some(JitInstruction::Enum { pc, dst, operation })
 }
 
 impl PreparedNativeCall {

@@ -37,6 +37,7 @@ fn standalone_columns_keep_both_destinations_and_the_unmodified_default() {
                         parameters: Default::default(),
                         staged_entry: 0,
                         instructions: vec![Numeric {
+                            fits: false,
                             pc: 14,
                             op: ScalarOperation::Integer {
                                 domain: IntegerType::I32,

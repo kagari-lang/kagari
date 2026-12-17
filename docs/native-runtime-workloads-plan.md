@@ -10,7 +10,7 @@ required to begin shared work.
 | Study | Next action in the shared sequence |
 | --- | --- |
 | W1 | Reuse the build isolation and route checks. Refresh affected baselines on the measured product. |
-| W2 | After fixed infrastructure and VL1, test integer loops against the installed implementation. The Windows prototype remains diagnostic. |
+| W2 | Bound integer loops share one VM and JIT plan after installation. Keep the polled route for W4. |
 | W3 | Retain the existing heap decisions. Isolate Buffer wrappers at VL1. Repeat page and reservation measurements after VL3 and VL4. |
 | W4 | Compare cancellation on and off after the surviving-call and shared-effect controls. Keep required polls. |
 | W5 | Use the same escape and identity proofs as VL3. Keep one implementation in the existing shared optimizer. |
@@ -246,8 +246,8 @@ Revisit moving ranges to KGR with the separate
 after NA09. Ordinary structs retain identity even with all fields declared
 `val`. The [repeat rule](spec/value-semantics.md#repeat-arrays-and-bulk-replacement)
 now permits shared objects. Eligibility for repetition cannot prove value
-semantics. Leave explicit `.iter()`, `.next()`, custom iterators and
-collection traversal on their normal routes.
+semantics. Leave observable iterator objects, custom iterators and collection
+traversal on their normal routes.
 
 **Decision, 2026-12-16.** Use the shared [fixed infrastructure proof](native-execution-architecture-design.md#fixed-infrastructure-across-updates).
 The [iteration protocol](spec/builtins.md#iteration-protocols) still defines
@@ -326,6 +326,121 @@ bounds, early return, break and two traversals of one range. When both
 endpoints faulted, the left division by zero won. A valid left endpoint
 exposed the right array bounds fault in both engines. Cancellation, trap
 cleanup and retained callers remain production gates.
+
+**Bound integer loops, 2026-12-17.** The source compiler knows the
+interface and item type, but only the
+[installer](native-execution-architecture-design.md#fixed-infrastructure-across-updates)
+can compare the selected executable chain against trusted evidence.
+Keep the ordinary calls in MIR and Compact. At binding, share a transient
+[plan](../crates/kagari-bytecode/src/verify/iteration.rs) across the
+source and stripped VM and native SSA. In `val span = -2..limit`,
+store both evaluated endpoints once. Each traversal initializes a
+separate cursor. Test the original lower bound against the limit. A
+nonempty exclusive range ends at limit minus one, an empty range never
+subtracts, and a closed range uses its exact upper bound. The first
+successful pull takes a zero step. Subsequent pulls advance only after
+yielding an item strictly below the last. A closed maximum is never
+incremented. Rust [1.100.0 RangeInclusive](https://github.com/rust-lang/rust/blob/0ef1bc386059596dada8fb65b50425aab2ea637a/library/core/src/iter/range.rs#L1475-L1501)
+also checks progress and separates the last item. Kagari must prove
+the selected Script bodies and preserve independent alias-visible cursors.
+
+Trace actual definitions and reads using the verifier's
+[operand effects](../crates/kagari-bytecode/src/verify/iteration/lifetimes.rs).
+A first implementation grouped by physical slot. Inserting an untaken
+`if n < 0 && maybe(n) == Some(n) { return n; }` between two traversals
+raised executed instructions from 1,050,092 to 6,050,506 by sharing a
+temporary Option. Joining only definitions reaching a common use produces
+1,050,093. Each live incoming slot visits an edge at most once. Scratch
+for predecessor traversal is shared across slots. Unknown uses, watched
+references and incompatible incoming paths preserve their connected
+protocol. Capacity exhaustion leaves that component boxed. No body-wide
+candidate limit. The [zero-heap regression](../crates/kagari/tests/compact_composition/fixed_library.rs)
+includes this cold use, real execution of its other arm, single-exit
+loops without backedges, an empty exclusive MIN, a closed u64 maximum,
+endpoint fault order, checked user overflow and recovery.
+
+Keep the original PCs and CFG for VM and roots. Clear eliminated managed
+effects before liveness. Place two scalar words per private range and
+four per cursor before the outgoing window, sharing homes across disjoint
+lifetimes. Relocate scalar bases including hidden prefixes. Native SSA
+uses its usual scalar homes and [arithmetic proofs](../crates/kagari-codegen/src/compact/guards.rs).
+In the first native graph each step depended on the preceding comparison
+and still checked overflow. Removing redundant checks reduced the three
+traversals from about 232 to 194 µs. Deferring the step to the successful
+pull removed the dependency and yielded 93 µs. This matched header-tested
+hand CLIF. [LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/Utils/LoopRotationUtils.cpp)
+duplicates limited headers and repairs SSA. The earlier Kagari MIR pass
+cannot rotate an effectful next call. After binding, [native projection](../crates/kagari-bytecode/src/native/jit/iteration.rs)
+copies only the pure test on the latch before SSA naming. It preserves
+zero trips, the boolean on both arms and the backedge PC. The three
+checked accumulator operations still have distinct failures.
+
+**Measurement.** Parent `800efc520`, M1 Max arm64, macOS 26.6.2,
+rustc 1.100.0, Cranelift 0.137.1, locked Release, default Cargo
+parallelism, warm files, fresh serial workers, ordinary GC, checked
+arithmetic and cancellation off. Use `kagari-bench` with
+`jit-call-controls`. Compare identical stripped input with
+`KAGARI_NO_COUNTED_RANGES=1` and unset, four pairs AB BA BA AB.
+Run `awfy BACKEND full W S 10 false deltablue 0 FILE` with W/S 3/7
+for JIT and 1/3 for VM. Divide each time by BATCH. Use count and
+separate one-invocation `jit-dump` builds for work. No official source
+changes. DeltaBlue full KBC SHA-256
+`98bcc84dc2a3de289c66758054acd9f4a31abe9d3a0a25eafd7effd2dd5f1ad9`.
+
+| Workload | VM instructions | JIT objects | VM ms | JIT ms |
+| --- | ---: | ---: | ---: | ---: |
+| Three traversals | 6,050,505 → 1,050,092 | 150,018 → 0 | 26.94 → 1.27 | 21.795 → 0.066 |
+| Alternating controllers | 3,439,638 → 1,739,479 | 50,011 → 4 | 14.19 → 5.13 | 8.053 → 0.213 |
+| Full DeltaBlue | 97,193,565 → 95,171,654 | 840,775 → 780,555 | 399.61 → 393.00 | 33.387 → 24.761 |
+
+For the first control add and then subtract every i32 in the same
+`1..=n`, then add each in `0..n`. Use `jit-calls FILE run 50003 1250125003`.
+The [game control](native-execution-architecture-design.md#na05-c-p0-native-call-protocol)
+uses `for i in 0..n` for the same 50,003 player ticks, checksum 572371.
+Each main checks its result and returns 1. The game retains all 50,003
+tick calls and only those interface calls. DeltaBlue retires all 60,162
+interface calls, 60,160 tuples, 20 ranges and 40 bound reads. JIT outer
+entries fall from 168,470 to 108,296. The VM time intervals overlap on
+DeltaBlue. No VM speedup claim there.
+
+Across none, speed and speed_and_size, header/latch screens of
+[raw_cranelift](../benchmarks/examples/raw_cranelift/kernels.rs) with
+`--ranges` took 93/63, 109/66 and 109/66 µs. Freeze none with
+`--latch`. Keep the same i32 work, checked accumulator exits and no
+protocol allocation. The raw control lacks actor and source metadata.
+Four fresh comparisons with 11 warm batched samples per process gave
+63.39 µs raw and 65.03 µs linked, paired ratios 0.989–1.052. With both
+`KAGARI_JIT_NO_SUMMARY=1` and `KAGARI_JIT_NO_REGIONS=1`, 66.23 µs,
+1.042–1.060. The game took 210 µs with either setting.
+
+Three-traversal verified input stayed 10,725 bytes. Verification was
+6.85 → 6.79 ms, link including eager JIT 8.15 → 7.17 ms, native bytes
+14,580 → 11,528 and peak RSS 45.86 → 45.50 MiB. Game native bytes
+12,740 → 11,724. Witnesses increase embedded Core from 78,431 to
+93,896 bytes. In four fresh alternations against the parent, whole
+process startup plus `jit-calls compile` for an empty main was
+416 → 433 ms and 69.17 → 71.32 MiB, three traversals 439 → 449 ms
+and 70.62 → 72.70 MiB. This includes source setup and has overlapping
+time ranges. Keep the one verified supplier. Track cold cost in NA07
+before adding more witness families. Reusing an admitted chain does
+not duplicate it per caller.
+
+**Checks.** VM and actual Cranelift runs of all eight primitive widths
+at closed MAX, exclusive MIN and descending bounds used no protocol
+allocation. The authored language suite, fixed-library update cases,
+polled replay and cancellation cleanup, six shared guard and sixteen
+projection tests, linked Buffer and publication history, source-free
+provider round trip, warm installation, image checks and offline LLVM
+Buffer IR passed. ARM64 output retains three overflow exits and compares
+the last item at each latch. Structure, formatting, workspace Clippy
+and diff checks passed after updating the test-only numeric builders.
+
+**Limits.** This recognizes private protocol uses. It also accepts
+an explicit `while val Some(i) = iter.next()` when verification sees
+the same private loop. Standalone calls, escaped iterators, collection
+and custom cursors remain ordinary. Poll-enabled builds, async bodies
+and offline AOT retain the original protocol. Revisit the poll route
+in W4. Keep separate platform and CI acceptance open.
 
 ## W3. Reduce allocation and page churn
 

@@ -160,6 +160,7 @@ impl<'a> Function<'a> {
                 dst,
                 lhs,
                 rhs,
+                ..
             } => {
                 self.numeric(pc, op, dst, lhs, rhs)?;
             }

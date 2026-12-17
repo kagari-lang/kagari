@@ -136,6 +136,7 @@ const RELOAD: [(&str, i32, i32); 3] = [
 ];
 // Input is the runtime delta. The hot loop has exactly 15,000 iterations.
 const SITES: [(&str, i32, i32); 2] = [("sites_inline", 3, 45_000), ("sites_direct", 3, 45_000)];
+const RANGES: (&str, i32, i32) = ("integer_ranges", 50_003, 1_250_125_003);
 const INCREMENT: (&str, i32, i32) = ("increment_direct", 50_003, 1_250_175_006);
 const FIELDS: (&str, i32, i32) = ("fields_direct", 50_003, 1_250_875_048);
 const FIELD_HELPERS: [&str; 3] = ["fields_leaf", "fields_relay", "fields_score"];
@@ -182,6 +183,7 @@ fn compile<const LATCH: bool>(
     overflow_checks: bool,
     sites: bool,
     increment: bool,
+    ranges: bool,
     fields: bool,
 ) -> (JITModule, HashMap<&'static str, FuncId>) {
     let mut flags = settings::builder();
@@ -223,6 +225,7 @@ fn compile<const LATCH: bool>(
     .chain(RELOAD.map(|case| case.0))
     .chain(sites.then_some("sites_op"))
     .chain(SITES.into_iter().filter(|_| sites).map(|case| case.0))
+    .chain(ranges.then_some(RANGES.0))
     .chain(increment.then_some("increment_step"))
     .chain(increment.then_some(INCREMENT.0))
     .chain(FIELD_HELPERS.into_iter().filter(|_| fields))
@@ -336,6 +339,7 @@ fn compile<const LATCH: bool>(
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
+        "integer_ranges" => return (0..n).sum(),
         "increment_direct" => return (1..=n).sum(),
         "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
@@ -508,6 +512,7 @@ fn main() {
     let mut recursion = false;
     let mut reload = false;
     let mut sites = false;
+    let mut ranges = false;
     let mut increment = false;
     let mut fields = false;
     let mut reverse = false;
@@ -521,6 +526,7 @@ fn main() {
             "--recursion" => recursion = true,
             "--reload" => reload = true,
             "--sites" => sites = true,
+            "--ranges" => ranges = true,
             "--increment" => increment = true,
             "--fields" => fields = true,
             "--reverse" => reverse = true,
@@ -531,15 +537,25 @@ fn main() {
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
     assert!(
-        [collections, recursion, reload, sites, increment, fields]
-            .into_iter()
-            .filter(|&v| v)
-            .count()
+        [
+            collections,
+            recursion,
+            reload,
+            sites,
+            increment,
+            ranges,
+            fields
+        ]
+        .into_iter()
+        .filter(|&v| v)
+        .count()
             <= 1,
         "select one kernel group"
     );
     let mut cases = if fields {
         vec![FIELDS]
+    } else if ranges {
+        vec![RANGES]
     } else if increment {
         vec![INCREMENT]
     } else if sites {
@@ -565,7 +581,7 @@ fn main() {
     } else {
         compile::<false>
     };
-    let (module, ids) = build(&opt, overflow_checks, sites, increment, fields);
+    let (module, ids) = build(&opt, overflow_checks, sites, increment, ranges, fields);
     eprintln!("RAW_LOOP_LATCH,{latch}");
     eprintln!(
         "CLIF construction, verification and JIT setup (overflow checks {overflow_checks}): {:?}",
@@ -781,6 +797,12 @@ fn main() {
             }
             _ => {
                 let f: unsafe extern "C" fn(i32) -> i32 = unsafe { mem::transmute(ptr) };
+                if kernel == "integer_ranges" {
+                    assert_eq!(unsafe { f(-1) }, 0);
+                    assert_eq!(unsafe { f(65_535) }, 2_147_385_345);
+                    let expected = if overflow_checks { -1 } else { 2_147_450_880 };
+                    assert_eq!(unsafe { f(65_536) }, expected);
+                }
                 if kernel == "increment_direct" {
                     // The triangular sum first exceeds i32::MAX at 65,536.
                     assert_eq!(unsafe { f(65_535) }, 2_147_450_880);
