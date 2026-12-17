@@ -18,6 +18,7 @@ use std::{array, iter::once};
 pub(super) enum Workload {
     Pairs,
     PairIdentity,
+    Filter,
     Tuples,
     NestedOption,
     Flow,
@@ -28,6 +29,7 @@ impl Workload {
     pub(super) fn case(self) -> (&'static str, i32, i32) {
         match self {
             Self::Mixed => ("mixed", 10_000, 49_995_000),
+            Self::Filter => ("filtered", 10_000, 49_995_000),
             Self::PairIdentity => ("pair_identity", 10_000, 49_995_000),
             Self::Pairs => ("wide_pairs", 10_000, 49_995_000),
             Self::Tuples => ("wide_tuples", 10_000, 50_005_000),
@@ -80,6 +82,16 @@ fn translate(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
 fn identity(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
     store(b, args, out);
     0
+}
+
+fn keep(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
+    let enabled = b.ins().load(I64, MemFlagsData::trusted(), args[0], 8);
+    let none = b.ins().iconst(I64, 1);
+    let zero = b.ins().iconst(I64, 0);
+    let tag = b.ins().select(enabled, args[1], none);
+    let value = b.ins().select(enabled, args[2], zero);
+    store(b, &[tag, value], out);
+    7
 }
 
 fn branch(b: &mut FunctionBuilder, args: &[Value], out: Value) -> i64 {
@@ -225,6 +237,10 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             ],
             2,
         ),
+        Workload::Filter => (
+            vec![leaf(module, "keep", &[I64, I64, I64], keep)],
+            PAIR.len(),
+        ),
         Workload::PairIdentity => (vec![leaf(module, "identity", &PAIR, identity)], PAIR.len()),
         Workload::Pairs => (
             vec![
@@ -273,9 +289,11 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             IntCC::Equal,
             IntCC::UnsignedLessThan,
         ),
-        Workload::Mixed | Workload::Pairs | Workload::PairIdentity | Workload::Tuples => {
-            (n, I32, IntCC::SignedLessThanOrEqual, IntCC::SignedLessThan)
-        }
+        Workload::Mixed
+        | Workload::Filter
+        | Workload::Pairs
+        | Workload::PairIdentity
+        | Workload::Tuples => (n, I32, IntCC::SignedLessThanOrEqual, IntCC::SignedLessThan),
     };
     let head = b.create_block();
     let exit = b.create_block();
@@ -285,10 +303,15 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     let zero = b.ins().iconst(ty, 0);
     let context = b.ins().iconst(I64, 0);
     let reply = reply_area(&mut b, width);
-    let owner = (workload == Workload::Mixed).then(|| {
+    let owner = matches!(workload, Workload::Mixed | Workload::Filter).then(|| {
         let storage =
             b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
-        b.ins().stack_addr(I64, storage, 0)
+        let address = b.ins().stack_addr(I64, storage, 0);
+        if workload == Workload::Filter {
+            let enabled = b.ins().iconst(I64, 1);
+            b.ins().store(MemFlagsData::trusted(), enabled, address, 8);
+        }
+        address
     });
     let empty = b.ins().icmp_imm_s(empty_test, n, 0);
     b.ins().brif(
@@ -334,12 +357,21 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             b.switch_to_block(join);
             points
         }
-        Workload::Pairs | Workload::PairIdentity => {
+        Workload::Pairs | Workload::PairIdentity | Workload::Filter => {
             let item = b.ins().sextend(I64, i);
             let mut targets = calls.iter();
             let mut words = if workload == Workload::Pairs {
                 let choose = *targets.next().unwrap();
                 invoke(&mut b, choose, &[context, item, reply], PAIR)
+            } else if workload == Workload::Filter {
+                let keep = *targets.next().unwrap();
+                let tag = b.ins().iconst(I64, 0);
+                invoke(
+                    &mut b,
+                    keep,
+                    &[context, owner.unwrap(), tag, item, reply],
+                    PAIR,
+                )
             } else {
                 // Projecting both private arrays leaves just Some(i) and
                 // its non-inlined identity call before the checked sum.
@@ -369,9 +401,11 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     };
     let (total, overflow) = match workload {
         Workload::NestedOption | Workload::Flow => b.ins().uadd_overflow(sum, term),
-        Workload::Mixed | Workload::Pairs | Workload::PairIdentity | Workload::Tuples => {
-            b.ins().sadd_overflow(sum, term)
-        }
+        Workload::Mixed
+        | Workload::Filter
+        | Workload::Pairs
+        | Workload::PairIdentity
+        | Workload::Tuples => b.ins().sadd_overflow(sum, term),
     };
     let step = b.create_block();
     let fault = b.ins().iconst(ty, -24);
@@ -390,7 +424,11 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     b.switch_to_block(exit);
     let result = match workload {
         Workload::NestedOption | Workload::Flow => b.ins().ireduce(I32, result),
-        Workload::Mixed | Workload::Pairs | Workload::PairIdentity | Workload::Tuples => result,
+        Workload::Mixed
+        | Workload::Filter
+        | Workload::Pairs
+        | Workload::PairIdentity
+        | Workload::Tuples => result,
     };
     b.ins().return_(&[result]);
     b.seal_all_blocks();

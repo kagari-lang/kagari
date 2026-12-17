@@ -188,6 +188,36 @@ pub fn retained_report(n: i64) -> i64 {
     REPORT(n)
 }
 
+pub struct Tracker {
+    var total: i64,
+    var saved: Option<i64>,
+}
+
+pub fn tracker(start: i64) -> Tracker {
+    Tracker { total: start, saved: None }
+}
+
+impl Tracker {
+    pub fn record(self, delta: i64, reading: Option<i64>) -> i64 {
+        self.total += delta;
+        self.total += match reading {
+            Some(amount) => amount,
+            None => 0i64,
+        };
+        self.total
+    }
+}
+
+fn save_record() -> fn(i64) -> i64 {
+    |n| tracker(10i64).record(3i64, Some(n))
+}
+
+static val RECORD: fn(i64) -> i64 = save_record();
+
+pub fn retained_record(n: i64) -> i64 {
+    RECORD(n)
+}
+
 fn increment(input: ControlFlow<i64, i64>) -> ControlFlow<i64, i64> {
     val score = input?;
     ControlFlow::Continue(score + 1i64)

@@ -19,8 +19,8 @@ use crate::{
 };
 
 impl Execution<'_> {
-    /// The ordinary scalar prefix keeps its order. A split ingress appends
-    /// one group per reference parameter, in the original reference order.
+    /// Ordinary parameters in both banks stay in place. A split ingress
+    /// appends words for the grouped reference suffix in declaration order.
     #[inline(never)]
     pub(in crate::vm) fn admit_adapted_direct(
         &mut self,
@@ -40,12 +40,15 @@ impl Execution<'_> {
             if before.is_empty() {
                 return Err(Fault::InvalidEntry);
             }
-            inputs = [before.len(), inputs[1] - original.group_param_words()];
+            inputs = [
+                original.ordinary_ref_params() + before.len(),
+                inputs[1] - original.group_param_words(),
+            ];
             before = &[];
         }
         let after = current.group_params();
-        if before.is_empty() == after.is_empty() {
-            if before != after {
+        if before == after {
+            if inputs != [current.ref_param_count, current.scalar_param_count] {
                 return Err(Fault::InvalidEntry);
             }
             return self.admit_script_call(handoff, target, result, from_native);
@@ -54,17 +57,28 @@ impl Execution<'_> {
         // An absent window has no meaningful base. Use the beginning of
         // that outgoing bank when the new implementation needs it.
         let [refs, scalars] = handoff.arguments;
-        if before.is_empty() {
-            if inputs[0] != after.len()
-                || inputs[1] + current.group_param_words() != current.scalar_param_count
+        // Reload preserves every old aggregate layout but may add one
+        // for a previously opaque parameter. A longer suffix therefore
+        // ends in the exact same groups as the old caller already staged.
+        let split = if !after.is_empty() {
+            let added = after.strip_suffix(before).ok_or(Fault::InvalidEntry)?;
+            let (prefix, shared) = if before.is_empty() {
+                (inputs[0], 0)
+            } else {
+                (original.ordinary_ref_params(), original.group_param_words())
+            };
+            let ordinary = inputs[1] - shared;
+            if prefix != current.ordinary_ref_params() + added.len()
+                || ordinary + current.group_param_words() != current.scalar_param_count
             {
                 return Err(Fault::InvalidEntry);
             }
             if inputs[1] == 0 {
                 handoff.arguments[1] = handoff.outgoing[1];
             }
+            Some((added, ordinary, shared))
         } else {
-            if current.ref_param_count != before.len()
+            if current.ref_param_count != original.ordinary_ref_params() + before.len()
                 || current.scalar_param_count + original.group_param_words()
                     != original.scalar_param_count
             {
@@ -73,27 +87,36 @@ impl Execution<'_> {
             if original.ref_param_count == 0 {
                 handoff.arguments[0] = handoff.outgoing[0];
             }
-        }
+            None
+        };
         let reserved =
             handoff.reserve(self.scratch, target, ReturnTo::Caller(result), self.limits)?;
         self.check_reserved_call_stack(&reserved, from_native)?;
 
-        if before.is_empty() {
-            let dst = reserved.frame.scalar_base as usize + inputs[1];
+        if let Some((added, ordinary, shared)) = split {
+            let dst = reserved.frame.scalar_base as usize + ordinary;
+            let limit = dst + current.group_param_words();
             let end = self.scratch.scalars.len();
-            self.scratch
-                .scalars
-                .expose(end.max(dst + current.group_param_words()));
-            if let Err(fault) = self.split_arguments(after, refs, dst) {
+            self.scratch.scalars.expose(end.max(limit));
+            if shared != 0 {
+                // Shift only after admission. The ranges may overlap.
+                self.scratch
+                    .scalars
+                    .copy_within(dst..dst + shared, limit - shared);
+            }
+            if let Err(fault) =
+                self.split_arguments(added, refs + current.ordinary_ref_params(), dst)
+            {
                 self.scratch.scalars.expose(end);
                 return Err(fault);
             }
         } else {
-            let dst = reserved.frame.ref_base as usize;
+            let dst = reserved.frame.ref_base as usize + original.ordinary_ref_params();
             let end = self.scratch.refs.len();
-            // Mixed parameters already occupy this exact outgoing window.
-            // Keep every source rooted until replaced by its checked box.
-            if original.ref_param_count == 0 {
+            // The ordinary prefix stays rooted even while boxing allocates.
+            // Mixed groups already occupy the suffix and keep each source
+            // rooted until replaced by its checked box.
+            if !before[0].has_root() {
                 self.scratch.reset_ref_tail(dst, dst + before.len());
             }
             if let Err(fault) =

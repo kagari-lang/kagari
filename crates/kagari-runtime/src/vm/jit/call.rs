@@ -14,6 +14,7 @@ use crate::{
     vm::{
         CallFrame, Execution, Fault, FaultOrigin, Returned,
         call::{CallHandoff, CallPrefix, ScriptCall},
+        group::GroupValue,
         interfaces::{InterfaceDispatch, InterfaceMode},
         roots::RootSite,
     },
@@ -64,17 +65,27 @@ impl Execution<'_> {
                 if !args.is_null() {
                     return Err(Fault::InvalidEntry);
                 }
-                return self
-                    .scratch
-                    .registers(caller)
-                    .group_buffer(
-                        self.heap,
-                        linked,
-                        &instruction,
-                        caller_body.local_refs,
-                        self.cancel,
-                    )
-                    .map(Some);
+                let mut registers = self.scratch.registers(caller);
+                registers.group_buffer(
+                    self.heap,
+                    linked,
+                    &instruction,
+                    caller_body.local_refs,
+                    self.cancel,
+                )?;
+                // Only the machine callback needs a second copy of the
+                // published result in its disjoint reply area.
+                return Ok(Some(match instruction.direct_result() {
+                    Some(ResultSlot::Scalar(dst)) => {
+                        let first = dst as usize;
+                        Returned::Group(GroupValue::Pair([
+                            registers.scalars[first],
+                            registers.scalars[first + 1],
+                        ]))
+                    }
+                    Some(ResultSlot::Unit) => Returned::Unit,
+                    _ => return Err(Fault::InvalidEntry),
+                }));
             }
             let result = instruction.direct_result().ok_or(Fault::InvalidEntry)?;
             let handoff = CallHandoff::new(caller_body, caller, [instruction.a(), instruction.b()]);

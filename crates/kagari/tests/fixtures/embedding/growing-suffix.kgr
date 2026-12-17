@@ -1,0 +1,25 @@
+pub enum Reading<T> {
+    Value(T),
+}
+
+fn weight(input: Reading<i64>, factors: (i64, i64, i64)) -> i64 {
+    val x = match input {
+        Reading::Value(value) => value,
+    };
+    x + factors[0] * factors[1] + factors[2]
+}
+
+fn make_weigh() -> fn(Reading<i64>, i64) -> i64 {
+    |input, n| weight(input, (n, 3i64, 4i64))
+}
+
+static val WEIGH: fn(Reading<i64>, i64) -> i64 = make_weigh();
+
+pub fn retained_weight(n: i64) -> i64 {
+    val f = WEIGH;
+    f(Reading::Value(n), n)
+}
+
+fn main() -> i64 {
+    retained_weight(7i64)
+}

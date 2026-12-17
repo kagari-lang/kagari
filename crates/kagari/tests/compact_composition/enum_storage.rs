@@ -1,5 +1,5 @@
 //! Run the historical enum workload on Compact with an integrated heap quota.
-use super::stripped::{build, change_instruction, load, update};
+use super::stripped::{build, change_instruction, engines, load, update};
 #[cfg(all(feature = "jit", not(target_family = "wasm")))]
 use kagari::engine::with_jit;
 use kagari::engine::{core_engine, source::SourceSession};
@@ -8,12 +8,13 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::{
+    artifact::CompactArtifact,
     verify::VerifiedCompactProgram,
     word::{AggregateMember, Opcode, Operands},
 };
 use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
-    compact::{DriveStatus, FutureRoot, Program, RuntimeLimits},
+    compact::{DriveStatus, DtoRoot, FutureRoot, Program, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_stdlib::portable;
@@ -214,6 +215,9 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             .replace("val entry = pair;", "val data = [pair]; val entry = data[0];")
             .replace("    answer\n", "    val results = [answer]; results[0]\n")
             .replace("Ok(entry[0])", "Ok(entry[0] + 5i64)")
+            .replace("self.total += delta;", "self.saved = reading; self.total += delta + 100i64;")
+            .replace("match reading {", "match self.saved {")
+            .replace("tracker(10i64)", "tracker(20i64)")
             .replace("read_report(saved, delta)", "val values = [saved]; read_report(values[0], delta + 5i64)")
             .replace("resume_report(saved, delta) + 100i64", "resume_report(saved, delta) + 200i64")
             .replace("identity(packet)", "val held = [packet]; val copy = [identity(held[0])]; copy[0]")
@@ -416,8 +420,55 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(events.call(report, (3,)).unwrap(), 3);
         let branch = program.bind::<(i64,), i64>("retained_branch").unwrap();
         assert_eq!(events.call(branch, (-7,)).unwrap(), -6);
+        // The host always supplies a managed Option. Bind once, then keep
+        // the same mutable receiver and DTO across both publications.
+        let make = program
+            .bind_struct::<(i64,)>("tracker", "Tracker", &[])
+            .unwrap();
+        let method = program
+            .bind_method::<(i64, DtoRoot<Option<i64>>), i64>("Tracker", &[], "record", &[])
+            .unwrap();
+        let mut host = program.runtime(Default::default());
+        let tracker = host.call_struct(&make, (40,), &cancel).unwrap();
+        let reading = host
+            .encode_dto(Some(-9i64), Default::default(), &cancel)
+            .unwrap();
+        let mut record = || {
+            host.call_method_with_cancel(&tracker, &method, (4, &reading), &cancel)
+                .unwrap()
+        };
+        assert_eq!(record(), 35);
+
+        // The closure retains its own starting amount. Its inner call
+        // selects the new method with a fresh, otherwise unrooted receiver.
+        let tracked = program.bind::<(i64,), i64>("retained_record").unwrap();
+        let run = |bytes| {
+            program.runtime(RuntimeLimits {
+                max_heap_bytes: bytes,
+                ..Default::default()
+            })
+        };
+        let mut original = run(80);
+        assert_eq!(original.call(tracked, (i64::MIN,)).unwrap(), i64::MIN + 13);
+        assert_eq!(original.jit_entries() > 0, jit);
+        // Only the closure and Tracker fit. Boxing the argument here
+        // would exhaust this heap before the callee could read self.
+        let mut exact = run(48);
+        assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
         // The first resume keeps +100, but the new managed helper adds 5.
         publish(&boxed, 100 + 17 + 7 + 5 + 1);
+        assert_eq!(record(), 130);
+        assert_eq!(
+            exact.call(tracked, (7,)).unwrap_err().kind(),
+            RuntimeErrorKind::ResourceLimitExceeded
+        );
+        let mut replacement = run(80);
+        // The first receiver filled the spare 32 bytes. Materializing
+        // the new argument must collect while preserving the root prefix.
+        for n in 1..6 {
+            assert_eq!(original.call(tracked, (n,)).unwrap(), 113 + n);
+            assert_eq!(replacement.call(tracked, (n,)).unwrap(), 123 + n);
+        }
         for i in 1..20 {
             assert_eq!(events.call(report, (-i,)).unwrap(), 1 - i);
             assert_eq!(events.call(report, (i,)).unwrap(), i + 5);
@@ -446,6 +497,11 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(middle.call(branch, (i64::MAX,)).unwrap(), i64::MAX);
         // The second keeps +200 and now enters the grouped helper.
         publish(&single, 200 + 17 + 7 + 1);
+        assert_eq!(record(), 125);
+        assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
+        for n in 1..6 {
+            assert_eq!(replacement.call(tracked, (-n,)).unwrap(), 23 - n);
+        }
         assert_eq!(middle.call(branch, (i64::MIN,)).unwrap(), i64::MIN + 1);
         assert_eq!(middle.call(branch, (0,)).unwrap(), 0);
         for i in 1..5 {
@@ -497,4 +553,59 @@ fn mismatch(
         change_instruction(product, index, test, operands, cancel),
         payload.start_pc,
     )
+}
+
+#[test]
+fn retained_tuple_moves_after_a_newly_visible_enum_argument() {
+    const SOURCE: &str = include_str!("../fixtures/embedding/growing-suffix.kgr");
+    let cancel = CancellationToken::default();
+    let session = SourceSession::core(None, &cancel).unwrap();
+    let compile = |source: &str| {
+        build(&session, "memory:///weight.kgr", source)
+            .to_bytes(&cancel)
+            .unwrap()
+    };
+    // The old image just forwards Reading. External KBC may omit the
+    // unused application even when the source producer includes it.
+    let old = compile(
+        &SOURCE
+            .replace(
+                "match input {\n        Reading::Value(value) => value,\n    }",
+                "0i64",
+            )
+            .replace("f(Reading::Value(n), n)", "-2i64")
+            .replace(
+                "weight(input, (n, 3i64, 4i64))",
+                "weight(input, (n, 5i64, 4i64))",
+            ),
+    );
+    let mut draft = load(&old, &cancel).program().clone();
+    for module in &mut draft.modules {
+        module
+            .enumerations
+            .retain(|l| l.declaration.name() != Some("Reading"));
+    }
+    let old = CompactArtifact::from_verified(
+        VerifiedCompactProgram::new(draft, &cancel).unwrap(),
+        &cancel,
+    )
+    .unwrap()
+    .to_bytes(&cancel)
+    .unwrap();
+    let next = compile(SOURCE);
+    for (engine, jit) in engines(|| core_engine(&cancel).unwrap()) {
+        let program = engine
+            .link(load(&old, &cancel), &cancel)
+            .unwrap()
+            .into_shared();
+        let weight = program.bind::<(i64,), i64>("retained_weight").unwrap();
+        let mut actor = program.runtime(Default::default());
+        assert_eq!(actor.call(weight, (7,)).unwrap(), -2);
+        program
+            .publish(update(&program, &next, &cancel).unwrap())
+            .unwrap();
+        let before = actor.jit_entries();
+        assert_eq!(actor.call(weight, (7,)).unwrap(), 46);
+        assert_eq!(actor.jit_entries() > before, jit);
+    }
 }

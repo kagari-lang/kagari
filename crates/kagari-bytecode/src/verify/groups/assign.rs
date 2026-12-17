@@ -33,9 +33,15 @@ impl Frame {
         };
         let mut homes = vec![None; self.shapes.len()];
         let ordinary = program.flow(id).inputs[1];
+        let mut incoming = 0;
         if graph.root(self.signature.params) != EXTERNAL {
             let count = program.flow(id).inputs[0] as usize;
-            for (slot, home) in homes[..count].iter_mut().enumerate() {
+            incoming = count;
+            for (slot, home) in homes[..count]
+                .iter_mut()
+                .enumerate()
+                .skip(usize::from(self.signature.prefix))
+            {
                 cancel.check()?;
                 let shape = self.shapes[slot].expect("grouped argument");
                 *home = Some(ordinary + u32::from(plan.param_words));
@@ -67,7 +73,7 @@ impl Frame {
         }
         // Compact local runs are in declaration order. Preserve adjacency
         // independently of the order in which their definitions appeared.
-        for (slot, home) in homes.iter_mut().enumerate().skip(plan.params.len()) {
+        for (slot, home) in homes.iter_mut().enumerate().skip(incoming) {
             cancel.check()?;
             if home.is_some() {
                 *home = Some((first + plan.locals.len()) as u32);
@@ -92,7 +98,7 @@ impl Frame {
         let code = &mut program.decoded[index];
         if params != 0 {
             if !plan.params[0].has_root() {
-                flow.inputs[0] = 0;
+                flow.inputs[0] = u32::from(self.signature.prefix);
             }
             flow.inputs[1] = ordinary + params;
             flow.operands

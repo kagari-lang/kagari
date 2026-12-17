@@ -15,7 +15,6 @@ use crate::{
         Execution, Fault, Returned,
         arrays::{array_fault, tail_index},
         check_execution_cancel,
-        group::GroupValue,
         scratch::Registers,
     },
 };
@@ -32,7 +31,7 @@ impl Registers<'_> {
         instruction: &PreparedInstruction,
         locals: usize,
         cancel: &CancellationToken,
-    ) -> Result<Returned, Fault> {
+    ) -> Result<(), Fault> {
         let NativeInvoker::Buffer(buffer) = &linked.invoker else {
             return Err(Fault::InvalidEntry);
         };
@@ -41,23 +40,17 @@ impl Registers<'_> {
         }
         check_execution_cancel(cancel)?;
         let receiver = self.refs[instruction.a() as usize];
-        let scalars = &self.scalars[instruction.b() as usize..];
         // SAFETY: only a verified grouped site supplies this window. The
         // active adapter has the same element layout and cannot reenter.
-        let value = unsafe { buffer.transfer_group(heap, receiver, scalars) };
+        let transfer = unsafe { buffer.transfer_group(heap, receiver, self.scalars, instruction) };
         self.refs[locals..].fill(GcSlot::NULL);
-        match (instruction.direct_result(), value?) {
-            (Some(ResultSlot::Scalar(dst)), Some(pair)) => {
-                let start = dst as usize;
-                self.scalars[start..start + 2].copy_from_slice(&pair);
-                // Preserve the logical reference result's exit poll. A
-                // destructive transfer must not poll after committing.
-                check_execution_cancel(cancel)?;
-                Ok(Returned::Group(GroupValue::Pair(pair)))
-            }
-            (Some(ResultSlot::Unit), None) => Ok(Returned::Unit),
-            _ => Err(Fault::InvalidEntry),
+        transfer?;
+        // Only a logical reference result has an exit poll. A destructive
+        // transfer must not poll after committing.
+        if buffer.operation == BufferOperation::Read {
+            check_execution_cancel(cancel)?;
         }
+        Ok(())
     }
 
     /// The active image selected this sealed operation. A successful
@@ -103,24 +96,29 @@ impl PreparedBuffer {
         self,
         heap: &mut GcHeap,
         receiver: GcSlot,
-        scalars: &[u64],
-    ) -> Result<Option<[u64; 2]>, Fault> {
-        let at = tail_index(scalars[0])?;
-        let (count, offset) = match self.operation {
-            BufferOperation::Read => {
-                return unsafe { heap.array_wide(receiver, at) }
-                    .map(Some)
-                    .map_err(buffer_fault);
+        scalars: &mut [u64],
+        instruction: &PreparedInstruction,
+    ) -> Result<(), Fault> {
+        let args = &scalars[instruction.b() as usize..];
+        let at = tail_index(args[0])?;
+        match (self.operation, instruction.direct_result()) {
+            (BufferOperation::Read, Some(ResultSlot::Scalar(dst))) => {
+                let pair = unsafe { heap.array_wide(receiver, at) }.map_err(buffer_fault)?;
+                let start = dst as usize;
+                scalars[start..start + 2].copy_from_slice(&pair);
+                Ok(())
             }
-            BufferOperation::Write => (0, 1),
-            BufferOperation::ShiftRight => (tail_index(scalars[1])?, 2),
-            _ => return Err(Fault::InvalidEntry),
-        };
-        let value =
-            ArrayValue::wide([scalars[offset], scalars[offset + 1]]).map_err(buffer_fault)?;
-        // The heap validates the complete span before moving even one slot.
-        unsafe { heap.array_shift_right(receiver, at, count, value) }.map_err(buffer_fault)?;
-        Ok(None)
+            (BufferOperation::Write, Some(ResultSlot::Unit)) => {
+                unsafe { heap.array_set_wide(receiver, at, [args[1], args[2]]) }
+                    .map_err(buffer_fault)
+            }
+            (BufferOperation::ShiftRight, Some(ResultSlot::Unit)) => {
+                let count = tail_index(args[1])?;
+                let value = ArrayValue::wide([args[2], args[3]]).map_err(buffer_fault)?;
+                unsafe { heap.array_shift_right(receiver, at, count, value) }.map_err(buffer_fault)
+            }
+            _ => Err(Fault::InvalidEntry),
+        }
     }
 
     /// Only reads requiring a managed conversion and writes that need

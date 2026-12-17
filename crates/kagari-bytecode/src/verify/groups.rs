@@ -153,6 +153,9 @@ impl Groups {
 
 #[derive(Default, Clone, Copy)]
 struct Signature {
+    // Keep ordinary roots in place. All groups form a single suffix.
+    prefix: u16,
+    managed_entry: bool,
     params: usize,
     result: usize,
     shape: Option<GroupLayout>,
@@ -199,7 +202,8 @@ impl Frame {
         if graph.root(sig.params) != EXTERNAL {
             let count = program.flow(id).inputs[0] as usize;
             let mut words = 0;
-            for shape in &self.shapes[..count] {
+            let first = usize::from(sig.prefix);
+            for shape in &self.shapes[first..count] {
                 cancel.check()?;
                 words += shape.expect("grouped parameter").width();
             }
@@ -207,7 +211,7 @@ impl Frame {
                 graph.join(sig.params, EXTERNAL);
             } else {
                 locals += words;
-                homes[..count].fill(true);
+                homes[first..count].fill(true);
             }
         }
         for (&i, site) in &self.sites {

@@ -6620,9 +6620,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    sensor table saves 62.5% rooted bytes. [Sealed Buffer transfers](value-layout-design.md#vl4-sealed-transfers-of-whole-integer-payloads-2026-12-17)
    keep the rooted receiver and eliminate both per-element wrappers.
    [Private literals](value-layout-design.md#vl4-private-literal-arrays-at-constant-indices-2026-12-17)
-   now meet the time gate with expansion disabled. Continue with
-   grouped arguments after rooted method receivers, then other
-   persistent groups and retained storage accounting. Apply the layout
+   now meet the time gate with expansion disabled.
+   [Rooted receivers](value-layout-design.md#vl4-rooted-receivers-with-grouped-operands-2026-12-17)
+   keep Vec writes unboxed with 50,032 surviving calls on growth and
+   50,002 on update. Continue with persistent groups and retained
+   storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

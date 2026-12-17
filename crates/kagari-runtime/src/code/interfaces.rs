@@ -130,7 +130,7 @@ impl InterfaceTables {
             && let Some(InterfaceTarget::Script(target)) = self.method(application, source, *call)
         {
             let body = match target {
-                ClosureTarget::Named(slot) => slots[slot.index()].body,
+                ClosureTarget::Named(slot) => slots[slot.index()].entry(),
                 ClosureTarget::Exact(index) => index,
             };
             call.known = Some(KnownMethod {

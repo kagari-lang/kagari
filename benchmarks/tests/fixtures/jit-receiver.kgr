@@ -1,0 +1,70 @@
+use core::option::{Option, Some, None};
+
+use core::ops::Index;
+
+use std::collections::Vec;
+
+struct Filter {
+    val enabled: bool,
+}
+
+impl Filter {
+    fn keep(self, reading: Option<i64>) -> Option<i64> {
+        if self.enabled {
+            reading
+        } else {
+            None
+        }
+    }
+}
+
+pub fn filtered(n: i32) -> i32 {
+    val f = Filter { enabled: true };
+    var i = 0;
+    var total = 0;
+    while i < n {
+        total += match f.keep(Some(i as i64)) {
+            Some(x) => x as i32,
+            None => -1,
+        };
+        i += 1;
+    }
+    total
+}
+
+pub fn push(n: i32) -> i32 {
+    val v: Vec<Option<i64>> = Vec::new();
+    var i = 0;
+    while i < n {
+        v.push(Some(i as i64));
+        i += 1;
+    }
+    var total = 0;
+    while i > 0 {
+        i -= 1;
+        total += match v[i as u64] {
+            Some(x) => x as i32,
+            None => -1,
+        };
+    }
+    total
+}
+
+pub fn update(n: i32) -> i32 {
+    val v: Vec<Option<i64>> = Vec::from([None]);
+    var i = 0;
+    var total = 0;
+    while i < n {
+        v.set(0u64, Some(i as i64));
+        total += match v[0u64] {
+            Some(x) => x as i32,
+            None => -1,
+        };
+        i += 1;
+    }
+    total
+}
+
+fn main() -> i32 {
+    push(10000)
+}

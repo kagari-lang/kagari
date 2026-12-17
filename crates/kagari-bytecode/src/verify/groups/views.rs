@@ -3,7 +3,7 @@
 //! A declaration with only one demand still has exactly one body.
 
 use super::{Components, EXTERNAL, Frame, VerifiedCompactProgram};
-use crate::word::{Operands, ResultSlot};
+use crate::word::Operands;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::ids::FunctionRef;
 use std::collections::{BTreeMap, HashMap};
@@ -76,7 +76,8 @@ pub(super) fn select(
     let mut candidates = HashMap::<usize, Demand>::new();
     for (&index, frame) in frames.iter() {
         cancel.check()?;
-        if !frame.ports(graph).contains(&EXTERNAL) {
+        let ports = frame.ports(graph);
+        if !ports.contains(&EXTERNAL) || frame.signature.managed_entry && ports != [EXTERNAL; 2] {
             candidates.insert(index, Demand::default());
         }
     }
@@ -88,18 +89,13 @@ pub(super) fn select(
         cancel.check()?;
         for (&i, site) in &mut frame.sites {
             cancel.check()?;
-            if site.target[0] == EXTERNAL
+            if site.target == [EXTERNAL; 2]
                 || graph.root(site.arguments) != EXTERNAL
                 || graph.root(site.value) != EXTERNAL
             {
                 continue;
             }
-            let Operands::CallDirect {
-                target,
-                result: ResultSlot::Ref(_),
-                ..
-            } = program.decoded[index][i].operands
-            else {
+            let Operands::CallDirect { target, .. } = program.decoded[index][i].operands else {
                 continue;
             };
             // Remember the caller's preference even with a single body.
@@ -129,7 +125,13 @@ fn discover(
     let mut pending = Vec::new();
     for (&index, frame) in frames {
         cancel.check()?;
-        if !candidates.contains_key(&index) {
+        if let Some(demand) = candidates.get_mut(&index) {
+            // A managed entry can itself call other grouped methods.
+            // Propagate that demand before picking either physical body.
+            if frame.signature.managed_entry && demand.request(Mode::Managed) {
+                pending.push((index, Mode::Managed));
+            }
+        } else {
             pending.push((index, Mode::Primary));
         }
         for &i in frame.sites.keys() {

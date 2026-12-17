@@ -60,6 +60,17 @@ impl PreparedFunc {
             .map_or(0, |transport| transport.param_words)
     }
 
+    /// Reference parameters before the grouped suffix keep their original
+    /// positions. Only mixed groups still contribute a reference per group.
+    pub(crate) fn ordinary_ref_params(&self) -> usize {
+        let groups = self.group_params();
+        if groups.first().is_some_and(|shape| shape.has_root()) {
+            self.ref_param_count - groups.len()
+        } else {
+            self.ref_param_count
+        }
+    }
+
     /// Only mixed call destinations have an associated original root.
     pub(crate) fn result_root(&self, first: u32) -> Option<usize> {
         let roots = &self.groups.as_ref()?.result_roots;
@@ -94,12 +105,14 @@ impl FrameLayout {
             .map_or(0, |groups| usize::from(groups.param_words()));
         let appended = facts.iteration.map_or(0, |plan| plan.locals().len())
             + facts.groups.map_or(0, |g| g.locals().len());
-        let scalar_only = facts
-            .groups
-            .and_then(|groups| groups.params().first())
-            .is_some_and(|shape| !shape.has_root());
+        let params = facts.groups.map_or(&[][..], Groups::params);
+        let ref_params = if params.first().is_some_and(|shape| !shape.has_root()) {
+            refs - params.len()
+        } else {
+            refs
+        };
         Self {
-            ref_params: if scalar_only { 0 } else { refs },
+            ref_params,
             scalar_params: scalars + inserted,
             inserted,
             original_base: body.scalars.len() + inserted,

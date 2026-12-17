@@ -82,6 +82,13 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         # constructor tries the noncollecting callback before its miss.
         if wide_buffer and not re.search(r"^JIT_HEAP,.*leaf=1$", warm, re.MULTILINE):
             raise SystemExit(f"{label} expected one Buffer leaf attempt\n{warm}")
+    if name in ("filtered", "push", "update"):
+        # Keep the receiver, including ordinary Vec growth and Guard costs.
+        owners, helpers = {"filtered": (1, 0), "push": (18, 13), "update": (4, 2)}[name]
+        if f"JIT_HEAP,objects={owners}," not in warm:
+            raise SystemExit(f"{label} unexpected receiver or element allocation\n{warm}")
+        if helpers:
+            expected_helpers = [f"JIT_HELPER,CallNative,{helpers}"]
     if name == "catalog":
         # Each query visits the same ordered keys. Only the two arrays
         # survive as heap objects. Every comparison still enters its leaf.
@@ -264,6 +271,15 @@ def main():
             for enabled in (True, False):
                 probe(worker, readings, name, enabled, enabled,
                       n=10_000, total=total, observed=0, expected=0)
+
+        receiver = compile_source(worker, SOURCE.with_name("jit-receiver.kgr"), base)
+        for name, observed, expanded in (
+            ("filtered", 10_000, 0), ("push", 50_032, 46), ("update", 50_002, 1),
+        ):
+            for enabled in (True, False):
+                probe(worker, receiver, name, enabled, enabled, n=10_000,
+                      total=49_995_000, observed=observed,
+                      expected=expanded if enabled else observed)
 
         # Per row, 19 checks of the left seat, 9 of its neighbour and
         # 16 against the original reservation list after the trial.

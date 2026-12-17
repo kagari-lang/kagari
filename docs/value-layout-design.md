@@ -2170,6 +2170,96 @@ per method argument. A rooted receiver and a grouped value cannot
 currently share an incoming window. Study that boundary before
 changing collection code or allocation policy.
 
+#### VL4. Rooted receivers with grouped operands (2026-12-17)
+
+At 0412a57bc, Vec.set(index, Some(value)) still allocated a wrapper
+and crossed Runtime to unpack it. The verified Buffer transfer already
+accepted a pair. Two restrictions on the enclosing method lost that
+fact. Its first reference was a receiver and an independent Host could
+enter the same method with managed arguments.
+
+- [Verification](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+  keeps a fixed reference prefix and uses the existing snapshot for
+  a uniform suffix. Each group in that suffix either keeps a root or
+  each drops one. The scalar index stays before the appended words.
+  No permutation, new wire facts or per-site clones. An interleaved
+  set of roots and groups still uses managed ingress.
+- [View selection](../crates/kagari-bytecode/src/verify/groups/views.rs)
+  seeds managed demand at inherent methods before traversing calls.
+  With direct demand the original entry takes groups and a single
+  additional view takes managed inputs and returns managed outputs.
+  A managed-only method still has one body. This applies even when
+  just one port changes, including unit-returning setters. The same
+  installed slot selects its managed entry for Host and reflection.
+  Named closures, callbacks and interface tables retain their ordinary
+  signature. The split is bounded per declaration even if callers
+  grow tenfold. Keep the [VL2 ownership rules](#vl2-wide-integer-calls-2026-12-17)
+  and independent verification on each install.
+- [Retained calls](../crates/kagari-runtime/src/vm/call/transport.rs)
+  protect the original receiver across allocation and convert only
+  the suffix at a publication boundary. The stripped transport
+  scenario binds Tracker.record once with a rooted DTO and receiver,
+  then checks mutations across two publications. An old closure uses
+  a fresh receiver and calls the current implementation. With 48 B
+  the grouped call fits and subsequent boxing traps. With 80 B
+  collection during adaptation preserves self. On the return update
+  the managed caller selects the new managed view. Private functions
+  separately exercise splitting. Both engines passed.
+
+**Measurement.** Use the preceding release protocol on M1 Max, same
+toolchain and default parallelism. Compile the
+[receiver source](../benchmarks/tests/fixtures/jit-receiver.kgr)
+once (22,481 B stripped), run `jit-calls PATH NAME 10000 49995000`.
+Off disables summaries and regions. Small heaps use 4 KiB except
+256 KiB for growth. Ratios give paired medians and ranges.
+
+| Probe | JIT | Off | VM |
+| --- | --- | --- | --- |
+| filtered | .273 (.273–.281) | .446 (.445–.455) | .604 (.601–.616) |
+| push | .028 (.027–.028) | .079 (.078–.079) | .829 (.826–.832) |
+| update | .012 (.012–.012) | .050 (.050–.052) | .808 (.788–.811) |
+| filtered small | .269 (.269–.269) | .437 (.433–.438) | .601 (.599–.604) |
+| push small | .028 (.028–.028) | — | .827 (.825–.850) |
+| update small | .012 (.012–.013) | — | .807 (.806–.810) |
+
+The first VM push ratio was .853. ARM64 stored the pair in the
+destination then built another copy in the callback reply area.
+Only the JIT bridge now produces that reply. Plain writes use the
+indexed store and leave overlap handling to insertion. VM push
+medians in µs were 2535/2551/2548/2554 to 2109/2111/2115/2110.
+Median worst sample fell 2567→2138. Controls for mixed roots, pairs
+and dynamic indexing took 1.000, 1.000 and .994 of baseline JIT.
+
+In separate work runs the three object counts fell 10001→1,
+10018→18 and 10004→4. Push and update save 160,000 requested bytes
+each, leaving 295,496 and 128 B including capacity. The six automated
+routes retain 10,000/50,032/50,002 private calls off, 0/46/1 on
+and 0/13/2 helpers in both modes. This removes element allocation
+even through actual library calls. Growth and setup still cost work.
+The off filter uses an ARM64 bl and a stack reply. Against the
+[checked receiver control](../benchmarks/examples/raw_cranelift/groups.rs)
+`speed --filtered` (fastest level screen, including overflow checks),
+14.98/14.55/14.57/14.53 vs 15.65/15.65/15.65/15.66 µs gave 1.075×
+(1.045–1.077).
+
+Source compile took 230→229 ms. For filtered, verification took
+16.48→16.55 ms, VM setup 2.93→2.95 ms, JIT planning 128→138 µs,
+backend 38.83→40.23 ms, inclusive setup 42.09→43.66 ms and peak RSS
+49.15→49.17 MiB. Image text rose 78,680→81,676 B for the additional
+entries. Keep that bounded cost visible in larger module trials.
+
+The [retained suffix case](../crates/kagari/tests/fixtures/embedding/growing-suffix.kgr)
+covers an external KBC that only forwards Reading and omits its unused
+generic layout. A successor can supply it. Prior aggregate layouts must
+survive, so two nonempty suffixes can differ by new leading groups.
+Rejecting unequal nonempty signatures produced InvalidEntry at PC 9.
+After admission, move the shared triple in the reserved bank with
+overlap allowed and split just the new pair. The old coefficient 5,
+new reading 7 and preserved triple give 46. Both reload scenarios
+passed on VM and JIT with and without cancellation. Collection and
+map DTOs, alias and quota tests, two LLVM bank checks, 149 work
+routes and repository gates passed locally. CI matrices remain open.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

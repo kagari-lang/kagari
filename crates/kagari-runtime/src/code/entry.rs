@@ -154,7 +154,7 @@ impl EntryLink<'_> {
     ) -> Option<NamedEntry> {
         let slot = *self.slots.get(identity)?;
         let active = self.active.get(slot.index())?;
-        let body = self.bodies.get(active.body.index() as usize)?;
+        let body = self.bodies.get(active.entry().index() as usize)?;
         if body.is_async
             || body.closure_captures.is_some()
             || body.signature.params.as_slice() != slice::from_ref(input)

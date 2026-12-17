@@ -348,11 +348,7 @@ impl CodeLease {
         managed: bool,
     ) -> Option<(BodyIndex, &PreparedFunc)> {
         let active = self.active_funcs.get(slot.index())?;
-        let index = if managed {
-            active.managed.unwrap_or(active.body)
-        } else {
-            active.body
-        };
+        let index = if managed { active.entry() } else { active.body };
         Some((index, self.body(index)?))
     }
 
@@ -373,6 +369,15 @@ struct ActiveSlot {
     named_callable: bool,
     // A sibling draft may reuse this slot, but never this introduction ID.
     introduced_in: u64,
+}
+
+impl ActiveSlot {
+    /// Named ingress uses the logical signature, including a reflected
+    /// receiver and any DTO arguments. Only a verified direct caller can
+    /// select the grouped view of the same declaration.
+    fn entry(&self) -> BodyIndex {
+        self.managed.unwrap_or(self.body)
+    }
 }
 
 /// A retained member slot qualified by the actor's execution lineage.
@@ -410,11 +415,11 @@ impl ProgramImage {
     }
 
     pub(super) fn body_index(&self, slot: FunctionRef) -> Option<BodyIndex> {
-        Some(self.code.active_funcs.get(slot.index())?.body)
+        Some(self.code.active_funcs.get(slot.index())?.entry())
     }
 
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
-        self.code.function(slot)
+        self.code.body(self.body_index(slot)?)
     }
 
     pub(super) fn interface_method(

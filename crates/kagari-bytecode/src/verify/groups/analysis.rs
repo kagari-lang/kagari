@@ -39,9 +39,9 @@ fn key(ty: &Ty) -> Option<(&DefinitionId, &[Ty])> {
         .then_some((&nominal.declaration, nominal.arguments.as_slice()))
 }
 
-/// A direct script call can convert between physical signatures. Interface
-/// dispatch, reflection and Native callbacks always enter the primary body
-/// with managed values, even when no current instruction names that method.
+/// Only direct script sites can request grouped transport. A method with
+/// reflection or DTO ingress also needs a managed entry. Interface and
+/// callback tables keep their declared primary entry.
 #[derive(Default)]
 struct Ingress<'a> {
     exports: HashSet<&'a DefinitionId>,
@@ -96,7 +96,7 @@ impl<'a> Ingress<'a> {
         Ok(ingress)
     }
 
-    fn closed(&self, id: FunctionRef, identity: &ConcreteFunctionIdentity) -> bool {
+    fn direct(&self, id: FunctionRef, identity: &ConcreteFunctionIdentity) -> bool {
         let key = &identity.declaration;
         if identity.generated.is_some()
             || self.exports.contains(key)
@@ -105,14 +105,15 @@ impl<'a> Ingress<'a> {
         {
             return false;
         }
-        match key.kind() {
-            Some(DefinitionKind::Function) => true,
-            // Inherent methods also have reflection and DTO entry points.
-            Some(DefinitionKind::Method) => {
-                key.parent().is_some_and(|p| self.trait_impls.contains(p))
-            }
-            _ => false,
-        }
+        matches!(
+            key.kind(),
+            Some(DefinitionKind::Function | DefinitionKind::Method)
+        )
+    }
+
+    fn managed_entry(&self, key: &DefinitionId) -> bool {
+        key.kind() == Some(DefinitionKind::Method)
+            && !key.parent().is_some_and(|p| self.trait_impls.contains(p))
     }
 }
 
@@ -189,17 +190,20 @@ pub(super) fn analyze(
             }
             // Earlier handles survive publication. Address-taking in this
             // image additionally opens the signature during discovery.
-            if !named.contains(&id) && ingress.closed(id, &body.identity) {
+            if !named.contains(&id) && ingress.direct(id, &body.identity) {
                 let count = program.flow(id).inputs[0] as usize;
                 let sig = &mut signatures[index];
-                // Retain the complete root bank or remove it. Combining the
-                // two conventions would require a permutation at entry.
-                if count != 0
-                    && let Some(Some(first)) = shapes.first()
-                    && shapes[..count]
+                sig.managed_entry = ingress.managed_entry(&body.identity.declaration);
+                // A contiguous suffix needs no shuffle of the remaining roots.
+                // Its members either all keep their own root or all drop it.
+                if let Some(params) = shapes.get(..count)
+                    && let Some(prefix) = params.iter().position(Option::is_some)
+                    && let Some(first) = params[prefix]
+                    && params[prefix..]
                         .iter()
                         .all(|s| s.is_some_and(|shape| shape.has_root() == first.has_root()))
                 {
+                    sig.prefix = prefix as u16;
                     sig.params = graph.node();
                 }
                 if let Some(layout) = shape(&body.signature.result) {
@@ -231,6 +235,14 @@ pub(super) fn analyze(
         }
     }
     Ok(frames)
+}
+
+// The same adjacent snapshot serves direct calls, constructors and
+// installed Buffer operations. Only the latter have a physical element
+// layout that must also agree with the staged shape.
+enum Snapshot {
+    Suffix(u16),
+    Buffer(WideEnum),
 }
 
 // A caller without any group locals can still need a managed-to-group
@@ -283,7 +295,14 @@ fn discover(
                         }
                         Outgoing::Consume { .. } if staged == Some(count as usize) => {
                             let node = graph.node();
-                            frame.stage(flow, code, range.start..i, node, None, cancel)?;
+                            frame.stage(
+                                flow,
+                                code,
+                                range.start..i,
+                                node,
+                                Snapshot::Suffix(0),
+                                cancel,
+                            )?;
                         }
                         _ => {}
                     }
@@ -340,7 +359,7 @@ fn discover(
                                     code,
                                     range.start..i,
                                     graph.node(),
-                                    Some(layout),
+                                    Snapshot::Buffer(layout),
                                     cancel,
                                 )?;
                             }
@@ -359,15 +378,24 @@ fn discover(
                     let sig = signatures[target as usize];
                     if sig.params != EXTERNAL {
                         let params = graph.node();
-                        frame.stage(flow, code, range.start..i, params, None, cancel)?;
+                        frame.stage(
+                            flow,
+                            code,
+                            range.start..i,
+                            params,
+                            Snapshot::Suffix(sig.prefix),
+                            cancel,
+                        )?;
                         frame.sites.entry(i).or_default().target[0] = sig.params;
                     }
                     if sig.result != EXTERNAL
                         && let ResultSlot::Ref(dst) = result
-                        && frame.eligible(dst)
                     {
+                        let eligible = frame.eligible(dst);
                         let site = frame.sites.entry(i).or_default();
-                        site.value = graph.node();
+                        if eligible {
+                            site.value = graph.node();
+                        }
                         site.target[1] = sig.result;
                     }
                 }
@@ -382,7 +410,14 @@ fn discover(
                     ) =>
                 {
                     let node = graph.node();
-                    frame.stage(flow, code, range.start..i, node, None, cancel)?;
+                    frame.stage(
+                        flow,
+                        code,
+                        range.start..i,
+                        node,
+                        Snapshot::Suffix(0),
+                        cancel,
+                    )?;
                     if let Some(site) = frame.sites.get_mut(&i) {
                         site.value = node;
                     }
@@ -563,7 +598,7 @@ impl Frame {
         code: &[DecodedInstruction],
         block: Range<usize>,
         params: usize,
-        buffer: Option<WideEnum>,
+        snapshot: Snapshot,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
         let call = block.end;
@@ -601,7 +636,11 @@ impl Frame {
         // Stages may appear in a different order from the declared inputs.
         // Compute the physical prefix in reference-bank order only after
         // checking that the snapshot is a permutation of the whole window.
-        let prefix = usize::from(buffer.is_some());
+        let prefix = match snapshot {
+            Snapshot::Suffix(prefix) => usize::from(prefix),
+            Snapshot::Buffer(_) => 1,
+        };
+        debug_assert!(prefix <= refs);
         let mut retained_roots = prefix as u16;
         let mut moves = vec![(0, 0); refs];
         let mut offset = 0;
@@ -617,7 +656,7 @@ impl Frame {
                         let Some(Some(shape)) = self.shapes.get(b as usize).copied() else {
                             return Ok(());
                         };
-                        if let Some(layout) = buffer
+                        if let Snapshot::Buffer(layout) = snapshot
                             && shape != GroupLayout::Enum(layout)
                         {
                             return Ok(());

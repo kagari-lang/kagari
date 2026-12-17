@@ -433,7 +433,8 @@ fn oracle(name: &str, n: i32) -> i32 {
         "packed" | "fixed" => return (0..n).step_by(2).map(|i| 1 + (i & 2)).sum(),
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
-        "integer_ranges" | "pair_identity" | "wide_pairs" | "wide_buffer" | "mixed" => {
+        "integer_ranges" | "filtered" | "pair_identity" | "wide_pairs" | "wide_buffer"
+        | "mixed" => {
             return (0..n).sum();
         }
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
@@ -650,6 +651,7 @@ fn main() {
             "--wide-array" => Kernels::Packed(Storage::WideArray),
             "--wide-buffer" => Kernels::Packed(Storage::WideBuffer),
             "--joined" => Kernels::Joined,
+            "--filtered" => Kernels::Groups(Workload::Filter),
             "--pair-identity" => Kernels::Groups(Workload::PairIdentity),
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
