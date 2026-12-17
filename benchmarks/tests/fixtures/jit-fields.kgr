@@ -1,0 +1,31 @@
+use core::cmp::PartialOrd;
+
+struct Player {
+    var hp: i32
+}
+
+fn leaf(enemy: Player, x: i32) -> i32 {
+    x + 1
+}
+
+fn calculate(enemy: Player, x: i32) -> i32 {
+    leaf(enemy, x)
+}
+
+pub fn score(p: Player, enemy: Player, x: i32) -> i32 {
+    val before = p.hp;
+    val d = calculate(enemy, x);
+    val after = p.hp;
+    before + after + d
+}
+
+pub fn run(n: i32) -> i32 {
+    val p = Player { hp: 7 };
+    var score_total = 0;
+    var i = 0;
+    while i < n {
+        score_total += score(p, p, i);
+        i += 1;
+    }
+    score_total
+}

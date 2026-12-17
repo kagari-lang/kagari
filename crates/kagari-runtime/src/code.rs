@@ -51,6 +51,7 @@ use self::{
     control::Projection,
     demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
+    fixed::FixedSelection,
     hashing::HashPlan,
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     inline::InlineAction,
@@ -80,6 +81,7 @@ mod constants;
 mod control;
 mod demand;
 pub(crate) mod entry;
+mod fixed;
 pub(super) mod hashing;
 mod host;
 pub(super) mod inline;
@@ -125,6 +127,9 @@ pub enum LinkError {
 
     #[error("reload removed or changed declaration {0:?}")]
     IncompatibleDeclaration(DefinitionId),
+
+    #[error("reload changed the installed library implementation of {0:?}")]
+    FixedImplementation(DefinitionId),
 
     #[error("compact reload cannot establish the indexed body of ambiguous local {0:?}")]
     AmbiguousLocal(DefinitionId),
@@ -430,6 +435,7 @@ pub(super) struct LineageReloadState {
     slots: FunctionSlots,
     static_slots: StaticSlots,
     static_evidence: StaticReloadEvidence,
+    fixed_bodies: fixed::FixedBodies,
     interface_slots: InterfaceSlots,
     native_slots: NativeSlots,
     native_bindings: Option<Arc<NativeBindings>>,
@@ -578,8 +584,14 @@ impl StagedProgram {
         let facts = ReloadFacts::capture(program, cancel)?;
         let plan = ReloadPlan::new(previous, &facts, program, cancel)?;
         if let Some(base) = previous {
-            plan.check(&base.reload.facts, &facts, &root, cancel)?;
+            plan.check(&base.reload, &facts, &root, cancel)?;
         }
+        let fixed = FixedSelection::admit(
+            native_bindings.as_deref(),
+            &program.update_evidence,
+            previous.map(|base| (&base.reload.fixed_bodies, &plan)),
+            cancel,
+        )?;
         let publication =
             PublicationDemands::project(&program.update_evidence, &plan.candidate, cancel)?;
         let reload = previous.map(|_| &plan);
@@ -610,6 +622,7 @@ impl StagedProgram {
             mut inline_targets,
             ..
         } = product.into_parts();
+        let fixed_bodies = fixed.take(&mut program.update_evidence, cancel)?;
         let static_evidence = StaticReloadEvidence::take(&mut program.update_evidence, cancel)?;
 
         let (static_slots, statics) = StaticSlots::link(&program, previous, reload, cancel)?;
@@ -782,6 +795,7 @@ impl StagedProgram {
                 slots: slots.by_identity,
                 static_slots,
                 static_evidence,
+                fixed_bodies,
                 interface_slots,
                 native_slots: natives.slots,
                 native_bindings,

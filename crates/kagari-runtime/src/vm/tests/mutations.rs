@@ -271,6 +271,47 @@ fn repeat_length_and_allocation_failure_do_not_publish_a_destination() {
 }
 
 #[test]
+fn field_copy_survives_an_ordinary_call_but_stops_at_an_alias_write() {
+    let cancel = CancellationToken::default();
+    let (mut vm, [item, count, divide, reread]) =
+        setup(OptLevel::Release, ["item", "count", "divide", "reread"]);
+    let log = reference(&mut vm, item, &[Argument::Scalar(7)]);
+    let args = |divisor| [Argument::Ref(&log), Argument::Scalar(divisor)];
+    let copies = |vm: &Vm| vm.dedicated.as_ref().unwrap().field_copies;
+
+    // The nested division must finish before the caller can reuse the field.
+    let Err(error) = vm.run(reread, &args(0), &cancel) else {
+        panic!("expected division by zero")
+    };
+    assert!(matches!(
+        error.fault,
+        Fault::Numeric(ScalarError::Arithmetic(ArithmeticError::DivisionByZero))
+    ));
+    assert_eq!(
+        error.location.unwrap().body,
+        vm.active.body_index(divide).unwrap()
+    );
+    assert_eq!(copies(&vm), 0);
+    assert_eq!(field(&mut vm, count, &log), 7);
+
+    let Value::Scalar(total) = vm.run(reread, &args(3), &cancel).unwrap() else {
+        panic!("expected score")
+    };
+    assert_eq!(total, 7 + 7 + 71 + 30 - 7);
+    assert_eq!(copies(&vm), 1);
+    assert_eq!(field(&mut vm, count, &log), 71);
+
+    vm.start_backend_observation();
+    let Value::Scalar(total) = vm.run(reread, &args(3), &cancel).unwrap() else {
+        panic!("expected observed score")
+    };
+    assert_eq!(total, 71 + 71 + 711 + 30 - 7);
+    assert_eq!(vm.take_backend_observation().unwrap().interpreted, 4);
+    assert_eq!(copies(&vm), 1);
+    assert_idle(vm.dedicated.as_ref().unwrap());
+}
+
+#[test]
 fn conditional_call_checks_storage_after_the_store_and_reports_the_failing_leaf() {
     let cancel = CancellationToken::default();
     let product = compile_with_level(URI, SOURCE, OptLevel::Release);

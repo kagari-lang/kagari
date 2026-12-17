@@ -344,6 +344,19 @@ the general entry from the start. That implementation admits each
 original call only when reached. Cancellation keeps the original
 poll and admission boundary.
 
+For `before = p.hp`, `d = calculate(enemy, x)`, `after = p.hp`,
+[Compact verification](../../../crates/kagari-bytecode/src/verify/effects.rs)
+can prove the first value survives every returning path through the
+direct call chain. The receiver and scalar slots must survive staging
+and result placement. A possible store, lazy static initializer, dynamic
+call, suspension or Host reentry blocks this proof. A trap still stops
+at the original instruction. The [interpreter](../../../crates/kagari-runtime/src/vm/dispatch.rs)
+can copy the scalar at the second read after an ordinary return or fuse
+the copy with a successful substitution. Retained and observed frames
+execute the original read. Cranelift consumes the renamed SSA value only
+where [call selection](../../../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+guarantees the same product. Retained templates discard the proof.
+
 An [inline call](../../../crates/kagari-codegen-cranelift/src/jit/compact/lower/call.rs)
 or expanded region uses the caller's values. Its private temporaries
 belong to the generated frame. It needs permission to substitute even

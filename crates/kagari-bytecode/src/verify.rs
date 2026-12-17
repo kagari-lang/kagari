@@ -1,6 +1,7 @@
 //! Independent admission for compact executable products.
 
 pub(super) mod closures;
+pub mod effects;
 pub(crate) mod flow;
 pub mod inline;
 pub mod layout;
@@ -217,7 +218,7 @@ pub struct VerifiedCompactProgram {
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
-    field_reuses: Vec<inline::FieldReuse>,
+    field_reuses: Vec<effects::FieldReuse>,
     reference_facts: Vec<(u32, u32, ReferenceFact)>,
     flow: Vec<flow::VerifiedFlow>,
     owners: Vec<ModuleRef>,
@@ -241,7 +242,7 @@ pub struct VerifiedCompactParts {
     /// Receiver sources in function and instruction order. No wire metadata.
     pub known_receivers: Vec<KnownReceiver>,
     /// Conditional scalar forwarding in function and decoded call order.
-    pub field_reuses: Vec<inline::FieldReuse>,
+    pub field_reuses: Vec<effects::FieldReuse>,
     /// Owning module of each program-wide `FunctionRef`.
     pub owners: Vec<ModuleRef>,
     /// Per module and vtable index, the exact checked interface application.
@@ -368,7 +369,7 @@ impl VerifiedCompactProgram {
             .collect::<Result<_, _>>()
             .map_err(|_| VerifyError::Cancelled)?;
         let inline_targets = inline::derive(&program, &owners, &decoded, &closures, &flow, cancel)?;
-        let field_reuses = inline::field_reuses(&flow, &decoded, &inline_targets, cancel)?;
+        let field_reuses = effects::field_reuses(&flow, &decoded, cancel)?;
         budget.check()?;
         checks.commit();
         Ok(Self {

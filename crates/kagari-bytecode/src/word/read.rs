@@ -320,8 +320,10 @@ pub enum Dispatch {
     DivF64,
     /// Substitution is available under the current image only.
     InlineCall,
-    /// On a successful current scalar substitution, copy the next read.
+    /// On successful scalar substitution also execute the next field copy.
     InlineCallAndCopy,
+    /// The current image proves a prior scalar is still the field value.
+    ReuseScalarField,
     /// Immediate variant with its tag in the unused reference lane.
     EnumTagOnly,
     /// Immediate variant with one scalar and its tag in the unused reference lane.
@@ -371,6 +373,7 @@ impl PreparedInstruction {
         match self.dispatch {
             Dispatch::Word(op) => op,
             Dispatch::InlineCall | Dispatch::InlineCallAndCopy => Opcode::CallDirect,
+            Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
             Dispatch::EnumTagOnly
             | Dispatch::EnumScalar
             | Dispatch::EnumRef
@@ -493,10 +496,11 @@ impl PreparedInstruction {
         result_slot(extension.function_flags(), self.c())
     }
 
-    /// Use the reserved C lane of a scalar field read to identify
-    /// its earlier result. Original field execution ignores this lane.
-    pub fn set_field_source(&mut self, source: u16) {
+    /// Keep the original read available for retained and observed frames.
+    /// Its reserved C lane names the prior result in the proving image.
+    pub fn specialize_field_read(&mut self, source: u16) {
         debug_assert_eq!(self.opcode(), Opcode::GetStructFieldScalar);
+        self.dispatch = Dispatch::ReuseScalarField;
         self.c = source;
     }
 

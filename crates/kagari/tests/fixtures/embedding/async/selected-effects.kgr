@@ -63,17 +63,17 @@ pub async fn parked(input: Future<i32>) -> i32 {
 
 static val ACTIVE: Player = Player { hp: 7 };
 
-fn leaf(x: i32) -> i32 {
+fn leaf(player: Player, x: i32) -> i32 {
     x + 3
 }
 
-fn relay(x: i32) -> i32 {
-    leaf(x)
+fn relay(player: Player, x: i32) -> i32 {
+    leaf(player, x)
 }
 
 pub fn indirect(x: i32) -> i32 {
     val p = ACTIVE;
     val before = p.hp;
-    val amount = relay(x * 2);
+    val amount = relay(p, x * 2);
     before + p.hp + amount
 }

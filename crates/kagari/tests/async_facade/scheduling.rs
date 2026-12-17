@@ -486,7 +486,7 @@ fn retained_reads_follow_the_selected_helper_after_a_collecting_update() {
         .replace("before + p.hp + d", "before + p.hp + d + 100")
         // Neither indirect nor relay changes. Only leaf invalidates
         // the transitive proof that ACTIVE.hp survives the call.
-        .replace("x + 3", "ACTIVE.hp = 19; x + 4");
+        .replace("x + 3", "player.hp = 19; x + 4");
     let checked = session
         .check_file_replacement(&first, URI.into(), successor, &cancel)
         .unwrap();

@@ -1,5 +1,9 @@
 #![cfg(feature = "source")]
 
+#[cfg(feature = "stdlib")]
+#[path = "compact_composition/fixed_library.rs"]
+mod fixed_library;
+
 #[cfg(all(feature = "stdlib", feature = "serde"))]
 #[path = "compact_composition/map_entry_dto.rs"]
 mod map_entry_dto;

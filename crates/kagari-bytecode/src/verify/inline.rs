@@ -14,7 +14,7 @@ use super::{ClosureEntry, VerifiedCompactProgram, VerifyError, flow::VerifiedFlo
 use crate::{
     program::{CompactFunction, CompactProgram, ModuleRef, TypedConstant},
     word::{
-        AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot,
+        DecodedInstruction, Opcode, Operands, ResultSlot,
         numeric::{RightOperand, scalar_operation},
     },
 };
@@ -39,96 +39,6 @@ pub enum InlineTarget {
     /// One checked scalar field store at entry followed by a unit return.
     /// Select the current target and admit the call before committing it.
     Store,
-}
-
-/// The next operation can reuse this scalar after successful execution
-/// of the selected product's complete expression. Any other binding or
-/// entry into the continuation must execute the original field read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FieldReuse {
-    pub function: FunctionRef,
-    /// Decoded ordinal of the direct call, including capture declarations.
-    pub call: u32,
-    /// Local scalar slot still holding the first read after the call.
-    pub source: u16,
-}
-
-// A complete expression can trap or read, but cannot write or call out.
-// Keep this product-local effect separate from native transfer requirements.
-// Preserve the first result through scalar argument evaluation, without
-// moving any of its checks. The call still owns only its immediate successor.
-pub(super) fn field_reuses(
-    flows: &[VerifiedFlow],
-    decoded: &[Vec<DecodedInstruction>],
-    targets: &[Option<InlineTarget>],
-    cancel: &CancellationToken,
-) -> Result<Vec<FieldReuse>, VerifyError> {
-    let mut sites = Vec::new();
-    for (id, flow) in flows.iter().enumerate() {
-        let code = &decoded[id];
-        for block in 0..flow.len() {
-            cancel.check().map_err(|_| VerifyError::Cancelled)?;
-            let range = flow.operations(block);
-            let mut prior = None;
-            for (ordinal, pair) in range.clone().zip(code[range].windows(2)) {
-                cancel.check().map_err(|_| VerifyError::Cancelled)?;
-                let op = pair[0];
-                if let Some((source, _)) = prior
-                    && preserves_field_input(op, source)
-                {
-                    continue;
-                }
-                if op.opcode == Opcode::CallDirect
-                    && let Some((source, field)) = prior
-                    && let Operands::CallDirect {
-                        target,
-                        result: ResultSlot::Scalar(dst),
-                        ..
-                    } = op.operands
-                    && matches!(targets[target as usize], Some(InlineTarget::Scalar { .. }))
-                    && source != dst
-                    && scalar_field(pair[1]).is_some_and(|(_, next)| next == field)
-                {
-                    sites.push(FieldReuse {
-                        function: FunctionRef::new(id),
-                        call: ordinal as u32,
-                        source: source as u16,
-                    });
-                }
-                prior = scalar_field(op);
-            }
-        }
-    }
-    Ok(sites)
-}
-
-// The receiver is a local reference. Outgoing staging cannot overwrite it
-// or the earlier scalar. A checked scalar operation can only kill that
-// scalar on its successful continuation. Any other effect ends the proof.
-fn preserves_field_input(op: DecodedInstruction, source: u32) -> bool {
-    let dst = match (op.opcode, op.operands) {
-        (Opcode::MoveToOutRef | Opcode::MoveToOutScalar, _) => return true,
-        (Opcode::MoveScalar, Operands::Ab { a, .. }) => a,
-        (Opcode::LoadImmI, Operands::Imm { dst, .. }) => dst,
-        (Opcode::LoadConst | Opcode::LoadConstWide, Operands::Index { reg, .. }) => reg,
-        _ => return scalar_operation(op).is_some_and(|numeric| numeric.dst != source),
-    };
-    dst != source
-}
-
-fn scalar_field(op: DecodedInstruction) -> Option<(u32, (u32, u32, AggregateMember))> {
-    if op.opcode == Opcode::GetStructFieldScalar
-        && let Operands::AggregateRead {
-            receiver,
-            dst,
-            layout,
-            member,
-        } = op.operands
-    {
-        Some((dst, (receiver, layout, member)))
-    } else {
-        None
-    }
 }
 
 impl VerifiedCompactProgram {

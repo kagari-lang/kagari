@@ -99,6 +99,19 @@ fn divide(x: i32, y: i32) -> i32 {
     x / y
 }
 
+fn contribution(log: Item, divisor: i32) -> i32 {
+    divide(log.spare, divisor)
+}
+
+fn reread(log: Item, divisor: i32) -> i32 {
+    val before = log.count;
+    val amount = contribution(log, divisor);
+    val middle = log.count;
+    val delta = record_value(log);
+    val after = log.count;
+    before + middle + after + amount + delta
+}
+
 fn increment(x: i32) -> i32 {
     x + 1
 }

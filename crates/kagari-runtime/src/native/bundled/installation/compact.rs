@@ -98,6 +98,10 @@ pub fn install<'a>(
         install_selected(&mut providers, adapters, cancel)?;
         installed.extend(selected);
     }
+    for &owner in foundation.keys().chain(installed.keys()) {
+        check_cancel(cancel)?;
+        providers.0.library_modules.insert(owner.clone());
+    }
     check_cancel(cancel)?;
     Ok(providers)
 }

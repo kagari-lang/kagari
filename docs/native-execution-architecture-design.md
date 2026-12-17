@@ -682,7 +682,7 @@ or method cannot establish this.
 
 #### Fixed infrastructure across updates
 
-**Decision, enforcement pending.** Apply the [reload scope](spec/module-activation.md#reload-scope)
+**Existing application enforcement, first-use proof pending.** Apply the [reload scope](spec/module-activation.md#reload-scope)
 before relying on a permanent implementation in [W2](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source)
 or any shared optimization.
 Keep this check in installation and update admission, outside ordinary calls.
@@ -717,6 +717,56 @@ ordinary VM and actual JIT routes. LA06 covers Reloadable native successors,
 including entry policy. Keep Static rejection independent. Verify the fixed
 edge has no per-call version test and that changing a callback to collect
 invalidates any dependent no-GC assumption.
+
+**NA05-C admission checkpoint, 2026-12-17.** Changing the final
+`Vec<i32>.size` load from length to revision kept the same signature,
+field type and source anchors. Refreshing executable evidence, stripping
+and reloading the package passed independent verification and used to
+pass update preparation. Each product was internally consistent.
+
+The [provider installer](../crates/kagari-runtime/src/native/bundled/installation/compact.rs)
+now retains its exact verified Core, Alloc and selected Std module cohorts.
+These restrict replacement. They grant no optimization rights. The
+[linker](../crates/kagari-runtime/src/code/fixed.rs) uses the verified
+authored-source relation, including relocated bodies, inherited methods
+and generated children. Static recipes already check their own lexical
+body sets. The old and new applications share the declaration
+correspondence used by publication. Check each old author, concrete body
+identity, signature, captures, role and decoded canonical instruction
+stream before native projection. Independent demand admission still
+covers additional checked calls absent from executable instructions.
+Installed library declarations cannot grow to admit a different definition.
+
+[OpenJDK 25](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/prims/methodComparator.cpp#L36-L120)
+compares method bytecodes with resolved constant-pool operands when
+[classifying obsolete methods](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/share/prims/jvmtiRedefineClasses.cpp#L3497-L3526).
+Kagari rejects changed fixed applications before publication and uses
+[verified Compact operands](../crates/kagari-bytecode/src/evidence/canonical.rs)
+for literals, targets, tables and instruction ordinals. Function slots,
+branch widths and debug locations need no special handling. The cold
+lineage takes ownership of existing body records, dropping their demand
+lists. Initial selection scans source and body inventories. Updates
+index incoming applications and normalize one matching pair at a time.
+This retains canonical library instructions proportional to installed
+applications, without an executable lease or a check on each call.
+
+[Stripped SDK control](../crates/kagari/tests/compact_composition/fixed_library.rs)
+passed on the interpreter and Cranelift. The rejected replacement leaves
+18. Adding `Vec<bool>` and updating business code yields 29 with the old
+closure and 129 with a fresh closure. The next attempt to change the new
+instance also fails. Existing source-edit rejection, package and
+application dependency replacement, retained async demand and generic
+local static checks passed. No KBC or runtime ABI change.
+
+**Remaining boundary.** Equality with the installed application proves
+continuity only. A previously unseen instantiation lacks an independent
+pre-monomorphization recipe. Distinct optimized instruction sequences
+for the same instantiation can conservatively fail equality. An image
+that only imports library modules does not instantiate every generic
+chain. Before W2 erases work, cover actual integer chains with trusted
+provider witnesses, including selected tables and intrinsic helpers
+outside the authored set. Preserve the protocol for unproved bindings.
+A fixed caller still has replaceable inner targets.
 
 #### Assumptions across publication
 
@@ -6634,7 +6684,7 @@ more worker patterns.
 controls and E for the measured selector decision.
 
 - C/D should test an independent instruction between field reads and an
-  equivalent guard with reversed arms. [Field reuse](../crates/kagari-bytecode/src/verify/inline.rs)
+  equivalent guard with reversed arms. [Field reuse](../crates/kagari-bytecode/src/verify/effects.rs)
   relies on adjacency apart from argument staging. The [VM conditional exit](../crates/kagari-runtime/src/code/control.rs)
   matches a four-record prefix. Prefer reuse from verified effects and
   reaching values. A partial exit proves nothing about the other arm.
@@ -7484,7 +7534,7 @@ cases take 17 entries. With cancellation they take 31. Signed extremes,
 a copy and an entry join passed the backend test. Structure, formatting,
 workspace Clippy and diff checks passed locally.
 
-The existing [field reuse analysis](../crates/kagari-bytecode/src/verify/inline.rs)
+The existing [field reuse analysis](../crates/kagari-bytecode/src/verify/effects.rs)
 recognizes a narrow read/call/read sequence. First establish what the
 interpreter already skips on a hit. Extend that analysis only for demonstrated
 misses. Follow [calls and effects](#calls-and-effects) for alias regions,
@@ -7543,6 +7593,88 @@ on overflow. The normal return PC alone cannot establish substitution.
 Passing an unused reference through another helper also loses the scalar
 summary. Neither warrants a flag on every dispatch or moving a check.
 Revisit with D only if a guarded continuation can prove the binding.
+
+**Surviving pure calls, 2026-12-17.** Forward the reference through
+[calculate to leaf](../benchmarks/tests/fixtures/jit-fields.kgr).
+At `d10614a18` this erased the prior value in both native projections.
+With expansion off the final score body loaded the same payload at
+offset eight before and after its call. The verifier had required an
+inlineable scalar expression. The VM also required substitution to
+succeed, excluding ordinary returns even when the proof survived.
+
+[Conditional field reuse](../crates/kagari-bytecode/src/verify/effects.rs)
+now uses the existing local write roles and same-block fallthrough.
+Only actual rereads trigger traversal of transitive direct callees.
+Propagate barriers to callers to a fixed point, including cycles.
+[LLVM 20.1.8](https://github.com/llvm/llvm-project/blob/llvmorg-20.1.8/llvm/lib/Transforms/IPO/FunctionAttrs.cpp#L161-L265)
+combines local memory effects over recursively connected components
+using exact definitions and alias information. Here a single conservative
+bit suffices. Any store, unknown call, allocation opcode, lazy static
+access, reentry or suspension blocks the proof. Trapping arithmetic is
+allowed because only normal returns reach the read. This says nothing
+about no-GC, stack admission or arbitrary aliases. Work is linear in
+the product plus demanded edges. Temporary reverse edges and per-function
+state die during verification. Only successful sites persist. No new
+wire facts, MIR assumption, per-return checks or VM NativeSsa.
+
+The [VM](../crates/kagari-runtime/src/vm/dispatch.rs) specializes the
+read, using the spare source lane only in an unobserved current frame.
+Keep the fused scalar call and copy on success. Removing that fusion in
+a trial cost 45.07 → 47.04 ns per iteration in the one-hop control.
+The new VM counter sees one copy past a returning division, none across
+a writer, trap or observation. Cranelift consumes the prior SSA value
+only on an exact bound route, including a reserved private call.
+Retained templates clear it. Other consumers can execute the read.
+
+**Measurement.** M1 Max arm64, macOS, Rust 1.100, Release, default
+parallelism and GC, cancellation off, checked arithmetic. Use the
+[call workers](../benchmarks/README.md#surviving-jit-calls) with
+`jit-call-controls`, warm files and identical stripped KBC, four
+serial processes per build in alternating order, six warmup and
+eleven measured batches. Divide process medians by 50,003. For VM
+append a main returning one iff the result is 1,250,875,048 and use
+`awfy vm full 6 11 20 false sieve 0 FILE` as the measurement harness.
+For the single hop change only `calculate` to return `x + 1`.
+Compile source once outside timing. Compare against `d10614a18`.
+
+| Control | Old → new ns | Verify ms | Link ms | Text bytes |
+| --- | ---: | ---: | ---: | ---: |
+| VM one hop | 45.97 → 45.71 | — | — | — |
+| VM relay | 72.76 → 73.50 | — | — | — |
+| JIT one hop both off | 2.269 → 2.262 | .406 → .368 | 1.63 → 1.59 | 1828 → 1828 |
+| JIT relay both off | 2.593 → 2.639 | .395 → .369 | 1.85 → 1.82 | 2308 → 2292 |
+| JIT relay normal | 1.087 → 1.085 | .359 → .375 | 1.81 → 1.91 | 1832 → 1828 |
+| Vec iterator with nine callbacks, normal | 1.254 → 1.246 | 17.02 → 17.01 | 41.26 → 40.80 | 70644 → 70644 |
+
+The off relay is 1.031× the fastest [called CLIF](../benchmarks/examples/raw_cranelift/kernels/fields.rs)
+control (speed latch, 2.560 ns, six loop and level choices).
+It still got slower, 2.588–2.606 → 2.635–2.649 ns. Three calls
+remain and the raw control passes no actor context or managed allocation.
+The fast path shrank and changed register allocation. No demonstrated
+elapsed-time gain from avoiding the reread, no evidence for another
+specialization. Whole-process median peak RSS changed by under 0.4 MiB
+in these JIT probes. This does not bound retained library records on
+larger installations.
+
+Separate `jit-dump` workers in all four modes returned the exact sum.
+With regions off, the sole hot chain makes 150,009 private calls and
+one Runtime entry. The final ARM64 score now has one `ldr` at byte
+12, a direct `bl` to the relay at 28 and `adds w1, w19, w19` at 52.
+The old second load at 68 is gone, saving 50,003 accesses. Both raw
+and generated score reuse that register. With regions on the loop
+already had one field load and no physical children. Do not double
+count this saving. The [scheduler control](../crates/kagari/tests/async_facade/scheduling.rs)
+now forwards the actual player to the changed leaf. Both VM and JIT
+observe 7 then 19, preserve fault sites and resume the retained body.
+The Host reentry witness still returns 7 + 19 + 3 + 9. The stronger
+transitive proof does not move the second read through unrelated
+post-call work. Native async resumption remains NA08.
+
+At this checkpoint the focused recursive static barrier, VM copy with
+and without cancellation, VM and JIT scheduler, binding, reentry,
+publication and checked and wrapping CLIF controls passed locally.
+The changed fixtures, structure, format, workspace Clippy and diff
+checks passed. Full CI and other platforms remain open.
 
 **Exit before integrating shared proofs into NA06.** Compare canonical
 and inline projections from the same verified product. Preserve ordinary targets, range and

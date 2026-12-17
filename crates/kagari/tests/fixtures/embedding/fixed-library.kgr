@@ -1,0 +1,14 @@
+fn damage(n: i32) -> i32 {
+    n + 10
+}
+
+fn save(n: i32) -> fn() -> i32 {
+    || damage(n)
+}
+
+static val SAVED: fn() -> i32 = save(5);
+
+pub fn score() -> i32 {
+    val v: Vec<i32> = Vec::from([1, 2, 3]);
+    SAVED() + (v.len() as i32)
+}

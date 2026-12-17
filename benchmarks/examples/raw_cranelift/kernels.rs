@@ -1,7 +1,9 @@
 //! Handwritten CLIF for the matched loops under either integer policy.
 //! Only bounded, nonnegative benchmark inputs are executed. Except for the
-//! increment control, checked overflow stops the process. No Runtime adapter.
-use super::{BUCKETS, Cell, Edges, Method, PALETTE, READERS, Window, Wrapper};
+//! increment and field-call controls, checked overflow stops the process.
+mod fields;
+
+use super::{BUCKETS, Cell, Edges, FIELD_HELPERS, Method, PALETTE, READERS, Window, Wrapper};
 use cranelift_codegen::ir::{
     AbiParam, BlockArg, FuncRef, InstBuilder, MemFlagsData, Signature, TrapCode, Value,
     condcodes::IntCC,
@@ -733,7 +735,9 @@ pub(super) fn emit<const CHECKED: bool, const LATCH: bool>(
     args: &[Value],
     target: Option<FuncRef>,
 ) {
-    if name == "increment_step" && CHECKED {
+    if name == "fields_direct" || FIELD_HELPERS.contains(&name) {
+        fields::emit::<CHECKED, LATCH>(b, name, args, target);
+    } else if name == "increment_step" && CHECKED {
         let one = b.ins().iconst(I32, 1);
         let (value, overflow) = b.ins().sadd_overflow(args[0], one);
         let status = b.ins().uextend(I32, overflow);

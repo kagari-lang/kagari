@@ -3,7 +3,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
-    verify::{KnownReceiver, ParkLiveness, inline::FieldReuse},
+    verify::{KnownReceiver, ParkLiveness, effects::FieldReuse},
     word::{
         DecodedInstruction, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
@@ -164,8 +164,8 @@ pub(super) fn select_calls(
         let call = site.call as usize;
         if records[call].dispatch == Dispatch::InlineCall {
             records[call].dispatch = Dispatch::InlineCallAndCopy;
-            records[call + 1].set_field_source(site.source);
         }
+        records[call + 1].specialize_field_read(site.source);
     }
     Ok(())
 }

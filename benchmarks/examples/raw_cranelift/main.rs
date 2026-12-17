@@ -137,6 +137,8 @@ const RELOAD: [(&str, i32, i32); 3] = [
 // Input is the runtime delta. The hot loop has exactly 15,000 iterations.
 const SITES: [(&str, i32, i32); 2] = [("sites_inline", 3, 45_000), ("sites_direct", 3, 45_000)];
 const INCREMENT: (&str, i32, i32) = ("increment_direct", 50_003, 1_250_175_006);
+const FIELDS: (&str, i32, i32) = ("fields_direct", 50_003, 1_250_875_048);
+const FIELD_HELPERS: [&str; 3] = ["fields_leaf", "fields_relay", "fields_score"];
 const READERS: [&str; 3] = ["read_first", "read_second", "read_third"];
 static PALETTE: &[u8; 256] = b"\
     OAJDIBNGFLCKPEMHBFCIADOEMKJPGLNHLKCJBMIAHPGDFONEIMGFJDPHELOACNKB\
@@ -180,6 +182,7 @@ fn compile<const LATCH: bool>(
     overflow_checks: bool,
     sites: bool,
     increment: bool,
+    fields: bool,
 ) -> (JITModule, HashMap<&'static str, FuncId>) {
     let mut flags = settings::builder();
     flags.set("opt_level", opt).unwrap();
@@ -222,19 +225,29 @@ fn compile<const LATCH: bool>(
     .chain(SITES.into_iter().filter(|_| sites).map(|case| case.0))
     .chain(increment.then_some("increment_step"))
     .chain(increment.then_some(INCREMENT.0))
+    .chain(FIELD_HELPERS.into_iter().filter(|_| fields))
+    .chain(fields.then_some(FIELDS.0))
     {
         let name = label.strip_suffix("_bounded").unwrap_or(label);
         let mut ctx = module.make_context();
         let sig = &mut ctx.func.signature;
         let pointer = module.target_config().pointer_type();
         sig.params.push(AbiParam::new(
-            if READERS.contains(&name) || matches!(name, "delta_pair_step" | "delta_window_step") {
+            if READERS.contains(&name)
+                || FIELD_HELPERS.contains(&name)
+                || matches!(name, "delta_pair_step" | "delta_window_step")
+            {
                 pointer
             } else {
                 I32
             },
         ));
-        if name == "delta_window_step" {
+        if FIELD_HELPERS.contains(&name) {
+            if name == "fields_score" {
+                sig.params.push(AbiParam::new(pointer));
+            }
+            sig.params.push(AbiParam::new(I32));
+        } else if name == "delta_window_step" {
             sig.params.extend([AbiParam::new(I32); 3]);
         } else if matches!(
             name,
@@ -249,6 +262,7 @@ fn compile<const LATCH: bool>(
         } else if matches!(
             name,
             "array_i32_rw"
+                | "fields_direct"
                 | "array_i32_rw_proven"
                 | "delta_step"
                 | "delta_pair_step"
@@ -267,7 +281,7 @@ fn compile<const LATCH: bool>(
             sig.params.push(AbiParam::new(pointer));
         }
         sig.returns.push(AbiParam::new(I32));
-        if name == "increment_step" && overflow_checks {
+        if FIELD_HELPERS.contains(&name) || (name == "increment_step" && overflow_checks) {
             sig.returns.push(AbiParam::new(I32));
         }
         let id = module.declare_function(label, Linkage::Local, sig).unwrap();
@@ -287,6 +301,9 @@ fn compile<const LATCH: bool>(
             "reload_direct" => Some(ids["reload_helper"]),
             "sites_direct" => Some(ids["sites_op"]),
             "increment_direct" => Some(ids["increment_step"]),
+            "fields_relay" => Some(ids["fields_leaf"]),
+            "fields_score" => Some(ids["fields_relay"]),
+            "fields_direct" => Some(ids["fields_score"]),
             "switch_call" => Some(ids["switch_step"]),
             "switch_call_table" => Some(ids["switch_step_table"]),
             "forms_helper" => Some(ids["step"]),
@@ -318,6 +335,7 @@ fn compile<const LATCH: bool>(
 
 fn oracle(name: &str, n: i32) -> i32 {
     match name {
+        "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "increment_direct" => return (1..=n).sum(),
         "sites_inline" | "sites_direct" => return 15_000 * n,
         "reload_inline" | "reload_direct" | "reload_indirect" => return n * (n + 3) / 2 + 10,
@@ -491,6 +509,7 @@ fn main() {
     let mut reload = false;
     let mut sites = false;
     let mut increment = false;
+    let mut fields = false;
     let mut reverse = false;
     let mut latch = false;
     for arg in args {
@@ -503,6 +522,7 @@ fn main() {
             "--reload" => reload = true,
             "--sites" => sites = true,
             "--increment" => increment = true,
+            "--fields" => fields = true,
             "--reverse" => reverse = true,
             "--latch" => latch = true,
             _ => panic!("unknown option {arg}"),
@@ -511,14 +531,16 @@ fn main() {
     #[cfg(feature = "jit-dump")]
     assert!(check, "diagnostic builds require --check");
     assert!(
-        [collections, recursion, reload, sites, increment]
+        [collections, recursion, reload, sites, increment, fields]
             .into_iter()
             .filter(|&v| v)
             .count()
             <= 1,
         "select one kernel group"
     );
-    let mut cases = if increment {
+    let mut cases = if fields {
+        vec![FIELDS]
+    } else if increment {
         vec![INCREMENT]
     } else if sites {
         SITES.to_vec()
@@ -543,7 +565,7 @@ fn main() {
     } else {
         compile::<false>
     };
-    let (module, ids) = build(&opt, overflow_checks, sites, increment);
+    let (module, ids) = build(&opt, overflow_checks, sites, increment, fields);
     eprintln!("RAW_LOOP_LATCH,{latch}");
     eprintln!(
         "CLIF construction, verification and JIT setup (overflow checks {overflow_checks}): {:?}",
@@ -560,6 +582,23 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
+            "fields_direct" => {
+                let f: unsafe extern "C" fn(i32, *const Cell) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                let run = |n, hp| {
+                    let player = Cell {
+                        header: u64::from(heap::STRUCT) | (1 << 48),
+                        tail: hp,
+                    };
+                    unsafe { f(n, &player) }
+                };
+                if overflow_checks {
+                    assert_eq!(run(1, i64::from(i32::MAX)), -2);
+                    assert_eq!(run(2, i64::from(i32::MAX / 2)), -3);
+                    assert_eq!(run(65_536, 7), -4);
+                }
+                measure(case, check, |n| run(n, 7));
+            }
             "sites_inline" | "sites_direct" => {
                 let f: unsafe extern "C" fn(i32, i32) -> i32 = unsafe { mem::transmute(ptr) };
                 for marker in [-1, -192, -193] {

@@ -35,11 +35,14 @@ code. In `players.iter().for_each(action)`, a closure created as `action`
 before publication keeps its body and captures. After adoption its ordinary
 `damage()` call selects the new business implementation.
 
-**Enforcement status.** Source edits already exclude packaged foundation
-documents. Uniform verification of fixed implementations across complete
-artifact replacements remains [pending](../native-execution-architecture-design.md#fixed-infrastructure-across-updates).
-Until that check lands, code generation must independently justify any
-assumption that survives a change of image.
+**Enforcement status.** Source edits exclude packaged foundation
+documents. Complete Compact replacements must preserve the verified
+executable bodies of previously installed library applications. A new
+checked application joins this set on publication. The comparison uses
+normalized instructions and can reject a different lowering of the same
+source. A first application has no prior body to compare. Code generation
+still needs [independent proof](../native-execution-architecture-design.md#fixed-infrastructure-across-updates)
+of any specific implementation or transitive assumption it uses.
 
 ## Live installations and call selection
 

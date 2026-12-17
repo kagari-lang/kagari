@@ -201,6 +201,16 @@ impl Execution<'_> {
                         registers.scalars[$slot as usize]
                     };
                 }
+                macro_rules! copy_field {
+                    ($read:ident) => {{
+                        scalars!($read.b()) = scalars!($read.c());
+                        #[cfg(test)]
+                        {
+                            self.scratch.field_copies += 1;
+                            registers = self.scratch.registers(frame);
+                        }
+                    }};
+                }
                 // Register, immediate and fused forms commit to A only on success.
                 macro_rules! integer {
                     ($binary:ident, $op:ident, $lhs:expr, $rhs:expr) => {
@@ -426,8 +436,7 @@ impl Execution<'_> {
                                                 let (read, rest) = remaining
                                                     .split_first()
                                                     .expect("proved field read");
-                                                registers.scalars[read.b() as usize] =
-                                                    registers.scalars[read.c() as usize];
+                                                copy_field!(read);
                                                 rest
                                             } else {
                                                 remaining
@@ -582,7 +591,14 @@ impl Execution<'_> {
                         self.publish_pc(pc);
                         return Err(Fault::Trap);
                     }
-                    Word(
+                    // The verified block reaches this read only through a
+                    // successful nonwriting call. It cannot park or reenter.
+                    // A retained caller can select a different implementation.
+                    Dispatch::ReuseScalarField if substitute && frame.image == 0 => {
+                        copy_field!(instruction);
+                    }
+                    Dispatch::ReuseScalarField
+                    | Word(
                         Opcode::GetStructFieldScalar
                         | Opcode::GetStructFieldRef
                         | Opcode::GetEnumPayloadRef
@@ -602,6 +618,7 @@ impl Execution<'_> {
                     | Dispatch::EnumRef
                         if registers.try_make_enum(body, instruction, needs_host_checks) => {}
                     Word(_)
+                    | Dispatch::ReuseScalarField
                     | Dispatch::EnumPortable
                     | Dispatch::EnumTagOnly
                     | Dispatch::EnumScalar

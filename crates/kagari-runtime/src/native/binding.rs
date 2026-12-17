@@ -30,7 +30,7 @@ use kagari_types::{
 use std::{
     any::TypeId,
     cmp::Ordering,
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     convert::Infallible,
     fmt,
     marker::PhantomData,
@@ -584,6 +584,9 @@ impl<T: ?Sized> NativeRef<'_, T> {
 #[derive(Default, Debug)]
 pub(crate) struct NativeBindings {
     providers: HashMap<DefinitionId, Provider>,
+    /// Only verified provider cohorts restrict Script replacement. Membership
+    /// does not authorize a callback or prove the contents of an application.
+    pub(crate) library_modules: HashSet<ModuleIdentity>,
     storage: ManagedStorage,
     pub(crate) dtos: DtoSchemas,
 }

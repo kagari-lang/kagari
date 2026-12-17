@@ -163,6 +163,16 @@ caller distinguishes helper overflow from sum overflow, with no actor,
 managed values or source metadata. Keep this diagnostic group separate
 from the scored suites.
 
+For [field reuse across a relay](tests/fixtures/jit-fields.kgr), compile
+that file with the same worker. Use `run 50003 1250875048` and compare
+against `raw_cranelift speed --fields --latch`. The raw worker passes the
+same object twice, loads its i64 payload at byte eight once, truncates
+to i32 and retains it across two calls inside the scoring function.
+Each private result carries an overflow status. Setup uses a stack cell
+and omits managed allocation. With both substitutions disabled the JIT
+control should execute 150,009 private calls. Check the surviving score
+function's loads and checked additions separately from the call count.
+
 ### Inspect JIT code
 
 Build a separate diagnostic worker and select an output root explicitly.

@@ -29,7 +29,7 @@ use kagari_exec::{
 };
 use kagari_types::ty::TyKind;
 
-use super::{LinkError, StagedProgram, poll};
+use super::{LineageReloadState, LinkError, StagedProgram, poll};
 
 #[derive(Debug)]
 pub(super) struct ReloadFacts {
@@ -236,6 +236,10 @@ impl ReloadPlan {
     ) -> Result<Inventory<'a>, LinkError> {
         let mut old = Inventory::new(&base.reload.facts, cancel)?;
         old.add(&base.reload.static_evidence)?;
+        // Authors already belong to the named declaration inventory.
+        for (_, body) in &base.reload.fixed_bodies {
+            old.add(body)?;
+        }
         for (identity, &slot) in &base.reload.slots {
             poll(cancel)?;
             old.add(identity)?;
@@ -269,11 +273,12 @@ impl ReloadPlan {
 
     pub(super) fn check(
         &self,
-        previous: &ReloadFacts,
+        installed: &LineageReloadState,
         candidate: &ReloadFacts,
         root: &ModuleIdentity,
         cancel: &CancellationToken,
     ) -> Result<(), LinkError> {
+        let previous = &installed.facts;
         let old_contracts = normalized_modules(previous, &self.previous, cancel)?;
         let new_contracts = normalized_modules(candidate, &self.candidate, cancel)?;
         let old = modules(previous, &old_contracts);
@@ -331,6 +336,23 @@ impl ReloadPlan {
                 |record| &record.declaration,
                 cancel,
             )?;
+            // A newly demanded application changes the executable inventory,
+            // never the authored definitions of an installed library.
+            if next.named_declarations.len() > prior.named_declarations.len()
+                && installed
+                    .native_bindings
+                    .as_ref()
+                    .is_some_and(|bindings| bindings.library_modules.contains(identity))
+            {
+                preserve(
+                    &next.named_declarations,
+                    &prior.named_declarations,
+                    &candidate_original.named_declarations,
+                    &original.named_declarations,
+                    |record| &record.declaration,
+                    cancel,
+                )?;
+            }
             preserve(
                 &prior.private_types,
                 &next.private_types,
