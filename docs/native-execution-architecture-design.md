@@ -6508,7 +6508,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). Apply the shared layout correction and [Route B](#na05-c-concrete-iterator-types-through-adapters) before further cursor optimization. |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-1](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A: single canonical VM representation, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Adopted guarded scalar choices. Defer general VM inlining. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6520,7 +6520,8 @@ the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
 #### NA05 execution order
 
 **Single machine, 2026-12-17.** Work from the integrated tree in the
-order below. A–E identify owners. E runs at each checkpoint. Start with
+order below. Steps 1–6 supply existing regression controls. Resume at
+step 7. A–E identify owners. E runs at each checkpoint. Start with
 the first failing control, keep the other variables fixed and record
 the result before moving on. Run timed processes serially without
 concurrent builds or tracing. Keep historical Windows results separate.
@@ -6586,22 +6587,36 @@ concurrent builds or tracing. Keep historical Windows results separate.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Adopted ranked expansion at 256 after a fixed-128 comparison.
    Indistinguishable loops still depend on placement under pressure.
-7. **P2 — shared layout, iteration and [VL3 then VL4](value-layout-design.md#delivery-sequence).**
-   **Resume with the [layout consistency review](value-layout-design.md#layout-consistency-review-2026-12-17).**
-   First separate logical derivation from transport policy and owner
-   storage in the existing VL2 and VL4 implementations. Apply the
-   [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria)
-   before expanding grouped interface returns or adding more shapes.
-   Capture the RangeCursor and collection controls and the instance,
-   type and size baseline from [resource accounting](#na05-resource-limits-and-large-programs).
-   Then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters)
-   with W2 before tuning erased calls, adding collection fast paths or
-   expanding fusion. Recheck VL2 on surviving calls, then apply VL3.
-   Keep a genuinely dynamic control for interface work. Measure [ordinary struct fields](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
-   that survive VL3. VL4 places natural-width scalars by descending
-   alignment from the outset. Verify stable allocation charge under
-   field permutations and check construction and access costs.
+7. **P0 — [shared native SSA](#na05-p0-mid-end-ssa-and-specialization-consolidation).**
+   Resume at P0-1 (`P0-1` → `P0-5`, Option A). Deliver the checked working
+   graph + explicit poll/observation decoupling, layout separation + canonical
+   VM cleanup, shared proofs, shared inliner/SROA, and shared representation
+   lowering + 2-ABI convergence—retiring each superseded specialization
+   immediately inside its owning step instead of deferring cleanup to a
+   separate tail phase. Keep the earlier surviving-call, tiering and binding
+   controls throughout.
+8. **P2b — [Iterator Route B](#na05-c-concrete-iterator-types-through-adapters) and W2.**
+   P0-2 covers the former P2a layout work. Before cutover record current
+   RangeCursor and collection costs, generic instances, words and KBC size.
+   Migrate `Iterable::Iter`, dynamic boundaries, typed adapters and W2
+   direct-call recognition together. Replace the old [loop matcher](../crates/kagari-bytecode/src/verify/iteration.rs)
+   only when the general path matches its work and semantics. Preserve
+   [installed Core identity checks](../crates/kagari-runtime/src/code/fixed/ranges.rs)
+   while any optimization assumes the implementation of `next`.
+   Recheck VL2 without inlining on `HashMapIter.next` returning
+   `Option<(K, V)>`. Distinguish simultaneous tuple roots from exclusive
+   [variant payloads](value-layout-design.md#layout-consistency-review-2026-12-17).
+   Measure indirect callbacks on `filter`/`map` chains before widening
+   budgets or specializing folds. Resolve any `max_generic_instances`
+   blocker at its owner without raising policy limits implicitly.
+9. **P2c — [VL3 temporary elimination](value-layout-design.md#delivery-sequence).**
+   Eliminate private cursors, adapters and temporary aggregates after
+   Route B. Keep an escaping and a genuinely dynamic control. Preserve
+   existing VL4 array, Buffer and enum storage. [Compact scalar fields in
+   ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
+   remain deferred beyond NA09 pending evidence from large live heaps.
 
+   *Completed evidence carried into P0-2, P2b and P2c:*
    [Private components](value-layout-design.md#vl3-private-components-through-block-arguments-2026-12-17)
    now cross joins in MIR, with zero temporary objects on the three
    measured paths. Retain the 167→221 ns short VM entry discrepancy
@@ -6658,19 +6673,190 @@ concurrent builds or tracing. Keep historical Windows results separate.
    and warm-page reuse in P2. After Route B, separate residual dynamic
    dispatch from direct result transport above and apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
-8. **P2 — remaining allocation and GC costs.** Recount necessary
-   allocations, slow reservations, collections and retained bytes after
-   elimination. Include the remaining 512→520 B transition to
-   individual blocks measured above. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
-   before changing constructors. Keep W3's production settings until
-   matched evidence justifies a change. W6 remains an NA07 study.
-9. **P2 — [resource limits and large programs](#na05-resource-limits-and-large-programs).**
-   Reuse the pre-migration iterator counts from step 7. Close shared
-   admission and diagnostics under C, then check scale and ordinary
-   workloads under E. Full policy rollout is independent of basic
-   iterator dispatch. Resolve an actual capacity blocker at its owner
-   before increasing adapter depth or specializing more callbacks.
-   Complete this work before large standard-library or project expansion.
+10. **P2d — strings, remaining allocations and GC.** Run the [string
+    controls](#na05-e-string-costs) before changing string representation.
+    Recount necessary allocations, slow reservations, collections, page
+    reuse and retained bytes after elimination. Include the 512→520 B
+    transition to individual blocks. Apply the [shared allocation review](#deferred-review-of-shared-small-allocations)
+    before changing constructors. Keep W3 settings until matched evidence
+    justifies a change. W6 remains an NA07 generational GC study.
+11. **Independent [resource limits and large programs](#na05-resource-limits-and-large-programs).**
+    Bound optional compiler work from P0-1 and verify isolation at NA07.
+    Schedule full `ProgramLimits` migration, `kg inspect --stats` and
+    million-word admission and million-line scale probes after NA07.
+    Complete them before NA09 or large library and multi-package
+    expansion, whichever comes first.
+    NA09 owns integrated execution and reload at that scale.
+    Include the [toolchain scaling findings](toolchain-and-frontend-architecture-review.md#6-prioritized-remediation-roadmap-ranked-by-roi).
+
+#### NA05 P0 mid-end SSA and specialization consolidation
+
+**Resume at P0-1 (Option A approved, 2026-12-17).** The audit at `00a7a4fc7`
+found >7,000 LOC of repeated inference, single-benchmark matchers, dual
+backend lowering and Runtime fast-path duplication. Follow two binding rules
+throughout `P0-1`–`P0-5`:
+
+1. **Freeze new ad-hoc specializations immediately:** no new benchmark-specific
+   matchers, `verify/` instruction-adjacency peepholes, or bespoke private
+   entry variants (`Entry::Fields`, `Entry::Guarded`, `recursion::Kernel`).
+2. **Option A — Single canonical VM representation & immediate retirement:**
+   prioritize JIT/AOT performance and Runtime simplicity over preserving
+   interpreter-only micro-specializations. Retire interpreter `InlineAction`
+   (`code/inline.rs` + `verify/inline.rs`) and interpreter `Dispatch::Group*`
+   / `ActiveSlot.managed` / `vm/call/transport.rs` as the shared mid-end SSA
+   owns unboxing and inlining (cross-version interpreter calls then need no
+   boxed↔grouped adapters because interpreter frames share one canonical slot
+   representation, while native↔interpreter transitions use the standard C
+   boundary). Measure and record any isolated interpreter micro-op variance
+   transparently rather than blocking cleanup on interpreter-only tuning.
+   Retire every superseded specialization inside the checkpoint that replaces
+   it—do not carry dual systems into a separate tail cleanup phase.
+
+##### Compilation order
+
+Use one mutable native graph per compilation unit. Within a compilation, run
+the following sequence, skipping optional work when its budget is spent:
+
+1. Project verified Compact and bind eligible targets, effects and explicit
+   cancellation poll sites. Preserve typed construction, tags, projections,
+   indices, closures, call sites, original PCs and failure edges.
+2. Optimize on high-level SSA: resolve exact receivers and closures before
+   charging for inlining; run bounded inlining, refresh effects/aliases,
+   eliminate private aggregates (escape/SROA/guarded sinking), propagate
+   symbolic intervals/ranges and simplify guards and loop accesses within
+   budget.
+3. Lower only surviving operations to the selected physical layouts, call
+   transport, explicit checks, root handoffs and recovery operations. Backends
+   assign final locations, stack bounds and machine PC maps.
+
+For example, after inlining `Some(Point { x, y })` followed by a match
+that reads only `x`, the optimizer can see the tag and both fields.
+It may eliminate an unobservable temporary while still evaluating
+an effectful or trapping `y` in order. If the point escapes, preserve
+its identity. Expanding the constructor into allocation and stores
+first would force the optimizer to recover these relationships.
+
+[Go 1.25.5's SSA pipeline](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/internal/ssa/compile.go#L443-L467)
+runs generic CSE and proof before call expansion, built-in decomposition
+and target lowering. Kagari additionally needs verified word origins,
+adoption-scoped assumptions and managed recovery. Keep those explicit
+as the graph changes. No new KBC section or parallel persistent IR.
+
+##### Delivery and acceptance (`P0-1` → `P0-5`)
+
+**P0-1 — Lightweight baseline, editable checked SSA, explicit polls & observation decoupling.**
+Record a lightweight regression baseline (current commit, release worker
+hashes, warm AWFY + called-CLIF + retained + cancellation controls; reserve
+full 14-case three-way Go/Java/Kagari deep attribution for P0 exit / NA07
+rather than blocking graph work). Keep the verified product and canonical
+projection immutable. Give `kagari-codegen` an owned working graph from
+[Exec](../crates/kagari-exec/src/jit.rs) (`JitBody` + `NativeSsa`), keeping
+value identity separate from reusable bank positions. First reproduce both
+native consumers with transformations disabled, including stripped input.
+
+- Check definition dominance, typed edges, join arity, root uses,
+  call signatures and origins after edits in diagnostic builds. Start
+  with whole-unit recomputation on affected analyses; CFG and call/store
+  edits invalidate affected dominance, loops, ranges, liveness, effects,
+  alias, escape and publication assumptions.
+- Retain the original [verified root map](../crates/kagari-bytecode/src/native/bundle.rs)
+  for its original PCs, compute optimized liveness at surviving transitions,
+  and map inlined origins to exact owner, PC and recoverable state. Bound
+  graph growth, analysis work, inline depth and temporary bytes from the
+  first mutable pass (see [NA07 isolation](#na05-resource-limits-and-large-programs)).
+- **Explicit cancellation polls from day one:** represent script calls and
+  taken backward transfers as explicit poll sites with their original PCs.
+  With `EXECUTION_CANCELLATION` off, emit zero instructions. With it on,
+  emit a fast-path relaxed load of `JitVmCtx.cancel_flag` (backed by the
+  live `CancellationToken` borrowed for the synchronous activation) branching
+  to the cold `native_poll` callback for exact fault PC publication and
+  cleanup—avoiding hot-path C-ABI callback detours.
+- **Decouple `observation` counters early:** stop `start_backend_observation()`
+  from flipping `private = false` or disabling `tiered.sample` actor-wide so
+  P0 attribution measurements do not suffer observer-effect distortion.
+
+**P0-2 — Separate layout decisions & simplify VM to one canonical slot representation (formerly P2a).**
+Apply the [VL2 and VL4 correction](value-layout-design.md#layout-consistency-review-2026-12-17)
+to existing consumers: Exec derives ordered logical components, active cases
+and root demands once (distinguishing mutually exclusive enum references from
+simultaneous tuple roots); call transport and persistent storage make
+independent choices. Pass the [layout checks](value-layout-design.md#layout-acceptance-criteria)
+before adding shapes. Under **Option A**, keep interpreter frames on one
+canonical managed slot representation and retire interpreter `Dispatch::Group*`
+([word/read.rs](../crates/kagari-bytecode/src/word/read.rs#L315-L382)),
+`ActiveSlot.managed` and [vm/call/transport.rs](../crates/kagari-runtime/src/vm/call/transport.rs)
+once native↔interpreter C-boundary transport covers all grouped native calls,
+recording any interpreter micro-op delta transparently.
+
+**P0-3 — Share language-level proofs & retire duplicate solvers.**
+Unify constructor extents ([ssa/extent.rs](../crates/kagari-bytecode/src/native/ssa/extent.rs)),
+guard transfer ([guards.rs](../crates/kagari-codegen/src/compact/guards.rs)),
+[countdown](../crates/kagari-codegen/src/compact/guards/countdown.rs) and
+Cranelift range refinement ([ranges.rs](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs))
+into one shared lattice interval + bounded difference-constraint
+(`x <= y + c`) pass plus dominance-based GVN/ModRef field reuse and LICM on
+the working graph, configured through one `OptConfig` struct. Preserve
+signedness, overflow mode, zero-trip loops, Buffer vacancy and exact trap PCs.
+Keep generic lowered GVN/LICM/SROA/vectorization in LLVM O2 and Cranelift.
+**Immediately retire inside P0-3** once matched controls pass:
+`guards/countdown.rs`, `cranelift/lower/ranges.rs`, `ranges/choices.rs`,
+`ranges/finite.rs`, `cranelift/lower/invariants.rs`, and the single-op
+`verify/effects.rs::field_reuses` / `substitute.rs` peepholes.
+
+**P0-4 — Shared inliner + escape/SROA & retire bespoke matchers and interpreter `InlineAction`.**
+Migrate target selection, cost-bounded mid-end inlining (including bounded
+self-recursion), escape analysis, scalar replacement and guarded allocation
+sinking onto the shared graph, rerunning P0-3 on changed regions. Preserve
+observable identity, allocation-failure order, side effects and fault order.
+Compare expansion on and off, both [recurrences](#na05-fast-path-review), W5
+hits/misses, CD and an independent game workload.
+**Immediately retire inside P0-4** once matched controls pass:
+[recursion.rs](../crates/kagari-codegen-cranelift/src/jit/compact/lower/recursion.rs),
+[objects/guard.rs](../crates/kagari-codegen/src/compact/objects/guard.rs),
+`plan/placement.rs`, `direct/placement.rs`, `InlineLoop`, Cranelift's
+overlapping `plan.rs`/`region.rs` machinery, `ScalarExpr`, `Field.prior`, and
+(per **Option A**) `verify/inline.rs` + interpreter
+[code/inline.rs](../crates/kagari-runtime/src/code/inline.rs) (`InlineAction`).
+
+**P0-5 — Share representation lowering, converge to 2 ABIs & finish gate/table cleanup.**
+Share lowering of surviving enum operations, unified indexed accesses
+(`Array`/`Buffer` distinguishing bounds from vacancy, root admission and
+Runtime effects) and checked numeric operations across both Cranelift and
+LLVM under the [NA06 controls](#na06-llvm-integration).
+**Immediately retire inside P0-5:** duplicated Cranelift/LLVM enum, array and
+numeric lowering plus Cranelift's `EnumValue`, `packed_joins`,
+`returned_variants` and `pending_branch` side-tables.
+
+- **2-ABI convergence:** standardize on the public C entry (`JitEntryFn`) and
+  one logical private handoff contract (allowing Cranelift Fast and LLVM
+  `fastcc` to differ physically and scalar leaves to omit unused context
+  fields). **Immediately retire** `Entry::Fields` and `Entry::Guarded`.
+- **Lift remaining `EXECUTION_CANCELLATION` kill-switches:** now that P0-1
+  explicit poll sites cover calls and back edges, remove the wholesale
+  cancellation disable gates across `compiled.rs`, `MethodTable`,
+  `ClosureTags`, `vm/jit.rs` (`bindings`/`stack_credit`) and `retained.rs`,
+  verifying cancellation-on matches cancellation-off dispatch routes.
+- **Retained callers & interface tables:** keep [cold retained calls](#native-routes-after-adoption)
+  on adopted slots and [hot retained specialization](#na05-hot-retained-loop-binding)
+  on demand (preserving the 1.027× retained/fresh win and 1.20× handler
+  budget) while sharing the single compiler/scheduler; unify repeated
+  interface/vtable derivation between [code/interfaces.rs](../crates/kagari-runtime/src/code/interfaces.rs)
+  and [code/interfaces/methods.rs](../crates/kagari-runtime/src/code/interfaces/methods.rs).
+
+**Independent follow-ups (off the P0 critical path).** Track MIR
+`Terminator::Switch` and loop reconstruction, dense numeric dispatch IDs,
+explicit Native `Guard` intrinsic metadata, per-body debugger exclusions and
+the macOS-only ARM64 interpreter segment separately at their existing owners.
+
+**Exit rule.** Apply [NA05-E](#na05-e-workload-and-regression-acceptance)
+at every checkpoint. Preserve stripped VM, actual JIT and supported LLVM
+semantics. Include non-inlined calls and cancellation-enabled controls.
+Each step must delete its targeted obsolete paths upon passing its controls
+(no unbounded tail accumulation); record any Option A interpreter micro-op
+delta transparently alongside JIT/LLVM gains. At P0-5 exit, run the full
+14-case [three-way protocol](../benchmarks/suites/awfy/go/README.md#comparison-protocol)
+(recomputing [scorecard](#scorecard) ratios from process medians) to freeze
+the post-consolidation baseline before Route B (`P2b`).
 
 Run [NA06 regression checks](#na06-llvm-integration) on affected shared
 contracts. Track unavailable platform checks at their owner. LA owns
@@ -6757,9 +6943,17 @@ together with an approved change. No new KBC policy fields are needed.
   shared storage once per owning allocation. Report accounted peaks and
   process RSS separately. No reserve proportional to a configured maximum.
 
-##### Delivery and acceptance within existing phases
+##### Delivery and acceptance across decoupled checkpoints
 
-1. **NA05-C, inventory and measurement.** Trace each limit from producer
+Keep full admission policy separate from native compiler budgets.
+P0-1 bounds individual transformations. P2b measures instance and
+artifact growth. NA07 verifies isolation even when full product
+limits have not migrated.
+
+1. **Pre-cutover baseline (lightweight during P2b) + full inventory (dedicated checkpoint).**
+   During P2b, record only generic instance, word and KBC deltas from existing
+   producers to verify Route B stays within current bounds. In the dedicated
+   resource-limits checkpoint, trace each limit from producer
    to last consumer, including Serde collection guards, source units,
    [catalog](../crates/kagari-bytecode/src/catalog/graph.rs), archive
    expansion, [evidence projection](../crates/kagari-bytecode/src/evidence.rs),
@@ -6787,7 +6981,7 @@ together with an approved change. No new KBC policy fields are needed.
    Distinguish malformed inputs, quota failures, cancellation and actual
    allocation failure. Never continue unsafe decoding to complete a report.
 
-2. **NA05-C, migrate admission.** Thread explicit owner settings through
+2. **Dedicated checkpoint (post-NA07 / pre-NA09), migrate admission.** Thread explicit owner settings through
    compilation, writing, reading, linking, verification and publication
    with unchanged default outcomes first. Replace fixed policy uses in
    [collection guards](../crates/kagari-exec/src/decode_limits.rs) with
@@ -6801,7 +6995,7 @@ together with an approved change. No new KBC policy fields are needed.
    preset selection, project tightening and rejected attempts to raise
    ceilings through project settings or input metadata.
 
-3. **NA05-E, scale and safety.** With an approved large configuration,
+3. **Dedicated checkpoint (post-NA07 / pre-NA09), scale and safety.** With an approved large configuration,
    compile, encode, load and execute a multi-package program over one
    million words as separate KBC files and KAPP. Check the result through
    the source-free VM and actual JIT. Test local overflow with graph
@@ -6812,8 +7006,15 @@ together with an approved change. No new KBC policy fields are needed.
    limit minus one, exact limit and limit plus one. Retain independent
    format-boundary and checked-arithmetic tests. Check diagnostics and
    cleanup. Recheck affected LLVM readers and manifests under NA06.
+   Address known frontend/loader O(N²)/O(M²) scaling walls (such as
+   `ProofCatalog` re-proving, per-instance `CheckedBody` re-materialization
+   and per-function `DefTable` duplication documented in
+   [toolchain-and-frontend-architecture-review.md](toolchain-and-frontend-architecture-review.md))
+   before claiming practical million-line latency. Run the million-line
+   project through the frontend, encoding, loading and verification here.
+   Reuse the inputs and stage measurements for integrated NA09 execution.
 
-4. **NA07, JIT isolation.** Before building NativeSsa, bound each
+4. **P0-1 through NA07, JIT isolation.** Before building NativeSsa, bound each
    candidate's decoded instructions and CFG cost. During construction
    bound blocks, values, inline depth and growth, temporary bytes and
    compiler work. Track compile time and observe deadlines at cancellable
@@ -8662,16 +8863,18 @@ scorecards remain open.
 
 ##### NA05-C Concrete iterator types through adapters
 
-**Route B selected for design, 2026-12-17. Implementation pending.**
+**Route B public protocol approved, 2026-12-17. Implementation pending.**
 Preserve the concrete cursor until an explicit dynamic boundary. Keep
 [MC01](compiler-mir-architecture-design.md)'s ordinary interface slots,
 concrete instance collection and independent executable validation.
 Do not restore `InterfaceViewRecord`, `InterfaceResultAdapter`, special
 result witnesses or collection-specific vtable logic. The [current
 iteration contract](spec/builtins.md#iteration-protocols) remains in force
-until the coordinated migration. Review the public changes below with
-the user before implementation. Use the [NA05 sequence](#na05-execution-order)
-and E controls throughout.
+until the coordinated migration. User approved the public changes below
+(`Iterable::Iter`, removing `Iterable` from `List`/`Map`/`Set`, naming
+the erased method `dyn_iter`, and moving `filter`/`take`/`skip`/`enumerate`
+to `IteratorExt`). Use the [NA05 sequence](#na05-execution-order) and E
+controls throughout.
 
 **Why change the protocol first.** The inherent [Vec method](../library/std/std/collections/sequence/vec.kgr)
 returns `VecIter<T>`. A `for` over the same Vec obtains the interface
@@ -8711,7 +8914,7 @@ against [whole-trait compatibility](spec/traits.md#interface-compatibility-rules
 and coherence before changing the foundation. In [Std](../library/std/std/collections.kgr)
 remove the incompletely bound `Iterable` parent from List, Map and Set.
 Retain Index and mutable-to-readonly parents. Give each base interface
-an ordinary method provisionally named `dyn_iter` returning
+an ordinary method `dyn_iter` returning
 `Iterator<Item = T>` or `Iterator<Item = (K, V)>`. A concrete implementation
 obtains its cursor once and converts it at this declared return boundary.
 The distinct method name avoids competing with static `iter`.
@@ -8729,15 +8932,14 @@ wrapping. Measure the extra object and call and drop the wrapper if
 direct binding succeeds. No blanket `Iterable for C: List<T>`, which
 would overlap concrete implementations and erase their cursor.
 
-The proposed public tradeoff is explicit. A generic `C: List<T>` needing
+The approved public tradeoff is explicit. A generic `C: List<T>` needing
 static traversal also requests `Iterable<Item = T>`. Code intentionally
-using dynamic traversal may call the erased method. The old upcast to
+using dynamic traversal may call `dyn_iter`. The old upcast to
 partially bound Iterable disappears. Audit user subtraits, imports,
 qualified calls, collection formatting and comparison, existing overrides
-and public adapter type annotations. Agree on method names, bounds,
-override changes and migration diagnostics before switching the
-[collection contract](spec/collection-access.md). No silent rewrite of
-an incomplete interface to an erased one.
+and public adapter type annotations, and update migration diagnostics
+and the [collection contract](spec/collection-access.md) together at
+cutover. No silent rewrite of an incomplete interface to an erased one.
 
 **Coordinated cutover under C and W2**
 
@@ -8817,10 +9019,16 @@ applied Iterator values. Validate method lookup and override diagnostics.
   exact-target and capture proofs independently of cursor selection.
   Created closures retain their selected bodies and environments. Inner
   ordinary calls still select current bodies. Unknown callbacks stay
-  indirect without erasing the source. Consider distinct closure types
-  or generic callback fields only after measuring residual calls and
-  instance growth under [resource accounting](#na05-resource-limits-and-large-programs).
-  New closure semantics require a separate product decision.
+  indirect without erasing the source. Note that when a multi-stage
+  `filter`/`map` chain misses full inlining under the 256-unit budget,
+  function-typed callback fields remain indirect calls and heap closures;
+  prioritize internal `fold`/`try_fold` specialization (for `VecIter`,
+  `ArrayIter`, `RangeCursor`) or call-site closure-argument specialization
+  before considering distinct unnameable closure types. Measure instance
+  growth and KBC size under `max_generic_instances` and known compiler
+  monomorphization costs (`CheckedBody` re-materialization and per-function
+  `DefTable` overhead). New closure semantics require a separate product
+  decision.
 
 **Optimization order and evidence**
 
@@ -9498,6 +9706,31 @@ alongside steady-state gains. Separate build, bytes, verification, VM link,
 peak memory and JIT preparation. Keep [input experiments](#compact-and-ssa-reconstruction)
 separate. Native timings alone cannot close this work.
 
+##### NA05-E string costs
+
+Capture the baseline at P0-1 / P0-5 exit and investigate surviving work at P2d.
+The [historical Windows comparison](native-runtime-workloads-plan.md#three-way-windows-controls)
+measured checked JSON at 6.55× Go and 2.61× Java. It does not isolate
+the parser, calls, storage or GC. Keep the scored [RAP parser](../benchmarks/suites/awfy/macro/json.kgr)
+and input unchanged. Use a separate game message parser or token scan
+to check generality.
+
+- Trace a one-character read, a captured number and an escaped string
+  from source to machine code. Count surviving calls, boundary checks,
+  equality operations, copied bytes, wrapper objects, allocations and
+  collections. Distinguish [JIT literal hits](../crates/kagari-runtime/src/vm/jit.rs)
+  from [shared short strings and materialization](../crates/kagari-runtime/src/native/bundled/string/text.rs).
+  A slice operation alone does not establish a copy.
+- Compare inlining on and off, repeated and distinct tokens, ASCII and
+  multibyte input. Include an invalid UTF-8 boundary and an escaping
+  short token held across collection after dropping a large input.
+  Preserve exact string contents, bounds errors, original PCs and
+  completed effects. Measure retained bytes as well as temporary work.
+- Separate native call overhead from allocation and copying before
+  choosing an optimization. Compare a borrowed or shared representation
+  only if copies dominate and lifetime, retention and cleanup are proven.
+  Keep the existing interpolation decision separate from slicing.
+
 ### Evidence at each checkpoint
 
 For the changed path, retain a small positive and counterexample at the
@@ -9551,7 +9784,7 @@ cannot establish an absolute theoretical ceiling.
 | Production JIT vs equivalent hand-written Cranelift | Geometric mean ≤1.10×. Compute ≤1.05×, branches and proven fields ≤1.10×, arrays ≤1.15×, surviving calls ≤1.25× and recursion ≤1.30×. Match widths, work, checks and call shape. List unmatched managed costs separately. |
 | Full checked AWFY vs warmed HotSpot | NA07 micro / macro / overall ≤1.30× / 1.80× / 1.50×. Track ≤1.30× overall on the way to **NA09 ≤1.20× overall across all 14 cases**. Retain the group bounds. Parity remains the ambition. |
 | Stability | Keep unrelated hot routes stable across 16, 32 and 128 boundaries with cold and rare arms. Unused Host registration ≤1.10× its matched control. Apply the separate [reload budgets](#hot-reload-acceptance). Investigate repeatable interpreter increases above 3% overall or 5% individually. |
-| Go controls | Repeat the [matched Go controls](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes) and document representation and arithmetic differences. Score [LLVM performance](llvm-aot-design.md#performance-objectives) independently under LA. |
+| Go controls | Run the [14-case Go controls](../benchmarks/suites/awfy/go/README.md#comparison-protocol) and document representation and arithmetic differences. Keep the [historical nine-case comparison](jit-v2-architecture-design.md#go-controls-at-the-nine-official-micro-sizes) separate. Score [LLVM performance](llvm-aot-design.md#performance-objectives) independently under LA. |
 
 Score the ordinary release JIT with normal collection and supported
 reload semantics, using the declared script overflow policy. Record any

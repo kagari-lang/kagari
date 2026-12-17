@@ -443,24 +443,47 @@ General VM inlining remains deferred after the guarded scalar choice.
 P0–P2 set priorities within NA05. VL and W identify the corresponding
 layout and workload steps.
 
-1. **P0.** Measure [surviving native calls](native-execution-architecture-design.md#na05-c-p0-native-call-protocol)
-   with summary substitution and region expansion independently disabled.
-   Then close shared effect, alias and [installation proofs](native-execution-architecture-design.md#fixed-infrastructure-across-updates).
-2. **P1.** Deliver [VL1](#general-value-layout), proven integer iteration,
-   then VL2 through actual calls. Evaluate [inline budgets](native-execution-architecture-design.md#na05-c-jit-inline-budget-allocation)
-   only against the measured cost of the surviving route.
-3. **P2.** Correct [shared layout ownership](value-layout-design.md#layout-consistency-review-2026-12-17)
-   first. Record current cursor costs and generic instance growth.
-   [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
-   owns the proposed associated cursor protocol, dynamic collection
-   boundaries and typed adapters. Review public changes before cutover.
-   Migrate W2 with the protocol. Recheck non-inlined VL2 results, then
-   eliminate temporary aggregates under VL3 and improve surviving storage
-   under VL4. Measure remaining allocation and GC costs before changing
-   the shared heap. Then finish [resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs)
-   under NA05-C/E. Check independent JIT budgets in NA07 and integrated
-   scale and reload in NA09. Proposed capacities await measurement and
-   review of the existing public limits.
+The surviving-call, shared binding, [VL1](#general-value-layout),
+integer iteration, VL2 and [inline budget](native-execution-architecture-design.md#na05-c-jit-inline-budget-allocation)
+controls remain regression checks. Resume with the following work.
+
+1. **[P0 — Shared native SSA (`P0-1` → `P0-5`, Option A)](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).**
+   Retire each superseded specialization inside the step that replaces it,
+   and simplify the interpreter to one canonical managed slot representation
+   (Option A: retiring interpreter `InlineAction` and `Dispatch::Group*` /
+   `vm/call/transport.rs` as native mid-end owns inlining and unboxing).
+   `P0-1`: lightweight baseline, checked budgeted working graph, explicit
+   `cancel_flag` poll sites and `observation` decoupling. `P0-2`:
+   [layout separation](value-layout-design.md#layout-consistency-review-2026-12-17)
+   + canonical VM slot cleanup. `P0-3`: shared range/alias/effect proofs
+   (retiring `countdown.rs`/`cranelift/ranges*`/`invariants.rs`). `P0-4`:
+   shared inliner + escape/SROA (retiring `recursion.rs`/`objects/guard.rs`/
+   `InlineLoop`/`InlineAction`). `P0-5`: shared representation lowering +
+   2-ABI convergence for Cranelift and LLVM, lifting remaining cancellation
+   exclusions and finishing with the 14-case three-way baseline. Keep
+   independent MIR and debugger changes off this critical path.
+2. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
+   Measure cursor costs and generic growth first. Migrate the approved
+   `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters
+   on `IteratorExt` and W2 together. Recheck surviving VL2 calls with
+   inlining off, including `Option<(K, V)>` on HashMap pulls.
+3. **P2c — VL3 temporary elimination.** Eliminate private cursors,
+   adapters and aggregates after Route B. Keep VL4 array, Buffer and
+   enum storage. [Compact scalar fields in ordinary structs](value-layout-design.md#vl4-compact-scalar-fields-in-ordinary-structs)
+   remain deferred beyond NA09.
+4. **P2d — [String costs](native-execution-architecture-design.md#na05-e-string-costs), allocation and GC.**
+   Separate substring reuse, copies and calls. Measure remaining
+   allocations, slow reservations, page reuse and GC costs before
+   changing the heap. W6 remains an NA07 study.
+5. **[Resource limits and large programs](native-execution-architecture-design.md#na05-resource-limits-and-large-programs).**
+   Bound compiler work from P0-1 and verify JIT isolation at NA07.
+   Track Route B growth and resolve immediate capacity blockers at
+   their owners. Schedule full `ProgramLimits`, `kg inspect --stats`,
+   million-word admission and million-line preparation checks after NA07.
+   Complete them before NA09 or large library and project expansion,
+   whichever comes first.
+   NA09 checks integrated execution and reload on the same inputs.
+   Proposed capacities still require measurement and review.
 
 Apply [NA05-E](native-execution-architecture-design.md#na05-e-workload-and-regression-acceptance)
 at every step. Keep Compact authoritative. Classify [information loss](native-execution-architecture-design.md#compact-and-ssa-reconstruction)
@@ -3334,7 +3357,7 @@ preparation and execution.
 
 ## General value layout
 
-**Current priority within NA05-C P2.** Follow the
+**Layout separation in NA05-C P0-2.** Follow the
 [target architecture](value-layout-design.md#target-architecture)
 and [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria).
 Address the [VL2 and VL4 findings](value-layout-design.md#layout-consistency-review-2026-12-17)

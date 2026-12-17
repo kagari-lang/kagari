@@ -24,7 +24,8 @@ val empty = HashMap<String, i32>::[];
 val teams = HashMap::["red": Vec::[1, 2], "blue": Vec::[3]];
 val ids = HashSet::[1, 1, 2];
 val queue = VecDeque::[first(), second(),];
-val cells = Vec::[make_cell(); count()];
+val zeros = Vec::[0; count()];
+val slots: Vec<Option<Cell>> = Vec::[None; count()];
 ```
 
 Accept a type path followed by `::[` and an empty body, comma-separated
@@ -58,8 +59,15 @@ insertion prevents `g()` or the next key from running. Completed effects
 remain visible. Existing array-based constructors receive already
 evaluated arguments. Preserve both orders even if Hash or Eq has effects.
 For repeat, evaluate the value and count once in that order, even at
-zero. Preserve [shared reference identity](spec/value-semantics.md#repeat-arrays-and-bulk-replacement).
-Never expand the runtime count into source-sized code.
+zero. Preserve [shared reference identity](spec/value-semantics.md#repeat-arrays-and-bulk-replacement):
+**do not** use `Vec::[make_cell(); count()]` expecting distinct mutable
+struct instances, because single evaluation aliases the same object across
+every slot. Before freezing Phase 1, decide whether `FromRepeat` restricts
+elements to non-mutable-shared/copyable domains (matching `[val; N]` array
+repeat rules) or permits any `T` with an explicit aliasing contract while
+pairing with a separate `Vec::from_fn(count, |i| make_cell())` factory for
+distinct per-element construction. Never expand the runtime count into
+source-sized code.
 
 ## Phase 2. Parse and check
 
@@ -115,8 +123,11 @@ claiming removed work. Measure copies, calls with inlining off and on,
 allocations, bytes, collections and elapsed time separately. Include
 small nested inputs and a 10,000-element case. Record compilation,
 verification, peak memory, KBC and native size. Keep repeat code size
-independent of the count. Investigate bulk initialization only if actual
-growth warrants it and the same ordering, identity and faults are proven.
+independent of the count. For large all-constant, effect-free element lists
+(e.g. `Vec::[1, 2, ..., 10000]`), evaluate a bulk constant-array copy path
+(such as `from_const_slice` on the proven Std `Vec` impl) if per-element
+`append`/`put` calls cause KBC, verification or JIT compile-time bloat and
+identical ordering, identity and faults are proven.
 These results belong to this feature's acceptance.
 
 **Design references.** [Go composite literals](https://go.dev/ref/spec#Composite_literals)

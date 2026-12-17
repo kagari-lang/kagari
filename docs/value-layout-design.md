@@ -7,11 +7,16 @@ It defines target behavior for the implementation, with current behavior
 identified separately below. No new syntax, public Native API or collector
 is required. [User-declared value structs](#future-value-structs) remain deferred.
 
-**Resume here.** The [target architecture](#target-architecture) defines
-what must generalize. The [consistency review](#layout-consistency-review-2026-12-17)
-identifies the remaining VL2 and VL4 gaps. Demonstrate the
-[layout acceptance criteria](#layout-acceptance-criteria) on existing
-cases before extending grouped execution to more types or call paths.
+**Resume order.** The [native consolidation plan](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation)
+starts at P0-1 with the checked editable graph, explicit poll sites and
+`observation` decoupling. P0-2 moves the former P2a
+[layout correction](#layout-consistency-review-2026-12-17) ahead of
+specialization and physical lowering while returning interpreter frames to
+one canonical managed slot representation (Option A). Apply the [target
+architecture](#target-architecture) and [layout acceptance criteria](#layout-acceptance-criteria)
+to existing consumers before adding more types or call paths. Keep
+logical components available through P0-4. Only surviving operations
+need physical lowering in P0-5.
 
 ## Goal and motivating example
 
@@ -446,13 +451,12 @@ unpublished products. No per-field epoch checks or routine version bump.
 
 No VL step has passed production acceptance. Follow the [single-machine
 execution order](native-execution-architecture-design.md#na05-execution-order).
-Close the surviving-call and shared binding controls before VL1. Check
-integer iteration after VL1 and before VL2. Reuse the no-inlining
-controls to validate VL2 before tuning expansion. At NA05-C P2, finish
-the shared layout correction first. Recheck W2 during the [Route B
-protocol migration](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).
-Then verify VL2 across surviving direct and erased pulls before applying
-VL3 with W5 and sizing the remaining objects in VL4.
+Retain the earlier surviving-call, binding, VL1, integer iteration and
+VL2 controls, including calls with expansion disabled. Separate logical
+derivation, transport and storage in P0-2. Recheck W2 during the
+[P2b Route B migration](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters).
+Verify VL2 across surviving direct and erased pulls before applying
+VL3 with W5 in P2c. Measure remaining VL4 storage costs in P2d.
 
 Keep layout eligibility, executable transport and temporary elimination
 separate. A missing binding proof keeps the fallback. A missing analysis
@@ -498,8 +502,34 @@ These are carrier decisions. MIR can still eliminate a particular use.
 For example, adding the second score to a player tuple still fits the
 three-word budget. A surviving identity call loses the group at tuple
 recognition, before register allocation, inlining or frame budgeting.
-A two-root tuple also needs a way to publish and retain both edges.
-Widening the scalar array would solve neither problem.
+**Count simultaneously live references per case.** Two fields in a
+tuple can both be live. Two alternatives of an enum are mutually
+exclusive. For ordinary managed objects with one reference each, the
+following are candidate carriers before entry and storage policy.
+The tag is shown explicitly even if a later encoding can omit it.
+
+| Applied type | Candidate lanes | Proof needed |
+| --- | --- | --- |
+| `Result<Player, Enemy>` | Tag and one root | The active tag determines which payload type may be projected. |
+| `(Player, Enemy)` | Two roots | Both references remain valid and independently traced. |
+| `Option<(Player, Enemy)>` | Tag and two roots | Both roots are active for Some and clear for None. |
+| `Option<(i32, Player)>` | Tag, scalar and one root | Only Some permits a payload read. |
+
+[Current mixed enum selection](../crates/kagari-exec/src/layout/transport.rs)
+recognizes one integer alternative and one struct reference alternative.
+The first row needs a way to reuse a root across differently typed
+variants. It does not require two simultaneous roots. The tuple rows
+with two active references require distinct locations even if both
+happen to point to the same object. Keep managed fallback until the
+entry, return marker, tracing and adapters support the complete shape.
+
+Under [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
+measure the actual [HashMapIter.next](../library/std/std/collections/hash/map.kgr)
+result `Option<(K, V)>` with expansion disabled. Compare scalar-plus-root
+and two-reference pairs through direct and erased calls. Exercise Some
+followed by None, forced GC and both directions of a boxed/grouped
+handoff across adoption. Rank further carrier work by surviving boxes
+and cost. Do not widen the scalar array to address a root constraint.
 
 **VL2 correction.** Derive ordered fields, case activation, valid
 projections, inactive lanes and independent scalar and root requirements
@@ -557,13 +587,12 @@ because a byte cannot hold every tag plus vacancy. A struct field with
 a whole scalar tag word has no such byte limit. Keep that decision with
 the field owner even if measurement favors the existing fallback.
 
-Use the [ordinary struct design](#vl4-compact-scalar-fields-in-ordinary-structs)
-after separating field storage from transport. Place natural-width
-scalars by alignment from the first compact implementation. Isolate
-the effect of placement with declaration-order sizing controls. The earlier
-[archive](#vl4-full-width-fields-and-managed-returns-2026-12-17) used
-fewer charged bytes but retained more pages. It does not isolate
-small-field padding. Reordering equal-width bank slots alone saves no bytes.
+[Compact scalar fields in ordinary structs](#vl4-compact-scalar-fields-in-ordinary-structs)
+are **deferred out of the active NA05–NA09 plan**. Keep the word-sized
+scalar tail for ordinary structs during NA05–NA09; revisit natural-width
+alignment grouping only if real large-heap server/business workloads with
+many multi-scalar structs show measurable memory-density gains beyond
+intermediate `SLOT_SIZES` classes.
 
 ### VL1. Direct managed payloads
 
@@ -1442,13 +1471,32 @@ platform runs and W5 placement remain open.
 
 #### VL4. Compact scalar fields in ordinary structs
 
-**Proposed within NA05-C P2.** After the shared layout correction,
-measure objects that survive VL3. Use natural scalar widths and stable
-descending alignment together so equivalent field orders have the same
-scalar footprint. Both decisions belong to persistent storage. An ordinary
-struct keeps its identity, aliases and mutation semantics. A `Vec<Point>`
-continues to store references, even when each point occupies less space.
-Leave call ABI, frame slots, Host state and Compact unchanged.
+**Deferred out of NA05–NA09 (2026-12-17).** Removed from the active
+NA05-C P2 plan. An audit of all 14 AWFY benchmarks under the current 8 B
+word-rounded scalar tail and 16 B `SLOT_SIZES` steps
+(`[16, 32, 48, 64, 128, 256, 512]`) shows negligible payoff on current
+performance workloads: 0 B saved on `Storage`, `CD` (`f64` vectors and
+single-scalar `TreeNode`/`CallSign`), `List`, `Towers`, `NBody`, `Json`,
+`Sieve`, `Permute`, and `Queens`; 0 B saved on `SomVector` (24 B still
+charges 32 B) and `SomEntry` in `Havlak`; and only rare or minor savings
+(`Task`, `Ball`, `Variable`, `UnionFindNode`). Meanwhile, sub-word scalar
+accesses touch VM shortcuts, macOS ARM64 assembly, Cranelift, LLVM,
+`MappedStruct` allocation, DTO, reflection and reload validation.
+
+Keep ordinary structs on word-sized scalar tails for NA05–NA09. Reactivate
+this design only when sustained real-world server/game workloads with large
+live heaps of multi-scalar structs (`i32`/`f32`/`bool`/`u8`) demonstrate
+measurable memory-density or cache-miss benefits beyond intermediate
+`SLOT_SIZES` classes. The design notes below are retained for that future
+evaluation.
+
+*Design sketch (retained for future reactivation):* Use natural scalar
+widths and stable descending alignment together so equivalent field orders
+have the same scalar footprint. Both decisions belong to persistent
+storage. An ordinary struct keeps its identity, aliases and mutation
+semantics. A `Vec<Point>` continues to store references, even when each
+point occupies less space. Leave call ABI, frame slots, Host state and
+Compact unchanged.
 
 For example, [Point](../benchmarks/examples/runtime_storage/workload.kgr)
 has two mutable `i32` fields. Today each occupies a scalar word. With
@@ -1597,8 +1645,18 @@ installation compatibility explicit.
 
 1. Attribute surviving allocations, peak live counts, post-GC retention,
    padding, class occupancy, field reads and writes to exact applications
-   in diagnostic runs. Estimate net savings including map memory. A
-   large per-instance saving on a rare type may have little effect.
+   in diagnostic runs **after VL3 temporary elimination**. Estimate net
+   savings including map memory. A large per-instance saving on a rare type
+   may have little effect. In the static table above, the two largest
+   charged-byte drops (Richards `Task` 72 → 48 B and Havlak `SimpleLoop`
+   72 → 56 B, both dropping from the 128 B class) are heavily amplified by
+   the 64 → 128 B gap in [SLOT_SIZES](../crates/kagari-runtime/src/heap/page.rs#L21)
+   (`[16, 32, 48, 64, 128, 256, 512]`). Measure an intermediate size-class
+   control (e.g., adding 80 / 96 B classes, which still fit well inside
+   the 256-bit `PageHeader` bitmap) alongside compact scalar fields so
+   allocator quantization savings are not conflated with sub-word field
+   compression before paying the cross-tier VM/ARM64/Cranelift/LLVM/DTO/
+   reflection rollout cost.
 2. Compare words and aligned compact storage in isolated installations
    of the same checked KBC. Use runtime storage creation, reads, writes and
    traversal plus an independent allocating application. Include equal
@@ -3215,10 +3273,10 @@ layout calculator or a faster benchmark alone cannot close it.
 | Decision under review | Evidence required |
 | --- | --- |
 | Logical derivation | Show field paths, valid projections, scalar and root demands for a multi-field case, a multi-root value and a nested application. Check a recursive boundary and an uninhabited case. Preserve the facts when transport stays managed. |
-| VL2 transport | Follow the same applied value through an eligible group, a forced managed call and separate storage. Compare `(Player, i32, i32)` with the [three-to-four-word boundary](#vl2-scalar-tuple-calls-2026-12-17). Identify the exact reason for fallback. Verify both complete and rejected partial replies. |
+| VL2 transport | Distinguish mutually exclusive reference alternatives from simultaneous tuple roots. Follow the same applied value through an eligible group, a forced managed call and separate storage. Compare `(Player, i32, i32)` with the [three-to-four-word boundary](#vl2-scalar-tuple-calls-2026-12-17). Identify the exact reason for fallback. Verify both complete and rejected partial replies. |
 | VL3 elimination | Show which construction or projection disappears before backend selection. Keep a surviving call with expansion disabled and an escaping or observable use as controls. Verify evaluation count, trap order and alias visibility. |
 | VL4 storage | Reuse the [nested controls](#vl4-nested-domain-reuse-2026-12-17). Distinguish unsupported leaf recognition from rank exhaustion and physical width limits. Check vacancy, invalid codes and the 255/256-case field versus array decision independently. |
-| VL4 ordinary structs | Follow the [same two fields](#vl4-compact-scalar-fields-in-ordinary-structs) through construction, alias updates and metadata access. Verify independent stores, unchanged trace counts and reload agreement. Separate width savings, allocator charge, retained pages and any additional benefit from sorting. |
+| VL4 ordinary structs *(deferred)* | Deferred out of NA05–NA09; apply the [ordinary struct evidence gates](#vl4-compact-scalar-fields-in-ordinary-structs) only if reactivated for large multi-scalar live heaps. |
 | Integration | Check the affected stripped VM, actual JIT and existing LLVM routes. Exercise GC with inactive edges, a retained caller across publication, and rejection of an incompatible live layout. Record executed work, preparation cost and retained bytes under the [measurement gates](#measurement-gates). |
 
 For each proposed fast path, name the shared fact it consumes, the
