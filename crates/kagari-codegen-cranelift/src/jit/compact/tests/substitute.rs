@@ -4,11 +4,11 @@ use kagari_exec::{
     heap::{self, ArrayKind},
     inline::{Input, Right, ScalarExpr, Step},
     jit::{
-        DirectCall, EnumOp, InlineArgs, InlineBody, InlineCall, InstalledOp,
+        DirectCall, EnumOp, EnumPayload, InlineArgs, InlineBody, InlineCall, InstalledOp,
         JitInstruction::{Direct, Enum, Inline, Literal, Primitive},
         TagStorage,
     },
-    layout::storage::PackedEnum,
+    layout::storage::{Domain, PackedEnum},
 };
 
 #[test]
@@ -718,6 +718,137 @@ fn installed_buffer_checks_retention_before_committing_a_reference() {
             assert_eq!(object[1], 0);
             assert_eq!(scalars[1], 0);
             assert_eq!(roots[2..], [receiver, child]);
+        }
+    }
+}
+
+#[test]
+fn nested_projection_checks_the_parent_and_preserves_a_staged_child() {
+    let mut owner = host_module();
+    let module = DefinitionId::root(ModuleIdentity::new("test", ["nested"]).unwrap()).unwrap();
+    let slot = |name| {
+        SlotType::Value(Ty::enumeration(NominalTy {
+            declaration: module.child(DefinitionKind::Enum, name, 0).unwrap(),
+            arguments: Vec::new(),
+            associated_types: Default::default(),
+        }))
+    };
+    let child = PackedEnum::new(3, Some((1, Domain::Char))).unwrap();
+    let wrap = |pc, dst, deferred| Enum {
+        pc,
+        dst,
+        operation: EnumOp::Construct {
+            tag: 1,
+            payload: EnumPayload::Nested {
+                child,
+                args: CallArgs {
+                    deferred,
+                    ref_base: 5,
+                    roots: 1,
+                    ..CallArgs::default()
+                },
+            },
+        },
+    };
+    let [entry] = compile(
+        &mut owner,
+        [JitBody {
+            group_result: None,
+            scalar_receiver: false,
+            export_leaf: None,
+            ssa: NativeSsa {
+                homes: Box::new([0, 1, 2, 3, 4, 2, 0].map(Root)),
+                operands: Box::new([2]),
+                ..NativeSsa::default()
+            },
+            overflow: Default::default(),
+            slots: vec![],
+            param_count: 0,
+            ref_count: 2,
+            refs: Box::new([
+                slot("Outer"),
+                slot("Child"),
+                slot("Child"),
+                slot("Outer"),
+                slot("Child"),
+            ]),
+            outgoing_refs: 1,
+            outgoing_scalars: 0,
+            blocks: vec![JitBlock {
+                parameters: Default::default(),
+                staged_entry: 0,
+                instructions: vec![
+                    Enum {
+                        pc: 2,
+                        dst: 2,
+                        operation: EnumOp::Nested {
+                            receiver: 0,
+                            tag: 1,
+                            child,
+                        },
+                    },
+                    // The first use follows the local recovery join. A raw
+                    // code defined only on the hit edge cannot reach it.
+                    wrap(3, 3, true),
+                    CopyRoot { src: 2, dst: 4 },
+                    StageRoot { src: 2, dst: 5 },
+                    CopyRoot { src: 1, dst: 5 },
+                    wrap(7, 6, false),
+                ],
+                terminator: Return {
+                    pc: 8,
+                    value: JitSlot::Root(6),
+                },
+            }],
+        }],
+    );
+    let empty = ptr::without_provenance_mut(heap::INLINE);
+    let payload = |rank: usize| {
+        ptr::without_provenance_mut(
+            heap::INLINE
+                | heap::HAS_PAYLOAD
+                | (1 << heap::TAG_SHIFT)
+                | (rank << heap::PAYLOAD_SHIFT),
+        )
+    };
+    // Rank zero carries the first empty child. The two Unicode scalars
+    // bracketing the surrogate range occupy adjacent ranks.
+    for (parent, projected) in [
+        (empty, ptr::null_mut()),
+        (payload(0), empty),
+        (payload(0xd800), payload(0xd7ff)),
+        (payload(0xd801), payload(0xe000)),
+        (
+            payload(0x10f801),
+            ptr::without_provenance_mut(heap::INLINE | (2 << heap::TAG_SHIFT)),
+        ),
+    ] {
+        let mut roots = [
+            parent,
+            empty,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        ];
+        let mut banks = JitBanks {
+            roots: roots.as_mut_ptr(),
+            ..JitBanks::default()
+        };
+        let ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        let result = invoke_native(entry, &[], ctx);
+        assert_eq!(roots[0], parent);
+        if parent == empty {
+            assert_eq!(result, (JIT_STATUS_ENGINE_FAULT, UNWRITTEN));
+            assert_eq!(roots[2..], [ptr::null_mut(); 4]);
+        } else {
+            assert_eq!(result, (JIT_STATUS_OK, UNWRITTEN));
+            assert_eq!(roots[2..], [empty, parent, projected, ptr::null_mut()]);
         }
     }
 }

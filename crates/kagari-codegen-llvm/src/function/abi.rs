@@ -348,7 +348,11 @@ error{pc}:"
         Ok(())
     }
 
-    fn unpack_word(&mut self, id: u32, value: impl Display) -> Result<(), BackendCompileError> {
+    pub(super) fn unpack_word(
+        &mut self,
+        id: u32,
+        value: impl Display,
+    ) -> Result<(), BackendCompileError> {
         let bits = width(self.carrier(id)?)?;
         if bits == 64 {
             writeln!(self.ir, "  %v{id} = add i64 {value}, 0").unwrap();

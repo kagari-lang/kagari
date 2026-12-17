@@ -1,7 +1,7 @@
 //! Private linking of verified KBC2 bodies into immutable execution images.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -33,12 +33,8 @@ use kagari_exec::{
     declarations::collection::CollectionDemand,
     decode_limits::MAX_FUNCTIONS,
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
-    heap::ArrayKind,
     ids::FunctionRef,
-    layout::{
-        storage::{ArrayStorage, PackedEnums},
-        transport::GroupLayout,
-    },
+    layout::{storage::PackedEnums, transport::GroupLayout},
     native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
@@ -53,7 +49,7 @@ use self::{
     closure_tags::ClosureTags,
     compiled::{CodePreparation, CompiledCode, ProjectionFacts},
     constants::Constants,
-    control::{ArraySite, Projection},
+    control::{Projection, StorageSite, StorageSites},
     demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
@@ -1003,7 +999,7 @@ pub(super) struct PreparedFunc {
     hash_plans: Box<[Option<HashPlan>]>,
     /// Sorted by local, excluding ordinary reference arrays. Reads and
     /// writes carry their compact table index in the prepared record.
-    array_sites: Box<[ArraySite]>,
+    storage_sites: Box<[StorageSite]>,
     closure_sites: Box<[Option<ClosureSite>]>,
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
@@ -1029,7 +1025,7 @@ impl PreparedFunc {
         let mut aggregate_sites = Vec::new();
         let mut numeric_sites = Vec::new();
         let mut hash_plans = Vec::new();
-        let mut arrays = BTreeMap::new();
+        let mut storage = StorageSites::default();
         let mut closure_sites = Vec::new();
         let interface_calls = body
             .interface_calls
@@ -1117,7 +1113,7 @@ impl PreparedFunc {
                             | Opcode::ArraySetRef
                     ) =>
                 {
-                    arrays.entry(dst).or_insert_with(|| {
+                    storage.array(dst, || {
                         let element = body.refs[dst as usize]
                             .array_element()
                             .expect("verified array");
@@ -1194,7 +1190,7 @@ impl PreparedFunc {
                         _ => link.linked.aggregates.site(operands),
                     };
                     if let Some(site) = site {
-                        *last = site.prepare(&mut aggregate_sites);
+                        *last = storage.aggregate(operands, site, &mut aggregate_sites);
                         link.linked.aggregates.relocate_read(
                             &mut body.words[instruction.start_pc..instruction.next_pc],
                             operands,
@@ -1205,17 +1201,13 @@ impl PreparedFunc {
         }
         let groups = facts.groups;
         let frame = FrameLayout::new(&body, &facts);
-        let array_sites: Box<[_]> = arrays
-            .into_iter()
-            .filter(|(_, storage)| *storage != ArrayStorage::plain(ArrayKind::Ref))
-            .map(|(local, storage)| ArraySite { local, storage })
-            .collect();
+        let storage_sites = storage.finish();
         let projection = Projection::link(
             &body,
             facts,
             &frame,
             &aggregate_sites,
-            &array_sites,
+            &storage_sites,
             &mut numeric_sites,
             cancel,
         )?;
@@ -1270,7 +1262,7 @@ impl PreparedFunc {
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
-            array_sites,
+            storage_sites,
             closure_sites: closure_sites.into_boxed_slice(),
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
@@ -1296,11 +1288,6 @@ impl PreparedFunc {
     /// Allocation provenance belongs to the executing body, even after reload.
     pub(super) fn epoch(&self) -> u64 {
         self.symbols.version.image.epoch
-    }
-
-    /// Metadata for non-field aggregate operations.
-    pub(super) fn aggregate_site(&self, index: u32) -> AggregateSite {
-        self.aggregate_sites[index as usize]
     }
 
     pub(super) fn hash_plan(&self, source: u32) -> &HashPlan {

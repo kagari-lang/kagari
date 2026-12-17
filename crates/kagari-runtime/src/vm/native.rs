@@ -784,7 +784,12 @@ impl Execution<'_> {
     ) -> Result<GcSlot, Fault> {
         Ok(match (encoding, output) {
             (PreparedRefResult::Ordering(layout), NativeOutput::Ordering(order)) => {
-                self.native_fieldless(layout.tag(order), layout.wrapper)?
+                if usize::BITS == 64 {
+                    let (tag, bits) = layout.immediate(order);
+                    self.enum_leaf(tag, bits, true)?
+                } else {
+                    self.native_fieldless(layout.tag(order), layout.wrapper)?
+                }
             }
             (PreparedRefResult::Direct(expected), NativeOutput::Value(value)) => {
                 self.materialize_native_ref(value, expected)?
@@ -871,6 +876,10 @@ impl Execution<'_> {
             execution.reject_host_storage(&[payload])?;
             if layout.storage.direct_tag() == Some(layout.some) {
                 return Ok(payload);
+            }
+            if let Some(child) = layout.storage.nested_child(layout.some) {
+                return GcSlot::nested_enum(layout.some, child, payload)
+                    .ok_or(Fault::InvalidAggregateLayout);
             }
             execution.poll_tail([1, 0])?;
             // SAFETY: the payload is still rooted. Publication cannot collect.

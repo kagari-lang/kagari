@@ -149,10 +149,11 @@ fn enum_storage(lease: &CodeLease, ty: &Ty) -> Result<EnumStorage, Fault> {
                 .dto_schemas
                 .for_declaration(&nominal.declaration)
                 .ok_or(Fault::InvalidAggregateLayout)?;
-            Ok(
-                EnumStorage::classify(schema.variants.iter().map(|v| v.payload.as_slice()))
-                    .for_root_bits(usize::BITS),
+            Ok(EnumStorage::classify(
+                schema.variants.iter().map(|v| v.payload.as_slice()),
+                &lease.packed_enums,
             )
+            .for_root_bits(usize::BITS))
         }
         Err(_) => Err(Fault::InvalidAggregateLayout),
     }
@@ -237,19 +238,27 @@ impl Execution<'_> {
         let actual = unsafe {
             if let FieldTag::Enum(expected) = layout.tag {
                 check_variant(self.heap, slot, expected, storage.direct_tag())?;
-                if storage.direct_tag() == Some(expected) {
+                let nested = storage.nested_child(expected);
+                if nested.is_some() || storage.direct_tag() == Some(expected) {
                     let [field] = layout.fields.as_ref() else {
                         return Err(Fault::InvalidAggregateLayout);
                     };
-                    let mut child = Vec::new();
-                    child
+                    let mut values = Vec::new();
+                    values
                         .try_reserve_exact(1)
                         .map_err(|_| Fault::AllocationFailure)?;
-                    child.push(DtoValue::from_root(TypedRoot {
-                        ty: field.ty.clone(),
-                        root: receiver.root().clone(),
-                    }));
-                    return Ok(child);
+                    values.push(if let Some(child) = nested {
+                        let value = slot
+                            .nested_payload(expected, child)
+                            .ok_or(Fault::InvalidAggregateLayout)?;
+                        self.dto_child(&field.ty, Returned::Ref(value))?
+                    } else {
+                        DtoValue::from_root(TypedRoot {
+                            ty: field.ty.clone(),
+                            root: receiver.root().clone(),
+                        })
+                    });
+                    return Ok(values);
                 }
             } else {
                 check_field_tag(self.heap, slot, layout.tag)?;
@@ -364,6 +373,13 @@ impl Execution<'_> {
             let carrier = storage
                 .variant(tag, [refs.len(), scalars.len()])
                 .for_root_bits(usize::BITS);
+            if let Some(child) = carrier.nested_child(tag) {
+                let ([inner], []) = (refs, scalars) else {
+                    return Err(Fault::InvalidAggregateLayout);
+                };
+                return GcSlot::nested_enum(tag, child, *inner)
+                    .ok_or(Fault::InvalidAggregateLayout);
+            }
             if let EnumStorage::Direct(_) = carrier {
                 return match (refs, scalars) {
                     ([edge], []) => Ok(*edge),

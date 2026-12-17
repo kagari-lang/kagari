@@ -1,4 +1,5 @@
-//! Two passes over `Buffer<Option<bool>>` or `[Option<bool>]`. The immediate never escapes either
+//! Two passes over optional flags in a Buffer or array, including a
+//! nested optional value. The immediate never escapes either
 //! access, so generate and consume the physical byte without a root round trip.
 //! Storage is reserved once outside timing. Each call includes writing the
 //! header and initializing the active bytes, but no allocator, GC or OOM path.
@@ -26,6 +27,7 @@ const CAPACITY: i32 = 10_000;
 pub(super) enum Storage {
     Vacant,
     Initialized,
+    Nested,
 }
 
 impl Storage {
@@ -33,6 +35,7 @@ impl Storage {
         let name = match self {
             Self::Vacant => "packed",
             Self::Initialized => "fixed",
+            Self::Nested => return ("niche", CAPACITY, CAPACITY * 2),
         };
         (name, CAPACITY, CAPACITY)
     }
@@ -69,10 +72,11 @@ fn checked_address(
 }
 
 pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Storage) -> FuncId {
-    // Compact fault PCs in flags and fixed respectively.
+    // Compact fault PCs from the corresponding stripped fixtures.
     let (decrement, read, sum) = match storage {
         Storage::Vacant => (41, 46, 59),
         Storage::Initialized => (37, 40, 52),
+        Storage::Nested => (50, 53, 100),
     };
     define_control(
         module,
@@ -89,13 +93,21 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
             let data = b.ins().iadd_imm_s(buffer, i64::from(heap::HEADER));
             let zero = b.ins().iconst(I32, 0);
             let one = b.ins().iconst(I32, 1);
-            let none = b.ins().iconst(I32, 3);
+            let none = b
+                .ins()
+                .iconst(I32, if storage == Storage::Nested { 4 } else { 3 });
             counted::<LATCH, _>(b, n, [], |b, i, []| {
-                let odd = b.ins().band_imm_u(i, 1);
-                let second = b.ins().band_imm_u(i, 2);
-                let bit = b.ins().ushr_imm_u(second, 1);
-                let some = b.ins().iadd(bit, one);
-                let code = b.ins().select(odd, none, some);
+                let code = if storage == Storage::Nested {
+                    // Some(Some(false)), Some(Some(true)), Some(None), None.
+                    let state = b.ins().band_imm_u(i, 3);
+                    b.ins().iadd(state, one)
+                } else {
+                    let odd = b.ins().band_imm_u(i, 1);
+                    let second = b.ins().band_imm_u(i, 2);
+                    let bit = b.ins().ushr_imm_u(second, 1);
+                    let some = b.ins().iadd(bit, one);
+                    b.ins().select(odd, none, some)
+                };
                 let byte = b.ins().ireduce(I8, code);
                 // The forward loop proves 0 <= i < n. Keep the independent
                 // reverse-loop bounds, decrement and sum guards.
@@ -141,7 +153,14 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
             // Some(false) and Some(true) score 1 and 3 respectively.
             let twice = b.ins().ishl_imm_u(code, 1);
             let score = b.ins().isub(twice, one);
-            let points = b.ins().select(absent, zero, score);
+            let present = if storage == Storage::Nested {
+                let inner_absent = b.ins().icmp_imm_u(IntCC::Equal, code, 3);
+                let four = b.ins().iconst(I32, 4);
+                b.ins().select(inner_absent, four, score)
+            } else {
+                score
+            };
+            let points = b.ins().select(absent, zero, present);
             let (total, failed) = b.ins().sadd_overflow(count, points);
             fault(b, failed, JitTrap::Overflow, sum);
             advance(b, index, total);
@@ -167,6 +186,7 @@ pub(super) fn run(
     let initial = match storage {
         Storage::Vacant => 0,
         Storage::Initialized => 3, // None
+        Storage::Nested => 4,
     };
     measure(storage.case(), check, |n| {
         buffer.header = header(n);
@@ -175,7 +195,12 @@ pub(super) fn run(
         unsafe { entry(n, &raw mut buffer) }
     });
     assert_eq!(buffer.header, header(CAPACITY));
+    let expected = if storage == Storage::Nested {
+        [1, 2, 3, 4]
+    } else {
+        [1, 3, 2, 3]
+    };
     for chunk in buffer.bytes.as_chunks::<4>().0 {
-        assert_eq!(chunk, &[1, 3, 2, 3]);
+        assert_eq!(chunk, &expected);
     }
 }

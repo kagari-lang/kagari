@@ -444,6 +444,7 @@ impl JitInstruction {
                 operation:
                     EnumOp::Scalar { .. }
                     | EnumOp::Direct { .. }
+                    | EnumOp::Nested { .. }
                     | EnumOp::PairPayload { .. }
                     | EnumOp::GroupRoot { .. },
                 ..
@@ -809,6 +810,12 @@ pub enum EnumPayload {
     Empty,
     /// One evaluated reference and its absolute outgoing slot.
     Root(CallArgs),
+    /// One evaluated child immediate. Store its dense rank in the parent,
+    /// including rank zero as a present payload.
+    Nested {
+        args: CallArgs,
+        child: PackedEnum,
+    },
     Scalar(ScalarSnapshot),
 }
 
@@ -839,7 +846,6 @@ pub enum EnumOp {
     },
     Construct {
         tag: u16,
-        /// A root payload denotes a directly represented reference.
         payload: EnumPayload,
     },
     Tag {
@@ -850,6 +856,12 @@ pub enum EnumOp {
     Scalar {
         receiver: u32,
         tag: u16,
+    },
+    /// Check the parent tag, then reconstruct the child immediate in a root.
+    Nested {
+        receiver: u32,
+        tag: u16,
+        child: PackedEnum,
     },
     Direct {
         receiver: u32,

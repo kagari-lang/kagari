@@ -44,3 +44,29 @@ pub fn replace(items: [Mark], value: Mark, index: u64) -> Mark {
     items[1] = value;
     items[index]
 }
+
+pub enum Layer {
+    Absent,
+    Painted(Mark),
+    Closed,
+}
+
+pub fn paint(items: [Layer], value: Mark, index: u64) -> Layer {
+    items[1] = Layer::Painted(value);
+    items[index]
+}
+
+pub fn extract(value: Layer, fallback: Mark) -> Mark {
+    if val Layer::Painted(mark) = value {
+        return mark;
+    }
+    fallback
+}
+
+pub struct Framed {
+    pub val layer: Layer,
+}
+
+pub fn seal(value: Mark) -> Framed {
+    Framed { layer: Layer::Painted(value) }
+}

@@ -5,6 +5,7 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::{SlotBank, opaque_storage_reference},
     declarations::native::is_buffer_declaration,
+    layout::storage::{PackedEnum, PackedEnums},
 };
 use kagari_types::{
     scalar::BuiltinType,
@@ -21,22 +22,37 @@ pub enum EnumStorage {
     Boxed,
     Scalar,
     Direct(u8),
+    /// The logical root payload occupies a dense ordinal in the high
+    /// bits of an outer immediate. Projection rebuilds the child word.
+    Nested {
+        tag: u16,
+        child: PackedEnum,
+    },
 }
 
 impl EnumStorage {
-    /// Classify the payloads independently of the machine running verification.
-    pub fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>) -> Self {
-        Self::candidate(variants).0
+    /// Select a carrier from verified fields and declaration evidence.
+    pub fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>, packed: &PackedEnums) -> Self {
+        Self::candidate(variants, packed).0
     }
 
     // A conditional payload must remain boxed until the linker proves
     // that the installation owns the exact non-null storage carrier.
-    fn candidate<'a>(variants: impl Iterator<Item = &'a [Ty]>) -> (Self, Option<u8>) {
+    fn candidate<'a>(
+        variants: impl Iterator<Item = &'a [Ty]>,
+        packed: &PackedEnums,
+    ) -> (Self, Option<u8>) {
         let mut storage = None;
         let mut buffer = None;
         for (index, payload) in variants.enumerate() {
             match payload {
                 [] => {}
+                [ty] if storage.is_none()
+                    && let Ok(tag) = u16::try_from(index)
+                    && let Some(child) = packed.layout(ty) =>
+                {
+                    storage = Some(Self::Nested { tag, child });
+                }
                 // Exec's opaque_storage_reference relies on every direct
                 // payload excluding both Host proxies and transparent tuples.
                 [ty] if storage.is_none()
@@ -82,7 +98,7 @@ impl EnumStorage {
     /// use an immediate even in an otherwise boxed application. The
     /// destination must still apply its actual root width.
     pub fn variant(self, tag: u16, counts: [usize; 2]) -> Self {
-        if self.direct_tag() == Some(tag) {
+        if self.direct_tag() == Some(tag) || self.nested_child(tag).is_some() {
             self
         } else if counts == [0, 0] || self == Self::Scalar {
             Self::Scalar
@@ -94,6 +110,14 @@ impl EnumStorage {
     /// Select physical storage when linking an application to a root bank.
     pub fn for_root_bits(self, bits: u32) -> Self {
         if bits == 64 { self } else { Self::Boxed }
+    }
+
+    /// Child ordinal codec for the single active managed payload, if any.
+    pub fn nested_child(self, variant: u16) -> Option<PackedEnum> {
+        match self {
+            Self::Nested { tag, child } if tag == variant => Some(child),
+            _ => None,
+        }
     }
 
     pub fn direct_tag(self) -> Option<u16> {
@@ -192,6 +216,7 @@ pub struct ModuleLayout {
 impl ModuleLayout {
     pub(super) fn derive(
         module: &CompactModule,
+        packed: &PackedEnums,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
         cancel.check()?;
@@ -211,8 +236,10 @@ impl ModuleLayout {
                 cancel.check()?;
                 variants.push(TailPlan::new(variant.payload.iter(), cancel)?);
             }
-            let (storage, buffer) =
-                EnumStorage::candidate(layout.variants.iter().map(|v| v.payload.as_slice()));
+            let (storage, buffer) = EnumStorage::candidate(
+                layout.variants.iter().map(|v| v.payload.as_slice()),
+                packed,
+            );
             enums.push(EnumPlan {
                 variants,
                 storage,
@@ -248,7 +275,7 @@ mod tests {
         let impostor = [native("other")];
         let resolve = |ordinal, payload: &[Ty], other: &[Ty], bits, installed| {
             let payloads = iter::repeat_n(&[][..], ordinal).chain([payload, other]);
-            let (storage, buffer) = EnumStorage::candidate(payloads);
+            let (storage, buffer) = EnumStorage::candidate(payloads, &Default::default());
             assert_eq!(storage, EnumStorage::Boxed);
             let mut plan = EnumPlan {
                 variants: vec![],

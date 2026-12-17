@@ -17,10 +17,15 @@ use kagari_types::{
 };
 use std::{collections::HashMap, mem::offset_of};
 
+/// Number of surrogate code points excluded by a dense char ordinal.
+pub const SURROGATE_COUNT: u32 = 0x800;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
     Bool,
     Char,
+    /// Inclusive upper bound on a nested enum's dense ordinal.
+    Rank(u32),
 }
 
 impl Domain {
@@ -29,6 +34,15 @@ impl Domain {
         match self {
             Self::Bool => 1,
             Self::Char => char::MAX as u32,
+            Self::Rank(last) => last,
+        }
+    }
+
+    #[inline]
+    fn last_rank(self) -> u32 {
+        match self {
+            Self::Char => self.max_bits() - SURROGATE_COUNT,
+            _ => self.max_bits(),
         }
     }
 
@@ -37,6 +51,7 @@ impl Domain {
         let ty = match self {
             Self::Bool => BuiltinType::Bool,
             Self::Char => BuiltinType::Char,
+            Self::Rank(last) => return bits <= u64::from(last),
         };
         valid_scalar_bits(ty, bits)
     }
@@ -56,6 +71,9 @@ pub struct ArrayStorage {
 
 // Both sentinels are beyond every u16 variant ordinal. All ordinals
 // in an empty-only application compare below NO_PAYLOAD.
+// Bit 31 distinguishes a dense ordinal from raw Unicode, even if
+// both domains have the same maximum. The lower 16 bits hold the tag.
+const NESTED: u32 = 1 << 31;
 const NO_PAYLOAD: u32 = 1 << 16;
 const PLAIN: u32 = u32::MAX;
 const _: () = {
@@ -109,22 +127,52 @@ impl From<PackedEnum> for ArrayStorage {
 pub struct PackedEnums(HashMap<DefinitionId, PackedEnumTemplate>);
 
 impl PackedEnums {
-    /// Inspect each public and private definition once. A missing entry
-    /// keeps the ordinary element representation for every application.
+    /// Inspect each declaration once. Only a single payload can contribute
+    /// a dependency. Resume at its exact field when its recipe is known.
+    /// Unsupported and recursive paths never acquire a packed representation.
     pub fn derive<'a>(
         types: impl Iterator<Item = (&'a DefinitionId, &'a TypeDef)>,
         cancel: &CancellationToken,
     ) -> Result<Self, Cancelled> {
-        let mut templates = HashMap::new();
-        if cfg!(target_pointer_width = "64") {
-            for (id, definition) in types {
+        let mut layouts = Self::default();
+        if !cfg!(target_pointer_width = "64") {
+            return Ok(layouts);
+        }
+        let mut waiting = HashMap::<&DefinitionId, Vec<Pending<'_>>>::new();
+        let mut work = Vec::new();
+        for (owner, def) in types {
+            cancel.check()?;
+            let Some(pending) = inspect(owner, def, cancel)? else {
+                continue;
+            };
+            work.push(pending);
+            while let Some(mut pending) = work.pop() {
                 cancel.check()?;
-                if let Some(template) = PackedEnumTemplate::inspect(definition, cancel)? {
-                    templates.insert(id.clone(), template);
+                let payload = if let Some((key, mut field)) = pending.payload {
+                    match field.resolve(&layouts, Some(pending.def)) {
+                        Some(Step::Resolved(source)) => Some((key, source)),
+                        Some(Step::Wait(dependency)) => {
+                            pending.payload = Some((key, field));
+                            waiting.entry(dependency).or_default().push(pending);
+                            continue;
+                        }
+                        None => continue,
+                    }
+                } else {
+                    None
+                };
+                let template = PackedEnumTemplate {
+                    arity: pending.def.generic_params.len(),
+                    variants: pending.def.variants.len() as u32,
+                    payload,
+                };
+                layouts.0.insert(pending.owner.clone(), template);
+                if let Some(users) = waiting.remove(pending.owner) {
+                    work.extend(users);
                 }
             }
         }
-        Ok(Self(templates))
+        Ok(layouts)
     }
 
     /// Reload compares the declaration templates after ID correspondence.
@@ -134,20 +182,52 @@ impl PackedEnums {
 
     /// Physical storage of a verified fixed array or sealed Buffer element.
     pub fn array(&self, element: &Ty) -> ArrayStorage {
-        if let TyKind::Enum(app) = element.kind()
-            && let Some(template) = self.0.get(&app.declaration)
-            && let Some(layout) = template.resolve(app)
-        {
-            return ArrayStorage::from(layout);
-        }
-        ArrayStorage::plain(ArrayKind::for_element(element))
+        self.layout(element).map_or_else(
+            || ArrayStorage::plain(ArrayKind::for_element(element)),
+            ArrayStorage::from,
+        )
     }
+
+    /// The exact nonrecursive application, including its outer tag range.
+    pub fn layout(&self, ty: &Ty) -> Option<PackedEnum> {
+        let TyKind::Enum(app) = ty.kind() else {
+            return None;
+        };
+        let template = self.template(app)?;
+        let payload = match template.payload {
+            None => None,
+            Some((key, Field::Fixed(domain))) => Some((key, domain)),
+            Some((key, Field::Argument { position, empty })) => {
+                let mut field = Cursor {
+                    ty: &app.arguments[position],
+                    empty,
+                };
+                let Step::Resolved(Field::Fixed(domain)) = field.resolve(self, None)? else {
+                    return None;
+                };
+                Some((key, domain))
+            }
+        };
+        PackedEnum::new(template.variants, payload)
+    }
+
+    fn template(&self, app: &NominalTy) -> Option<PackedEnumTemplate> {
+        let template = *self.0.get(&app.declaration)?;
+        (app.arguments.len() == template.arity && app.associated_types.is_empty())
+            .then_some(template)
+    }
+}
+
+struct Pending<'a> {
+    owner: &'a DefinitionId,
+    def: &'a TypeDef,
+    payload: Option<(u16, Cursor<'a>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Fixed(Domain),
-    Parameter(usize),
+    Argument { position: usize, empty: Option<u32> },
 }
 
 /// A closed layout recipe. Parameter positions are local to the
@@ -159,62 +239,88 @@ pub struct PackedEnumTemplate {
     payload: Option<(u16, Field)>,
 }
 
-fn domain(ty: &Ty) -> Option<Domain> {
-    match ty.kind() {
-        TyKind::Builtin(BuiltinType::Bool) => Some(Domain::Bool),
-        TyKind::Builtin(BuiltinType::Char) => Some(Domain::Char),
-        _ => None,
+fn inspect<'a>(
+    owner: &'a DefinitionId,
+    def: &'a TypeDef,
+    cancel: &CancellationToken,
+) -> Result<Option<Pending<'a>>, Cancelled> {
+    if def.kind != TypeDefKind::Enum
+        || def.variants.is_empty()
+        || def.variants.len() > usize::from(u16::MAX) + 1
+    {
+        return Ok(None);
     }
+    let mut payload = None;
+    for (index, variant) in def.variants.iter().enumerate() {
+        cancel.check()?;
+        match variant.payload.as_slice() {
+            [] => {}
+            [ty] if payload.is_none() => payload = Some((index as u16, Cursor { ty, empty: None })),
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(Pending {
+        owner,
+        def,
+        payload,
+    }))
 }
 
-impl PackedEnumTemplate {
-    fn inspect(def: &TypeDef, cancel: &CancellationToken) -> Result<Option<Self>, Cancelled> {
-        if def.kind != TypeDefKind::Enum
-            || def.variants.is_empty()
-            || def.variants.len() > usize::from(u16::MAX) + 1
-        {
-            return Ok(None);
-        }
-        let mut payload = None;
-        for (index, variant) in def.variants.iter().enumerate() {
-            cancel.check()?;
-            let field = match variant.payload.as_slice() {
-                [] => continue,
-                [ty] if payload.is_none() => ty,
-                _ => return Ok(None),
-            };
-            let source = match field.kind() {
-                TyKind::Parameter(param)
-                    if def.generic_params.get(param.position) == Some(param) =>
-                {
-                    Field::Parameter(param.position)
-                }
-                _ => {
-                    let Some(domain) = domain(field) else {
-                        return Ok(None);
-                    };
-                    Field::Fixed(domain)
-                }
-            };
-            payload = Some((index as u16, source));
-        }
-        Ok(Some(Self {
-            arity: def.generic_params.len(),
-            variants: def.variants.len() as u32,
-            payload,
-        }))
-    }
+// Follow only the relevant argument of each application. Every step
+// consumes a strict subtype of the admitted type tree. This handles
+// Option<Option<T>> without confusing it with a recursive declaration.
+// Some(0) means an enclosing one-variant enum, distinct from a bare T.
+#[derive(Clone, Copy)]
+struct Cursor<'a> {
+    ty: &'a Ty,
+    empty: Option<u32>,
+}
 
-    fn resolve(self, app: &NominalTy) -> Option<PackedEnum> {
-        if app.arguments.len() != self.arity || !app.associated_types.is_empty() {
-            return None;
-        }
-        let payload = match self.payload {
-            None => None,
-            Some((tag, Field::Fixed(domain))) => Some((tag, domain)),
-            Some((tag, Field::Parameter(index))) => Some((tag, domain(&app.arguments[index])?)),
+enum Step<'a> {
+    Resolved(Field),
+    Wait(&'a DefinitionId),
+}
+
+impl<'a> Cursor<'a> {
+    fn resolve(&mut self, layouts: &PackedEnums, owner: Option<&TypeDef>) -> Option<Step<'a>> {
+        let leaf = loop {
+            match self.ty.kind() {
+                TyKind::Builtin(BuiltinType::Bool) => break Domain::Bool,
+                TyKind::Builtin(BuiltinType::Char) => break Domain::Char,
+                TyKind::Parameter(param)
+                    if owner?.generic_params.get(param.position) == Some(param) =>
+                {
+                    return Some(Step::Resolved(Field::Argument {
+                        position: param.position,
+                        empty: self.empty,
+                    }));
+                }
+                TyKind::Enum(app) => {
+                    let Some(template) = layouts.template(app) else {
+                        return Some(Step::Wait(&app.declaration));
+                    };
+                    let before = self.empty.unwrap_or(0).checked_add(template.variants - 1)?;
+                    match template.payload {
+                        None => return Some(Step::Resolved(Field::Fixed(Domain::Rank(before)))),
+                        Some((_, Field::Fixed(domain))) => {
+                            self.empty = Some(before);
+                            break domain;
+                        }
+                        Some((_, Field::Argument { position, empty })) => {
+                            self.empty = Some(before.checked_add(empty.unwrap_or(0))?);
+                            self.ty = &app.arguments[position];
+                        }
+                    }
+                }
+                _ => return None,
+            }
         };
-        PackedEnum::new(self.variants, payload)
+        let domain = if let Some(n) = self.empty {
+            Domain::Rank(n.checked_add(leaf.last_rank())?)
+        } else {
+            leaf
+        };
+        Some(Step::Resolved(Field::Fixed(domain)))
     }
 }
 
@@ -231,10 +337,14 @@ impl PackedEnum {
             return None;
         }
         let (payload, extra) = payload.map_or((NO_PAYLOAD, 0), |(key, domain)| {
-            (u32::from(key), domain.max_bits())
+            let mode = if matches!(domain, Domain::Rank(_)) {
+                NESTED
+            } else {
+                0
+            };
+            (u32::from(key) | mode, domain.max_bits())
         });
-        // The largest code is at most 65536 + U+10FFFF.
-        let kind = match variants + extra {
+        let kind = match variants.checked_add(extra)? {
             0..=255 => ArrayKind::U8,
             256..=65535 => ArrayKind::U16,
             _ => ArrayKind::U32,
@@ -253,10 +363,14 @@ impl PackedEnum {
 
     #[inline]
     pub fn payload(self) -> Option<(u16, Domain)> {
-        let domain = match self.0.extra {
-            0 => return None,
-            1 => Domain::Bool,
-            _ => Domain::Char,
+        let domain = if self.0.payload == NO_PAYLOAD {
+            return None;
+        } else if self.0.payload & NESTED != 0 {
+            Domain::Rank(self.0.extra)
+        } else if self.0.extra == 1 {
+            Domain::Bool
+        } else {
+            Domain::Char
         };
         Some((self.0.payload as u16, domain))
     }
@@ -264,6 +378,43 @@ impl PackedEnum {
     #[inline]
     pub fn kind(self) -> ArrayKind {
         self.0.kind
+    }
+
+    /// First unassigned zero-based ordinal before densification.
+    /// Nested domains have already removed their own surrogate gap.
+    #[inline]
+    pub fn rank_gap(self) -> Option<u32> {
+        match self.payload() {
+            Some((key, Domain::Char)) => Some(u32::from(key) + 0xd800),
+            _ => None,
+        }
+    }
+
+    /// Encode a child without a second vacancy or any invalid code points.
+    #[inline]
+    pub fn rank(self, tag: u16, payload: Option<u64>) -> Option<u64> {
+        let ordinal = self.encode(tag, payload)? - 1;
+        let past = self
+            .rank_gap()
+            .is_some_and(|start| ordinal >= u64::from(start + SURROGATE_COUNT));
+        Some(if past {
+            ordinal - u64::from(SURROGATE_COUNT)
+        } else {
+            ordinal
+        })
+    }
+
+    /// Rebuild the child's own tag and payload, rejecting excess ordinals.
+    #[inline]
+    pub fn unrank(self, rank: u64) -> Option<(u16, Option<u64>)> {
+        let mut code = rank.checked_add(1)?;
+        if self
+            .rank_gap()
+            .is_some_and(|start| rank >= u64::from(start))
+        {
+            code = code.checked_add(u64::from(SURROGATE_COUNT))?;
+        }
+        self.decode(code)
     }
 
     /// Reject invalid bank words before any write or shift.
@@ -326,6 +477,17 @@ mod tests {
         assert_eq!(rune.encode(0, Some(0xdfff)), None);
         assert_eq!(rune.decode(0x110000), Some((0, Some(0x10ffff))));
         assert_eq!(rune.decode(0x110001), Some((1, None)));
+        for (ordinal, tag, bits) in [
+            (0xd7ff, 0, Some(0xd7ff)),
+            (0xd800, 0, Some(0xe000)),
+            (0x10f7ff, 0, Some(0x10ffff)),
+            (0x10f800, 1, None),
+        ] {
+            assert_eq!(rune.rank(tag, bits), Some(ordinal));
+            assert_eq!(rune.unrank(ordinal), Some((tag, bits)));
+        }
+        assert_eq!(rune.unrank(0x10f801), None);
+        assert_eq!(rune.unrank(u64::MAX), None);
     }
 
     #[test]
@@ -343,5 +505,9 @@ mod tests {
         assert_eq!(wide.kind(), ArrayKind::U32);
         assert_eq!(wide.decode(65536), Some((65535, None)));
         assert!(PackedEnum::new(65537, None).is_none());
+        let single = PackedEnum::new(2, Some((1, Domain::Rank(0)))).unwrap();
+        assert_eq!(single.decode(2), Some((1, Some(0))));
+        assert_eq!(single.encode(1, None), None);
+        assert!(PackedEnum::new(2, Some((0, Domain::Rank(u32::MAX - 1)))).is_none());
     }
 }

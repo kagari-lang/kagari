@@ -5,7 +5,7 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap,
     jit::{EnumOp, EnumPayload, TagStorage},
-    layout::storage::PackedEnum,
+    layout::storage::{PackedEnum, SURROGATE_COUNT},
 };
 
 use super::BodyLowering;
@@ -80,43 +80,26 @@ impl BodyLowering<'_> {
                 self.prepare_outgoing()?;
                 match payload {
                     EnumPayload::Scalar(scalars) => self.consumer_inputs(scalars)?,
-                    EnumPayload::Root(args) => self.stage_sources(args)?,
+                    EnumPayload::Root(args) | EnumPayload::Nested { args, .. } => {
+                        self.stage_sources(args)?
+                    }
                     EnumPayload::Empty => {}
                 }
                 return self.effect(pc, [None; 2], None);
             }
-            EnumOp::Direct { .. } | EnumOp::Scalar { .. } | EnumOp::Tag { .. }
+            EnumOp::Direct { .. }
+            | EnumOp::Nested { .. }
+            | EnumOp::Scalar { .. }
+            | EnumOp::Tag { .. }
                 if !self.plan.direct_heap =>
             {
                 self.prepare_outgoing()?;
-                let output = (!matches!(op, EnumOp::Direct { .. })).then_some(dst);
+                let output =
+                    matches!(op, EnumOp::Scalar { .. } | EnumOp::Tag { .. }).then_some(dst);
                 return self.effect(pc, [None; 2], output);
             }
             EnumOp::Construct { tag, payload } => {
-                // Only scalar payloads in i32::MIN..=u32::MAX can
-                // enter the high 33 bits. Inputs are already canonical.
-                let prefix = empty_variant(tag);
-                let mut scalar = None;
-                let word = match payload {
-                    EnumPayload::Empty => self.builder.ins().iconst(self.pointer, prefix),
-                    EnumPayload::Root(args) => self.root_input(args, 0)?,
-                    EnumPayload::Scalar(scalars) => {
-                        let bits = self.argument_bits(self.scalar_input(scalars, 0)?)?;
-                        scalar = Some(bits);
-                        let high = self
-                            .builder
-                            .ins()
-                            .ishl_imm_u(bits, i64::from(heap::PAYLOAD_SHIFT));
-                        self.builder
-                            .ins()
-                            .bor_imm_u(high, prefix | heap::HAS_PAYLOAD as i64)
-                    }
-                };
-                if !matches!(payload, EnumPayload::Root(_)) {
-                    self.flow
-                        .enums
-                        .insert(dst, EnumValue::Constructed { tag, bits: scalar });
-                }
+                let word = self.construct_variant(dst, tag, payload)?;
                 self.store_root(dst, word)?;
                 self.retire_staged()?;
                 return Ok(());
@@ -175,27 +158,23 @@ impl BodyLowering<'_> {
                 self.store_root(dst, object)?;
                 (miss, [None; 2], None)
             }
-            EnumOp::Scalar { receiver, tag } => {
+            EnumOp::Scalar { receiver, tag } | EnumOp::Nested { receiver, tag, .. } => {
                 let miss =
                     (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
-                if miss.is_none()
-                    && let Some(payload) = self.flow.payload(receiver)
-                {
-                    let bits = self.builder.use_var(payload);
-                    return self.write_bits(dst, bits);
+                let bits = self.selected_payload(receiver, tag, miss)?;
+                if let EnumOp::Nested { child, .. } = op {
+                    let code = self.child_code(child, bits);
+                    // The emitted code must dominate every use of the fact.
+                    // A local miss can rejoin via Runtime. In a region it
+                    // leaves the entire expansion and cannot reach this SSA.
+                    let remember = (miss.is_none() || self.region.is_some()).then_some(dst);
+                    let word = self.unpack_code(remember, child, code);
+                    self.store_root(dst, word)?;
+                    (miss, [None; 2], None)
+                } else {
+                    self.write_bits(dst, bits)?;
+                    (miss, [None; 2], Some(dst))
                 }
-                let word = self.load_root(receiver)?;
-                // The selected ordinal has exactly one scalar payload.
-                if let Some(miss) = miss {
-                    let valid = self.has_tag(word, TagStorage::Immediate, tag);
-                    self.require(valid, miss);
-                }
-                let bits = self
-                    .builder
-                    .ins()
-                    .sshr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT));
-                self.write_bits(dst, bits)?;
-                (miss, [None; 2], Some(dst))
             }
         };
         if let Some(miss) = miss {
@@ -204,8 +183,118 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    fn construct_variant(
+        &mut self,
+        dst: u32,
+        tag: u16,
+        payload: EnumPayload,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let bits = match payload {
+            EnumPayload::Root(args) => return self.root_input(args, 0),
+            EnumPayload::Empty => None,
+            EnumPayload::Scalar(scalars) => {
+                Some(self.argument_bits(self.scalar_input(scalars, 0)?)?)
+            }
+            EnumPayload::Nested { args, child } => {
+                // Only an elided window can still use the original definition.
+                // A staged input may have been overwritten in its local home.
+                let src = args
+                    .deferred_roots(&self.flow.body.ssa.operands)
+                    .first()
+                    .copied();
+                let word = self.root_input(args, 0)?;
+                let code = self.pack_enum(child, src, word);
+                Some(self.child_rank(child, code))
+            }
+        };
+        self.flow
+            .enums
+            .insert(dst, EnumValue::Constructed { tag, bits });
+        let prefix = empty_variant(tag);
+        let Some(bits) = bits else {
+            return Ok(self.builder.ins().iconst(self.pointer, prefix));
+        };
+        // Both canonical scalars and dense child ranks fit the high 33 bits.
+        let high = self
+            .builder
+            .ins()
+            .ishl_imm_u(bits, i64::from(heap::PAYLOAD_SHIFT));
+        Ok(self
+            .builder
+            .ins()
+            .bor_imm_u(high, prefix | heap::HAS_PAYLOAD as i64))
+    }
+
+    fn selected_payload(
+        &mut self,
+        receiver: u32,
+        tag: u16,
+        miss: Option<ir::Block>,
+    ) -> Result<ir::Value, BackendCompileError> {
+        if miss.is_none() {
+            if let Some(payload) = self.flow.payload(receiver) {
+                return Ok(self.builder.use_var(payload));
+            }
+            match self.flow.enums.get(&receiver).copied() {
+                Some(EnumValue::Constructed {
+                    bits: Some(bits), ..
+                }) => return Ok(bits),
+                Some(EnumValue::Loaded { code, .. }) => {
+                    return Ok(self.builder.ins().iadd_imm_s(code, -1 - i64::from(tag)));
+                }
+                _ => {}
+            }
+        }
+        let word = self.load_root(receiver)?;
+        if let Some(miss) = miss {
+            let valid = self.has_tag(word, TagStorage::Immediate, tag);
+            self.require(valid, miss);
+        }
+        Ok(self
+            .builder
+            .ins()
+            .sshr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT)))
+    }
+
+    // Code zero denotes vacancy. Only a direct Char interval also contains
+    // a gap. Enclosing ranks are already dense, even at greater depths.
+    fn child_rank(&mut self, layout: PackedEnum, code: ir::Value) -> ir::Value {
+        let ordinal = self.builder.ins().iadd_imm_s(code, -1);
+        let Some(start) = layout.rank_gap() else {
+            return ordinal;
+        };
+        let after = self.builder.ins().icmp_imm_u(
+            IntCC::UnsignedGreaterThanOrEqual,
+            ordinal,
+            i64::from(start + SURROGATE_COUNT),
+        );
+        let shifted = self
+            .builder
+            .ins()
+            .iadd_imm_s(ordinal, -i64::from(SURROGATE_COUNT));
+        self.builder.ins().select(after, shifted, ordinal)
+    }
+
+    fn child_code(&mut self, layout: PackedEnum, rank: ir::Value) -> ir::Value {
+        let ordinal = if let Some(start) = layout.rank_gap() {
+            let after = self.builder.ins().icmp_imm_u(
+                IntCC::UnsignedGreaterThanOrEqual,
+                rank,
+                i64::from(start),
+            );
+            let shifted = self
+                .builder
+                .ins()
+                .iadd_imm_s(rank, i64::from(SURROGATE_COUNT));
+            self.builder.ins().select(after, shifted, rank)
+        } else {
+            rank
+        };
+        self.builder.ins().iadd_imm_s(ordinal, 1)
+    }
+
     // Only admitted 64-bit immediates reach packed storage. Empty variants
-    // have zero high bits, and Bool and Char payloads are unsigned.
+    // have zero high bits, and Bool, Char and nested ranks are unsigned.
     pub(super) fn pack_enum(
         &mut self,
         layout: PackedEnum,
@@ -271,9 +360,15 @@ impl BodyLowering<'_> {
         raw: ir::Value,
     ) -> ir::Value {
         let code = self.builder.ins().uextend(types::I64, raw);
-        self.flow
-            .enums
-            .insert(dst, EnumValue::Loaded { layout, code });
+        self.unpack_code(Some(dst), layout, code)
+    }
+
+    fn unpack_code(&mut self, dst: Option<u32>, layout: PackedEnum, code: ir::Value) -> ir::Value {
+        if let Some(dst) = dst {
+            self.flow
+                .enums
+                .insert(dst, EnumValue::Loaded { layout, code });
+        }
         let ordinal = self.builder.ins().iadd_imm_s(code, -1);
         let Some((index, domain)) = layout.payload() else {
             return self.inline_empty(ordinal);
@@ -284,12 +379,6 @@ impl BodyLowering<'_> {
             .builder
             .ins()
             .icmp_imm_u(IntCC::UnsignedLessThan, bits, span + 1);
-        // Keep the components across the caller's branch. Only the
-        // matching arm can consume bits. A material use still receives
-        // the complete immediate and needs no reconstruction at a poll.
-        let value = self.builder.declare_var(types::I64);
-        self.builder.def_var(value, bits);
-        self.flow.bind_payload(dst, value);
         let high = self
             .builder
             .ins()

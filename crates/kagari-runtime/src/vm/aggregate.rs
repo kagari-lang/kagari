@@ -15,7 +15,7 @@ use thiserror::Error;
 use crate::{
     code::{
         PreparedFunc,
-        aggregate::{AggregateSite, FieldTag, field_operand},
+        aggregate::{AggregateSite, DIRECT_PAYLOAD, FieldTag, NESTED_PAYLOAD, field_operand},
         reflection::{FieldSelection, ReflectedStruct},
     },
     heap::{GcError, GcHeap, GcSlot},
@@ -341,15 +341,6 @@ impl Execution<'_> {
             Opcode::EnumTag | Opcode::TestEnumVariant => AggregateSite::tag(instruction),
             _ => AggregateSite::field(instruction),
         };
-        let direct = direct_ordinal(instruction);
-        if let Some(expected) = direct
-            && instruction.opcode() == Opcode::GetEnumPayloadRef
-        {
-            // SAFETY: the verified payload read consumes its exact rooted enum.
-            unsafe { check_variant(self.heap, receiver, expected, direct) }?;
-            self.scratch.refs[ref_base + dst] = receiver;
-            return Ok(());
-        }
         // SAFETY: the verifier checks a live exact-type receiver bank slot;
         // checked ingress, moves, construction and tracing preserve ownership.
         // No safepoint separates the tag check, tail load, and result write.
@@ -363,11 +354,13 @@ impl Execution<'_> {
                 }
             }
             AggregateSite::EnumTag { .. } | AggregateSite::TestVariant { .. } => {
+                let direct = direct_ordinal(instruction);
                 self.scratch.scalars[scalar_base + dst] =
                     unsafe { enum_tag_bits(self.heap, receiver, site, direct) }?;
             }
             AggregateSite::Construct { .. }
             | AggregateSite::InlineEnum { .. }
+            | AggregateSite::NestedEnum { .. }
             | AggregateSite::DirectRef
             | AggregateSite::BoxEdge { .. }
             | AggregateSite::RangeBound { .. } => {
@@ -445,7 +438,7 @@ impl Execution<'_> {
     }
 }
 
-/// The linker has replaced the original enum payload position by a marker.
+/// On tag observations C is zero or one plus the direct variant ordinal.
 #[inline]
 fn direct_ordinal(instruction: &PreparedInstruction) -> Option<u16> {
     instruction.flags_c().checked_sub(1).map(u16::from)
@@ -668,6 +661,13 @@ impl Registers<'_> {
     ) -> bool {
         let value = match body.aggregate_site(instruction.extension().bits()) {
             AggregateSite::DirectRef if !needs_host_checks => self.refs[instruction.a() as usize],
+            AggregateSite::NestedEnum { tag, child } if !needs_host_checks => {
+                let input = self.refs[instruction.a() as usize];
+                let Some(value) = GcSlot::nested_enum(tag, child, input) else {
+                    return false;
+                };
+                value
+            }
             AggregateSite::InlineEnum { tag, payload } => {
                 let bits = payload.then(|| self.scalars[instruction.b() as usize]);
                 let Some(value) = GcSlot::inline_enum(tag, bits) else {
@@ -679,6 +679,43 @@ impl Registers<'_> {
         };
         publish_tail(self.refs, body.local_refs, instruction.c() as usize, value);
         true
+    }
+
+    /// Read a reference without an object tail. Publish only the logical
+    /// child, after checking the original tag even when both slots coincide.
+    #[inline]
+    pub(super) fn project_enum_ref(
+        &mut self,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+        heap: &GcHeap,
+    ) -> Result<(), Fault> {
+        let receiver = self.refs[instruction.a() as usize];
+        let value = match instruction.flags_c() {
+            DIRECT_PAYLOAD => {
+                let (tag, _) = field_operand(instruction);
+                // SAFETY: the exact verified receiver is rooted in this bank.
+                unsafe { check_variant(heap, receiver, tag, Some(tag)) }?;
+                receiver
+            }
+            NESTED_PAYLOAD => {
+                let AggregateSite::NestedEnum { tag, child } =
+                    body.aggregate_site(instruction.extension().bits())
+                else {
+                    unreachable!("linked nested payload");
+                };
+                let Some(value) = receiver.nested_payload(tag, child) else {
+                    // SAFETY: the rooted input still holds the original
+                    // variant. Preserve WrongEnumVariant on an inactive arm.
+                    unsafe { check_variant(heap, receiver, tag, None) }?;
+                    return Err(Fault::InvalidAggregateLayout);
+                };
+                value
+            }
+            _ => unreachable!("linked unboxed reference payload"),
+        };
+        self.refs[instruction.b() as usize] = value;
+        Ok(())
     }
 
     /// Non-allocating field transfers only. A failed tag or bounds check
@@ -708,13 +745,6 @@ impl Registers<'_> {
                 return false;
             };
             self.scalars[slot] = bits;
-            return true;
-        }
-        if instruction.opcode() == Opcode::GetEnumPayloadRef && instruction.flags_c() != 0 {
-            if parent.is_null() || parent.is_inline() {
-                return false;
-            }
-            self.refs[slot] = parent;
             return true;
         }
         let variant = (instruction.opcode() == Opcode::GetEnumPayloadRef).then_some(expected);

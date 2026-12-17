@@ -58,18 +58,23 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
     replays = 0
-    if name in ("flags", "fixed", "plain", "seating"):
+    if name in ("flags", "fixed", "niche", "plain", "seating"):
         # Only allocation crosses the Native boundary. At these aligned
         # capacities the entire owner charge is the header plus the tail.
         stride = 4 if name == "plain" else 1
         owners = 2 if name == "seating" else 1
         if f"JIT_HEAP,objects={owners},bytes={owners * (8 + n * stride)}," not in warm:
             raise SystemExit(f"{label} unexpected array storage\n{warm}")
-        if name in ("fixed", "seating"):
+        if name in ("fixed", "niche", "seating"):
             if "JIT_HELPER,ArrayRepeatRef,1" not in warm.splitlines():
                 raise SystemExit(f"{label} expected one repeat constructor\n{warm}")
-        if name != "fixed":
+        if name not in ("fixed", "niche"):
             expected_helpers = ["JIT_HELPER,CallNative,1"]
+    if name == "catalog":
+        # Each query visits the same ordered keys. Only the two arrays
+        # survive as heap objects. Every comparison still enters its leaf.
+        if not re.search(r"JIT_HEAP,objects=2,.*leaf=28750$", warm, re.MULTILINE):
+            raise SystemExit(f"{label} expected 28750 comparisons and two arrays\n{warm}")
     if name == "keys" and n > 0 and regions:
         # A failed reservation may replay only keys -> offset (wire 3,
         # PC 38). Every replay must reach offset's original MakeStruct.
@@ -234,6 +239,13 @@ def main():
         probe(worker, elements, "fixed", False, False, n=n, total=n, observed=0, expected=0)
         probe(worker, elements, "plain", True, True, n=n, total=n * (n - 1) // 2,
               observed=0, expected=0)
+
+        nested = compile_source(worker, SOURCE.with_name("jit-niche.kgr"), base)
+        for enabled in (True, False):
+            probe(worker, nested, "niche", enabled, enabled,
+                  n=10_000, total=20_000, observed=0, expected=0)
+            probe(worker, nested, "catalog", enabled, enabled,
+                  n=10_000, total=40_000, observed=0, expected=0)
 
         # Per row, 19 checks of the left seat, 9 of its neighbour and
         # 16 against the original reservation list after the trial.

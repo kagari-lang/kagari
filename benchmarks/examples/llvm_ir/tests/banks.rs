@@ -20,6 +20,7 @@ use kagari_exec::{
     native_bundle::symbol,
 };
 use kagari_source::source::SourceFile;
+use libloading::Library;
 use std::{ffi::c_void, mem, ptr};
 
 #[derive(Clone)]
@@ -440,48 +441,71 @@ fn effect_wire(verified: &VerifiedCompactProgram, name: &str) -> usize {
         .unwrap()
 }
 
+fn effect_entry(ir: &str, wire: usize) -> &str {
+    let (_, rest) = ir
+        .split_once(&format!("define i32 @{}(", symbol(wire as u32)))
+        .unwrap();
+    rest.split_once("\n}").unwrap().0
+}
+
 #[test]
 fn offline_scalar_enum_constructors_remain_selected() {
     let cancel = CancellationToken::default();
     let verified = stripped(EFFECTS, &cancel);
     let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
     let module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
-    for name in ["wrap", "code", "retain"] {
+    for name in ["wrap", "code", "retain", "paint", "seal"] {
         let wire = effect_wire(&verified, name);
         let body = bodies[wire].as_ref().unwrap();
-        let pc = body
+        let (pc, payload) = body
             .blocks
             .iter()
             .flat_map(|block| &block.instructions)
             .find_map(|op| match op {
                 JitInstruction::Enum {
                     pc,
-                    operation:
-                        EnumOp::Construct {
-                            payload: EnumPayload::Scalar(_),
-                            ..
-                        },
+                    operation: EnumOp::Construct { payload, .. },
                     ..
-                } => Some(*pc),
+                } => Some((*pc, *payload)),
                 _ => None,
             })
             .unwrap();
         assert!(module.selected[wire], "{name}");
-        // The framed constructor must still retire the outgoing root
-        // window. The two standalone entries need no Runtime transfer.
-        let (_, rest) = module
-            .ir
-            .split_once(&format!("define i32 @{}(", symbol(wire as u32)))
-            .unwrap();
-        let (entry, _) = rest.split_once("\n}").unwrap();
-        assert_eq!(body.outgoing_refs != 0, name == "retain");
+        let nested = matches!(name, "paint" | "seal");
+        assert!(matches!(
+            (nested, payload),
+            (true, EnumPayload::Nested { .. }) | (false, EnumPayload::Scalar(_))
+        ));
+        // A framed constructor retires the outgoing root window. A leaf
+        // with deferred roots (paint) consumes the SSA input directly.
+        let framed = matches!(name, "retain" | "seal");
+        assert_eq!(body.outgoing_refs != 0, nested || framed);
+        let entry = effect_entry(&module.ir, wire);
         assert_eq!(
             entry.contains(&format!(
                 "call i32 %callbackeffect{pc}(ptr %runtime, i64 {pc})"
             )),
-            name == "retain"
+            framed,
+            "{name}"
         );
     }
+    let wire = effect_wire(&verified, "extract");
+    assert!(module.selected[wire]);
+    assert!(
+        bodies[wire]
+            .as_ref()
+            .unwrap()
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .any(|op| matches!(
+                op,
+                JitInstruction::Enum {
+                    operation: EnumOp::Nested { .. },
+                    ..
+                }
+            ))
+    );
 }
 
 #[test]
@@ -491,11 +515,7 @@ fn offline_packed_array_uses_the_declared_stride_without_a_constructor() {
     let wire = effect_wire(&verified, "replace");
     let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
     let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
-    let (_, rest) = module
-        .ir
-        .split_once(&format!("define i32 @{}(", symbol(wire as u32)))
-        .unwrap();
-    let (entry, _) = rest.split_once("\n}").unwrap();
+    let entry = effect_entry(&module.ir, wire);
     // Both elements use integer memory even though the argument and result
     // are roots. There is no Mark constructor in this stripped program.
     for (opcode, operation) in [
@@ -638,53 +658,159 @@ fn effects_renew_local_results_and_constructor_arguments() {
         assert_eq!((word >> heap::TAG_SHIFT) as u16, tag);
         assert_eq!((word as i64) >> heap::PAYLOAD_SHIFT, input as i64);
     }
-    let id = effect_wire(&verified, "replace");
-    let ops = verified.instructions(FunctionRef::new(id)).unwrap();
-    let at = |opcode| ops.iter().find(|op| op.opcode == opcode).unwrap();
-    let ret = at(Opcode::ReturnRef);
+    nested_arrays(&library, &verified, &bodies);
+    nested_window(&library, &verified, &bodies);
+}
+
+fn nested_arrays(library: &Library, verified: &VerifiedCompactProgram, bodies: &[Option<JitBody>]) {
+    let lookup = |name| {
+        let wire = effect_wire(verified, name);
+        let ops = verified.instructions(FunctionRef::new(wire)).unwrap();
+        let body = bodies[wire].as_ref().unwrap();
+        // SAFETY: each verified export has the Compact ABI and remains loaded.
+        let entry = unsafe {
+            *library
+                .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+                .unwrap()
+        };
+        (body, ops, entry)
+    };
+    let (extract_body, extract_ops, extract) = lookup("extract");
+    let end = (2 << heap::TAG_SHIFT) | heap::INLINE;
+    let project = |input: usize| {
+        let mut storage = Storage::new(extract_body);
+        storage.roots[0] = ptr::without_provenance_mut(input);
+        storage.roots[1] = ptr::without_provenance_mut(end);
+        // SAFETY: the verified arguments are a Layer and a fallback Mark.
+        let (status, out, pc) = unsafe { storage.run_leaf(extract) };
+        assert_eq!((status, out), (JIT_STATUS_OK, [UNTOUCHED; 4]));
+        let ret = extract_ops.iter().find(|op| op.start_pc == pc).unwrap();
+        assert_eq!(ret.opcode, Opcode::ReturnRef);
+        let Operands::A { a: result } = ret.operands else {
+            panic!("reference result")
+        };
+        storage.roots[result as usize].addr()
+    };
+    assert_eq!(project(heap::INLINE), end);
+    // Mark::Rune and Layer::Painted both occupy the second ordinal.
+    let present = |bits: usize| {
+        (bits << heap::PAYLOAD_SHIFT) | (1 << heap::TAG_SHIFT) | heap::INLINE | heap::HAS_PAYLOAD
+    };
+    for name in ["replace", "paint"] {
+        let (body, ops, entry) = lookup(name);
+        let at = |opcode| ops.iter().find(|op| op.opcode == opcode).unwrap();
+        let ret = at(Opcode::ReturnRef);
+        let Operands::A { a: result } = ret.operands else {
+            panic!("reference result")
+        };
+        // Direct Mark codes retain the Unicode gap. Nested ranks are dense
+        // even for the empty variant after Rune.
+        for (input, direct, rank, index) in [
+            (heap::INLINE, 1, 0, 1),
+            (present(0), 2, 1, 1),
+            (present(0xd7ff), 0xd801, 0xd800, 1),
+            (present(0xe000), 0xe002, 0xd801, 1),
+            (present(0x10ffff), 0x110001, 0x10f800, 1),
+            (end, 0x110002, 0x10f801, 1),
+            (end, 0x110002, 0x10f801, (1u64 << 32) + 1),
+        ] {
+            let mut items = Array::new(ArrayKind::U32, [1u32, 7, 2]);
+            let mut storage = Storage::new(body);
+            storage.roots[0] = ptr::from_mut(&mut items).cast();
+            storage.roots[1] = ptr::without_provenance_mut(input);
+            storage.scalars[0] = index;
+            // SAFETY: the initialized tail and canonical immediate stay live.
+            let (status, out, pc) = unsafe { storage.run_leaf(entry) };
+            let code = if name == "paint" {
+                rank as u32 + 2
+            } else {
+                direct
+            };
+            assert_eq!(items.elements, [1, code, 2]);
+            assert_eq!(out, [UNTOUCHED; 4]);
+            if index == 1 {
+                assert_eq!((status, pc), (JIT_STATUS_OK, ret.start_pc));
+                let word = storage.roots[result as usize].addr();
+                if name == "paint" {
+                    assert_eq!(word, present(rank));
+                    assert_eq!(project(word), input);
+                } else {
+                    assert_eq!(word, input);
+                }
+            } else {
+                assert_eq!(pc, usize::MAX);
+                assert_eq!(
+                    JitTrap::from_status(status),
+                    Some((
+                        JitTrap::ArrayIndexOutOfBounds,
+                        at(Opcode::ArrayGetRef).start_pc
+                    ))
+                );
+            }
+        }
+    }
+}
+
+fn nested_window(library: &Library, verified: &VerifiedCompactProgram, bodies: &[Option<JitBody>]) {
+    let wire = effect_wire(verified, "seal");
+    let ops = verified.instructions(FunctionRef::new(wire)).unwrap();
+    let constructor = |opcode| {
+        let op = ops.iter().find(|op| op.opcode == opcode).unwrap();
+        let Operands::Construct { ref_base, dst, .. } = op.operands else {
+            panic!("root constructor")
+        };
+        (op.start_pc, ref_base as usize, dst as usize)
+    };
+    let (paint, first, layer) = constructor(Opcode::MakeEnum);
+    let (seal, second, framed) = constructor(Opcode::MakeStruct);
+    let ret = ops
+        .iter()
+        .find(|op| op.opcode == Opcode::ReturnRef)
+        .unwrap();
     let Operands::A { a: result } = ret.operands else {
         panic!("reference result")
     };
-    // SAFETY: the verified export has the Compact ABI and remains loaded.
-    let replace = unsafe {
-        *library
-            .get::<JitEntryFn>(symbol(id as u32).as_bytes())
-            .unwrap()
+    let input = ptr::without_provenance_mut(heap::INLINE);
+    let nested =
+        ptr::without_provenance_mut(heap::INLINE | heap::HAS_PAYLOAD | (1 << heap::TAG_SHIFT));
+    let mut marker = 0u64;
+    let output = ptr::from_mut(&mut marker).cast();
+    let mut state = Invocation {
+        banks: JitBanks::default(),
+        current: Storage::new(bodies[wire].as_ref().unwrap()),
+        retired: Vec::new(),
+        replies: vec![
+            (paint, Reply::Root(layer, nested)),
+            (seal, Reply::Root(framed, output)),
+        ],
+        calls: Vec::new(),
+        fail: false,
     };
-    let rune = |bits: usize| {
-        (bits << heap::PAYLOAD_SHIFT) | (1 << heap::TAG_SHIFT) | heap::INLINE | heap::HAS_PAYLOAD
+    state.current.roots[0] = input;
+    state.refresh();
+    let mut ctx = JitVmCtx::new(
+        ptr::from_mut(&mut state).cast(),
+        unexpected_effect,
+        unexpected_call,
+        effect,
+    );
+    let mut out = [UNTOUCHED; 4];
+    // SAFETY: the verified entry passes Mark::Empty and Layer::Painted(Empty)
+    // through the two live windows. The opaque result is only moved.
+    let status = unsafe {
+        let entry = library
+            .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+            .unwrap();
+        entry(&mut ctx, state.banks.scalars, out.as_mut_ptr())
     };
-    let end = (2 << heap::TAG_SHIFT) | heap::INLINE;
-    for (input, code, index) in [
-        (heap::INLINE, 1, 1),
-        (rune(0), 2, 1),
-        (rune(0x10ffff), 0x110001, 1),
-        (end, 0x110002, 1),
-        (end, 0x110002, (1u64 << 32) + 1),
-    ] {
-        let mut items = Array::new(ArrayKind::U32, [1u32, 7, 2]);
-        let mut storage = Storage::new(bodies[id].as_ref().unwrap());
-        storage.roots[0] = ptr::from_mut(&mut items).cast();
-        storage.roots[1] = ptr::without_provenance_mut(input);
-        storage.scalars[0] = index;
-        // SAFETY: the initialized tail and canonical immediate stay live.
-        let (status, out, pc) = unsafe { storage.run_leaf(replace) };
-        assert_eq!(items.elements, [1, code, 2]);
-        assert_eq!(out, [UNTOUCHED; 4]);
-        if index == 1 {
-            assert_eq!((status, pc), (JIT_STATUS_OK, ret.start_pc));
-            assert_eq!(storage.roots[result as usize].addr(), input);
-        } else {
-            assert_eq!(pc, usize::MAX);
-            assert_eq!(
-                JitTrap::from_status(status),
-                Some((
-                    JitTrap::ArrayIndexOutOfBounds,
-                    at(Opcode::ArrayGetRef).start_pc
-                ))
-            );
-        }
-    }
+    assert_eq!(
+        (status, out, ctx.return_pc),
+        (JIT_STATUS_OK, [UNTOUCHED; 4], ret.start_pc)
+    );
+    assert_eq!(state.calls, [paint, seal]);
+    assert_eq!(state.retired[0].roots[first], input);
+    assert_eq!(state.retired[1].roots[second], nested);
+    assert_eq!(state.current.roots[result as usize], output);
 }
 
 #[test]

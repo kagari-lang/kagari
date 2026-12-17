@@ -697,6 +697,13 @@ impl Execution<'_> {
                     Dispatch::ReuseScalarField if substitute && frame.image == 0 => {
                         copy_field!(instruction);
                     }
+                    Word(Opcode::GetEnumPayloadRef) if instruction.flags_c() != 0 => {
+                        if let Err(fault) = registers.project_enum_ref(body, instruction, self.heap)
+                        {
+                            self.publish_pc(pc);
+                            return Err(fault);
+                        }
+                    }
                     Dispatch::ReuseScalarField
                     | Word(
                         Opcode::GetStructFieldScalar

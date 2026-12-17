@@ -5,11 +5,14 @@ use kagari_bytecode::{
 };
 use kagari_exec::abi::representation::SlotType;
 
-use crate::code::{LinkError, aggregate::AggregateSite};
+use crate::{
+    code::{LinkError, aggregate::AggregateSite},
+    vm::scratch::Registers,
+};
 
 use super::{
     Argument, BuiltinType, CallFrame, CancellationToken, Execution, Fault, FaultOrigin,
-    FunctionRef, GcError, GcHeap, Opcode, Operands, RuntimeLimits, Scratch, SharedProgram,
+    FunctionRef, GcError, GcHeap, GcSlot, Opcode, Operands, RuntimeLimits, Scratch, SharedProgram,
     StagedProgram, Ty, TypedRoot, Value, VerifiedCompactProgram, Vm, add_body, assert_idle,
     compile, compile_as, compile_draft, compile_with_level, emit, parameter, verify, wire_draft,
 };
@@ -416,12 +419,11 @@ fn verified_enum_tag_reads_ordinal_and_wrong_variant_payload_traps_before_readin
     ));
 }
 
-#[test]
-fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
-    let cancel = CancellationToken::default();
-    let product = compile(AGGREGATES);
-    let make = wire_body(&product, "lookup");
-    let read = wire_body(&product, "unwrap_lookup");
+fn unguarded_projection(
+    product: VerifiedCompactProgram,
+    make: FunctionRef,
+    read: FunctionRef,
+) -> (VerifiedCompactProgram, FunctionRef, usize) {
     let mut edited = product.program().clone();
     let ty = edited.functions[make.index()].signature.result.clone();
     let site = product
@@ -475,9 +477,113 @@ fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
         },
     );
     emit(probe, Opcode::ReturnScalar, Operands::A { a: 0 });
+    (verify(edited), FunctionRef::new(ordinal), pc)
+}
 
-    let image = StagedProgram::link(verify(edited), &cancel).unwrap().image;
-    let ordinal = FunctionRef::new(ordinal);
+#[test]
+fn nested_projection_preserves_the_child_and_faults_before_publication() {
+    let cancel = CancellationToken::default();
+    let product = compile(include_str!(
+        "../../../tests/fixtures/compact-kernel-enum-segment.kgr"
+    ));
+    let make = wire_body(&product, "nest");
+    let read = wire_body(&product, "peel");
+    let (product, ordinal, pc) = unguarded_projection(product, make, read);
+    let image = StagedProgram::link(product, &cancel).unwrap().image;
+    let mut vm = Vm::dedicated(image, RuntimeLimits::default());
+    for (ch, rank) in [(0xd7ff, 0xd800), (0xe000, 0xd801)] {
+        let Value::Ref(outer) = vm
+            .run(make, &[Argument::Scalar(1), Argument::Scalar(ch)], &cancel)
+            .unwrap()
+        else {
+            panic!("expected nested value")
+        };
+        if cfg!(target_pointer_width = "64") {
+            assert_eq!(
+                vm.heap.root_slot(outer.root()).unwrap(),
+                GcSlot::inline_enum(1, Some(rank)).unwrap()
+            );
+        }
+        // SAFETY: the published outer root is the only owner across collection.
+        unsafe { vm.heap.collect(&[]) }.unwrap();
+        let Value::Ref(inner) = vm.run(read, &[Argument::Ref(&outer)], &cancel).unwrap() else {
+            panic!("expected logical child")
+        };
+        let slot = vm.heap.root_slot(inner.root()).unwrap();
+        // SAFETY: the returned root protects the child in both word sizes.
+        unsafe {
+            assert_eq!(vm.heap.layout_tag(slot).unwrap(), 1);
+            assert_eq!(vm.heap.value_scalars(slot, &mut 0).unwrap(), &[ch]);
+        }
+    }
+    if cfg!(target_pointer_width = "64") {
+        assert_eq!(vm.heap.live_bytes(), 0);
+        assert_eq!(vm.dedicated.as_ref().unwrap().general_enum_effects, 0);
+        // A pending Host check must leave the staged root intact. On
+        // success, the first empty child becomes an occupied rank of zero.
+        let body = vm.active.function(make).unwrap();
+        let op = body
+            .packed_instructions()
+            .find(|op| {
+                op.opcode() == Opcode::MakeEnum
+                    && matches!(
+                        body.aggregate_site(op.extension().bits()),
+                        AggregateSite::NestedEnum { .. }
+                    )
+            })
+            .unwrap();
+        let [refs, scalars] = body.bank_extents;
+        let mut window = Registers {
+            refs: &mut vec![GcSlot::NULL; refs],
+            scalars: &mut vec![0; scalars],
+        };
+        let child = GcSlot::inline_enum(0, None).unwrap();
+        window.refs[op.a() as usize] = child;
+        assert!(!window.try_make_enum(body, &op, true));
+        assert_eq!(window.refs[op.a() as usize], child);
+        assert!(window.refs[op.c() as usize].is_null());
+        assert!(window.try_make_enum(body, &op, false));
+        assert_eq!(
+            window.refs[op.c() as usize],
+            GcSlot::inline_enum(1, Some(0)).unwrap()
+        );
+        assert!(
+            window.refs[body.local_refs..]
+                .iter()
+                .all(|slot| slot.is_null())
+        );
+    }
+    let Value::Ref(empty) = vm
+        .run(make, &[Argument::Scalar(0), Argument::Scalar(0)], &cancel)
+        .unwrap()
+    else {
+        panic!("expected empty outer variant")
+    };
+    let banks = vm.active.function(ordinal).unwrap().bank_extents;
+    vm.with_execution(banks, &cancel, |exec| {
+        exec.enter(ordinal, &[Argument::Ref(&empty)]).unwrap();
+        let mut origin = FaultOrigin::Instruction;
+        assert!(matches!(
+            exec.run_loop(&mut origin),
+            Err(Fault::WrongEnumVariant {
+                expected: 1,
+                actual: 2
+            })
+        ));
+        assert_eq!(exec.location(origin).unwrap().pc, pc);
+        assert!(exec.scratch.refs[1].is_null());
+    });
+    assert_idle(vm.dedicated.as_deref().unwrap());
+}
+
+#[test]
+fn single_struct_variant_keeps_its_ordinal_identity_and_physical_quota() {
+    let cancel = CancellationToken::default();
+    let product = compile(AGGREGATES);
+    let make = wire_body(&product, "lookup");
+    let read = wire_body(&product, "unwrap_lookup");
+    let (product, ordinal, pc) = unguarded_projection(product, make, read);
+    let image = StagedProgram::link(product, &cancel).unwrap().image;
     let mut vm = Vm::dedicated(image.clone(), RuntimeLimits::default());
     let Value::Ref(empty) = vm.run(make, &[Argument::Scalar(0)], &cancel).unwrap() else {
         panic!()

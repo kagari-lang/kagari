@@ -1539,6 +1539,103 @@ control and the live-byte distinction for the next layouts. Nested
 spare codes, persistent wide groups, fields, cells, captures, parked
 state, retained-live accounting, non-host coverage and CI remain open.
 
+#### VL4. Nested domain reuse (2026-12-17)
+
+The first fixed-array layout has one interval per
+declaration, but a nested scalar enum still entered a persistent object as
+a managed payload. For `Some(Some(false))`, a child immediate cannot
+serve as a direct object and the outer wrapper had to be allocated.
+Use the same [Swift single-payload](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeLayout.rst#L155-L188)
+principle above. Kagari must also keep checked payload projections,
+vacancy, the managed register bank and a full ordinary outer tag.
+
+Give each legal child state its zero-based ordinal in declaration
+order. Remove the child's vacancy and the Unicode surrogate interval.
+An outer immediate with a child uses its normal tag, payload-presence
+bit and the ordinal. Check the outer tag before rebuilding the child.
+Its stored codes reserve zero exactly once. Thus `Option<Option<bool>>`
+distinguishes the two booleans, inner absence, outer absence and an
+uninitialized slot. The ordinal is a property of the verified child
+application. It is never a guessed pointer tag or a spare integer.
+An equal parent and child bit pattern is possible and supplies no
+object identity for DTO ancestry. Preserve logical semantic depth.
+
+Resolve single-payload declarations by following their one relevant
+field, independent of declaration order. Collapse known wrappers to
+a count of additional empty cases and at most one type parameter.
+Unresolved recursive declarations, inadequate width, additional
+payloads and unsupported leaf domains retain their checked carrier.
+The verified application supplies the child codec to projection and
+construction through leased aggregate sites and NativeSsa. No new
+Compact operand, heap header or per-value side table. All-empty
+Ordering uses the tag itself as the ordinal in the linked string leaf.
+Drop its single-edge reservation and miss path. Other reference
+variants and 32-bit execution keep the previous checked carrier.
+
+**First screen.** Compare cb1f58146 and the first Rust handler on the
+fixed-array machine and protocol above. Compile
+[jit-niche.kgr](../benchmarks/tests/fixtures/jit-niche.kgr) once with
+the baseline. Verify each fresh process on those bytes. At n = 10,000,
+`niche` sums to 20,000 and `catalog` to 40,000. Use 393,216 and 32,768
+byte limits respectively for constrained runs, allowing both versions
+to hold their live values. Use the diagnostic build only for counts.
+
+| Work, per invocation | Baseline → new | JIT relative, normal / off / constrained | VM relative, normal / constrained |
+| --- | --- | --- | --- |
+| Nested flags | 7,501 → 1 object, 200,008 → 10,008 B | .558 / .555 / .553 | .972 / .969 |
+| UTF-8 catalog search | 28,752 → 2 objects, 460,256 → 256 B | .683 / .688 / .703 | 1.074 / 1.098 |
+
+Every lookup batch kept 28,750 comparison leaf calls. Default JIT
+image text fell from 62,988 to 62,024 B, planning 104→107 µs,
+compilation 32.18→29.79 ms, process peak RSS 48.2→48.1 MiB.
+Source preparation was 1.001 of baseline, VM verification 13.42→13.29 ms,
+link 2.37→2.34 ms. The existing fixed array took 1.015 JIT and .994 VM,
+seating took 1.035 off and .981 VM. Two costs remain visible.
+
+* The VM now leaves the ARM64 segment on a nested projection or
+  constructor. Compare a direct implementation with the Rust handler,
+  preserving the operand validation, original PC and staged-root commit.
+* The fastest handwritten control (`speed --niche --latch`, 18.02 µs)
+  still beats the JIT (34.6 µs). It includes initialization, the same
+  one-byte store and load, decrement, reverse bounds and sum faults
+  (PC 50, 53, 100), omits allocation as above and uses one arithmetic
+  state selection. The emitted code still constructs a managed word
+  across a join. It tests the same outer case three times on some
+  paths. Source lowering merges all failures before each next arm,
+  losing the branch-specific knowledge before MIR simplification.
+  Measure these separately before drawing a backend conclusion.
+
+**ARM64 correction.** Reuse the sorted local storage sites, already
+needed for packed array access. A root local has one exact type. An
+enum uses the child codec and the two spare bytes of the same 16 B
+record for the outer tag. A one-based site ID shares the prepared
+extension with existing aggregate IDs under the verified word limit.
+No per-instruction growth. The array codec and nested operations now
+share ordinal validation. Only the nested boundary closes or reopens
+the surrogate gap. Test the tag before writing the destination, retire
+the sole outgoing root after publication and stop before the operation
+on a pending Host check. Multi-root windows and portable execution keep
+the Rust handler. No summary or inline choice enters this decision.
+
+Repeating the comparison on the same stripped bytes resolved the VM
+regression. Nested VM took .741 (.731–.759) and .747 constrained,
+catalog VM .912 (.907–.918) and .934 constrained. Fixed and seating
+VM took .992 and .977. VM verification took 13.18→13.19 ms, link
+2.34→2.42 ms and process peak RSS 44.9→45.2 MiB for nested flags.
+JIT took .555 and .698 for flags and catalog, seating off 1.021.
+The repeated source match checks are still present.
+
+The 131-route diagnostic includes the allocation and comparison
+counts with summaries and regions disabled together and enabled.
+Focused tests exercise ARM64 and portable commits, wrong variant PC,
+GC, Native reconstruction and output, the 32 B full-heap comparison,
+SDK source and stripped conversion, deferred and staged CLIF inputs,
+and LLVM offline and actual linked paths. The Unicode witnesses cover
+both sides of the surrogate gap and trailing empty variants. Use the
+existing history checks for the unchanged lease boundary. The 32-bit
+fallback, full CI matrix and wide persistent groups remain outside
+this evidence.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

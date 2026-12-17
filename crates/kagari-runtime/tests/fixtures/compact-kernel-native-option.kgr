@@ -67,7 +67,15 @@ pub fn roundtrip() -> i32 {
     }
 }
 
+native fn project_flag(value: Option<Option<bool>>) -> Option<Option<Option<bool>>>;
+
 pub fn projected() -> Option<String> {
+    match project_flag(Some(Some(true))) {
+        Some(Some(Some(true))) => {},
+        _ => {
+            return None;
+        },
+    };
     val batch = Batch::Items([3u16, 8u16], Metadata { secret: 5 });
     project_text(maybe_text(true), maybe_number(1), batch)
 }

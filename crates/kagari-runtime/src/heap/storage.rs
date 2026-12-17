@@ -262,22 +262,6 @@ impl GcHeap {
         slot.map(GcPtr::uninitialized)
     }
 
-    /// Return a fieldless variant as a root word, optionally inside a
-    /// one-edge box. Only a fresh box needs page space or an allocation poll.
-    pub(crate) fn try_enum_leaf(&mut self, tag: u16, wrapper: Option<u16>) -> Option<*mut u8> {
-        let value = GcSlot::inline_enum(tag, None)?;
-        let Some(outer) = wrapper else {
-            // Like any immediate in the root bank, this word is never dereferenced.
-            return Some(value.0.raw.cast());
-        };
-        let layout = ObjectLayout::new(1, 0).ok()?;
-        let ptr = self.reserve_existing(Classes::class_for(layout.complete())?)?;
-        // SAFETY: this exclusive slot fits the exact one-edge layout. The
-        // immediate carries no heap pointer. Publication precedes any transfer.
-        unsafe { ptr.initialize(layout, outer, &[value], &[], false) };
-        Some(GcSlot::from_ptr(ptr).0.raw.cast())
-    }
-
     // Keep weak registration and its lease out of ordinary allocations.
     #[inline(never)]
     fn reserve_closure(&mut self, request: usize, owner: &Arc<CodeLease>) -> Option<GcPtr> {
@@ -470,6 +454,12 @@ impl GcSlot {
         }))
     }
 
+    /// Immediate result for the noncollecting Native leaf ABI. This word
+    /// occupies a root slot and must never be dereferenced.
+    pub(crate) fn inline_leaf(tag: u16, bits: Option<u64>) -> Option<*mut u8> {
+        Some(Self::inline_enum(tag, bits)?.0.raw.cast())
+    }
+
     pub(crate) fn is_inline(self) -> bool {
         cfg!(target_pointer_width = "64") && self.0.raw.addr() & INLINE != 0
     }
@@ -485,6 +475,24 @@ impl GcSlot {
     pub(crate) fn to_packed(self, layout: PackedEnum) -> Option<u64> {
         let (tag, payload) = self.inline_parts()?;
         layout.encode(tag, payload)
+    }
+
+    /// Compose a verified nested variant while preserving its logical root input.
+    #[inline]
+    pub(crate) fn nested_enum(tag: u16, child: PackedEnum, value: Self) -> Option<Self> {
+        let (inner, payload) = value.inline_parts()?;
+        Self::inline_enum(tag, Some(child.rank(inner, payload)?))
+    }
+
+    /// Check the active outer case before interpreting its dense child ordinal.
+    #[inline]
+    pub(crate) fn nested_payload(self, tag: u16, child: PackedEnum) -> Option<Self> {
+        let (actual, bits) = self.inline_parts()?;
+        if actual != tag {
+            return None;
+        }
+        let (inner, payload) = child.unrank(bits?)?;
+        Self::inline_enum(inner, payload)
     }
 
     pub(super) fn inline_parts(self) -> Option<(u16, Option<u64>)> {

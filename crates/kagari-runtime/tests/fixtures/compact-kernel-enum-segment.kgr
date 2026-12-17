@@ -43,3 +43,27 @@ fn rune(items: [Sample<char>], read: u64, write: u64, next: Sample<char>) -> Sam
     items[write] = next;
     previous
 }
+
+fn layers(items: [Sample<Sample<char>>], i: u64, j: u64, next: Sample<Sample<char>>) -> Sample<
+    Sample<char>
+> {
+    val previous = items[i];
+    items[j] = next;
+    previous
+}
+
+fn nest(found: bool, value: char) -> Sample<Sample<char>> {
+    if found {
+        Sample::Value(Sample::Value(value))
+    } else {
+        Sample::Expired
+    }
+}
+
+fn peel(value: Sample<Sample<char>>) -> Sample<char> {
+    match value {
+        Sample::Value(child) => child,
+        Sample::Missing => Sample::Missing,
+        Sample::Expired => Sample::Expired,
+    }
+}

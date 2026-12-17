@@ -3,7 +3,7 @@
 //! commit in order and retain the exact source of a terminal failure.
 use super::{
     BodyLowering, Captures, Root,
-    flow::{Edge, Flow},
+    flow::{Edge, EnumValue, Flow},
 };
 use crate::{
     internal_error,
@@ -18,6 +18,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::guards::VariantBranch, diagnostic::BackendCompileError};
 use kagari_exec::{
     abi::representation::ValueType,
+    heap,
     jit::{DirectCall, JitInstruction, JitSlot, ScalarTerminator},
     layout::transport::ScalarGroup,
 };
@@ -498,6 +499,7 @@ impl<'a> BodyLowering<'a> {
                 debug_assert_eq!(region.writes.len(), scope.prefix);
             }
             if let ScalarTerminator::Return { value, .. } = block.terminator {
+                let mut join = scope.join;
                 match (scope.destination, value) {
                     (Destination::Unit, JitSlot::Empty) => {}
                     (Destination::Scalar(ty, var), JitSlot::Scalar(src)) => {
@@ -522,30 +524,40 @@ impl<'a> BodyLowering<'a> {
                     (Destination::Root(_, var), JitSlot::Root(src)) => {
                         let value = self.load_root(src)?;
                         self.builder.def_var(var, value);
+                        if let Some(branch) = &scope.branch {
+                            let tag = self.operation_plan().summary.returned_variants[&src];
+                            let bits = self.returned_bits(src, value);
+                            self.builder.def_var(branch.payload, bits);
+                            if tag != branch.test.tag {
+                                join = branch.unmatched;
+                            }
+                        }
                     }
                     _ => return Err(internal_error("mismatched expanded return slot")),
                 }
-                let join = match (&scope.branch, value) {
-                    (Some(branch), JitSlot::Root(src)) => {
-                        let variant = self.operation_plan().summary.returned_variants[&src];
-                        let bits = match variant.payload {
-                            Some(id) => self.read_bits(id)?,
-                            None => self.builder.ins().iconst(types::I64, 0),
-                        };
-                        self.builder.def_var(branch.payload, bits);
-                        if variant.tag == branch.test.tag {
-                            scope.join
-                        } else {
-                            branch.unmatched
-                        }
-                    }
-                    _ => scope.join,
-                };
                 self.builder.ins().jump(join, &[]);
             } else {
                 self.terminator(index, &block.terminator, cancel)?;
             }
         }
         Ok(None)
+    }
+
+    // Only exact immediate constructors reach these edges. The tag, not
+    // the bits, decides which arm can consume even a zero-valued payload.
+    fn returned_bits(&mut self, src: u32, word: ir::Value) -> ir::Value {
+        match self.flow.enums.get(&src).copied() {
+            Some(EnumValue::Constructed {
+                bits: Some(bits), ..
+            }) => bits,
+            Some(EnumValue::Constructed { bits: None, .. }) => {
+                self.builder.ins().iconst(types::I64, 0)
+            }
+            // A dominating constructor may appear later in emission order.
+            _ => self
+                .builder
+                .ins()
+                .sshr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT)),
+        }
     }
 }

@@ -358,8 +358,15 @@ always permits an immediate for a verified empty variant. A scalar payload
 also fits when every variant is empty or carries one Unit, bool, char or integer
 field up to 32 bits. For example, neither `Some(-1_i32)` nor `None` needs a
 wrapper, allocation poll or GC charge. In `Option<String>` only `Some` needs
-a box with a traced edge. In `Some(None)` the outer box holds the inner
-immediate in its reference tail. Null never means `None`.
+a box with a traced edge. If the only nonempty variant contains one
+[compact enum](../../crates/kagari-exec/src/layout/storage.rs), it can
+store that child's zero-based ordinal in the existing payload bits.
+The ordinal counts only legal child values, skipping vacancies and
+Unicode surrogates. A projection checks the outer tag and recovers
+the child's own immediate. In `Option<Option<bool>>` the three present
+payloads have ordinals 0, 1 and 2, including `Some(None)` at 2.
+An unsupported child such as `Option<String>` still needs the outer
+box even for `Some(None)`. Null never means `None`.
 
 If exactly one variant has a payload and its ordinal is below 255,
 the same 64-bit slot can carry a single script struct, array or
@@ -367,9 +374,11 @@ installed array-backed Buffer directly. For example, `Missing | Found(Node) | Ex
 uses two distinct immediates and the original Node pointer. The
 [linked layout](../../crates/kagari-runtime/src/code/aggregate.rs)
 selects this per concrete application and checks it across publication.
-The linked read's C byte holds the payload ordinal plus one, or zero
-for ordinary projection. The original field position is already
-resolved into a bank offset. Neither an array nor a struct header needs to identify
+A linked tag test's C byte holds the direct ordinal plus one or zero
+for ordinary tags. A payload read uses C to select ordinary, direct
+or nested projection. The extension identifies a field offset and tag
+or an installed storage site for the exact nested application.
+Neither an array nor a struct header needs to identify
 a variant. A wrong empty case fails before publishing a payload.
 Unwrapping preserves the same object and all its aliases. GC reaches
 the child directly. Host retention checks still traverse it. Other
@@ -396,8 +405,9 @@ All forms use the same verified Ref locals, calls, returns and parked
 slots. Cranelift effects use the same leased Runtime operations. A
 closed DTO schema without a linked layout uses the same classifier.
 A transparent enum counts toward DTO limits and forwards the ancestor
-chain to its child without inserting a duplicate physical node. A
-core Result has two payload variants, so `try_join` can still forward
+chain to its child without inserting a duplicate physical node. Equal
+immediate words have no object identity and cannot establish a cycle.
+A Core Result has two payload variants, so `try_join` can still forward
 an Err across success types using ordinary boxed or immediate reads.
 See [heap accounting](../spec/runtime.md#collection-pressure-and-failure).
 
@@ -527,8 +537,9 @@ String `cmp` and `partial_cmp` return the comparison outcome to the VM.
 The [aggregate linker](../../crates/kagari-runtime/src/code/aggregate.rs)
 resolves the three named, fieldless Core Ordering variants and any outer
 Option layout for the selected provider. Each comparison still reads the
-live text. The VM constructs the corresponding enum through its ordinary
-leaf path and roots it across wrapper allocation. No provider-owned handle
+live text. On 64-bit targets each Ordering tag is also its dense ordinal,
+so both comparison results are immediate. On narrower targets the VM
+roots the inner value across wrapper allocation. No provider-owned handle
 or string loan escapes. An interface conversion roots its receiver before
 allocating the box.
 
@@ -552,18 +563,21 @@ for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
 
 On 64-bit targets fixed arrays and Buffers whose enum elements have
-empty cases and at most one bool or char payload can store a
+empty cases and at most one bool, char or recursively compact enum
+payload can store a
 [compact code](../../crates/kagari-exec/src/layout/storage.rs).
 Its argument and result remain ordinary managed immediates. Choose
 the smallest unsigned 1, 2 or 4 byte stride that holds the complete
 domain and a vacancy. Zero is vacant. In declaration order each empty
 case takes one code starting at 1. The payload case takes the interval
-for its scalar bits, preserving invalid Unicode values as holes.
+for its scalar bits, preserving invalid Unicode values as holes for
+a direct char and using consecutive ordinals for a nested enum.
 For example, with `Some(bool)` before `None`, codes 1, 2 and 3 mean
 `Some(false)`, `Some(true)` and `None`. These tails have no GC edges.
 [Verification](../../crates/kagari-bytecode/src/verify.rs) derives one
 recipe per eligible public or private declaration. An application
-resolves its direct parameter in the verified type environment. No
+resolves its relevant parameter and any nested wrappers in the
+verified type environment. No
 constructor, provider import or source file is required. Publication
 compares recipes under declaration correspondence, including intervening
 images with no array operations. A leased body keeps its own linked

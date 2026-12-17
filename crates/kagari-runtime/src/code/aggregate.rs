@@ -22,7 +22,7 @@ use kagari_exec::{
     exec_types::named::correspondence::normalization::{
         DefinitionNormalization, NormalizeDefinitions,
     },
-    layout::{EnumVariantLayout, StructFieldLayout},
+    layout::{EnumVariantLayout, StructFieldLayout, storage::PackedEnum},
 };
 use kagari_types::{
     language::binding,
@@ -48,6 +48,10 @@ pub(crate) enum AggregateSite {
         tag: u16,
         payload: bool,
     },
+    NestedEnum {
+        tag: u16,
+        child: PackedEnum,
+    },
     DirectRef,
     BoxEdge {
         tag: u16,
@@ -72,6 +76,11 @@ pub(crate) enum FieldTag {
     Enum(u16),
     Tuple,
 }
+
+// On GetEnumPayloadRef the extension carries either the original expected
+// tag and field offset, or an index into the owning body's storage sites.
+pub(crate) const DIRECT_PAYLOAD: u8 = 1;
+pub(crate) const NESTED_PAYLOAD: u8 = 2;
 
 /// Linked field operands are independent of the module's layout numbering.
 #[inline]
@@ -151,7 +160,7 @@ pub(crate) struct NativeOptionLayout {
     pub(crate) storage: EnumStorage,
 }
 
-/// The checked fieldless variants, optionally inside a single-edge Some.
+/// The checked fieldless variants, optionally inside the checked Some variant.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NativeOrderingLayout {
     tags: [u16; 3],
@@ -159,6 +168,15 @@ pub(crate) struct NativeOrderingLayout {
 }
 
 impl NativeOrderingLayout {
+    /// Every Ordering variant is empty, so its dense ordinal is its tag.
+    pub(crate) fn immediate(self, order: Ordering) -> (u16, Option<u64>) {
+        let tag = self.tag(order);
+        match self.wrapper {
+            Some(outer) => (outer, Some(u64::from(tag))),
+            None => (tag, None),
+        }
+    }
+
     pub(crate) fn tag(self, order: Ordering) -> u16 {
         let [less, equal, greater] = self.tags;
         match order {
@@ -350,7 +368,12 @@ impl AggregateContracts {
         let (ordering, wrapper) = match result.kind() {
             TyKind::Enum(ty) if ty.declaration == binding::option_declaration() => {
                 let (layout, payload) = self.native_option(result)?;
-                if layout.payload_bank != SlotBank::Ref || layout.storage != EnumStorage::Boxed {
+                let valid_storage = if usize::BITS == 64 {
+                    layout.storage.nested_child(layout.some).is_some()
+                } else {
+                    layout.storage == EnumStorage::Boxed
+                };
+                if layout.payload_bank != SlotBank::Ref || !valid_storage {
                     return Err(NativeLinkFault::Mismatch);
                 }
                 (payload, Some(layout.some))
@@ -492,10 +515,9 @@ pub(super) struct ModuleAggregates {
 }
 
 impl ModuleAggregates {
-    /// After relocation the extension already holds the field's bank offset.
-    /// Reuse the primary C data byte for enum reads only. Zero selects ordinary
-    /// projection, including fields with an originally nonzero payload position.
-    /// A direct ordinal above 254 retains the boxed representation everywhere.
+    /// After relocation C is free. On payload reads it selects a projection;
+    /// tag tests still need the direct variant ordinal itself. Zero selects
+    /// the ordinary path even for an originally nonzero field position.
     pub(super) fn relocate_read(&self, words: &mut [CompactOp], operands: Operands) {
         if let Operands::AggregateRead { layout, member, .. } = operands
             && !matches!(member, AggregateMember::Field(_))
@@ -504,8 +526,13 @@ impl ModuleAggregates {
             let index = words.len() - 2;
             let primary = &mut words[index];
             let [op, a, b, _] = primary.to_le_bytes();
-            let marker = match self.enums[layout as usize].storage {
-                EnumStorage::Direct(ordinal) => ordinal + 1,
+            let storage = self.enums[layout as usize]
+                .storage
+                .for_root_bits(usize::BITS);
+            let marker = match (member, storage) {
+                (AggregateMember::Payload { .. }, EnumStorage::Direct(_)) => DIRECT_PAYLOAD,
+                (AggregateMember::Payload { .. }, EnumStorage::Nested { .. }) => NESTED_PAYLOAD,
+                (_, EnumStorage::Direct(ordinal)) => ordinal + 1,
                 _ => 0,
             };
             *primary = CompactOp::from_le_bytes([op, a, b, marker]);
@@ -536,6 +563,9 @@ impl ModuleAggregates {
                         let counts = plan.variants[variant as usize].counts;
                         match plan.storage.variant(tag, counts).for_root_bits(usize::BITS) {
                             EnumStorage::Direct(_) => AggregateSite::DirectRef,
+                            EnumStorage::Nested { tag, child } => {
+                                AggregateSite::NestedEnum { tag, child }
+                            }
                             EnumStorage::Scalar => AggregateSite::InlineEnum {
                                 tag,
                                 payload: counts[1] != 0,
@@ -557,11 +587,21 @@ impl ModuleAggregates {
                     AggregateMember::Field(field) => {
                         field_site(&self.structures[index], field, FieldTag::Struct)
                     }
-                    AggregateMember::Payload { variant, field } => field_site(
-                        &self.enums[index].variants[variant as usize],
-                        field,
-                        FieldTag::Enum(variant as u16),
-                    ),
+                    AggregateMember::Payload { variant, field } => {
+                        let plan = &self.enums[index];
+                        if let EnumStorage::Nested { tag, child } =
+                            plan.storage.for_root_bits(usize::BITS)
+                        {
+                            debug_assert_eq!((variant, field), (u32::from(tag), 0));
+                            AggregateSite::NestedEnum { tag, child }
+                        } else {
+                            field_site(
+                                &plan.variants[variant as usize],
+                                field,
+                                FieldTag::Enum(variant as u16),
+                            )
+                        }
+                    }
                     AggregateMember::Tag => AggregateSite::EnumTag {
                         variants: self.enums[index].variants.len(),
                     },

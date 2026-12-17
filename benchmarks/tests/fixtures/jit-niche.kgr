@@ -1,0 +1,63 @@
+use core::cmp::Ordering::{Less, Equal, Greater};
+
+use core::option::{Option, Some, None};
+
+pub fn niche(n: i32) -> i32 {
+    val buf: [Option<Option<bool>>] = [None; n as u64];
+    var i = 0;
+    while i < n {
+        val v: Option<Option<bool>> = if (i & 2) == 0 {
+            Some(Some((i & 1) != 0))
+        } else if (i & 1) == 0 {
+            Some(None)
+        } else {
+            None
+        };
+        buf[i as u64] = v;
+        i += 1;
+    }
+    var count = 0;
+    while i > 0 {
+        i -= 1;
+        count += match buf[i as u64] {
+            Some(Some(true)) => 3,
+            Some(Some(false)) => 1,
+            Some(None) => 4,
+            None => 0,
+        };
+    }
+    count
+}
+
+pub fn catalog(n: i32) -> i32 {
+    val names = ["Amélie", "Carlo", "Hana", "Lee", "Louise", "María", "Ravi", "夏"];
+    val queries = ["A", "Carlo", "Iris", "夏", "夏音", "Xavier", "Louise", "Felix"];
+    var i = 0;
+    var score = 0;
+    while i < n {
+        val query = queries[(i & 7) as u64];
+        var lo = 0;
+        var hi = 8;
+        while lo < hi {
+            val mid = (lo + hi) / 2;
+            match names[mid as u64].partial_cmp(query) {
+                Some(Less) => {
+                    lo = mid + 1;
+                },
+                Some(Equal) => {
+                    lo = mid;
+                    hi = mid;
+                },
+                Some(Greater) => {
+                    hi = mid;
+                },
+                None => {
+                    return -1;
+                },
+            }
+        }
+        score += lo;
+        i += 1;
+    }
+    score
+}

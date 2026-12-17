@@ -3,6 +3,7 @@ mod abi;
 mod access;
 mod banks;
 mod dispatch;
+mod enumeration;
 mod runtime;
 
 use crate::{invalid, plan::Convention};
@@ -17,8 +18,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        BlockParams, EnumOp, EnumPayload, Home, JitBody, JitInstruction, JitSlot, JitTrap,
-        JitVmCtx, JumpKind, PollSite, ScalarCondition, ScalarOperand, ScalarTerminator,
+        BlockParams, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx, JumpKind, PollSite,
+        ScalarCondition, ScalarOperand, ScalarTerminator,
     },
     operations::LoopPredicate,
 };
@@ -161,47 +162,8 @@ impl<'a> Function<'a> {
                 let ty = width(self.carrier(dst)?)?;
                 writeln!(self.ir, "  %v{dst} = add i{ty} 0, %v{src}").unwrap();
             }
-            JitInstruction::Enum {
-                pc,
-                dst,
-                operation:
-                    EnumOp::Construct {
-                        tag,
-                        payload: EnumPayload::Scalar(args),
-                    },
-            } => self.scalar_variant(pc, dst, tag, args, cancel)?,
-            JitInstruction::Enum {
-                dst,
-                operation:
-                    EnumOp::PairTag {
-                        receiver, expected, ..
-                    },
-                ..
-            } => self.pair_tag(dst, receiver, expected)?,
-            JitInstruction::Enum {
-                pc,
-                dst,
-                operation:
-                    EnumOp::PairPayload {
-                        offset,
-                        receiver,
-                        payload,
-                        tag,
-                    },
-            } => self.pair_payload(pc, dst, receiver, payload, tag, offset)?,
-            JitInstruction::Enum {
-                pc,
-                dst,
-                operation:
-                    EnumOp::GroupRoot {
-                        receiver,
-                        payload,
-                        tag,
-                    },
-            } => {
-                self.select_payload(pc, receiver, JitSlot::Root(payload), tag)?;
-                let value = self.load_root(payload)?;
-                self.define_root(dst, &value)?;
+            JitInstruction::Enum { pc, dst, operation } => {
+                self.enumeration(pc, dst, operation, cancel)?
             }
             JitInstruction::Numeric {
                 pc,

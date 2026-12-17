@@ -214,6 +214,7 @@ impl Guards {
             operation:
                 EnumOp::Scalar { .. }
                 | EnumOp::Direct { .. }
+                | EnumOp::Nested { .. }
                 | EnumOp::PairPayload { .. }
                 | EnumOp::GroupRoot { .. },
             ..
@@ -247,6 +248,7 @@ impl Guards {
                         operation:
                             EnumOp::Scalar { .. }
                             | EnumOp::Direct { .. }
+                            | EnumOp::Nested { .. }
                             | EnumOp::PairPayload { .. }
                             | EnumOp::GroupRoot { .. }
                             | EnumOp::Tag {
@@ -708,6 +710,7 @@ impl Guard {
     fn selects(self, op: EnumOp) -> bool {
         match op {
             EnumOp::Scalar { receiver, tag }
+            | EnumOp::Nested { receiver, tag, .. }
             | EnumOp::PairPayload { receiver, tag, .. }
             | EnumOp::GroupRoot { receiver, tag, .. } => {
                 self.subject == receiver && self.fact == Fact::Scalar(tag)

@@ -758,14 +758,15 @@ unsafe extern "C" fn native_leaf(
                 let layout = linked.result.ordering_leaf()?;
                 let roots = roots.cast::<GcSlot>();
                 // SAFETY: the sealed adapter takes exactly two rooted Strings.
-                // Neither input loan survives the noncollecting reservation.
+                // Both the bare and optional results are immediate.
                 let order = unsafe {
                     let left = e.heap.string(roots.read()).ok()?;
                     let right = e.heap.string(roots.add(1).read()).ok()?;
                     // A second batch requires Runtime's ordinary call boundary.
                     compare_utf8(left, right, || Err(())).ok()?
                 };
-                e.heap.try_enum_leaf(layout.tag(order), layout.wrapper)
+                let (tag, bits) = layout.immediate(order);
+                GcSlot::inline_leaf(tag, bits)
             }
             NativeInvoker::Guard(operation) => {
                 // SAFETY: this installed Unit operation takes one rooted

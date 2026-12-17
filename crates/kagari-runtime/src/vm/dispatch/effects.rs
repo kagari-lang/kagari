@@ -215,6 +215,12 @@ impl Execution<'_> {
                         self.reject_host_storage(&[edge])?;
                         edge
                     }
+                    AggregateSite::NestedEnum { tag, child } => {
+                        let edge = self.scratch.refs[r(instruction.a())];
+                        self.reject_host_storage(&[edge])?;
+                        GcSlot::nested_enum(tag, child, edge)
+                            .ok_or(Fault::InvalidAggregateLayout)?
+                    }
                     AggregateSite::BoxEdge { tag } => {
                         self.poll_tail([1, 0])?;
                         let edge = self.scratch.refs[r(instruction.a())];
@@ -239,6 +245,11 @@ impl Execution<'_> {
                     _ => unreachable!("linked construction site"),
                 };
                 self.publish_tail(frame, instruction.c(), slot);
+            }
+            Opcode::GetEnumPayloadRef if instruction.flags_c() != 0 => {
+                self.scratch
+                    .registers(frame)
+                    .project_enum_ref(body, instruction, self.heap)?;
             }
             Opcode::GetStructFieldScalar
             | Opcode::GetStructFieldRef

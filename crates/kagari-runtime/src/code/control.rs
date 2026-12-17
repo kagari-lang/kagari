@@ -5,7 +5,7 @@ use kagari_bytecode::{
     program::{CompactFunction, SwitchTable},
     verify::{KnownReceiver, ParkLiveness, effects::FieldReuse, iteration::Action},
     word::{
-        DecodedInstruction, Opcode, Operands,
+        CompactOp, DecodedInstruction, MAX_FUNCTION_WORDS, Opcode, Operands,
         read::{Dispatch, InstructionWords, PreparedInstruction},
     },
 };
@@ -14,27 +14,119 @@ use kagari_exec::{
     layout::storage::{ArrayStorage, PackedEnum},
     numeric_exec::payload::operation::ScalarOperation,
 };
-use std::mem::offset_of;
+use std::{collections::BTreeMap, mem::offset_of};
 
 use super::{
     ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
-    aggregate::AggregateSite, frame::FrameLayout, inline::InlineAction,
-    interfaces::InterfaceTables, numeric, poll,
+    aggregate::{AggregateSite, NESTED_PAYLOAD},
+    frame::FrameLayout,
+    inline::InlineAction,
+    interfaces::InterfaceTables,
+    numeric, poll,
 };
 
-/// Sorted by local. The segment and the portable loop share both the
-/// one-based index in each access record and the complete element layout.
+/// Each verified ref local has one type. A fixed array uses its element
+/// codec, a nested enum its child codec and the enclosing payload tag.
 #[repr(C)]
 #[derive(Debug)]
-pub(super) struct ArraySite {
-    pub(super) local: u32,
-    pub(super) storage: ArrayStorage,
+pub(super) struct StorageSite {
+    local: u16,
+    tag: u16,
+    storage: ArrayStorage,
 }
 
+// MakeEnum shares its extension with ordinary aggregate indices. The
+// verified function word bound leaves the high bit free for a storage ID.
+const NESTED: u32 = 1 << 31;
 const _: () = {
-    assert!(size_of::<ArraySite>() == 16);
-    assert!(offset_of!(ArraySite, storage) == 4);
+    assert!(MAX_FUNCTION_WORDS < NESTED as usize);
+    assert!(size_of::<StorageSite>() == 16);
+    assert!(offset_of!(StorageSite, tag) == 2);
+    assert!(offset_of!(StorageSite, storage) == 4);
 };
+
+#[derive(Default)]
+pub(super) struct StorageSites(BTreeMap<u32, (u16, ArrayStorage)>);
+
+impl StorageSites {
+    pub(super) fn array(&mut self, local: u32, layout: impl FnOnce() -> ArrayStorage) {
+        self.0.entry(local).or_insert_with(|| (0, layout()));
+    }
+
+    pub(super) fn aggregate(
+        &mut self,
+        operands: Operands,
+        site: AggregateSite,
+        sites: &mut Vec<AggregateSite>,
+    ) -> CompactOp {
+        let AggregateSite::NestedEnum { tag, child } = site else {
+            return site.prepare(sites);
+        };
+        let local = match operands {
+            Operands::Construct { dst, .. } => dst,
+            Operands::AggregateRead { receiver, .. } => receiver,
+            _ => unreachable!("nested enum storage"),
+        };
+        self.0.insert(local, (tag, child.into()));
+        CompactOp(NESTED)
+    }
+
+    pub(super) fn finish(self) -> Box<[StorageSite]> {
+        self.0
+            .into_iter()
+            .filter(|(_, (_, storage))| *storage != ArrayStorage::plain(ArrayKind::Ref))
+            .map(|(local, (tag, storage))| StorageSite {
+                local: u16::try_from(local).expect("verified ref lane"),
+                tag,
+                storage,
+            })
+            .collect()
+    }
+}
+
+impl StorageSite {
+    fn index(sites: &[Self], local: u32) -> Option<usize> {
+        sites
+            .binary_search_by_key(&local, |s| u32::from(s.local))
+            .ok()
+    }
+
+    /// One-based indices keep ordinary array accesses table-free. Nested
+    /// accesses always have a site, even when the child is fieldless.
+    fn bind(sites: &[Self], record: &mut PreparedInstruction) {
+        let (local, flag) = match record.opcode() {
+            Opcode::MakeEnum if record.extension().bits() == NESTED => (record.c(), NESTED),
+            Opcode::GetEnumPayloadRef if record.flags_c() == NESTED_PAYLOAD => (record.a(), NESTED),
+            Opcode::ArrayGetRef | Opcode::ArraySetRef => (record.a(), 0),
+            _ => return,
+        };
+        if let Some(site) = Self::index(sites, local) {
+            record.replace_action(
+                record.dispatch,
+                [record.a(), record.b(), record.c()],
+                flag | (site as u32 + 1),
+            );
+        } else {
+            assert_eq!(flag, 0, "missing nested storage");
+        }
+    }
+}
+
+#[inline]
+fn aggregate_site(
+    aggregates: &[AggregateSite],
+    storage: &[StorageSite],
+    index: u32,
+) -> AggregateSite {
+    if index & NESTED == 0 {
+        return aggregates[index as usize];
+    }
+    let site = &storage[((index & !NESTED) - 1) as usize];
+    AggregateSite::NestedEnum {
+        tag: site.tag,
+        child: site.storage.packed().expect("linked nested child"),
+    }
+}
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
 /// reverse table per instruction. Single-word bodies need no index at all.
@@ -232,7 +324,7 @@ impl Projection {
         facts: BodyFacts<'_>,
         frame: &FrameLayout,
         aggregate_sites: &[AggregateSite],
-        array_sites: &[ArraySite],
+        storage_sites: &[StorageSite],
         numeric_sites: &mut Vec<ScalarOperation>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
@@ -255,32 +347,25 @@ impl Projection {
                 records.push(record);
                 continue;
             }
+            StorageSite::bind(storage_sites, &mut record);
             if op.opcode == Opcode::MakeEnum {
                 // Only these shapes can retire every staged root without
                 // consulting the frame bounds inside a register segment.
-                match aggregate_sites[record.extension().bits() as usize] {
+                match aggregate_site(aggregate_sites, storage_sites, record.extension().bits()) {
                     AggregateSite::InlineEnum { tag, payload } if body.max_out_refs == 0 => {
                         record.specialize_inline_enum(tag, payload);
                     }
-                    AggregateSite::DirectRef
+                    AggregateSite::DirectRef | AggregateSite::NestedEnum { .. }
                         if body.max_out_refs == 1 && record.a() as usize == body.refs.len() =>
                     {
                         record.dispatch = Dispatch::EnumRef;
                     }
-                    AggregateSite::DirectRef | AggregateSite::InlineEnum { .. } => {
+                    AggregateSite::DirectRef
+                    | AggregateSite::NestedEnum { .. }
+                    | AggregateSite::InlineEnum { .. } => {
                         record.dispatch = Dispatch::EnumPortable;
                     }
                     _ => {}
-                }
-            } else if matches!(op.opcode, Opcode::ArrayGetRef | Opcode::ArraySetRef) {
-                // These ABC operations carry no wire extension. A zero
-                // payload keeps the ordinary managed edge path table-free.
-                if let Ok(site) = array_sites.binary_search_by_key(&record.a(), |s| s.local) {
-                    record.replace_action(
-                        record.dispatch,
-                        [record.a(), record.b(), record.c()],
-                        site as u32 + 1,
-                    );
                 }
             } else if op.opcode == Opcode::Switch {
                 let table = &body.switches[view.index() as usize];
@@ -348,7 +433,7 @@ impl Projection {
 }
 
 impl PreparedFunc {
-    /// Borrow the first record, module constants and linked array sites.
+    /// Borrow the first record, module constants and linked storage sites.
     /// A verified scalar load addresses the u64 at byte 8 of a 16-byte
     /// tagged entry. No pointer may outlive the current body loan.
     #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
@@ -356,17 +441,16 @@ impl PreparedFunc {
         (
             self.suffix(ExecPc(0)).as_ptr(),
             self.constants_ptr(),
-            self.array_sites.as_ptr().cast(),
+            self.storage_sites.as_ptr().cast(),
         )
     }
 
     /// Resolve the layout of an array constructor, including the temporary
     /// string array used by concatenation.
     pub(crate) fn array_storage(&self, dst: u32) -> ArrayStorage {
-        self.array_sites
-            .binary_search_by_key(&dst, |s| s.local)
+        StorageSite::index(&self.storage_sites, dst)
             .map_or(ArrayStorage::plain(ArrayKind::Ref), |i| {
-                self.array_sites[i].storage
+                self.storage_sites[i].storage
             })
     }
 
@@ -374,7 +458,13 @@ impl PreparedFunc {
     #[inline]
     pub(crate) fn array_packing(&self, op: &PreparedInstruction) -> Option<PackedEnum> {
         let site = op.extension().bits().checked_sub(1)?;
-        self.array_sites[site as usize].storage.packed()
+        self.storage_sites[site as usize].storage.packed()
+    }
+
+    /// Metadata for non-field aggregate operations.
+    #[inline]
+    pub(crate) fn aggregate_site(&self, index: u32) -> AggregateSite {
+        aggregate_site(&self.aggregate_sites, &self.storage_sites, index)
     }
 
     /// Start or redirect sequential execution within this body.

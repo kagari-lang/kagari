@@ -77,6 +77,7 @@ impl<'a> Layouts<'a> {
                 let tag = tag as u16;
                 let payload = match plan.storage.variant(tag, variant.counts) {
                     EnumStorage::Direct(_) => Some(EnumPayload::Root(args)),
+                    EnumStorage::Nested { child, .. } => Some(EnumPayload::Nested { args, child }),
                     EnumStorage::Scalar if args.scalars.count == 0 => Some(EnumPayload::Empty),
                     EnumStorage::Scalar => Some(EnumPayload::Scalar(args.scalars)),
                     EnumStorage::Boxed => None,
@@ -222,6 +223,11 @@ impl<'a> Layouts<'a> {
                         match plan.storage {
                             EnumStorage::Scalar => EnumOp::Scalar { receiver, tag },
                             EnumStorage::Direct(_) => EnumOp::Direct { receiver },
+                            EnumStorage::Nested { child, .. } => EnumOp::Nested {
+                                receiver,
+                                tag,
+                                child,
+                            },
                             EnumStorage::Boxed => {
                                 return Ok(access(
                                     op,
@@ -236,7 +242,9 @@ impl<'a> Layouts<'a> {
                     }
                     AggregateMember::Variant(_) | AggregateMember::Tag => {
                         let storage = match plan.storage {
-                            EnumStorage::Scalar => TagStorage::Immediate,
+                            EnumStorage::Scalar | EnumStorage::Nested { .. } => {
+                                TagStorage::Immediate
+                            }
                             EnumStorage::Direct(tag) => TagStorage::Direct(u16::from(tag)),
                             EnumStorage::Boxed => TagStorage::Header,
                         };

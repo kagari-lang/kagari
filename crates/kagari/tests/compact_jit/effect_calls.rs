@@ -1157,12 +1157,6 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         include_str!("../../../kagari-runtime/tests/fixtures/compact-kernel-string-slice.kgr");
     let product = compile("memory:///jit-slice.kgr", source, &cancel);
     let pc = opcode_pc(&product, "slice_bytes", Opcode::CallNative);
-    let partial = instructions(&product, "compare_texts")
-        .iter()
-        .filter(|op| op.opcode == Opcode::CallNative)
-        .nth(1)
-        .expect("cmp followed by partial_cmp")
-        .start_pc;
     let program = link_jit(product, &cancel);
     let slice = program
         .bind::<(u64, u64), StringRoot>("slice_bytes")
@@ -1218,8 +1212,8 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
     }
     assert_eq!(actor.jit_entries() - before, 4);
 
-    // A rooted eight-byte input and a fresh Some jointly cost 32 bytes.
-    // Retaining a second input leaves room only for the immediate cmp.
+    // Two rooted eight-byte inputs fill the heap. Both cmp and
+    // partial_cmp must still succeed with immediate results.
     let mut tight = program.runtime(RuntimeLimits {
         max_heap_bytes: 32,
         ..Default::default()
@@ -1230,11 +1224,10 @@ fn installed_string_operations_preserve_utf8_and_their_allocation_failure_sites(
         22
     );
     let b = tight.root_string("12345678", &cancel).unwrap();
-    let error = tight
-        .call_with_cancel(compare, (&a, &b), &cancel)
-        .unwrap_err();
-    assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
-    assert_eq!(error.location().unwrap().word_pc(), partial);
+    assert_eq!(
+        tight.call_with_cancel(compare, (&a, &b), &cancel).unwrap(),
+        13
+    );
     drop(b);
     assert_eq!(
         tight.call_with_cancel(compare, (&a, &a), &cancel).unwrap(),

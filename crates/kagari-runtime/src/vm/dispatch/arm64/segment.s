@@ -1,5 +1,5 @@
 // Leaf AAPCS64. x0 first record, x1 current, x2 scalar bank, x3 ref bank,
-// x4 constants, w5 Host storage checks, x6 array sites, x7 table base,
+// x4 constants, w5 Host storage checks, x6 storage sites, x7 table base,
 // x8-x17 and d0-d1 temporary. Keep w5 intact through every handler.
 // Keep x1 on the current record through the last fallible check.
 
@@ -491,30 +491,65 @@ Lkg_array_set_ref:
     str x13, [x12, x10, lsl #3]
     kg_next
 
-// Only the linker writes the one-based ArraySite index. Check the
-// physical width before touching the initialized scalar tail.
-// w15 last tag, w16 payload tag (65536 if absent), w17 extra codes.
-.macro kg_array_site
+// Only the linker writes the one-based StorageSite index. For a nested
+// enum, w14 receives the enclosing tag. For an array check the physical
+// width in w14 before touching the initialized scalar tail.
+// w15 last tag, w16 payload tag (65536 if absent) with bit 31 set for
+// dense child ranks, w17 extra codes.
+.macro kg_storage_site nested
     ldr w9, [x1]
+.if \nested
+    and w9, w9, #0x7fffffff
+.endif
     cbz w9, Lkg_stop
     sub w9, w9, #1
     add x9, x6, x9, lsl #4
+.if \nested
+    ldrh w14, [x9, #2]
+.else
     ldrh w8, [x9, #4]
     cmp w14, w8
     b.ne Lkg_stop
+.endif
     ldrh w15, [x9, #6]
     ldp w16, w17, [x9, #8]
 .endm
 
-// After the domain bound also reject Unicode surrogates D800..DFFF.
-.macro kg_valid_payload
+// Dense ranks may use D800..DFFF. Only raw Unicode excludes this interval.
+// The original tag word survives in a lane no longer needed for addressing.
+.macro kg_valid_payload encoded
+    tbnz \encoded, #31, 7f
     lsr w9, w8, #11
     cmp w9, #27
     b.eq Lkg_stop
+7:
+.endm
+
+// Only raw Char has extra > 1 without the rank bit. Move the entire
+// trailing interval, including empty variants after the payload, across
+// its surrogate gap. w13 is a zero-based ordinal in both directions.
+.macro kg_char_gap encoded, decode
+    tbnz \encoded, #31, 8f
+    cmp w17, #1
+    b.ls 8f
+.if \decode
+    mov w8, #0xd800
+.else
+    mov w8, #0xe000
+.endif
+    add w8, w16, w8
+    cmp w13, w8
+    b.lo 8f
+.if \decode
+    add x13, x13, #0x800
+.else
+    sub w13, w13, #0x800
+.endif
+8:
 .endm
 
 Lkg_packed_read:
-    kg_array_site
+    kg_storage_site 0
     cmp w14, #{byte_kind}
     b.ne 1f
     ldrb w13, [x12, x10]
@@ -528,6 +563,9 @@ Lkg_packed_read:
     ldr w13, [x12, x10, lsl #2]
 3:  cbz w13, Lkg_stop
     sub w13, w13, #1
+Lkg_decode_ordinal:
+    mov w10, w16
+    and w16, w16, #0x7fffffff
     subs w8, w13, w16
     b.lo 4f
     cmp w8, w17
@@ -538,17 +576,21 @@ Lkg_packed_read:
     lsl x13, x13, #{tag_shift}
     orr x13, x13, #{inline_tag}
     b 6f
-5:  kg_valid_payload
+5:  cmp w16, w15
+    b.hi Lkg_stop
+    kg_valid_payload w10
     lsl x13, x16, #{tag_shift}
     orr x13, x13, x8, lsl #{payload_shift}
     orr x13, x13, #{inline_payload}
 6:  str x13, [x3, x11, lsl #3]
     kg_next
 
-Lkg_packed_write:
-    kg_array_site
-    ldr x13, [x3, x11, lsl #3]
+// Convert a checked immediate to a zero-based ordinal. Preserve x10
+// (array index or staged root), x12 and w14 until the final commit.
+.macro kg_encode_ordinal
     tbz x13, #0, Lkg_stop
+    mov w11, w16
+    and w16, w16, #0x7fffffff
     ubfx x9, x13, #{tag_shift}, #16
     cmp w9, w15
     b.hi Lkg_stop
@@ -562,9 +604,16 @@ Lkg_packed_write:
     lsr x8, x13, #{payload_shift}
     cmp x8, x17
     b.hi Lkg_stop
-    kg_valid_payload
+    kg_valid_payload w11
     add w13, w16, w8
-2:  add w13, w13, #1
+2:
+.endm
+
+Lkg_packed_write:
+    kg_storage_site 0
+    ldr x13, [x3, x11, lsl #3]
+    kg_encode_ordinal
+    add w13, w13, #1
     cmp w14, #{byte_kind}
     b.ne 3f
     strb w13, [x12, x10]
@@ -628,17 +677,37 @@ Lkg_enum_scalar:
     str x12, [x2, x10, lsl #3]
     kg_next
 
-// Only a verified single reference variant can have a nonzero C marker.
-// A null or empty immediate must fault in Rust before publishing a value.
+// Only a direct reference forwards its receiver. A nested payload shares
+// the array decoder once its dense child rank has been expanded.
 Lkg_enum_ref:
     ldrb w11, [x1, #8]
     cbz w11, Lkg_boxed_field
+    cmp w11, #{direct_payload}
+    b.ne Lkg_nested_ref
     kg_ab
     ldr x12, [x3, x9, lsl #3]
     cbz x12, Lkg_stop
     tbnz x12, #0, Lkg_stop
     str x12, [x3, x10, lsl #3]
     kg_next
+
+Lkg_nested_ref:
+    cmp w11, #{nested_payload}
+    b.ne Lkg_stop
+    kg_ab
+    ldr x13, [x3, x9, lsl #3]
+    mov w11, w10
+    tbz x13, #0, Lkg_stop
+    tbz x13, #1, Lkg_stop
+    kg_storage_site 1
+    ubfx x8, x13, #{tag_shift}, #16
+    cmp w8, w14
+    b.ne Lkg_stop
+    lsr x13, x13, #{payload_shift}
+    kg_char_gap w16, 1
+    cmp x13, w13, uxtw
+    b.ne Lkg_stop
+    b Lkg_decode_ordinal
 
 Lkg_boxed_field:
     kg_field 0, 0, 1
@@ -696,11 +765,27 @@ Lkg_make_scalar:
 // A is the sole outgoing root and C is a local. Publish before clearing.
 Lkg_make_ref:
     cbnz w5, Lkg_stop
+    ldr w8, [x1]
+    tbnz w8, #31, Lkg_nested_make
     ldrh w9, [x1, #4]
     ldrh w11, [x1, #8]
     ldr x12, [x3, x9, lsl #3]
     str x12, [x3, x11, lsl #3]
     str xzr, [x3, x9, lsl #3]
+    kg_next
+
+Lkg_nested_make:
+    ldrh w10, [x1, #4]
+    ldr x13, [x3, x10, lsl #3]
+    kg_storage_site 1
+    kg_encode_ordinal
+    kg_char_gap w11, 0
+    lsl x14, x14, #{tag_shift}
+    orr x13, x14, x13, lsl #{payload_shift}
+    orr x13, x13, #{inline_payload}
+    ldrh w11, [x1, #8]
+    str x13, [x3, x11, lsl #3]
+    str xzr, [x3, x10, lsl #3]
     kg_next
 
 Lkg_test:
@@ -729,7 +814,9 @@ Lkg_test:
 
 .purgem kg_field
 .purgem kg_valid_payload
-.purgem kg_array_site
+.purgem kg_char_gap
+.purgem kg_encode_ordinal
+.purgem kg_storage_site
 .purgem kg_array
 .purgem kg_header
 .purgem kg_branch

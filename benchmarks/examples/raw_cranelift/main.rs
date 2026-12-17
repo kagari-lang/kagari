@@ -428,6 +428,7 @@ fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "terrain" | "inline_terrain" => return terrain::oracle(n),
         "keys_rejected" => return 0,
+        "niche" => return (0..n).map(|i| [1, 3, 4, 0][(i & 3) as usize]).sum(),
         "packed" | "fixed" => return (0..n).step_by(2).map(|i| 1 + (i & 2)).sum(),
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
@@ -641,6 +642,7 @@ fn main() {
             "--inline-terrain" => Kernels::Terrain(TerrainMode::Inline),
             "--keys" => Kernels::Keys,
             "--packed" => Kernels::Packed(Storage::Vacant),
+            "--niche" => Kernels::Packed(Storage::Nested),
             "--fixed" => Kernels::Packed(Storage::Initialized),
             "--joined" => Kernels::Joined,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
@@ -754,7 +756,7 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
-            "packed" | "fixed" => {
+            "packed" | "fixed" | "niche" => {
                 let entry: unsafe extern "C" fn(i32, *mut packed::Buffer) -> i32 =
                     unsafe { mem::transmute(ptr) };
                 let Kernels::Packed(storage) = group else {

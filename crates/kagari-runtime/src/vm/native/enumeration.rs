@@ -150,6 +150,7 @@ impl<'call> NativeCtx<'call, '_> {
         let (expected, contract) = self.enum_variant(self.argument_type(value)?, variant)?;
         let variant = &contract.variants[usize::from(expected)];
         let direct = contract.storage.direct_tag();
+        let nested = contract.storage.nested_child(expected);
         let mut counts = [0; 2];
         let mut coordinate = None;
         for (index, ty) in variant.payload.iter().enumerate() {
@@ -176,6 +177,11 @@ impl<'call> NativeCtx<'call, '_> {
             };
             let child = if direct == Some(expected) {
                 Returned::Ref(slot)
+            } else if let Some(child) = nested {
+                Returned::Ref(
+                    slot.nested_payload(expected, child)
+                        .ok_or(Fault::InvalidAggregateLayout)?,
+                )
             } else {
                 if [
                     heap.refs(slot)?.len(),

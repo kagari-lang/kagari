@@ -6602,7 +6602,12 @@ concurrent builds or tracing. Keep historical Windows results separate.
    reload. The fixed scan took .934 of baseline JIT, 1.079× matched
    CLIF and .854 of baseline VM. The reservation trial took .624 JIT
    or 1.041 with 22,000 real calls, and .915 VM. Keep that off control.
-   Continue with compositional niches and persistent groups, then
+   [Nested domain reuse](value-layout-design.md#vl4-nested-domain-reuse-2026-12-17)
+   removes all 7,500 nested wrappers and 28,750 optional comparison
+   results in the two source-free probes. Sharing the ARM64 storage
+   codec corrected the initial VM regression. VM took .741 and .912
+   of baseline. Resolve repeated match decisions next.
+   Continue with persistent groups, then
    retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary

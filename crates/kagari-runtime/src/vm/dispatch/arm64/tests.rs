@@ -2,7 +2,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{Origin, PcOrigin},
     verify::VerifiedCompactProgram,
-    word::{Opcode, Operands},
+    word::{Opcode, Operands, read::Dispatch},
 };
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, heap::ArrayKind, ids::FunctionRef};
 use kagari_types::arithmetic::OverflowPolicy;
@@ -265,7 +265,8 @@ fn enum_program(cancel: &CancellationToken) -> VerifiedCompactProgram {
 fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
     let cancel = CancellationToken::default();
     let product = enum_program(&cancel);
-    let [phase, flag, rune] = ["phase", "flag", "rune"].map(|name| function(&product, name).0);
+    let [phase, flag, rune, layers] =
+        ["phase", "flag", "rune", "layers"].map(|name| function(&product, name).0);
     let image = StagedProgram::link(product, &cancel).unwrap();
 
     // Independent physical oracles. In Sample, the payload interval falls
@@ -282,10 +283,20 @@ fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
         (0x110001, slot(1, Some(char::MAX as u64))),
         (0x110002, expired),
     ];
+    // Sample::Value(U+D7FF) and Sample::Value(U+E000) are adjacent
+    // ranks in the child's domain. Neither rank is itself a valid char.
+    let nested = [
+        missing,
+        zero,
+        (0xd802, slot(1, Some(0xd800))),
+        (0xd803, slot(1, Some(0xd801))),
+        (0x10f804, expired),
+    ];
     for (entry, kind, states) in [
         (phase, ArrayKind::U8, phases.as_slice()),
         (flag, ArrayKind::U8, flags.as_slice()),
         (rune, ArrayKind::U32, runes.as_slice()),
+        (layers, ArrayKind::U32, nested.as_slice()),
     ] {
         let body = image.image.function(entry).unwrap();
         let start = body.suffix(body.entry_pc);
@@ -348,6 +359,69 @@ fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
             probe(2, [1, 1], true, Opcode::ArraySetRef);
             probe(2, [wide, 1], false, Opcode::ArrayGetRef);
             probe(2, [1, wide], false, Opcode::ArraySetRef);
+        }
+    }
+}
+
+#[test]
+fn nested_segment_retires_only_committed_roots_and_projects_dense_ranks() {
+    let cancel = CancellationToken::default();
+    let product = enum_program(&cancel);
+    let [make, peel] = ["nest", "peel"].map(|name| function(&product, name).0);
+    let image = StagedProgram::link(product, &cancel).unwrap();
+    let mut heap = GcHeap::new();
+    let slot = |tag, payload| GcSlot::inline_enum(tag, payload).unwrap();
+    // Sample::Value surrounds the child with two empty variants. The
+    // trailing child tag also moves down by the surrogate gap.
+    let states = [
+        (slot(0, None), 0),
+        (slot(1, Some(0xd7ff)), 0xd800),
+        (slot(1, Some(0xe000)), 0xd801),
+        (slot(2, None), 0x10f801),
+    ];
+    for entry in [make, peel] {
+        let body = image.image.function(entry).unwrap();
+        let [refs, scalars] = body.bank_extents;
+        let mut regs = Registers {
+            refs: &mut vec![GcSlot::NULL; refs],
+            scalars: &mut vec![0; scalars],
+        };
+        let start = body.suffix(body.entry_pc);
+        let at = start
+            .iter()
+            .position(|op| match op.dispatch {
+                Dispatch::EnumRef => entry == make,
+                Dispatch::Word(Opcode::GetEnumPayloadRef) => entry == peel,
+                _ => false,
+            })
+            .unwrap();
+        let start = &start[at..];
+        let src = start[0].a() as usize;
+        // Enter directly at the constructor with Host checks pending, or
+        // at the projection with a legal but mismatched outer variant.
+        regs.refs[src] = slot(0, None);
+        let before = regs.refs.to_vec();
+        // SAFETY: complete banks with the only live operand initialized
+        // to an immediate of its verified input type. No observers.
+        let rest = unsafe { advance(body, start, &mut regs, &mut heap, entry == make) };
+        assert_eq!(body.position(rest), body.position(start));
+        assert_eq!(regs.refs, before.as_slice());
+        for (child, rank) in states {
+            let outer = slot(1, Some(rank));
+            let (input, expected) = if entry == make {
+                (child, outer)
+            } else {
+                (outer, child)
+            };
+            regs.refs[src] = input;
+            // SAFETY: same banks, now with a matching immediate. There
+            // are no actual Host handles or other live inputs.
+            let rest = unsafe { advance(body, start, &mut regs, &mut heap, false) };
+            assert_eq!(rest[0].opcode(), Opcode::ReturnRef);
+            assert_eq!(regs.refs[rest[0].a() as usize], expected);
+            if entry == make {
+                assert_eq!(&regs.refs[body.local_refs..], &[GcSlot::NULL]);
+            }
         }
     }
 }

@@ -5,7 +5,7 @@ use kagari_exec::{
         BlockParams, CallArgs, JitBlock, JitSlot, Join, JumpKind, NativeSsa, ScalarSnapshot,
         Transfer,
     },
-    layout::storage::ArrayStorage,
+    layout::storage::{ArrayStorage, PackedEnum},
 };
 
 fn block(instructions: Vec<JitInstruction>, terminator: ScalarTerminator) -> JitBlock {
@@ -149,6 +149,17 @@ fn a_selected_payload_must_follow_the_tested_value_on_every_edge() {
     assert_eq!(effect(&body), NativeEffect::Runtime);
     body.blocks[1].instructions[1] = tag(1, 7, TagStorage::Immediate, 1);
     assert_eq!(effect(&body), NativeEffect::Runtime);
+
+    // Even a singleton child (rank zero) requires its parent variant on
+    // every edge. The reconstructed child has a separate SSA identity.
+    body.blocks[1].instructions[0] = read(EnumOp::Nested {
+        receiver: 8,
+        tag: 0,
+        child: PackedEnum::new(1, None).unwrap(),
+    });
+    assert_eq!(effect(&body), NativeEffect::Runtime);
+    body.blocks[1].instructions[1] = tag(1, 7, TagStorage::Immediate, 0);
+    assert_eq!(effect(&body), NativeEffect::Local);
 
     // Matching an empty variant cannot authorize a reference load.
     let storage = TagStorage::Direct(1);

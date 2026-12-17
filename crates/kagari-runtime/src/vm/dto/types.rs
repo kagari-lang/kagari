@@ -147,6 +147,11 @@ impl<'scope, 'vm> Conversion<'scope, 'vm> {
         mut ancestor: Option<&DtoAncestor>,
     ) -> Result<(), Fault> {
         let slot = self.execution.heap.root_slot(root.root())?;
+        // Equal immediate bits can belong to different logical nodes,
+        // including a nested enum and its child. Only objects have identity.
+        if slot.is_inline() {
+            return Ok(());
+        }
         while let Some(current) = ancestor {
             if self.execution.heap.root_slot(current.root.root())? == slot {
                 return Err(Fault::DtoCycle);

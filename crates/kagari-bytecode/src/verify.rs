@@ -388,7 +388,7 @@ impl VerifiedCompactProgram {
         let layouts = program
             .modules
             .iter()
-            .map(|m| ModuleLayout::derive(m, cancel))
+            .map(|m| ModuleLayout::derive(m, &packed_enums, cancel))
             .collect::<Result<_, _>>()
             .map_err(|_| VerifyError::Cancelled)?;
         let inline_targets = inline::derive(&program, &owners, &decoded, &closures, &flow, cancel)?;

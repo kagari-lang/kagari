@@ -255,6 +255,8 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
         reward: Reward,
         glyphs: Vec<Glyph>,
         flags: Vec<Option<bool>>,
+        history: Vec<Option<Option<bool>>>,
+        marks: Vec<Option<Glyph>>,
         bytes: Vec<u8>,
         slots: Box<[i32]>,
         waiting: VecDeque<i32>,
@@ -287,6 +289,8 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
             Glyph::Empty,
         ],
         flags: vec![None, Some(false), None],
+        history: vec![Some(Some(false)), Some(None), None, None],
+        marks: vec![Some(Glyph::Rune('\u{e000}')), Some(Glyph::Empty), None],
         bytes: vec![0, 0xff, 0x80, 0],
         slots: Box::new([20, 5]),
         waiting: VecDeque::from([9, 1]),
@@ -298,6 +302,8 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
     let mut expected = input.clone();
     expected.glyphs[3] = Glyph::Rune(char::MAX);
     expected.flags[2] = Some(true);
+    expected.history[3] = Some(Some(true));
+    expected.marks[2] = Some(Glyph::Rune('\u{e000}'));
     expected.bytes[0] = 0xff;
     expected.items.push(Item { count: 9 });
     expected.items[0].count += 17 + 5 + 9 + 3;

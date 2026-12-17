@@ -93,6 +93,25 @@ impl NativeNominalSchema for Batch {
 type OptionalText = NativeEnum<OptionSchema, (&'static str,)>;
 type OptionalNumber = NativeEnum<OptionSchema, (i32,)>;
 
+type Flag = NativeEnum<OptionSchema, (bool,)>;
+type NestedFlag = NativeEnum<OptionSchema, (Managed<Flag>,)>;
+
+struct ProjectFlag;
+
+impl NativeFn for ProjectFlag {
+    type Args = (Managed<NestedFlag>,);
+    type Output = Option<ManagedOutput<NestedFlag>>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (state,): (NativeRef<'call, Managed<NestedFlag>>,),
+    ) -> Result<Self::Output, NativeFault> {
+        let some = NativeEnumVariant::new::<OptionSchema>("Some");
+        let child = cx.enum_field(&state, &some, 0)?;
+        cx.construct_enum(&some, [child]).map(Some)
+    }
+}
+
 struct ProjectText;
 
 impl NativeFn for ProjectText {
@@ -181,7 +200,7 @@ impl NativeFn for ProjectMetadata {
     }
 }
 
-fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 6] {
+fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 7] {
     let maybe = |name: &str, parameter: &str, input: BuiltinType, payload: Ty| {
         let input = Ty::builtin(input);
         declaration(
@@ -238,6 +257,15 @@ fn declarations(owner: &ModuleIdentity) -> [NativeDeclaration; 6] {
                 param("absent", optional_record),
             ],
         ),
+        declaration(
+            native_import(
+                owner,
+                "project_flag",
+                vec![NestedFlag::ty()],
+                binding::option(NestedFlag::ty()),
+            ),
+            vec![param("value", NestedFlag::ty())],
+        ),
     ]
 }
 
@@ -258,7 +286,15 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
     let file = SourceFile::new_in_module(URI, SOURCE, owner).unwrap();
     let draft = compile_file(file, provider, &cancel);
     let root = &draft.modules[draft.root.index()];
-    let [number, text, pair, project, wrap, project_record] = declarations(&root.identity);
+    let [
+        number,
+        text,
+        pair,
+        project,
+        wrap,
+        project_record,
+        project_flag,
+    ] = declarations(&root.identity);
     let pair_declaration = pair.declaration.clone();
     let native = {
         let mut native = core_native(&cancel);
@@ -275,6 +311,9 @@ fn source_free_native_option_uses_checked_scalar_and_reference_layouts() {
             .unwrap();
         native
             .bind_operation(project_record, typed::<ProjectMetadata>())
+            .unwrap();
+        native
+            .bind_operation(project_flag, typed::<ProjectFlag>())
             .unwrap();
         Arc::new(native)
     };
