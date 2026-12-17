@@ -6578,9 +6578,9 @@ concurrent builds or tracing. Keep historical Windows results separate.
    root placement review.
    [Propagation through real methods](value-layout-design.md#vl2-propagation-through-real-methods-2026-12-17)
    removes all 35,000 wrappers while retaining 35,000 direct calls off.
-   Its 1.336 called-CLIF ratio misses P0. Resolve the redundant tag
-   branches and investigate the checked step before spending more
-   expansion budget. VL2 retains lifecycle and boundary checks.
+   Removing redundant tag branches brought the called-CLIF ratio
+   from 1.336 to .963. Check the unsigned step independently.
+   VL2 retains lifecycle and boundary checks.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Measure the work saved over the surviving route. Compare ordering at
    128 before varying the cap. Keep the current policy if no candidate
@@ -7908,6 +7908,60 @@ cases each with private counting and cancellation. P0 stays open for
 repeatable preparation controls, the matched called-CLIF bound, memory,
 remaining managed and lifecycle cases and independent workload checks.
 Windows and the full CI matrices remain unverified here.
+
+**Selecting a scalar at a join, 2026-12-17.** At 978f825a6
+[ControlFlow propagation](value-layout-design.md#vl2-propagation-through-real-methods-2026-12-17)
+took 1.336 times the called control with expansion off. In both the
+loop and Try::branch the two arms produced ordinals, forwarded the same
+value and joined. The verifier had already placed the groups and
+NativeSsa had proved the projections. At MIR and in portable KBC the
+arms can still execute managed constructors. Only after emission into
+the actual calling context were both branches reduced to constants and
+jumps. Cranelift 0.137.1 emitted separate conditional transfers on arm64
+even after removing the shared block parameters.
+
+[LLVM 22 SimplifyCFG](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/lib/Transforms/Utils/SimplifyCFG.cpp#L3727-L3905)
+checks all incoming values, speculation cost and branch weights before
+folding PHIs into selects. Kagari has no comparable frequency data.
+Use the [existing CLIF edge scan](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges.rs)
+to [combine](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges/choices.rs)
+only exclusive non-cold, parameter-free arms with the same continuation.
+Move only integer constants. Pay for at most one select with the branch
+removed. Equal arguments and equal literals pass through unchanged.
+Keep the original route for any other work, including every poll, load,
+store, trap and shared predecessor. Decide before mutation so no nested
+branch can move the same instructions repeatedly. This is linear in
+blocks, instructions and edge arguments, with one transient record per
+block and per accepted join. The 8,192 entity and edge budget still
+bounds repeated interval scans. A large unrelated block no longer
+disables linear edge preparation. The VM, LLVM, KBC and both expansion
+budgets are unchanged. If upstream codegen performs this fold at the
+selected optimization level, repeat the controls and remove this pass.
+
+**Local comparison.** Same machine, toolchain, release features, input,
+serial order and warmup as the propagation run. With the step check
+unchanged, both tag branches became CSEL. Keep all 35,000 private calls,
+three status checks per iteration plus one on each early exit, the
+checked sum and zero wrappers. Four alternating pairs measured 43.57
+to 31.36 µs off (.719–.721), 15.65 to 9.43 µs on (.602–.614). Direct
+relay without propagation measured .717 off. Mixed was .987 off.
+The independent game measured .948 on and 1.009 off (.992–1.015).
+Whole-image text changed from 3,612 to 3,608 bytes off and 2,972 to
+2,816 on for flow, 14,924 to 14,900 off for the game. Flow verification
+and eager binding off measured 1.002 and .975. Game ratios were 1.005
+and .999. The first comparison matched the fastest of none, speed and
+speed_and_size (32.59 µs, speed_and_size) at .963. Whole-process peak
+RSS for flow off was 45.7–45.8 MiB before and 45.6–46.1 MiB after.
+After separating discovery from mutation, another four pairs measured
+.963 (.947–.966) against none. Full DeltaBlue JIT with three warmups,
+seven samples and 10 ms batches was 25.17 to 25.37 ms, peak RSS
+60.9–61.8 to 61.1–63.1 MiB. No speedup claimed there.
+
+The join regression checks operand order, an unrelated region above
+the interval budget, a shared target and a conditional store. The 48
+call controls, focused range, ABI, JIT alias, reentry and fault checks
+and local gates passed. This closes the measured flow gap. The separate
+unsigned step, other call shapes, memory gates and CI remain open.
 
 **Surviving callbacks and writers, 2026-12-17.** The
 [diagnostic worker](../benchmarks/README.md#surviving-jit-calls) now

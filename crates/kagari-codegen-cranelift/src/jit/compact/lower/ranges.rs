@@ -1,6 +1,7 @@
 //! Bounded scalar facts on the finalized SSA graph, including guarded
 //! substitutions and their ordinary fallback edges. No fact survives compilation.
 
+mod choices;
 mod finite;
 #[cfg(test)]
 mod tests;
@@ -140,17 +141,19 @@ enum Incoming {
     Other,
 }
 
-fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
+fn prepare_edges(
+    func: &mut Function,
+    cancel: &CancellationToken,
+) -> Result<(SecondaryMap<Block, Incoming>, bool), BackendCompileError> {
     let dfg = &func.dfg;
-    if dfg.num_values().max(dfg.num_insts()).max(dfg.num_blocks()) > MAX_ENTITIES {
-        return None;
-    }
+    let bounded = dfg.num_values().max(dfg.num_insts()).max(dfg.num_blocks()) <= MAX_ENTITIES;
     // One jump table can carry many more arguments than the instruction count.
     let mut incoming = SecondaryMap::with_capacity(dfg.num_blocks());
-    incoming[func.layout.entry_block()?] = Incoming::Other;
-    let mut remaining = MAX_ENTITIES;
+    incoming[func.layout.entry_block().expect("finalized entry")] = Incoming::Other;
+    let mut remaining = Some(MAX_ENTITIES);
     let mut candidate = false;
     for block in &func.layout {
+        check_cancel(cancel)?;
         for inst in func.layout.block_insts(block) {
             let data = &dfg.insts[inst];
             candidate |= matches!(
@@ -174,7 +177,8 @@ fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
                     .iter()
                     .enumerate()
                 {
-                    remaining = remaining.checked_sub(1 + edge.len(&dfg.value_lists))?;
+                    remaining =
+                        remaining.and_then(|left| left.checked_sub(1 + edge.len(&dfg.value_lists)));
                     let entry = &mut incoming[edge.block(&dfg.value_lists)];
                     *entry = match (*entry, data.opcode()) {
                         (Incoming::Unseen, Opcode::Brif) => Incoming::Brif(inst, index == 0),
@@ -202,7 +206,7 @@ fn prepare_edges(func: &mut Function) -> Option<SecondaryMap<Block, Incoming>> {
             func.layout.remove_block_and_insts(block);
         }
     }
-    candidate.then_some(incoming)
+    Ok((incoming, bounded && remaining.is_some() && candidate))
 }
 
 // The copy-only latch becomes a critical edge. Cranelift can place its
@@ -238,9 +242,17 @@ pub(super) fn simplify(
     func: &mut Function,
     cancel: &CancellationToken,
 ) -> Result<bool, BackendCompileError> {
-    let Some(incoming) = prepare_edges(func) else {
-        return Ok(false);
-    };
+    let (incoming, candidate) = prepare_edges(func, cancel)?;
+    let converged = candidate && simplify_intervals(func, &incoming, cancel)?;
+    choices::fold(func, &incoming, cancel)?;
+    Ok(converged)
+}
+
+fn simplify_intervals(
+    func: &mut Function,
+    incoming: &SecondaryMap<Block, Incoming>,
+    cancel: &CancellationToken,
+) -> Result<bool, BackendCompileError> {
     let mut facts = Facts::with_default(Interval::EMPTY);
     facts.resize(func.dfg.num_values());
     let entry = func.layout.entry_block().expect("finalized entry");
@@ -269,7 +281,7 @@ pub(super) fn simplify(
             }
         }
         if !changed {
-            rewrite(func, &mut facts, &incoming);
+            rewrite(func, &mut facts, incoming);
             return Ok(true);
         }
     }

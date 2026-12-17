@@ -669,3 +669,67 @@ fn finite_updates_preserve_unknown_edges_and_the_last_possible_overflow() {
         [Opcode::Brif; 2]
     );
 }
+
+#[test]
+fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
+    enum Arm {
+        Plain,
+        Store,
+        Shared,
+    }
+    for arm in [Arm::Plain, Arm::Store, Arm::Shared] {
+        let mut f = Function::new();
+        f.signature.params.push(AbiParam::new(I64));
+        f.signature.returns.push(AbiParam::new(I64));
+        let [entry, test, yes, no, join] = std::array::from_fn(|_| f.dfg.make_block());
+        let input = f.dfg.append_block_param(entry, I64);
+        let tag = f.dfg.append_block_param(join, I64);
+        let value = f.dfg.append_block_param(join, I64);
+        let mut c = FuncCursor::new(&mut f);
+        c.insert_block(entry);
+        if matches!(arm, Arm::Plain) {
+            // Exhausting the repeated interval scan budget must still
+            // allow this independent, linear CFG simplification.
+            for n in 0..MAX_ENTITIES {
+                c.ins().iconst(I64, n as i64);
+            }
+        }
+        if matches!(arm, Arm::Shared) {
+            c.ins().brif(input, test, &[], no, &[]);
+        } else {
+            c.ins().jump(test, &[]);
+        }
+        c.insert_block(test);
+        let flag = c.ins().icmp_imm_s(IntCC::NotEqual, input, 7);
+        let branch = c.ins().brif(flag, yes, &[], no, &[]);
+        let [one, zero] = [(no, 1), (yes, 0)].map(|(block, bits)| {
+            c.insert_block(block);
+            let ordinal = c.ins().iconst(I64, bits);
+            if block == no && matches!(arm, Arm::Store) {
+                c.ins().store(MemFlagsData::new(), ordinal, input, 0);
+            }
+            c.ins().jump(join, &[ordinal.into(), input.into()]);
+            ordinal
+        });
+        c.insert_block(join);
+        let result = c.ins().iadd(tag, value);
+        c.ins().return_(&[result]);
+
+        simplify(&mut f, &CancellationToken::default()).unwrap();
+        verify_function(&f, &settings::Flags::new(settings::builder())).unwrap();
+        if !matches!(arm, Arm::Plain) {
+            assert_eq!(f.dfg.insts[branch].opcode(), Opcode::Brif);
+            continue;
+        }
+        let InstructionData::Jump { destination, .. } = f.dfg.insts[branch] else {
+            panic!("expected a single transfer")
+        };
+        let mut args = destination.args(&f.dfg.value_lists);
+        let selected = args.next().unwrap().as_value().unwrap();
+        let inst = f.dfg.value_def(selected).unwrap_inst();
+        assert_eq!(f.dfg.insts[inst].opcode(), Opcode::Select);
+        assert_eq!(f.dfg.inst_args(inst), &[flag, zero, one]);
+        assert_eq!(args.next().unwrap().as_value(), Some(input));
+        assert_eq!(destination.block(&f.dfg.value_lists), join);
+    }
+}
