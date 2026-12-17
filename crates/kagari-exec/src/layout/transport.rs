@@ -208,19 +208,23 @@ impl WideEnum {
         layout: &EnumLayout,
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, Cancelled> {
-        let wide = |ty: &Ty| match ty.kind() {
-            TyKind::Builtin(ty @ (BuiltinType::I64 | BuiltinType::U64)) => Some(*ty),
-            _ => None,
-        };
-        Ok(EnumTags::derive(layout, wide, cancel)?.map(|(tags, integer)| Self { tags, integer }))
+        Ok(EnumTags::derive(layout, Self::integer, cancel)?
+            .map(|(tags, integer)| Self { tags, integer }))
     }
 
-    /// Restore the transient shape from a verified single-payload recipe.
-    pub(super) fn single_payload(count: u32, tag: u16, signed: bool) -> Self {
+    pub(super) fn integer(ty: &Ty) -> Option<BuiltinType> {
+        match ty.kind() {
+            TyKind::Builtin(ty @ (BuiltinType::I64 | BuiltinType::U64)) => Some(*ty),
+            _ => None,
+        }
+    }
+
+    /// Restore the transient shape. A missing ordinal means every case carries data.
+    pub(super) fn stored(count: u32, tag: Option<u16>, signed: bool) -> Self {
         Self {
             tags: EnumTags {
                 count,
-                fields: Fields::single_payload(count, tag),
+                fields: tag.map_or(Fields::All, |tag| Fields::single_payload(count, tag)),
             },
             integer: if signed {
                 BuiltinType::I64

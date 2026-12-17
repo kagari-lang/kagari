@@ -2,6 +2,8 @@ use alloc::buffer::Buffer;
 
 use core::option::{Option, Some, None};
 
+use core::result::{Result, Ok, Err};
+
 pub fn readings(n: i32) -> i32 {
     val values: [Option<i64>] = [Some(-9223372036854775808i64); n as u64];
     var i = 0;
@@ -62,6 +64,32 @@ pub fn buffered(n: i32) -> i32 {
         };
     }
     sum
+}
+// Acknowledged sequence numbers count toward the total. Rejections
+// carry the failed sequence as a distance from the upper limit.
+pub fn receipts(n: i32) -> i32 {
+    val replies: Buffer<Result<u64, u64>> = Buffer::new(n as u64);
+    var i = 0;
+    while i < n {
+        val sequence = i as u64;
+        val reply: Result<u64, u64> = if (i & 1) == 1 {
+            Ok(sequence)
+        } else {
+            Err(18446744073709551615u64 - sequence)
+        };
+        replies.write(sequence, reply);
+        i += 1;
+    }
+    var total = 0;
+    while i > 0 {
+        i -= 1;
+        total += match replies.read(i as u64) {
+            Ok(sequence) => sequence as i32,
+            Err(code) if 18446744073709551615u64 - code == i as u64 => 0,
+            Err(_) => -1,
+        };
+    }
+    total
 }
 // Every request gets two replies. Only the first contributes elapsed time.
 pub fn latency(n: i32) -> i32 {

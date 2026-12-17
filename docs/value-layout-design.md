@@ -2701,6 +2701,97 @@ calls with cancellation off and on, both fixture formats, structure,
 Rust formatting, workspace Clippy and diff checks passed locally.
 Full matrices and non-host execution remain CI work.
 
+#### VL4. Homogeneous alternatives and rooted storage (2026-12-17)
+
+`Result<u64, u64>` already crossed private calls as two scalar words.
+Storing it in a Vec reintroduced a managed wrapper because the
+[declaration recipe](../crates/kagari-exec/src/layout/storage.rs)
+stopped at a second field-bearing case. The physical nine-byte tail,
+[call layout](../crates/kagari-exec/src/layout/transport.rs) and every
+reader could already carry every ordinal with all 64 payload bits.
+
+Keep the parameter position or fixed integer for each unary alternative
+in the verified image. Only after substitution can all alternatives
+agree on the same full-width domain. Reuse the existing stride and
+vacancy, with one shared descriptor for all ordinals. Reject mixed
+domains, nested full-width cases and over 255 occupied codes. A mixed
+payload cannot silently acquire a different GC map. Compare the complete
+recipe on reload. One bounded slice per eligible multi-case declaration
+also serves fields. No new per-element data structure, wire hints or
+backend-specific layout. [Swift 6.0.3](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeLayout.rst#L200-L231)
+shares payload space and exploits common spare bits. These integers have
+none. Kagari also needs a vacant Buffer element distinct from every case.
+
+**Retained bytes.** Repeat the original 1,024-element measurement
+(`48d79b2a2`, EL00) on the [same script](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)
+with fresh libraries and the current quota. In a separate build keep
+`PackedEnums::array` on plain reference storage for every wide recipe.
+Both use the same stripped KBC. Warm each actor with three complete
+build/len/collect/drop/collect cycles, then measure four repetitions with
+the [allocator](../benchmarks/src/diagnostics/allocations.rs) around
+build, len and collection while rooted. A permanent eight-byte sentinel
+and an attempted 2 MiB minus eight-byte String in a 2 MiB actor force a
+sweep and ResourceLimitExceeded without retaining the pressure input.
+After dropping the result and sweeping again every net delta was zero.
+Use the maximum admitted string length difference against an empty
+actor separately to measure charged live bytes after GC.
+
+| Returned Vec | Warmed host net B at 1,024, VM and JIT | Change |
+| --- | ---: | ---: |
+| Scalar | 8,240 → 8,240 | unchanged |
+| Option, all Some | 20,528 → 9,264 | −54.9% |
+| Result, all Ok | 20,528 → 9,264 | −54.9% |
+| Result, fresh Err | 20,528 → 9,264 | −54.9% |
+
+The historical size passes all three gates. At 1,000 the same figures
+hold. **Slack and page reuse matter.** In VM the Result deltas at
+512/8,192/8,193/10,000/16,384 were 8,240/192,560/258,096/274,480/380,976
+→ 4,656/73,776/147,504/147,504/147,504. At 10,000 all three families
+use 147,528 charged bytes after collection versus 291,144, including
+16,384 slots. First-call host net 306,856→173,960 includes cold capacity.
+At a doubling, nine bytes times capacity can exceed half of eight
+bytes times capacity plus 16 times length, even before page reuse.
+At 512 some old boxes already fit warm pages. Keep the sub-50% cases
+in the P2 retention review. Do not alter growth, the script workload
+or failure ordering to hit a threshold. At tenfold scale the full-width
+payload and vacant tags grow with capacity. The wrapper slope stays zero.
+
+**Execution.** Compare `58098e09d` with this change. Same release
+machine, features and serial AB BA BA AB protocol as the suspension
+measurement. Checked arithmetic, normal GC, fresh worker per side, six
+warmups then eleven samples, 10,000 items. Run `jit-calls` on
+[receipts](../benchmarks/tests/fixtures/jit-readings.kgr) with expected
+25,000,000. Separately time call_struct on the historical stripped KBC
+in a 2 MiB actor, checking len after the timed interval. Times in µs.
+
+| Case | Before | After | Median ratio (range) |
+| --- | --- | --- | --- |
+| Receipts JIT | 53.59/53.83/54.01/53.81 | 22.71/22.79/22.33/22.48 | .421 (.414–.424) |
+| Expansion off | 53.76/53.67/53.98/53.80 | 22.76/22.64/22.34/22.43 | .419 (.414–.423) |
+| Receipts VM | 1172/1183/1172/1173 | 577/579/578/577 | .492 (.490–.493) |
+| Vec Ok JIT | 63.71/63.79/63.71/63.71 | 32.08/33.75/32.42/32.08 | .506 (.504–.529) |
+| Vec Ok VM | 1755/1748/1757/1745 | 1299/1295/1302/1296 | .741 (.740–.743) |
+| Vec Err JIT | 63.92/63.71/67.17/64.08 | 32.42/32.12/32.21/32.00 | .502 (.480–.507) |
+| Vec scalar JIT | 31.42/31.33/32.96/31.33 | 32.12/31.83/32.29/31.33 | 1.008 (.980–1.023) |
+| Vec Option JIT | 32.33/32.33/32.46/32.62 | 32.50/32.25/33.00/32.21 | 1.001 (.987–1.017) |
+
+With or without expansion, 1,000 and 10,000 receipts require one
+Buffer allocation and no other helper, versus 1,001 and 10,001
+objects. The larger case fell 240,008→90,008 B. The [hand CLIF](../benchmarks/examples/raw_cranelift/packed.rs)
+checks vacancy at PC 46 and sum overflow at PC 67. It uses complement
+for unsigned MAX minus x, whose two redundant overflow exits at 24/59
+remain in generated code. Across three levels and two loop forms,
+`speed --receipts` took 21.44/21.41/21.39/21.37 vs unexpanded JIT
+22.35/22.39/22.34/22.35 (1.045, 1.043–1.046). Code fell 7,952→7,196 B,
+median maximum 53.91→22.64 µs, RSS 46.71→46.23 MiB, planning
+68.69→72.02 µs, backend 5.73→4.66 ms, verification 6.18→6.14 ms and
+link 7.12→6.02 ms. Vec JIT link 64.29→66.56 ms. No source pass change.
+
+Quota, domain and vacancy checks, alias/reload tests, native Buffer
+faults, selected actual-JIT counters, two existing LLVM field/array
+routes, fixture format and all local structure, format, workspace
+Clippy and diff checks passed. CI retains full and 32-bit coverage.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

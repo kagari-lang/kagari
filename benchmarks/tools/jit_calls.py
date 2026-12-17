@@ -63,7 +63,7 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     expected_helpers = []
     outer_calls = 0
     wide_array = name in ("readings", "intervals")
-    wide_buffer = name in ("buffered", "latency")
+    wide_buffer = name in ("buffered", "latency", "receipts")
     if wide_array or wide_buffer or name in ("flags", "fixed", "niche", "plain", "seating"):
         # Only allocation crosses the Native boundary. At these aligned
         # capacities the entire owner charge is the header plus the tail.
@@ -376,7 +376,7 @@ def main():
                   n=10_000, total=40_000, observed=0, expected=0)
 
         readings = compile_source(worker, SOURCE.with_name("jit-readings.kgr"), base)
-        for name in ("readings", "intervals", "buffered", "latency"):
+        for name in ("readings", "intervals", "buffered", "latency", "receipts"):
             total = 49_995_000 if name == "buffered" else 25_000_000
             for enabled in (True, False):
                 probe(worker, readings, name, enabled, enabled,

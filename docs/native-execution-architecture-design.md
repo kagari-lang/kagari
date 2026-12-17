@@ -6637,8 +6637,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    interface dispatches and 10,001 managed results. Keep this separate
    from field costs. [Parked groups](value-layout-design.md#vl4-values-across-suspension-2026-12-17)
    hold one 32-byte object across 1–10,000 updates, with a 32-byte
-   scalar prefix cost on the pressure probe. Continue with rooted
-   collection accounting. Apply the layout
+   scalar prefix cost on the pressure probe. [Homogeneous wide alternatives](value-layout-design.md#vl4-homogeneous-alternatives-and-rooted-storage-2026-12-17)
+   meet the historical 1,024-item collection gates, −54.9% net
+   requested bytes after a rooted sweep. Include slack after doubling
+   and warm-page reuse in P2. Resolve the surviving interface path
+   above and apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

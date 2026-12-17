@@ -70,12 +70,13 @@ pub struct ArrayStorage {
     extra: u32,
 }
 
-// Both sentinels are beyond every u16 variant ordinal. All ordinals
+// Sentinels are beyond every u16 variant ordinal. All ordinals
 // in an empty-only application compare below NO_PAYLOAD.
 // Bit 31 distinguishes a dense ordinal from raw Unicode, even if
 // both domains have the same maximum. The lower 16 bits hold the tag.
 const NESTED: u32 = 1 << 31;
 const NO_PAYLOAD: u32 = 1 << 16;
+const ALL_PAYLOADS: u32 = 1 << 17;
 const PLAIN: u32 = u32::MAX;
 const _: () = {
     assert!(size_of::<ArrayStorage>() == 12);
@@ -121,9 +122,9 @@ impl ArrayStorage {
     #[inline]
     pub fn wide(self) -> Option<WideEnum> {
         (self.kind == ArrayKind::Wide).then(|| {
-            WideEnum::single_payload(
+            WideEnum::stored(
                 u32::from(self.last) + 1,
-                self.payload as u16,
+                (self.payload != ALL_PAYLOADS).then_some(self.payload as u16),
                 self.extra != 0,
             )
         })
@@ -137,7 +138,7 @@ impl From<PackedEnum> for ArrayStorage {
 }
 
 /// Declaration evidence shared by all consumers of an admitted program.
-/// The sole payload's domain can depend on a direct type parameter.
+/// Payload domains can depend on direct type parameters.
 /// No reachable constructor, storage provider or source metadata is needed.
 #[derive(Debug, Default)]
 pub struct PackedEnums(HashMap<DefinitionId, PackedEnumTemplate>);
@@ -164,18 +165,20 @@ impl PackedEnums {
             work.push(pending);
             while let Some(mut pending) = work.pop() {
                 cancel.check()?;
-                let payload = if let Some((key, mut field)) = pending.payload {
-                    match field.resolve(&layouts, Some(pending.def)) {
-                        Some(Step::Resolved(source)) => Some((key, source)),
-                        Some(Step::Wait(dependency)) => {
-                            pending.payload = Some((key, field));
-                            waiting.entry(dependency).or_default().push(pending);
-                            continue;
+                let payload = match pending.payload {
+                    Payload::Empty => Payload::Empty,
+                    Payload::All(sources) => Payload::All(sources),
+                    Payload::One(key, mut field) => {
+                        match field.resolve(&layouts, Some(pending.def)) {
+                            Some(Step::Resolved(source)) => Payload::One(key, source),
+                            Some(Step::Wait(dependency)) => {
+                                pending.payload = Payload::One(key, field);
+                                waiting.entry(dependency).or_default().push(pending);
+                                continue;
+                            }
+                            None => continue,
                         }
-                        None => continue,
                     }
-                } else {
-                    None
                 };
                 let template = PackedEnumTemplate {
                     arity: pending.def.generic_params.len(),
@@ -192,8 +195,8 @@ impl PackedEnums {
     }
 
     /// Reload compares the declaration templates after ID correspondence.
-    pub fn templates(&self) -> impl Iterator<Item = (&DefinitionId, PackedEnumTemplate)> {
-        self.0.iter().map(|(id, &template)| (id, template))
+    pub fn templates(&self) -> impl Iterator<Item = (&DefinitionId, &PackedEnumTemplate)> {
+        self.0.iter()
     }
 
     /// Physical storage of a verified fixed array or sealed Buffer element.
@@ -202,7 +205,7 @@ impl PackedEnums {
             .unwrap_or_else(|| ArrayStorage::plain(ArrayKind::for_element(element)))
     }
 
-    /// A single full-width integer payload with a declaration-stable tag.
+    /// Full-width integer payloads with a declaration-stable tag.
     pub fn wide(&self, ty: &Ty) -> Option<WideEnum> {
         self.storage(ty)?.wide()
     }
@@ -217,39 +220,44 @@ impl PackedEnums {
             return None;
         };
         let template = self.template(app)?;
-        let payload = if let Some((key, mut field)) = template.payload {
-            if let Field::Argument { position, empty } = field {
-                let mut cursor = Cursor {
-                    ty: &app.arguments[position],
-                    empty,
-                };
-                let Step::Resolved(resolved) = cursor.resolve(self, None)? else {
+        let (key, mut field) = match template.payload {
+            Payload::Empty => {
+                return PackedEnum::new(template.variants, None).map(ArrayStorage::from);
+            }
+            Payload::All(ref sources) => {
+                let (first, rest) = sources.split_first()?;
+                let integer = first.resolve(app)?;
+                if !rest
+                    .iter()
+                    .all(|source| source.resolve(app) == Some(integer))
+                {
                     return None;
-                };
-                field = resolved;
-            }
-            match field {
-                Field::Fixed(domain) => Some((key, domain)),
-                Field::Wide { signed } => {
-                    // A byte holds up to 255 occupied alternatives plus vacancy.
-                    let count = u8::try_from(template.variants).ok()?;
-                    return Some(ArrayStorage {
-                        kind: ArrayKind::Wide,
-                        last: u16::from(count - 1),
-                        payload: u32::from(key),
-                        extra: u32::from(signed),
-                    });
                 }
-                Field::Argument { .. } => return None,
+                return template.wide(ALL_PAYLOADS, integer == BuiltinType::I64);
             }
-        } else {
-            None
+            Payload::One(key, field) => (key, field),
         };
-        PackedEnum::new(template.variants, payload).map(ArrayStorage::from)
+        if let Field::Argument { position, empty } = field {
+            let mut cursor = Cursor {
+                ty: &app.arguments[position],
+                empty,
+            };
+            let Step::Resolved(resolved) = cursor.resolve(self, None)? else {
+                return None;
+            };
+            field = resolved;
+        }
+        match field {
+            Field::Fixed(domain) => {
+                PackedEnum::new(template.variants, Some((key, domain))).map(ArrayStorage::from)
+            }
+            Field::Wide { signed } => template.wide(u32::from(key), signed),
+            Field::Argument { .. } => None,
+        }
     }
 
-    fn template(&self, app: &NominalTy) -> Option<PackedEnumTemplate> {
-        let template = *self.0.get(&app.declaration)?;
+    fn template(&self, app: &NominalTy) -> Option<&PackedEnumTemplate> {
+        let template = self.0.get(&app.declaration)?;
         (app.arguments.len() == template.arity && app.associated_types.is_empty())
             .then_some(template)
     }
@@ -258,7 +266,7 @@ impl PackedEnums {
 struct Pending<'a> {
     owner: &'a DefinitionId,
     def: &'a TypeDef,
-    payload: Option<(u16, Cursor<'a>)>,
+    payload: Payload<Cursor<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,11 +278,66 @@ enum Field {
 
 /// A closed layout recipe. Parameter positions are local to the
 /// declaring enum and remain meaningful across a definition remap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct PackedEnumTemplate {
     arity: usize,
     variants: u32,
-    payload: Option<(u16, Field)>,
+    payload: Payload<Field>,
+}
+
+impl PackedEnumTemplate {
+    fn wide(&self, payload: u32, signed: bool) -> Option<ArrayStorage> {
+        // One byte holds up to 255 occupied alternatives plus vacancy.
+        let count = u8::try_from(self.variants).ok()?;
+        Some(ArrayStorage {
+            kind: ArrayKind::Wide,
+            last: u16::from(count - 1),
+            payload,
+            extra: u32::from(signed),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Payload<T> {
+    Empty,
+    One(u16, T),
+    All(Box<[IntegerSource]>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IntegerSource {
+    Fixed(BuiltinType),
+    Argument(usize),
+}
+
+impl IntegerSource {
+    fn resolve(self, app: &NominalTy) -> Option<BuiltinType> {
+        match self {
+            Self::Fixed(integer) => Some(integer),
+            Self::Argument(position) => WideEnum::integer(&app.arguments[position]),
+        }
+    }
+}
+
+// Multiple unary variants may share the same integer lane. Preserve
+// parameter positions until the closed application supplies every type.
+fn uniform_sources(def: &TypeDef) -> Option<Box<[IntegerSource]>> {
+    u8::try_from(def.variants.len()).ok()?;
+    def.variants
+        .iter()
+        .map(|variant| {
+            let [ty] = variant.payload.as_slice() else {
+                return None;
+            };
+            if let TyKind::Parameter(param) = ty.kind() {
+                (def.generic_params.get(param.position) == Some(param))
+                    .then_some(IntegerSource::Argument(param.position))
+            } else {
+                WideEnum::integer(ty).map(IntegerSource::Fixed)
+            }
+        })
+        .collect()
 }
 
 fn inspect<'a>(
@@ -288,12 +351,21 @@ fn inspect<'a>(
     {
         return Ok(None);
     }
-    let mut payload = None;
+    let mut payload = Payload::Empty;
     for (index, variant) in def.variants.iter().enumerate() {
         cancel.check()?;
         match variant.payload.as_slice() {
             [] => {}
-            [ty] if payload.is_none() => payload = Some((index as u16, Cursor { ty, empty: None })),
+            [ty] if matches!(payload, Payload::Empty) => {
+                payload = Payload::One(index as u16, Cursor { ty, empty: None })
+            }
+            [_] if index == 1 => {
+                let Some(sources) = uniform_sources(def) else {
+                    return Ok(None);
+                };
+                payload = Payload::All(sources);
+                break;
+            }
             _ => return Ok(None),
         }
     }
@@ -346,13 +418,15 @@ impl<'a> Cursor<'a> {
                     };
                     let before = self.empty.unwrap_or(0).checked_add(template.variants - 1)?;
                     match template.payload {
-                        None => return Some(Step::Resolved(Field::Fixed(Domain::Rank(before)))),
-                        Some((_, Field::Wide { .. })) => return None,
-                        Some((_, Field::Fixed(domain))) => {
+                        Payload::Empty => {
+                            return Some(Step::Resolved(Field::Fixed(Domain::Rank(before))));
+                        }
+                        Payload::All(_) | Payload::One(_, Field::Wide { .. }) => return None,
+                        Payload::One(_, Field::Fixed(domain)) => {
                             self.empty = Some(before);
                             break domain;
                         }
-                        Some((_, Field::Argument { position, empty })) => {
+                        Payload::One(_, Field::Argument { position, empty }) => {
                             self.empty = Some(before.checked_add(empty.unwrap_or(0))?);
                             self.ty = &app.arguments[position];
                         }
@@ -623,6 +697,26 @@ mod tests {
         assert_eq!(storage.physical().width(), 9);
         assert_eq!(storage.wide(), WideEnum::derive(&layout, &cancel).unwrap());
         assert!(storage.wide().unwrap().valid([0, i64::MIN as u64]));
+
+        // Match the fixed and generic alternatives only after substitution.
+        def.variants.push(VariantDef {
+            name: "Previous".into(),
+            payload: vec![Ty::builtin(BuiltinType::I64)],
+            shape: Default::default(),
+        });
+        let layouts = derive(&def);
+        let item = apply(Ty::builtin(BuiltinType::I64));
+        let all = layouts.array(&item).wide().unwrap();
+        assert!(all.valid([0, 0]));
+        assert!(all.valid([1, u64::MAX]));
+        assert!(!all.valid([2, 0]));
+        assert_eq!(layouts.array(&apply(item)).physical(), ArrayKind::Ref);
+        for other in [BuiltinType::U64, BuiltinType::Bool] {
+            assert_eq!(
+                layouts.array(&apply(Ty::builtin(other))).physical(),
+                ArrayKind::Ref
+            );
+        }
 
         // The last encodable occupied tag must still carry all 64 bits.
         def.variants = (0..254)

@@ -29,6 +29,7 @@ pub(super) enum Storage {
     Nested,
     WideArray,
     WideBuffer,
+    Receipts,
 }
 
 impl Storage {
@@ -38,6 +39,7 @@ impl Storage {
             Self::Initialized => "fixed",
             Self::Nested => return ("niche", CAPACITY, CAPACITY * 2),
             Self::WideArray => return ("wide_array", CAPACITY, 25_000_000),
+            Self::Receipts => return ("receipts", CAPACITY, 25_000_000),
             Self::WideBuffer => return ("wide_buffer", CAPACITY, 49_995_000),
         };
         (name, CAPACITY, CAPACITY)
@@ -66,6 +68,10 @@ fn write_wide(b: &mut FunctionBuilder, data: Value, i: Value, absent: Option<Val
         Some(none) => (b.ins().iconst(I64, 0), none),
         None => (position, b.ins().iconst(I8, 1)),
     };
+    store_wide(b, address, payload, code);
+}
+
+fn store_wide(b: &mut FunctionBuilder, address: Value, payload: Value, code: Value) {
     b.ins()
         .store(MemFlagsData::new().with_notrap(), payload, address, 0);
     b.ins().store(MemFlagsData::trusted(), code, address, 8);
@@ -97,13 +103,26 @@ fn wide_points(b: &mut FunctionBuilder, data: Value, position: Value, storage: S
         .ins()
         .load(I64, MemFlagsData::new().with_notrap(), address, 0);
     let code = b.ins().load(I8, MemFlagsData::trusted(), address, 8);
-    if storage == Storage::WideBuffer {
+    if matches!(storage, Storage::WideBuffer | Storage::Receipts) {
         let vacant = b.ins().icmp_imm_u(IntCC::Equal, code, 0);
-        fault(b, vacant, JitTrap::Trap, 37);
+        fault(
+            b,
+            vacant,
+            JitTrap::Trap,
+            if storage == Storage::Receipts { 46 } else { 37 },
+        );
     }
     let present = b.ins().icmp_imm_u(IntCC::Equal, code, 1);
     let narrowed = b.ins().ireduce(I32, payload);
     let zero = b.ins().iconst(I32, 0);
+    if storage == Storage::Receipts {
+        // Unsigned MAX - x is the complement for every x. Reconstruct
+        // the sequence before comparing the full 64-bit result.
+        let sequence = b.ins().bnot(payload);
+        let mismatch = b.ins().icmp(IntCC::NotEqual, sequence, position);
+        let failed = b.ins().bmask(I32, mismatch);
+        return b.ins().select(present, narrowed, failed);
+    }
     let score = if storage == Storage::WideArray {
         let sentinel = b.ins().icmp_imm_s(IntCC::Equal, payload, i64::MIN);
         let two = b.ins().iconst(I32, 2);
@@ -122,6 +141,7 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
         Storage::Nested => 72,
         Storage::WideArray => 62,
         Storage::WideBuffer => 48,
+        Storage::Receipts => 67,
     };
     define_control(
         module,
@@ -137,7 +157,9 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
             let zero = b.ins().iconst(I32, 0);
             let one = b.ins().iconst(I32, 1);
             let none = match storage {
-                Storage::WideArray | Storage::WideBuffer => b.ins().iconst(I8, 2),
+                Storage::WideArray | Storage::WideBuffer | Storage::Receipts => {
+                    b.ins().iconst(I8, 2)
+                }
                 Storage::Nested => b.ins().iconst(I32, 4),
                 Storage::Vacant | Storage::Initialized => b.ins().iconst(I32, 3),
             };
@@ -146,6 +168,17 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
                 // both the store index and the following i32 increment.
                 if storage == Storage::WideArray {
                     update_readings(b, data, i, none);
+                    return [];
+                }
+                if storage == Storage::Receipts {
+                    let position = b.ins().sextend(I64, i);
+                    let address = wide_address(b, data, position);
+                    let odd = b.ins().band_imm_u(i, 1);
+                    let code = b.ins().iconst(I8, 1);
+                    let code = b.ins().select(odd, code, none);
+                    let distance = b.ins().bnot(position);
+                    let payload = b.ins().select(odd, position, distance);
+                    store_wide(b, address, payload, code);
                     return [];
                 }
                 if storage == Storage::WideBuffer {
@@ -198,7 +231,10 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
             // before reading. Retain vacancy and checked addition.
             let index = b.ins().isub(i, one);
             let position = b.ins().sextend(I64, index);
-            let points = if matches!(storage, Storage::WideArray | Storage::WideBuffer) {
+            let points = if matches!(
+                storage,
+                Storage::WideArray | Storage::WideBuffer | Storage::Receipts
+            ) {
                 wide_points(b, data, position, storage)
             } else {
                 let address = b.ins().iadd(data, position);
@@ -267,7 +303,7 @@ fn wide_element(payload: i64, code: u8) -> [u8; 9] {
 
 pub(super) fn run(storage: Storage, check: bool, entry: Entry) {
     let initial = match storage {
-        Storage::WideBuffer => {
+        Storage::WideBuffer | Storage::Receipts => {
             // Match the heap's byte clear. Filling one nine-byte element at
             // a time would charge a second store loop to the control.
             return exercise(
@@ -276,7 +312,13 @@ pub(super) fn run(storage: Storage, check: bool, entry: Entry) {
                 entry,
                 ArrayKind::Wide,
                 |tail: &mut [[u8; 9]]| tail.as_flattened_mut().fill(0),
-                |i| wide_element(i as i64, 1),
+                |i| {
+                    if storage == Storage::Receipts && i % 2 == 0 {
+                        wide_element(!(i as i64), 2)
+                    } else {
+                        wide_element(i as i64, 1)
+                    }
+                },
             );
         }
         Storage::WideArray => {

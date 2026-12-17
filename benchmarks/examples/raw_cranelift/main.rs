@@ -442,6 +442,7 @@ fn oracle(name: &str, n: i32) -> i32 {
         "terrain" | "inline_terrain" => return terrain::oracle(n),
         "keys_rejected" => return 0,
         "niche" => return (0..n).map(|i| [1, 3, 4, 0][(i & 3) as usize]).sum(),
+        "receipts" => return (1..n).step_by(2).sum(),
         "wide_array" => return (0..n).step_by(2).sum::<i32>() + 2 * (n / 4),
         "packed" | "fixed" => return (0..n).step_by(2).map(|i| 1 + (i & 2)).sum(),
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
@@ -665,6 +666,7 @@ fn main() {
             "--niche" => Kernels::Packed(Storage::Nested),
             "--fixed" => Kernels::Packed(Storage::Initialized),
             "--wide-array" => Kernels::Packed(Storage::WideArray),
+            "--receipts" => Kernels::Packed(Storage::Receipts),
             "--wide-buffer" => Kernels::Packed(Storage::WideBuffer),
             "--joined" => Kernels::Joined,
             "--history" => Kernels::History,
@@ -786,7 +788,7 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
-            "packed" | "fixed" | "niche" | "wide_array" | "wide_buffer" => {
+            "packed" | "fixed" | "niche" | "wide_array" | "wide_buffer" | "receipts" => {
                 let entry: unsafe extern "C" fn(i32, *mut u8) -> i32 =
                     unsafe { mem::transmute(ptr) };
                 let Kernels::Packed(storage) = group else {
