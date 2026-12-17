@@ -244,7 +244,11 @@ impl Frame {
                         if !layout.has_root() {
                             op.write = None;
                         }
-                        Some((home(slot) as u16, layout))
+                        Some(ComponentHome {
+                            logical: slot as u16,
+                            first: home(slot) as u16,
+                            layout,
+                        })
                     } else {
                         None
                     };

@@ -377,9 +377,11 @@ impl Expander<'_> {
             self.budget.spend(steps, bytes)?;
             let mut candidate = body.clone();
             let mut remaining = *growth;
-            if self.fragment(&mut candidate, &site, &mut remaining)? {
+            if self.fragment(&mut candidate, &site, &mut remaining)?
+                && let Some(left) = growth.checked_sub(super::added_operations(body, &candidate))
+            {
                 *body = candidate;
-                *growth = remaining;
+                *growth = remaining.min(left);
             }
         }
         Ok(())

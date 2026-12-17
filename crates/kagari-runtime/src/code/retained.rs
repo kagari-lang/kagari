@@ -6,11 +6,10 @@ use super::{
 };
 use crate::compact::jit::{
     JitPreparationConfig,
-    tier::{Queue, Rebinding, Tiered},
+    tier::{Rebinding, Tiered},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     jit::{
         CallTarget, ConstructorKind, JitBody, JitEntry, JitInstruction, LeafExport,
@@ -48,9 +47,6 @@ impl Retained {
         let CompiledCode::Jit(code) = compiled else {
             return Ok((templates, result));
         };
-        if EXECUTION_CANCELLATION {
-            return Ok((templates, result));
-        }
         for (wire, body) in projected.iter_mut().enumerate() {
             poll(cancel)?;
             if prepared[wire].closure_captures.is_some()
@@ -120,21 +116,15 @@ impl Retained {
                 }
             }
         }
-        if !roots.is_empty() {
-            let worker = base
-                .retained
-                .tier
-                .as_ref()
-                .map(Tiered::worker)
-                .or_else(|| Queue::start(Arc::clone(jit.backend.as_ref()?)).ok());
-            if let Some(queue) = worker {
-                for (body, keep) in projected.iter_mut().zip(needed) {
-                    if !keep {
-                        *body = None;
-                    }
+        if !roots.is_empty()
+            && let Ok(queue) = jit.worker()
+        {
+            for (body, keep) in projected.iter_mut().zip(needed) {
+                if !keep {
+                    *body = None;
                 }
-                result.tier = Some(Tiered::with_retained(queue, projected, roots));
             }
+            result.tier = Some(Tiered::with_retained(queue, projected, roots));
         }
         Ok((templates, result))
     }

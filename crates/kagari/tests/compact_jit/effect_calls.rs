@@ -340,19 +340,17 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         .nth(1)
         .expect("two calls to the same child")
         .start_pc as i32;
-    if !EXECUTION_CANCELLATION {
-        // A Runtime-only call would report the same PC without exercising publication.
-        for (name, expected) in [("trace_entry", 1), ("trace_parent", 2)] {
-            let id = function_ref(&product, name);
-            let body = jit::project(&product, id, &cancel).unwrap().unwrap();
-            let direct = body
-                .blocks
-                .iter()
-                .flat_map(|block| &block.instructions)
-                .filter(|op| matches!(op, JitInstruction::Direct(_)))
-                .count();
-            assert_eq!(direct, expected, "{name}");
-        }
+    // A Runtime-only call would report the same PC without exercising publication.
+    for (name, expected) in [("trace_entry", 1), ("trace_parent", 2)] {
+        let id = function_ref(&product, name);
+        let body = jit::project(&product, id, &cancel).unwrap().unwrap();
+        let direct = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter(|op| matches!(op, JitInstruction::Direct(_)))
+            .count();
+        assert_eq!(direct, expected, "{name}");
     }
     let (engine, schema) = HostPackage::install_with_providers(
         CompactProviders::core(&cancel).unwrap(),
@@ -386,7 +384,7 @@ fn jit_host_reentry_cannot_publish_after_cancellation_and_unwinds_to_rust() {
         max_heap_bytes: 32 * 1024,
         ..Default::default()
     });
-    // Observation forces ordinary calls and warms all three frame windows.
+    // The public-entry control warms all three frame windows.
     // The first child returns zero. Only its sibling reaches the Native callback.
     let trace = program.bind::<(), i32>("trace_entry").unwrap();
     warm_inline_call(&mut actor, trace, &cancel, "trace_entry", second_pc, 4);
@@ -817,11 +815,7 @@ fn check_mixed_receivers(
         -0.75
     );
     let counts = retained.take_backend_observation().unwrap();
-    let transfers = if EXECUTION_CANCELLATION { 3 } else { 2 };
-    assert_eq!(
-        (counts.interpreted, counts.jit, counts.aot),
-        (0, transfers, 0)
-    );
+    assert_eq!((counts.interpreted, counts.jit, counts.aot), (0, 2, 0));
     assert_eq!(
         fresh.call_with_cancel(mixed, (true, 0.5), cancel).unwrap(),
         999.25
@@ -912,10 +906,8 @@ fn interface_substitution_requires_current_equivalent_methods_after_reload() {
     assert_eq!(shallow.take_backend_observation().unwrap().jit, 1);
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(error.location().unwrap().word_pc(), pc);
-    if !EXECUTION_CANCELLATION {
-        assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
-        assert_eq!(shallow.jit_entries(), counted_entries(2, 3));
-    }
+    assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
+    assert_eq!(shallow.jit_entries(), counted_entries(2, 3));
 
     let publish = |text: &str| {
         let replacement = session

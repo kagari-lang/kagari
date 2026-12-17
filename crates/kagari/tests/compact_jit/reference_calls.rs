@@ -12,14 +12,11 @@ use kagari_base::{
     identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId},
 };
 use kagari_bytecode::word::Opcode;
-use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    declarations::{
-        FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
-        executable::ExecutableModule,
-        host::{
-            HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
-        },
+use kagari_exec::declarations::{
+    FieldDef, TypeDeclaration, TypeDef, TypeDefKind,
+    executable::ExecutableModule,
+    host::{
+        HostFieldPolicy, HostFieldRef, HostReflectionPolicy, HostTypeOwnership, HostTypePolicy,
     },
 };
 use kagari_runtime::{
@@ -874,10 +871,7 @@ fn nested_substitutions_share_the_outer_miss_and_preserve_both_commits() {
             .unwrap(),
         3
     );
-    assert_eq!(
-        actor.jit_entries() - before,
-        if EXECUTION_CANCELLATION { 2 } else { 1 }
-    );
+    assert_eq!(actor.jit_entries() - before, 1);
 
     // The caller's increment precedes both failures. Only the logical
     // bounds failure also runs the mutation in the terminal block.
@@ -1067,12 +1061,8 @@ fn linked_sqrt_keeps_width_and_signed_zero_on_both_routes() {
             assert_eq!(actor.take_backend_observation().unwrap().jit, 6);
         }
         // The wide helper has no root bank. Its sealed sqrt expands in
-        // both calls unless the public entry or cancellation needs the boundary.
-        let expected = if observed || EXECUTION_CANCELLATION {
-            6
-        } else {
-            4
-        };
+        // both calls unless the explicit public-entry control is active.
+        let expected = if observed { 6 } else { 4 };
         assert_eq!(actor.jit_entries() - before, expected);
     }
     assert_eq!(actor.call_with_cancel(read, (&item,), &cancel).unwrap(), 8);

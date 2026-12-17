@@ -7,7 +7,7 @@ use kagari_bytecode::{
     verify::groups::{Action, Groups},
     word::{DecodedInstruction, read::PreparedInstruction},
 };
-use kagari_exec::{layout::transport::GroupLayout, roots::LocalRoots};
+use kagari_exec::{jit::ComponentHome, layout::transport::GroupLayout, roots::LocalRoots};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -149,6 +149,15 @@ impl PreparedFunc {
                 .unwrap_or_else(|| *self.record(pc)),
             site.and_then(|s| s.transfer),
         )
+    }
+
+    /// Complete native destination, including the old root retained
+    /// across a collecting call until every new component is checked.
+    pub(crate) fn native_output(&self, pc: ExecPc) -> Option<ComponentHome> {
+        match self.boundary.as_deref()?.site(pc)?.transfer? {
+            Action::Call { result, .. } => result,
+            _ => None,
+        }
     }
 
     pub(crate) fn native_locals(&self) -> usize {

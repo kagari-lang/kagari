@@ -1,9 +1,10 @@
 use super::*;
+use crate::diagnostic::BackendDiagnosticKind;
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
     jit::{
-        BlockParams, DirectCall, FieldLayout, FieldShape, Home, JitSlot, NativeSsa,
-        ScalarCondition, Transfer,
+        BlockParams, CallArgs, Constructor, ConstructorKind, DirectCall, FieldLayout, FieldShape,
+        Home, JitSlot, NativeSsa, ScalarCondition, Transfer,
     },
 };
 use kagari_types::{scalar::BuiltinType, ty::Ty};
@@ -451,4 +452,88 @@ fn motion_uses_the_entered_edge_preserves_join_rows_and_rejects_alias_writes() {
             .bodies(),
         source
     );
+}
+
+#[test]
+fn replacement_charges_all_temporary_definitions_before_publishing() {
+    let cancel = CancellationToken::default();
+    let ty = Ty::builtin(BuiltinType::String);
+    let source = [Some(JitBody {
+        overflow: Default::default(),
+        group_result: None,
+        export_leaf: None,
+        scalar_receiver: false,
+        slots: vec![],
+        param_count: 0,
+        refs: Box::new([
+            SlotType::Value(ty.clone()),
+            SlotType::Value(Ty::tuple(vec![ty.clone()])),
+            SlotType::Value(ty),
+        ]),
+        ref_count: 1,
+        outgoing_refs: 1,
+        outgoing_scalars: 0,
+        ssa: NativeSsa {
+            homes: Box::new([Home::Root(0), Home::Root(1), Home::Root(2)]),
+            operands: Box::new([0]),
+            ..Default::default()
+        },
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![
+                JitInstruction::Construct(Constructor {
+                    dst: 1,
+                    pc: 1,
+                    kind: ConstructorKind::Tuple,
+                    requires_host_check: false,
+                    args: CallArgs {
+                        deferred: true,
+                        ref_base: 3,
+                        roots: 1,
+                        ..Default::default()
+                    },
+                }),
+                JitInstruction::Field {
+                    pc: 2,
+                    receiver: 1,
+                    layout: FieldLayout {
+                        refs: 1,
+                        scalars: 0,
+                        ordinal: 0,
+                        shape: FieldShape::Tuple,
+                    },
+                    transfer: Transfer::ReadRoot(2),
+                },
+            ],
+            terminator: ScalarTerminator::Return {
+                pc: 3,
+                value: JitSlot::Root(2),
+            },
+        }],
+    })];
+    let optimize = |growth| {
+        Graph::optimized(
+            &source,
+            OptConfig {
+                growth,
+                inline_depth: 0,
+                ..OptConfig::default()
+            },
+            Binding::Current,
+            &cancel,
+        )
+        .unwrap()
+    };
+    let allowed = optimize(3);
+    let promoted = allowed.bodies()[0].as_ref().unwrap();
+    assert!(matches!(promoted.blocks[0].instructions.as_slice(), [
+        JitInstruction::CopyRoot { dst: temp, src: 0 },
+        JitInstruction::ClearRoot { dst: 1 },
+        JitInstruction::CopyRoot { dst: 2, src },
+    ] if temp == src));
+    assert_eq!(allowed.budgets[0].growth, 0);
+    for limit in [0, 2] {
+        assert_eq!(optimize(limit).bodies(), source);
+    }
 }

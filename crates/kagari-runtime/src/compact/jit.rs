@@ -2,7 +2,11 @@
 mod bindings;
 pub(crate) mod tier;
 
-use std::{fmt, sync::Arc};
+use self::tier::Queue;
+use std::{
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -51,24 +55,66 @@ pub enum JitPreparationError {
 
 #[derive(Clone, Default)]
 pub(crate) struct JitPreparationConfig {
-    pub(crate) backend: Option<Arc<dyn JitPreparation>>,
-    pub(crate) queue: Option<tier::Queue>,
+    compiler: Option<Arc<Compiler>>,
+    tiered: bool,
     pub(crate) require_entry: bool,
+}
+
+// The engine and all linked generations share one backend and queue.
+// Eager installations pay for a worker only when a retained root can
+// benefit. The queue holds weak job destinations, never code leases.
+struct Compiler {
+    backend: Arc<dyn JitPreparation>,
+    queue: Mutex<Option<Queue>>,
 }
 
 impl fmt::Debug for JitPreparationConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JitPreparationConfig")
-            .field("tiered", &self.queue.is_some())
-            .field("enabled", &self.backend.is_some())
+            .field("tiered", &self.tiered())
+            .field("enabled", &self.enabled())
             .field("require_entry", &self.require_entry)
             .finish()
     }
 }
 
 impl JitPreparationConfig {
-    pub(crate) fn worker(&self) -> Option<&tier::Queue> {
-        self.queue.as_ref().filter(|_| !self.require_entry)
+    pub(crate) fn eager(backend: Arc<dyn JitPreparation>, require_entry: bool) -> Self {
+        Self {
+            compiler: Some(Arc::new(Compiler {
+                backend,
+                queue: Mutex::default(),
+            })),
+            tiered: false,
+            require_entry,
+        }
+    }
+
+    pub(crate) fn enable_tiering(&mut self) -> Result<(), JitPreparationError> {
+        if !self.require_entry {
+            self.worker()?;
+            self.tiered = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.compiler.is_some()
+    }
+
+    pub(crate) fn tiered(&self) -> bool {
+        self.tiered && !self.require_entry
+    }
+
+    pub(crate) fn worker(&self) -> Result<Queue, JitPreparationError> {
+        let compiler = self.compiler.as_ref().expect("enabled JIT");
+        let mut shared = compiler.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(queue) = &*shared {
+            return Ok(queue.clone());
+        }
+        let queue = Queue::start(Arc::clone(&compiler.backend))?;
+        *shared = Some(queue.clone());
+        Ok(queue)
     }
 
     pub(crate) fn prepare(
@@ -77,8 +123,8 @@ impl JitPreparationConfig {
         wire_entry: Option<FunctionRef>,
         cancel: &CancellationToken,
     ) -> Result<Option<PublishedJit>, JitPreparationError> {
-        let image = if let Some(backend) = &self.backend {
-            let result = backend.prepare(bodies, cancel);
+        let image = if let Some(compiler) = &self.compiler {
+            let result = compiler.backend.prepare(bodies, cancel);
             cancel.check().map_err(|_| JitPreparationError::Cancelled)?;
             Some(PublishedJit::link(result?, bodies, None, cancel)?)
         } else {

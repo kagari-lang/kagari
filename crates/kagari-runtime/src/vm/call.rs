@@ -10,8 +10,16 @@ use crate::{
 
 use super::{
     CallFrame, Execution, Fault, NATIVE_WINDOW, ReturnTo, Returned, RuntimeLimits, Scratch,
-    TAIL_ELIDED_BIT, jit::check_native_call_stack, scratch::Registers,
+    TAIL_ELIDED_BIT, aggregate::value::Components, jit::check_native_call_stack,
+    scratch::Registers,
 };
+
+/// A completed synchronous handoff. The native recipient may request
+/// checked components. VM and Host recipients use the canonical value.
+pub(super) enum Reply {
+    Value(Returned),
+    Components(Components),
+}
 
 /// Ownership transfer for both overlapping banks. The caller retains its locals;
 /// the outgoing area is consumed at admission and restored, cleared of refs,
@@ -239,14 +247,18 @@ impl Execution<'_> {
         &mut self,
         frame: CallFrame,
         returned: Returned,
-    ) -> Result<Returned, Fault> {
+    ) -> Result<Reply, Fault> {
         let destination = frame.destination();
-        if !frame.plain_caller_return() {
-            self.release_guards_above(self.scratch.frames.len() - 1);
-        }
         let caller = self.scratch.frames[self.scratch.frames.len() - 2];
+        let mut reply = Reply::Value(returned);
         match destination {
             ReturnTo::Static(slot) => self.finish_static(slot, returned)?,
+            ReturnTo::Caller(result)
+                if caller.native_window()
+                    && let Some(home) = self.body(caller).native_output(caller.pc) =>
+            {
+                reply = self.commit_managed(caller, home, result, returned)?;
+            }
             ReturnTo::Caller(result) => match (result, returned) {
                 (ResultSlot::Unit, Returned::Unit) => {}
                 (ResultSlot::Scalar(slot), Returned::Scalar(bits)) => {
@@ -262,8 +274,11 @@ impl Execution<'_> {
                 _ => return Err(Fault::InvalidEntry),
             },
         }
+        if !frame.plain_caller_return() {
+            self.release_guards_above(self.scratch.frames.len() - 1);
+        }
         self.retire_child(frame, caller);
-        Ok(returned)
+        Ok(reply)
     }
 
     #[inline(always)]

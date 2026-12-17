@@ -27,7 +27,10 @@ pub(in crate::compact) fn reverse_postorder(
         check_cancel(cancel)?;
         if done {
             order.push(id);
-        } else if !seen[id] {
+        } else if !*seen
+            .get(id)
+            .ok_or_else(|| invalid("invalid SSA successor"))?
+        {
             seen[id] = true;
             stack.push((id, true));
             stack.extend(

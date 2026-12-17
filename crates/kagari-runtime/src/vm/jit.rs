@@ -62,13 +62,8 @@ use crate::{
 
 use super::{
     Execution, Fault, FaultOrigin, Location, Returned, Vm, aggregate::value::Components,
-    text::compare_utf8, valid_scalar,
+    call::Reply, text::compare_utf8, valid_scalar,
 };
-
-pub(super) enum Reply {
-    Value(Returned),
-    Components(Components),
-}
 
 // Leave room for the Rust helper/GC chain even when generated code fills its
 // entire measured frame. Each reentry probes the actual remaining thread stack.
@@ -330,7 +325,7 @@ impl Execution<'_> {
             // The synchronous execution borrows this token across nested calls.
             context.cancel_flag = state.execution.cancel.flag();
         }
-        let bindings = if private && !EXECUTION_CANCELLATION {
+        let bindings = if private {
             match &state.execution.image.code.compiled {
                 CompiledCode::Jit(code) => Some(&code.exports),
                 CompiledCode::Tiered(_) => state
@@ -356,9 +351,9 @@ impl Execution<'_> {
             context.native_leaf = Some(native_leaf);
         }
         context.finish = Some(direct::finish);
-        // An explicitly polled scalar leaf can expand without machine credit.
-        // All other calls retain Runtime's cancellation boundaries.
-        let stack_credit = if active && !EXECUTION_CANCELLATION {
+        // Terminal edges already fit in the selected entry. Recursive
+        // and other pending edges spend the remaining machine credit.
+        let stack_credit = if active {
             let largest = image
                 .largest_frame()
                 .max(bindings.map_or(0, |code| code.peak));
@@ -377,9 +372,8 @@ impl Execution<'_> {
             );
         }
         if let Some(code) = bindings {
-            let methods = &state.execution.image.methods;
             context.bindings = code.leaves.as_ptr();
-            context.method_rows = methods.rows.as_ptr();
+            context.method_rows = state.execution.image.method_rows().as_ptr();
             if active {
                 // Closure signatures and tags belong to this image. A
                 // retained caller may only consume ordinary stable slots.
@@ -503,14 +497,7 @@ impl Execution<'_> {
                 self.scratch.refs[frame.ref_base as usize + instruction.a() as usize]
             })
             .ok_or(Fault::InvalidEntry)?;
-            // SAFETY: a successful entry must publish a live same-actor
-            // root in the verified bank, never a pointer in the scalar reply.
-            if let Some(root) = result.root
-                && !root.is_null()
-                && unsafe { self.heap.struct_tag(root) }.is_none()
-            {
-                return Err(Fault::InvalidEntry);
-            }
+            self.validate_component_root(&result)?;
             self.publish_pc(site);
             return Ok(Reply::Components(result));
         }
@@ -601,6 +588,12 @@ impl Execution<'_> {
             JitTrap::ShiftOutOfRange => Fault::Numeric(ScalarError::ShiftOutOfRange),
             JitTrap::Trap => Fault::Trap,
             JitTrap::ArrayIndexOutOfBounds => Fault::ArrayIndexOutOfBounds,
+            JitTrap::Cancelled | JitTrap::CancelledBackEdge => {
+                if trap == JitTrap::CancelledBackEdge {
+                    back_edge(origin, &op, word);
+                }
+                self.check_cancel().err().unwrap_or(Fault::InvalidEntry)
+            }
             JitTrap::NativeFailure => {
                 if op.opcode() == Opcode::CallNative
                     && let NativeInvoker::Failure(message) = self
@@ -871,6 +864,14 @@ fn leaf(
     }
 }
 
+fn back_edge(origin: &mut FaultOrigin, op: &PreparedInstruction, pc: usize) {
+    if let FaultOrigin::PrivateScalar { offset, .. } = origin {
+        *offset = (op.next_pc(pc) - pc - 1) as u32;
+    } else {
+        *origin = FaultOrigin::ForLoopBackEdge;
+    }
+}
+
 unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     #[cfg(feature = "jit-dump")]
     jit_metrics::record(|c| c.polls += 1);
@@ -888,6 +889,15 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
     let Err(fault) = state.execution.check_cancel() else {
         return JIT_STATUS_OK;
     };
+    if raw_site & PollSite::UNFRAMED != 0 {
+        // No materialization here. The nearest framed ancestor has to
+        // publish its roots and pending chain before resolving the word.
+        return match site {
+            PollSite::Instruction(pc) => JitTrap::Cancelled.status(pc),
+            PollSite::ForLoopBackEdge(pc) => JitTrap::CancelledBackEdge.status(pc),
+        }
+        .unwrap_or(JIT_STATUS_INVALID_RUNTIME);
+    }
     state.helper(|execution, origin| {
         let (pc, poll_origin) = match site {
             PollSite::Instruction(pc) => (pc, FaultOrigin::Instruction),
@@ -899,10 +909,8 @@ unsafe extern "C" fn native_poll(runtime: *mut c_void, raw_site: usize) -> i32 {
             let op = execution
                 .trap_instruction(pc, raw, origin)
                 .ok_or(Fault::InvalidEntry)?;
-            if let FaultOrigin::PrivateScalar { offset, .. } = origin
-                && matches!(site, PollSite::ForLoopBackEdge(_))
-            {
-                *offset = (op.next_pc(pc) - pc - 1) as u32;
+            if matches!(site, PollSite::ForLoopBackEdge(_)) {
+                back_edge(origin, &op, pc);
             }
         } else {
             execution.advance(pc);

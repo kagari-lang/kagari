@@ -32,7 +32,8 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{Bindings, LinkError, StagedProgram},
+    code::{Bindings, LinkError, StagedProgram, tests::projection::ProjectionOnly},
+    compact::jit::JitPreparationConfig,
     heap::{
         GcHeap,
         storage::native::{NativeEdges, NativePayload},
@@ -44,7 +45,11 @@ use crate::{
     native::managed::{ExactTarget, NativeIdentity},
     vm::{
         Argument, CallFrame, Execution, Fault, RuntimeLimits, Scratch, SharedProgram, Value, Vm,
+        call::Reply,
+        dto::types::Dto,
+        interfaces::{InterfaceDispatch, InterfaceMode},
         native::NativeCtx,
+        roots::RootSite,
         tests::{assert_idle, function, wire_draft},
     },
 };
@@ -108,6 +113,25 @@ impl NativeFn for CopyMeter {
         (receiver,): (NativeRef<'call, Managed<Meter>>,),
     ) -> Result<Self::Output, NativeFault> {
         cx.return_reference(&receiver)
+    }
+}
+
+struct Samples;
+
+impl NativeFn for Samples {
+    type Args = (Managed<Meter>,);
+    type Output = ManagedOutput<Dto<(i32, i32)>>;
+
+    fn call<'call>(
+        cx: &mut NativeCtx<'call, '_>,
+        (receiver,): (NativeRef<'call, Managed<Meter>>,),
+    ) -> Result<Self::Output, NativeFault> {
+        let reading = cx.borrow(&receiver)?.0;
+        let samples = cx.encode_dto((reading, 17))?;
+        if reading < 0 {
+            return Err(NativeFault::Failed("no sample"));
+        }
+        Ok(samples)
     }
 }
 
@@ -243,6 +267,11 @@ fn provider(owner: &ModuleIdentity) -> ExecutableModule {
                 &meter,
             ),
             copy,
+            declaration(
+                method("samples"),
+                &[("self", &meter)],
+                &Ty::tuple(vec![integer.clone(); 2]),
+            ),
             declaration(method("score"), &score, &integer),
             declaration(method("alternate"), &score, &integer),
             declaration(
@@ -306,6 +335,9 @@ fn bindings(with_score: bool) -> Bindings {
                 .unwrap(),
             "copy" => bindings
                 .bind_operation(declaration, typed::<CopyMeter>())
+                .unwrap(),
+            "samples" => bindings
+                .bind_operation(declaration, typed::<Samples>())
                 .unwrap(),
             "alternate" => bindings
                 .bind_operation(declaration, typed::<Score<1000>>())
@@ -618,4 +650,66 @@ fn native_vtable_keeps_dual_bank_arguments_live_through_reentry_gc_and_reload() 
         vm.run_named(&invoke, &args(2), &cancel).unwrap(),
         Value::Scalar(380)
     ));
+}
+
+#[test]
+fn native_method_delivers_a_complete_tuple_to_the_suspended_machine_caller() {
+    let cancel = CancellationToken::default();
+    let product = VerifiedCompactProgram::new(compile(SOURCE, &cancel), &cancel).unwrap();
+    let (wire, caller) = function(&product, "difference");
+    let (_, make) = function(&product, "make");
+    let pc = product
+        .instructions(wire)
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::CallInterface)
+        .unwrap()
+        .start_pc;
+    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
+    let staged = StagedProgram::link_initial(product, bindings(true), &config, &cancel).unwrap();
+    let caller = staged.function_ref(&caller).unwrap();
+    let make = staged.bind_named(&make).unwrap();
+    let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());
+    let banks = vm.active.function(caller).unwrap().bank_extents;
+    for reading in [3i64, -1] {
+        let value = rooted(
+            vm.run_named(&make, &[Argument::Scalar(reading as u64)], &cancel)
+                .unwrap(),
+        );
+        vm.with_execution(banks, &cancel, |execution| {
+            execution.enter(caller, &[Argument::Ref(&value)]).unwrap();
+            let body = execution.image.function(caller).unwrap();
+            execution
+                .enter_native_window(execution.scratch.frames[0], body)
+                .unwrap();
+            let frame = execution.publish_site(body.exec_pc(pc), RootSite::Suspended);
+            let home = body
+                .native_output(frame.pc)
+                .expect("native tuple destination");
+            let (op, _) = body.native_site(frame.pc);
+            let start = usize::from(home.first);
+            // The machine publishes the receiver, then the adapter owns
+            // the outgoing window up to the moment it returns.
+            execution.scratch.refs[op.a() as usize] = execution.scratch.refs[0];
+            execution.scratch.scalars[start..start + 2].fill(99);
+            let reply = execution.call_interface(frame, &op, InterfaceMode::Native);
+            let expected = if reading < 0 {
+                assert!(matches!(
+                    reply,
+                    Err(Fault::Native(NativeFault::Failed("no sample")))
+                ));
+                [99, 99]
+            } else {
+                let InterfaceDispatch::CompletedNative(Reply::Components(parts)) = reply.unwrap()
+                else {
+                    panic!("incomplete tuple")
+                };
+                assert_eq!(parts.words.as_slice(), &[3, 17]);
+                [3, 17]
+            };
+            assert_eq!(&execution.scratch.scalars[start..start + 2], &expected);
+            assert!(execution.scratch.refs[usize::from(home.logical)].is_null());
+            assert_eq!(execution.scratch.frames[0].pc, frame.pc);
+        });
+    }
 }

@@ -11,7 +11,6 @@ use kagari_bytecode::{
     verify::{VerifiedCompactParts, VerifiedCompactProgram},
 };
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
     declarations::native::BufferMethod,
     heap::ArrayKind,
     ids::FunctionRef,
@@ -141,14 +140,13 @@ pub(super) struct ProjectionFacts {
 }
 
 impl CodePreparation<'_> {
-    // Mounted code has its own physical frame. Preserve the protocol's
-    // cancellation points until the polled loop has its own proof.
+    // The projection retains a poll at each displaced protocol call.
     pub(super) fn supports_iteration(&self) -> bool {
         #[cfg(feature = "jit-call-controls")]
         if env::var_os("KAGARI_NO_COUNTED_RANGES").is_some() {
             return false;
         }
-        !EXECUTION_CANCELLATION && matches!(self, Self::Jit(_))
+        matches!(self, Self::Jit(_))
     }
 
     pub(super) fn bind(
@@ -162,7 +160,7 @@ impl CodePreparation<'_> {
         product.prepare_for_link(
             providers.has_buffer(),
             &fixed.iterations,
-            matches!(self, Self::Jit(config) if config.backend.is_some()),
+            matches!(self, Self::Jit(config) if config.enabled()),
             named,
             cancel,
             |product| {
@@ -183,7 +181,7 @@ impl CodePreparation<'_> {
         product: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Vec<Option<JitBody>>, LinkError> {
-        if !matches!(self, Self::Jit(config) if config.backend.is_some()) {
+        if !matches!(self, Self::Jit(config) if config.enabled()) {
             return Ok(Vec::new());
         }
         let bodies = project_image(product, cancel);
@@ -238,9 +236,9 @@ impl CodePreparation<'_> {
         match self {
             Self::Aot(mount) => Ok((CompiledCode::Aot(mount), JitPreparationConfig::default())),
             Self::Jit(config) => {
-                if let Some(queue) = config.worker() {
+                if config.tiered() {
                     return Ok((
-                        CompiledCode::Tiered(Tiered::new(queue.clone(), mem::take(bodies))),
+                        CompiledCode::Tiered(Tiered::new(config.worker()?, mem::take(bodies))),
                         config.clone(),
                     ));
                 }
@@ -275,7 +273,7 @@ impl CodePreparation<'_> {
         }
         // Eager callers already know same-batch targets. Tiered
         // callers may encounter any named slot in another batch.
-        let tiered = matches!(self, Self::Jit(config) if config.worker().is_some());
+        let tiered = matches!(self, Self::Jit(config) if config.tiered());
         for (wire, (body, prepared)) in projected.iter_mut().zip(bodies).enumerate() {
             let Some(body) = body else { continue };
             if let Some(LeafExport::Closure {
@@ -356,7 +354,7 @@ impl CodePreparation<'_> {
                                 }
                             }
                         }
-                        // Native calls keep their own cancellation polls.
+                        // Installed operations retain the original call poll.
                         JitInstruction::Call(
                             site @ CallSite {
                                 pc,
@@ -365,7 +363,7 @@ impl CodePreparation<'_> {
                                 result,
                                 ..
                             },
-                        ) if !EXECUTION_CANCELLATION => {
+                        ) => {
                             // Linking remaps the module import to its installed slot.
                             let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
@@ -550,15 +548,14 @@ fn allocation(
         // The verifier distinguished generated entries from named values.
         // Only a generated entry has a capture layout (even when empty)
         // and can pin the wire body. Named values need ordinary selection.
-        // A cancellable Host walk still uses the original operation.
-        ConstructorKind::Closure(wire) if !EXECUTION_CANCELLATION => {
+        // The allocation guard retains any required Host walk.
+        ConstructorKind::Closure(wire) => {
             let target = bodies.get(wire.index())?;
             let captures = target.closure_captures?;
             debug_assert_eq!(captures, [roots, scalars]);
             NativeTail::Closure(BodyIndex::from_wire(wire), target.closure_tag)
         }
-        ConstructorKind::Closure(_)
-        | ConstructorKind::MappedStruct
+        ConstructorKind::MappedStruct
         | ConstructorKind::Named
         | ConstructorKind::ScalarArray
         | ConstructorKind::Tuple => {

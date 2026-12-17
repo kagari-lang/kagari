@@ -118,6 +118,26 @@ impl Cost {
     }
 }
 
+/// Charge at least the cloned instructions and edge arguments, even
+/// for expansions with many exits or inserted argument copies. Static
+/// tables and declaration bytes count towards preparation work and
+/// storage. They do not execute once per element at the call site.
+fn added_operations(before: &JitBody, after: &JitBody) -> usize {
+    let count = |body: &JitBody| {
+        body.blocks
+            .iter()
+            .map(|b| b.instructions.len())
+            .sum::<usize>()
+            + body
+                .ssa
+                .joins
+                .iter()
+                .map(|j| j.input_count())
+                .sum::<usize>()
+    };
+    count(after).saturating_sub(count(before))
+}
+
 struct Expander<'a> {
     input: &'a [Option<JitBody>],
     costs: &'a [Cost],
@@ -283,9 +303,11 @@ impl Expander<'_> {
                 let Some(at) = location else { continue };
                 let mut candidate = body.clone();
                 let mut growth = remaining;
-                if self.expand(&mut candidate, at, site.clone(), 1, &mut growth)? {
+                if self.expand(&mut candidate, at, site.clone(), 1, &mut growth)?
+                    && let Some(left) = remaining.checked_sub(added_operations(&body, &candidate))
+                {
                     body = candidate;
-                    remaining = growth;
+                    remaining = growth.min(left);
                     if let JitSlot::Root(_) = site.result {
                         // A factory can expose the exact definition of a
                         // previously dynamic callee through arbitrary copies.
@@ -310,6 +332,7 @@ impl Expander<'_> {
             }
             let mut facts =
                 Analysis::derive(&body, self.input, self.index, self.budget, self.cancel)?;
+            let before = footprint(&body).0;
             let (changed, sinks) =
                 escape::replace(&mut body, original, &facts, self.budget, self.cancel)?;
             // A partial copy earns its keep only by sinking an allocation
@@ -325,6 +348,14 @@ impl Expander<'_> {
                 continue;
             }
             if changed {
+                // Scalar replacement can introduce local roots, definitions
+                // and join rows even with expansion disabled. Reject this
+                // speculative transaction before publishing any of them.
+                let extra = footprint(&body).0.saturating_sub(before);
+                let Some(left) = remaining.checked_sub(extra) else {
+                    return Ok(None);
+                };
+                remaining = left;
                 facts = Analysis::derive(&body, self.input, self.index, self.budget, self.cancel)?;
             } else if !expanded {
                 return Ok(None);

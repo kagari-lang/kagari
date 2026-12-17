@@ -267,7 +267,17 @@ fn project_iteration(record: &mut PreparedInstruction, action: Action, ordinal: 
             start,
             end,
         } => (Dispatch::RangeBounds, [first, start, limit], end),
-        Action::Skip => (Dispatch::Word(Opcode::Jump), [0; 3], ordinal as u32 + 1),
+        Action::Skip => {
+            // Both records fall through. The displaced next() is a
+            // polling transfer, unlike a staging move. The linked jump
+            // already handles publication at the original word.
+            let transfer = if record.original_opcode() == Opcode::CallInterface {
+                Opcode::JumpBack
+            } else {
+                Opcode::Jump
+            };
+            (Dispatch::Word(transfer), [0; 3], ordinal as u32 + 1)
+        }
         Action::Open {
             cursor,
             first,

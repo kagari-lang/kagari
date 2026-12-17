@@ -1,4 +1,4 @@
-use super::{EXECUTION_CANCELLATION, counted_entries, release_lowering, warm_inline_call};
+use super::{counted_entries, release_lowering, warm_inline_call};
 use kagari::engine::{
     source::{prepare, standard},
     with_jit,
@@ -69,11 +69,7 @@ fn benchmark_observation_preserves_native_call_routes() {
         assert_eq!(actor.jit_entries(), control.jit_entries(), "{name}");
         // The first run may grow scratch. Observation and its control must
         // enter the same number of physical bodies, with no interpretation.
-        let transfers = match (name, EXECUTION_CANCELLATION) {
-            ("fibonacci", false) => 16,
-            ("fibonacci", true) => 22,
-            _ => 1,
-        };
+        let transfers = if name == "fibonacci" { 16 } else { 1 };
         let counts = actor.take_backend_observation().unwrap();
         assert_eq!(
             (counts.interpreted, counts.jit, counts.aot),

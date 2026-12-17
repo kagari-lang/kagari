@@ -33,7 +33,7 @@ struct Pair {
 }
 
 impl Pair {
-    fn load(artifact: CompactArtifact, omit: &[&str], cancel: &CancellationToken) -> Self {
+    fn load(artifact: CompactArtifact, cancel: &CancellationToken) -> Self {
         let bytes = artifact.to_bytes(cancel).unwrap();
         let (verified, text) = CompactArtifact::from_bytes(&bytes, cancel)
             .unwrap()
@@ -43,16 +43,14 @@ impl Pair {
         let mut wires = BTreeMap::new();
         for (i, function) in verified.program().functions.iter().enumerate() {
             let name = function.identity.declaration.name().unwrap();
-            if !omit.contains(&name) {
-                wires.insert(name.to_owned(), i);
-            }
+            wires.insert(name.to_owned(), i);
         }
         let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
         let module = emit_ir(&selected, Unsupported::Interpret, cancel).unwrap();
         let (library, bounds, _) = windows::compile(dir.path(), &module, cancel);
         for (i, function) in verified.program().functions.iter().enumerate() {
             let name = function.identity.declaration.name().unwrap();
-            assert_eq!(bounds[i].is_some(), !omit.contains(&name), "{name}");
+            assert!(bounds[i].is_some(), "{name}");
         }
         let program = core_engine(cancel).unwrap().link(verified, cancel).unwrap();
         let actor = program.runtime(Default::default());
@@ -92,17 +90,8 @@ fn integer_domains() {
         .unwrap();
     for checks in [true, false] {
         let options = ArtifactOptions::default().with_overflow_checks(checks);
-        let mut pair = Pair::load(
-            source::export(&checked, options).unwrap(),
-            // Polled hashing projects the original Runtime effect.
-            // The nonpolling scalar hash is outside LLVM coverage.
-            if EXECUTION_CANCELLATION {
-                &[]
-            } else {
-                &["hash_widths"]
-            },
-            &cancel,
-        );
+        let mut pair = Pair::load(source::export(&checked, options).unwrap(), &cancel);
+        compare!(pair, "hash_widths", (i32 = -42, u32 = u32::MAX, u64 = 1 << 63, bool = true) -> i64);
         compare!(pair, "add_byte", (u8 = 255, u8 = 1) -> u8);
         compare!(pair, "negate_byte", (i8 = i8::MIN) -> i8);
         compare!(pair, "sub_word", (i16 = i16::MIN, i16 = 1) -> i16);
@@ -133,7 +122,6 @@ fn float_domains() {
         .unwrap();
     let mut pair = Pair::load(
         source::export(&checked, Default::default()).unwrap(),
-        &[],
         &cancel,
     );
     compare!(pair, "arithmetic_f32", (f32 = 2.5, f32 = 4.0, f32 = -1.0) -> f32);
@@ -186,10 +174,8 @@ fn scalar_dispatch() {
         .find(|op| op.opcode == Opcode::JumpBack)
         .unwrap()
         .start_pc;
-    let mut pair = Pair::load(artifact, &[], &cancel);
-    if !EXECUTION_CANCELLATION {
-        compare!(pair, "selected_count", (i32 = 7, i32 = 2) -> i32);
-    }
+    let mut pair = Pair::load(artifact, &cancel);
+    compare!(pair, "selected_count", (i32 = 7, i32 = 2) -> i32);
     for key in [-1, 1, 4, 5, i32::MAX] {
         compare!(pair, "dense_dispatch", (i32 = key, bool = true) -> i32);
     }
@@ -237,7 +223,6 @@ fn multiple_data_columns() {
         .unwrap();
     let mut pair = Pair::load(
         source::export(&checked, Default::default()).unwrap(),
-        &[],
         &cancel,
     );
     for key in [-9, -8, 0, 8, 9] {

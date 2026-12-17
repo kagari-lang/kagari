@@ -387,7 +387,7 @@ An unsigned high bit and a negative signed count can have identical bits.
 
 From scratch we would keep the count domain through sign testing and
 lower according to the target IR contract. Both Cranelift producers use
-[exact-width shifts](../crates/kagari-codegen-cranelift/src/jit/compact/lower/numeric.rs).
+[exact-width shifts](../crates/kagari-codegen/src/compact/physical/numeric.rs).
 Cranelift 0.137.1 [ishl, ushr and sshr](https://docs.rs/cranelift-codegen/0.137.1/cranelift_codegen/ir/trait.InstBuilder.html#method.ishl)
 already reduce the count modulo that width. Only signed counts need a
 negative exit before narrowing. LLVM needs an explicit mask before its
@@ -1058,9 +1058,9 @@ Do not add placeholder interfaces for future lowering.
 
 - **Input and analysis.** Trace source and stripped KBC through the same
   verifier and `NativeSsa` projection. Share call targets, effects, alias
-  and range facts with their validity conditions. The [LLVM planner](../crates/kagari-codegen-llvm/src/plan.rs)
-  consumes checked facts independently of JIT expansion choices. Keep
-  private calling conventions and machine locations backend-specific.
+  and range facts with their validity conditions. The [shared scheduler](../crates/kagari-codegen/src/compact/physical/call.rs)
+  consumes checked facts for both producers. Use one internal contract
+  and allow target-specific register and stack assignments.
 - **Runtime and layout.** Recheck affected scalar calls, managed handoff,
   fields and arrays against the same linked VL decisions. Preserve live
   roots, exact fault PCs, committed writes and cleanup. For a shape
@@ -6050,8 +6050,9 @@ replacement. Both reload checks, fixture formatting, structure,
 formatting, workspace all-target Clippy and diff checks passed. Full
 platform checks remain in CI.
 
-**Limits.** Eager JIT, synchronous generated closure loops and cancellation
-off. Bodies with installed substitutions still need a canonical input.
+**Limits.** This historical run used eager JIT, synchronous generated
+closure loops and cancellation off. [P0-5](#p0-exit-controls) checks both
+cancellation modes. Bodies with installed substitutions still need a canonical input.
 Tiered initial installations and offline AOT retain their general routes.
 Measure the cost of retaining eligible loop inputs, worker memory and
 code release under many actors and generations before NA07 acceptance.
@@ -6497,7 +6498,7 @@ retained entry costs, platform checks and final scorecard remain open.
 | [Tiered JIT](#na05-p0-tiered-jit-publication) | Incremental publication and bounded scheduling implemented. Measured queue pressure, executable mappings and mixed execution separately. |
 | [NA05-A](#na05-a-nonallocating-enum-construction) | Isolated Host eligibility and added linked enum execution. Track the boxed control and JSON build sensitivity under E. |
 | [NA05-B](#na05-b-mir-value-and-loop-simplification) | Pruned proven dead edges before promotion. Added scalar reuse, comparison normalization, return reconstruction and loop controls. |
-| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). **Resume at [P0-5](#na05-p0-mid-end-ssa-and-specialization-consolidation)** (Option A+, one type-driven VM layout, immediate retirement per step), then migrate [Route B](#na05-c-concrete-iterator-types-through-adapters). |
+| [NA05-C](#na05-c-shared-call-effects-and-binding) | Measured [surviving calls](#na05-c-p0-native-call-protocol) and adopted [ranked expansion](#na05-c-jit-inline-budget-allocation). [P0](#na05-p0-mid-end-ssa-and-specialization-consolidation) includes typed VM frames, one shared native graph and two calling conventions. [Route B](#na05-c-concrete-iterator-types-through-adapters) is separate follow-up work. |
 | [NA05-D](#na05-d-guarded-vm-inlining) | Retired at P0-4 under Option A+. |
 | [NA05-E](#na05-e-workload-and-regression-acceptance) | Ran the checked screen. Adopted hash hit changes, retained string materialization and rejected the loop-only division filter. |
 
@@ -6509,8 +6510,8 @@ the shared boundary for [LLVM](llvm-aot-design.md#implementation-and-evidence).
 #### NA05 execution order
 
 **Single machine, 2026-12-17.** Work from the integrated tree in the
-order below. Steps 1–6 supply existing regression controls. Resume at
-step 7. A–E identify owners. E runs at each checkpoint. Start with
+order below. Steps 1–7 supply regression controls. Step 8 follows
+the [P0 baseline](#p0-exit-controls). A–E identify owners. E runs at each checkpoint. Start with
 the first failing control, keep the other variables fixed and record
 the result before moving on. Run timed processes serially without
 concurrent builds or tracing. Keep historical Windows results separate.
@@ -6580,8 +6581,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
    The P0-1 and P0-2 review is closed. P0-3 retired the separate solvers.
    P0-2A installed typed VM frames. P0-4 retired the VM evaluator and
    moved expansion, virtual fields and materialization to shared SSA.
-   Resume at P0-5. Consolidate representation lowering and the two calling
-   conventions. Keep the surviving-call, tiering and binding controls.
+   P0-5 consolidated physical lowering and the two calling conventions.
+   Keep the surviving-call, tiering and binding controls.
 8. **P2b — [Iterator Route B](#na05-c-concrete-iterator-types-through-adapters) and W2.**
    P0-2 covers the former P2a layout work. Before cutover record current
    RangeCursor and collection costs, generic instances, words and KBC size.
@@ -6678,7 +6679,7 @@ concurrent builds or tracing. Keep historical Windows results separate.
 
 #### NA05 P0 mid-end SSA and specialization consolidation
 
-**Resume at P0-5 (Option A+, 2026-12-18).** The audit at `00a7a4fc7`
+**Option A+, 2026-12-18.** The audit at `00a7a4fc7`
 found >7,000 LOC of repeated inference, single-benchmark matchers, dual
 backend lowering and Runtime fast-path duplication. Follow two binding rules
 throughout `P0-1`–`P0-5`:
@@ -7138,6 +7139,7 @@ ran serially after the checks. Execution times in ms.
 | pairs | 0.039 | 0.047 | 1.199 | 0.140 | 0.140 | 1.000 |
 | tuples | 0.031 | 0.042 | 1.333 | 0.132 | 0.132 | 1.000 |
 | mixed | 0.054 | 0.070 | 1.285 | 0.163 | 0.179 | 1.095 |
+
 Off sets `KAGARI_JIT_NO_SUMMARY=1` and `KAGARI_JIT_NO_REGIONS=1`.
 Verifying/linking pairs took 7.237/1.400 to 7.301/1.335 ms in VM and
 7.232/17.805 to 7.176/19.160 ms with JIT. Source compilation to the
@@ -7363,30 +7365,137 @@ diff checks passed. Across Rust and Python sources, including tests,
 this step removed 2,669 net lines. Full workspace tests and other
 operating systems remain CI scope.
 
-**P0-5 — Share representation lowering, converge to 2 ABIs & finish gate/table cleanup.**
-Share lowering of surviving enum operations, unified indexed accesses
-(`Array`/`Buffer` distinguishing bounds from vacancy, root admission and
-Runtime effects) and checked numeric operations across both Cranelift and
-LLVM under the [NA06 controls](#na06-llvm-integration).
-**Immediately retire inside P0-5:** duplicated Cranelift/LLVM enum, array and
-numeric lowering plus Cranelift's `EnumValue`, `packed_joins`,
-`returned_variants` and `pending_branch` side-tables.
+**P0-5 — Shared representation lowering and two calling conventions (2026-12-18).**
 
-- **2-ABI convergence:** standardize on the public C entry (`JitEntryFn`) and
-  one logical private handoff contract (allowing Cranelift Fast and LLVM
-  `fastcc` to differ physically and scalar leaves to omit unused context
-  fields). **Immediately retire** `Entry::Fields` and `Entry::Guarded`.
-- **Lift remaining `EXECUTION_CANCELLATION` kill-switches:** now that P0-1
-  explicit poll sites cover calls and back edges, remove the wholesale
-  cancellation disable gates across `compiled.rs`, `MethodTable`,
-  `ClosureTags`, `vm/jit.rs` (`bindings`/`stack_credit`) and `retained.rs`,
-  verifying cancellation-on matches cancellation-off dispatch routes.
-- **Retained callers & interface tables:** keep [cold retained calls](#native-routes-after-adoption)
-  on adopted slots and [hot retained specialization](#na05-hot-retained-loop-binding)
-  on demand (preserving the 1.027× retained/fresh win and 1.20× handler
-  budget) while sharing the single compiler/scheduler; unify repeated
-  interface/vtable derivation between [code/interfaces.rs](../crates/kagari-runtime/src/code/interfaces.rs)
-  and [code/interfaces/methods.rs](../crates/kagari-runtime/src/code/interfaces/methods.rs).
+[Physical lowering](../crates/kagari-codegen/src/compact/physical.rs)
+consumes the rewritten graph after expansion, scalar replacement,
+load motion and renewed guard proofs. Each surviving instruction
+requests a sequence of target primitives directly. This avoids a
+second graph of machine operations. As in Rust 1.91's
+[checked rvalue](https://github.com/rust-lang/rust/blob/1.91.0/compiler/rustc_codegen_ssa/src/mir/rvalue.rs#L928-L946)
+and [builder interface](https://github.com/rust-lang/rust/blob/1.91.0/compiler/rustc_codegen_ssa/src/traits/builder.rs#L163-L222),
+the common layer selects a checked operation and the emitter supplies
+its machine result and overflow bit. Kagari also has to preserve the
+original failure PC, the committed prefix of managed writes and
+the installed integer policy. Carry integers at the language width
+inside the operation. Extend only successful results to their carrier.
+Both [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/emit.rs)
+and [LLVM](../crates/kagari-codegen-llvm/src/function/emit.rs) translate
+the same [numeric decisions](../crates/kagari-codegen/src/compact/physical/numeric.rs).
+
+For example, an indexed store of `Some(i64::MIN)` receives the evaluated
+index and payload once. [Common access lowering](../crates/kagari-codegen/src/compact/physical/access.rs)
+checks the entire index against the length unless the graph has already
+proved the bound. This follows the division between proof and access in
+[Go 1.25.5](https://github.com/golang/go/blob/go1.25.5/src/cmd/compile/internal/ssagen/ssa.go#L4813-L4855).
+A wide element stores eight unaligned bytes and an ordinal plus one,
+with no transfer between them. For a Buffer read, zero in the code
+byte means a vacant position. Bounds precede vacancy. A miss uses
+the original operation and operands. An Array read never treats its
+first variant as vacant. Reference writes retain their admission
+checks. The offline producer has no installed Buffer binding and
+keeps the original Native call there. Its verified Array accesses
+use the same decomposition. Packed fields and array codes use
+[one enum implementation](../crates/kagari-codegen/src/compact/physical/enumeration.rs).
+This removed the two backend enum and numeric implementations,
+duplicate address and check sequences, and the Cranelift `EnumValue`,
+`packed_joins`, `returned_variants` and `pending_branch` paths.
+
+[One schedule](../crates/kagari-codegen/src/compact/physical/call.rs)
+computes frame exposure, stack reservation order, physical admission
+and ordered inputs. The public C entry remains `JitEntryFn`. Internal
+calls pass the same logical prefix, explicit arguments and any reply
+area. A register-only leaf omits bank state. The control word reserves
+zero for unpublished success, bit 31 for failure and the upper half
+for the status or successful root home. Terminal successes carry the
+return PC plus one. This also represents a positive Runtime failure
+without confusing it with a root. Cranelift Fast and
+[LLVM 22 fastcc](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.0/llvm/docs/LangRef.rst#L304-L313)
+assign their own locations within a compiled image. Keep the existing
+offline scalar admission boundary. The LLVM-only planner is gone.
+P0-4 already removed the specialized field and guard entries.
+
+[Polls](../crates/kagari-codegen/src/compact/graph.rs) survive an
+installed Native operation, a substituted range call and an expanded
+call. Hash keeps its two checks. A taken fused edge retains its separate
+origin. On a requested cancellation a register-only callee returns
+the terminal status to the nearest real frame. That frame publishes
+its ancestors and restores the original failure site. The Runtime
+checks the sticky token before accepting that status. No result or
+return PC is published on the failed edge. A framed
+slow poll still publishes roots before the hook. Keep P0-1's single
+byte read and its stronger Cranelift ordering. Only an actual Host
+walk needs the transitive capture checks. Installed operations, method
+rows, closure tags, stack credit and old-code bindings are now
+independent of this switch.
+
+[Interface linking](../crates/kagari-runtime/src/code/interfaces.rs)
+resolves each supplier, its ancestry and targets once. The native
+row array projects this same relation. Removed the second method
+linker. A cold old loop still reads adopted slots. A hot old loop
+submits its defining body and newly selected callees to the
+[engine's shared compiler](../crates/kagari-runtime/src/compact/jit.rs).
+One queue serves tiering and retained work. Its jobs hold weak
+destinations. No worker owns actors, old capture values or publication
+leases. A changed supplier or adoption cannot reuse the old expansion.
+
+**Independent review and corrections.** The P0-5 read-only audit
+found four gaps. A [managed return](../crates/kagari-runtime/src/vm/tests/jit/groups.rs)
+could overwrite a parked caller before the last fallible conversion.
+Use the same verified destination for the suspended root mask and
+the full commit. An invalid wrapper now leaves both banks and the
+caller PC untouched. The test forces a collection while the incoming wrapper
+and previous output are live. The same conversion handles the
+[Native interface](../crates/kagari-runtime/src/vm/tests/interfaces/native.rs)
+path without a script child.
+
+Retain the callee’s component identity through the [scope mapping](../crates/kagari-exec/src/jit/working.rs).
+In [two expansions](../crates/kagari/tests/fixtures/embedding/jit/inline-components.kgr)
+of one child, even a scalar-only parent can recover both pair
+declarations. A substituted `u64` tag cannot stand in for a `u64`
+payload. The original input keeps a four-field tuple beyond the
+transport budget. Its construction follows the same retention rule
+as the VM, so an unobserved tuple can now reach shared scalar
+replacement. Actual JIT execution of the stripped fixture needs no
+heap allocation. The diagnostic test fits two unoptimized copies
+under an explicit 2,048-unit limit. The execution uses the default.
+
+Expansion spends the greater of the existing call cost and the
+added instructions plus join inputs. Static selector data, type
+records and snapshot bytes consume work and temporary storage.
+Charging those bytes as executable operations as well initially
+changed four private entry counts. Keeping the measures separate
+preserves their original assertions. Scalar replacement and sinking
+also debit the positive structural delta, including new root homes,
+copies and join rows, even with zero inline depth. A failed debit
+discards the candidate. The [budget test](../crates/kagari-codegen/src/compact/graph/tests.rs)
+checks the exact three-unit boundary and zero growth.
+
+**Boundary found by the exit run.** The first implementation of
+`Emit` required every scalar input and result to travel as integer
+bits. That is a legal representation for the [offline producer](llvm-aot-design.md#la01-ieee-operations-and-constant-references).
+It forced a pair of bank transfers at every use and definition of
+a floating value in typed CLIF. For `x * y`, a floating register
+went into a general register and straight back before the multiply.
+The resulting AArch64 code kept those moves.
+
+An initial full run with release worker
+`a1e0a6edbb890958aa321cb46d487e21dda9bbcbb1bfc2a2f1d2f0b559d8ebc0`
+reported 345.25 ms for Mandelbrot and 108.22 ms for NBody, with
+JIT/Java 2.796 and JIT/Go 2.238 overall. Both loops passed the
+oracles and native routing checks. In a separate `jit-dump` run,
+the post-lowering CLIF for wires 2 and 20 respectively contained
+82 and 304 bitcasts. These counts include boundary operations.
+
+The common interface now distinguishes scalar arithmetic from
+[raw transfers](../crates/kagari-codegen/src/compact/physical/memory.rs).
+Each target keeps its SSA representation. The same two functions
+now have 0 and 40 bitcasts, respectively. The primitive operations
+and rounding policy remain unchanged. Moving a 32-bit
+float through an installed Buffer and then a Compact Array
+[preserves both signed zero and a NaN payload](../crates/kagari/tests/compact_jit/variants.rs).
+All four engines ran again after this change. The exit tables below
+use only the corrected run.
 
 **Independent follow-ups (off the P0 critical path).** Track MIR
 `Terminator::Switch` and loop reconstruction, dense numeric dispatch IDs,
@@ -7397,12 +7506,11 @@ the macOS-only ARM64 interpreter segment separately at their existing owners.
 at every checkpoint. Preserve stripped VM, actual JIT and supported LLVM
 semantics. Include non-inlined calls and cancellation-enabled controls.
 Each step must delete its targeted obsolete paths upon passing its controls.
-Include P0-2A in the final independent read-only review of deletions,
-net source lines, specialization boundaries and documentation. Record
-A+ interpreter deltas against both baselines. At P0-5 exit, run the full
-14-case [three-way protocol](../benchmarks/suites/awfy/go/README.md#comparison-protocol)
-(recomputing [scorecard](#scorecard) ratios from process medians) to freeze
-the post-consolidation baseline before Route B (`P2b`).
+The [P0 exit controls](#p0-exit-controls) cover both A+ interpreter
+baselines, the independent review of all six checkpoints and the
+14-case [three-way protocol](../benchmarks/suites/awfy/go/README.md#comparison-protocol).
+Use the [scorecard](#scorecard) ratios from process medians for
+subsequent comparisons with this pre-Route B baseline.
 
 Run [NA06 regression checks](#na06-llvm-integration) on affected shared
 contracts. Track unavailable platform checks at their owner. LA owns
@@ -7411,6 +7519,324 @@ The order above schedules work across plans. VL1–VL4 retain their own
 exits and combined NA09 acceptance. The [scorecard](#scorecard) governs
 NA07 synchronous and NA09 final results. Keep the tiered Host budget and
 CLI follow-up separate from eager JIT attribution.
+
+##### P0 exit controls
+
+**Local method (2026-12-18).** Same Apple M1 Max, macOS 26.6.2
+arm64, 32 GiB, Rust 1.100.0 and Cranelift 0.137.1 as P0-1. Use locked
+release, default build parallelism, a warm Cargo target, checked
+arithmetic, automatic GC and no tracing. One timed process at a
+time. Rebuild the P0-1 controls with `jit-call-controls` and repeat
+`embedding_jit` with `kagari/cancellation`. These two builds took 11.83
+and 9.17 s after the default worker. SHA-256 in order for
+`kagari-bench`, `raw_cranelift`, `embedding_jit`, then its cancellable
+build.
+
+```text
+d2b10533206aef2f1c2f1a6fc443e84c12c6e516d37825a303c77f5c91b76489
+06df62924b79d0524e834fe9b7b1c905603c626b7afc1f44b650b152d9a53049
+9341f3d57e5f1e8e161e6051ddc745c348d963c8188cb49bcb9d50ac3d38a9d4
+17c6f752919e11bd33f118b16099d0a886de4235efa9b958a97e6c46357bcdd4
+```
+
+**VM and native transport.** The stripped [calls fixture](../benchmarks/tests/fixtures/jit-calls.kgr)
+compiled in 218.3 ms. All workers read the same 16,416 bytes (SHA-256
+`590a461abf675b81a770bca4ca6a6a4d8652f2f52fb938f73fc4ad7ffb22b838`).
+Repeat P0-2's 50,003 iterations with four fresh AB BA BA AB pairs,
+20 ms calibration, six warmups and eleven samples. Report median
+process medians in ms. Original multiword is 1.000 in each pair.
+P0-2 ratios are the original recorded pairs. The last column divides
+this run by P0-2's recorded times, an unpaired comparison.
+
+| Work | Original VM ms | A+ VM ms | P0-2 / original | A+ / original (paired range) | A+ / P0-2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| direct | 0.660 | 1.792 | 1.037 | 2.715 (2.697–2.751) | 2.682 |
+| Option i64 | 5.089 | 10.031 | 1.330 | 1.973 (1.958–1.975) | 1.511 |
+| tuples | 5.329 | 12.542 | 1.977 | 2.353 (2.337–2.371) | 1.210 |
+| mixed | 5.522 | 14.267 | 1.748 | 2.582 (2.546–2.597) | 1.491 |
+
+VM verification took 7.16–7.28 ms and linking 1.31–1.34 ms across
+the four rows. At 4 KiB the Option run took 10.031 ms (1.972 paired).
+Both cancellation builds of the separate diagnostic worker executed
+50,004 or 150,010 VM frames.
+At 101 and 50,003 iterations, direct, Option, nested and tuple work
+required no allocation even with a zero-byte heap. Mixed used only
+the original 16-byte player. Forcing a real two-element array on
+every iteration allocated exactly 1,000 arrays (32,000 bytes) at
+1,000 iterations, with 7–8 collections per invocation at 4 KiB.
+
+All four VM times exceed the 1.10 investigation line. Repeat P0-2A's
+two-order `keep<T>` control with 0/1/3 forwards. Option costs
+15.83/43.57/105.31 ns per element originally and 18.31/106.93/216.05
+now. Tuple costs 15.82/44.29/111.79 and 18.33/100.39/209.33.
+The difference grows with forwarding depth while allocations stay
+zero. Even a scalar call now admits a frame. A wide call moves
+component windows and commits a complete result at each return.
+Keep the single type-driven layout and the evaluator retirement.
+Any further VM work should measure the general frame operations.
+
+| Stripped JIT | Ordinary µs | Paired vs original | No expansion µs | Paired vs original no expansion | Unexpanded private calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| direct | 22.43 | 1.432 (1.430–1.450) | 62.21 | 1.231 (1.228–1.232) | 50,003 |
+| Option i64 | 46.66 | 1.199 (1.199–1.201) | 139.79 | 1.000 (0.993–1.000) | 150,009 |
+| tuples | 31.16 | 1.000 (0.999–1.000) | 126.82 | 0.961 (0.960–0.962) | 150,009 |
+| mixed | 69.97 | 1.286 (1.284–1.287) | 178.54 | 1.095 (1.095–1.095) | 150,009 |
+
+For direct, median verify/link was 7.13/22.35 ms, 24,836 native
+bytes. With `KAGARI_JIT_NO_INLINE=1` it was 7.13/19.57 ms, 27,228
+bytes. The original control also disables its old summary and
+region optimizations. Against the same called
+`raw_cranelift none --increment --latch`, four process pairs
+gave 62.173/46.534 µs, 1.336 (1.334–1.344). This exceeds the
+later surviving-call scorecard target. The private edge carries
+the uniform failure test and origin. Keep the surviving call and
+record its cost. In both modes the [112 probes](../benchmarks/tools/jit_calls.py)
+with `jit-dump` agree on every count. Without expansion, interface
+getter and writer each enter 50,003 private targets, the wide
+closure enters 50,004 and the forwarded one 50,005. These and the
+four rows above have no Runtime call helper. They distinguish
+surviving transfer from allocation elimination.
+
+A separate diagnostic dump of the unexpanded direct loop preserved
+the call at word 5 and the taken latch at word 8. The arm64 caller
+had zero atomic loads with cancellation off and one `ldarb` at each
+of those two sites with it on. Both indirect calls were on the
+cold branches. Both runs counted 50,003 private entries with zero
+poll callbacks, published chains or managed allocations. The
+instrumented caller occupied 236/352 bytes and its child 56/56.
+These text sizes include diagnostic counters.
+
+**Cancellation and adoption.** Run [embedding_jit](../benchmarks/README.md#jit-isolation-controls)
+and its `--reload` mode separately. Pair off/on in AB BA BA AB
+order and reverse the actor order on runs two and four. Fresh
+processes, 10 ms calibrated batches, three warmups and eleven samples.
+Times in ns. Ratios are medians of within-pair ratios.
+
+| Work | First / second ns | Ratio (range) |
+| --- | ---: | ---: |
+| plain direct loop, on / off | 3318 / 2472 | 1.342 (1.337–1.345) |
+| plain call loop, on / off | 5175 / 2487 | 2.081 (2.075–2.088) |
+| scoped read, on / off | 250651 / 245522 | 1.023 (1.011–1.025) |
+| old / fresh handler, off | 4289 / 3872 | 1.106 (1.074–1.115) |
+| old / fresh handler, on | 5731 / 5587 | 1.026 (1.026–1.038) |
+| old / fresh single entry, off | 302 / 155 | 1.949 (1.915–1.976) |
+| old / fresh single entry, on | 335 / 191 | 1.753 (1.734–1.761) |
+| live / fixed loop, off | 2478 / 2408 | 1.029 (1.028–1.036) |
+| live / fixed loop, on | 5178 / 5115 | 1.012 (0.984–1.012) |
+| current loop with old state / fresh, off | 3875 / 3874 | 1.000 (0.999–1.001) |
+| current loop with old state / fresh, on | 5580 / 5580 | 1.000 (1.000–1.000) |
+| repeated / once loop, off | 3872 / 3872 | 1.000 (0.997–1.002) |
+| repeated / once loop, on | 5580 / 5580 | 1.000 (1.000–1.000) |
+| unrelated / repeated loop, off | 3880 / 3872 | 1.002 (0.998–1.004) |
+| unrelated / repeated loop, on | 5580 / 5580 | 1.000 (1.000–1.000) |
+
+Both warm 5,000-call handlers meet the 1.20 budget. The off-mode
+ratio is higher than the historical 1.027. The cost of a short
+retained entry remains visible. Across the four kernel medians,
+unused Host registration before adoption ranged from 1.000 to 1.005 with
+cancellation off and 0.989 to 1.001 with it on.
+
+Off/on source export of v1 took 60.74/61.36 ms. Median times were
+9.63/10.30 ms for initial JIT load and
+11.18/12.09 ms for first update preparation. Publication took
+90.10/88.10 µs. The first current call took 16.52/13.71 µs and
+the second 250/333.5 ns. The cold old handler took 14.31/17.50 µs
+including entry, about 2.86/3.50 ns per iteration at 5,000 calls.
+The [gated publication test](../crates/kagari/tests/compact_jit/tiered.rs)
+counts two Runtime entries while four cold adopted calls execute
+privately. The diagnostic reload run reaches two physical entries
+from 5,002 in both modes. Its wait includes scheduling and sampling.
+The independent tagged check distinguishes the old and new final
+additions. Only ordinary inner calls rebind.
+
+**Local verification.** Both cancellation modes passed the Cranelift
+compact checks (26 each), actual JIT SDK suite (77), composition
+suite (20), LLVM IR, execution and link checks (22) and static package
+checks (3). Use LLVM 22.1.8 and put the matching `lld-link` on PATH
+for SDK publication. Setting only the example's linker variable
+initially failed executable lookup. The affected cases passed on
+rerun. After the audit, reran the two JIT and LLVM suites and the five
+composition cases covering layout and linked replacement. Sampled
+15 shared graph and proof tests, 20 bytecode checks,
+five layout tests, Runtime roots, pressure, borrowing, back edges,
+driver cleanup, queue publication, async and retained workloads.
+The entry-count run also checked the surviving cold slots under
+observation. Structure, formatting, workspace all-target Clippy
+and diff checks passed. Windows x64 objects were cross-linked.
+Actual Windows execution, other platforms and full workspace tests
+remain in CI.
+
+###### Checked AWFY baseline for Route B
+
+The 2026-12-18 run used P0-5 revision `465dd6d58` with a clean
+working tree. The final amendment changes only documentation.
+The measured Git trees for `crates` and `benchmarks` are
+`544a3519c0a627a28cc71b6d94cb740d57a79f54` and
+`153f91afc15c31887d1c1b8757bc5f4551e7ecbd`.
+Use the same host, Rust toolchain and release profile as the controls
+above. Build the default worker without diagnostic features. This
+enables Kagari source, JIT and stdlib. Cancellation is off. Each Kagari case
+uses checked arithmetic and normal collection. The release build took
+10.33 s. SHA-256 for both VM and JIT was
+`5d62716ab24645b29859b28e0e13a9f441132e8226eea087dae8cc91f44ede0d`.
+
+```sh
+uv run python scripts/bench.py run awfy --full --engines vm --runs 3 --warmups 30 --samples 11 --overflow-checks on
+uv run python benchmarks/tools/go_awfy.py --java target/release/kagari-bench
+```
+
+Run VM first, then the [three-engine rotation](../benchmarks/suites/awfy/go/README.md#comparison-protocol).
+Timed processes run serially. Use [all official arguments](../benchmarks/suites/awfy/cases.csv),
+including the 50 additional Havlak recognition passes, and the same result
+checks in each round. Each case gets a fresh process per engine
+and round, 30 warmups and 11 checked samples at one invocation per
+sample. Go, Java and Kagari JIT each occupy each position once.
+A separate actor probes routing before JIT warmup. VM probes use
+round one. All 42 JIT probes executed only native script frames.
+All 14 VM probes executed only interpreted frames. The 168 processes
+supplied 1,848 validated samples.
+
+Use [upstream AWFY](../benchmarks/upstream/awfy/README.md) at
+`6ef79b27` and Zulu OpenJDK 17.0.7+7 HotSpot with `-Xss16m`
+and JVM defaults. Warmup alone cannot establish C2 compilation or
+convergence. Go 1.27.3 targets darwin/arm64 v8.0 with its default
+scheduler and collector and one benchmark goroutine. Use the ordinary
+[Go layouts](../benchmarks/suites/awfy/go/README.md#differences-that-affect-attribution).
+For example, Storage uses three-word slice descriptors and JSON can
+share substring bytes. Java and Go integer overflow wraps. Kagari
+keeps its checks. These differences constrain comparisons of generated
+code, allocation and GC costs.
+
+The fixture, harness and upstream digests match the P0-1 light
+screen. That screen used fewer warmups and samples, so it supplies
+only an unpaired comparison. The official harness spent 0.11 s
+checking the warm release build and 2.00 s compiling all 14
+uncached Compact artifacts with four preparation processes.
+They exited before timing. JIT then reused the same 14 stripped
+artifacts after digest checks. The Java class cache was warm.
+The Go build used `go build -trimpath` and took 0.21 s.
+VM workers took 1,583.00 s. The three-engine workers took
+235.93 s. Both wall times include warmups and startup,
+which are excluded from the sample medians.
+
+SHA-256 values in order for the workload and harness, pinned
+upstream inputs, Java compilation cache key and Go binary.
+
+```text
+3540ee5c7414ee757143781bc482dcbb50eacea43208e5717ff1d09b2b1ca21d
+f600cd675ced5569228574199d6720fcb411fc0f7c77218f20ae15f5fb2d2b37
+42e9ad6ab33c41fc44ea9845e0084fc02e07b1884b4c9ed79b0a1c386e2baff5
+d7960e9093b5596b5aa58b4e0e7f662c55a9d37500efe8ec5f54369050ada7ea
+```
+
+Milliseconds are medians of the three process medians. Parentheses
+show the minimum and maximum process medians. All reported ratios
+use the unrounded values.
+
+| Case | VM | CLIF JIT | HotSpot | Go |
+| --- | ---: | ---: | ---: | ---: |
+| sieve | 313.25 (312.86–313.57) | 28.22 (27.88–28.68) | 31.55 (31.09–32.39) | 26.91 (26.90–26.91) |
+| mandelbrot | 187.29 (186.99–187.51) | 38.69 (38.67–38.72) | 37.70 (37.69–37.87) | 36.48 (36.46–37.38) |
+| nbody | 391.23 (391.12–391.39) | 20.59 (20.58–20.60) | 14.92 (14.92–14.93) | 41.39 (41.38–41.45) |
+| queens | 617.41 (617.23–617.71) | 23.81 (23.80–23.86) | 11.15 (11.05–11.19) | 10.13 (10.13–10.15) |
+| permute | 818.12 (816.13–834.14) | 42.38 (42.33–42.41) | 17.30 (17.26–17.82) | 18.77 (18.71–19.21) |
+| list | 667.31 (665.45–702.05) | 45.78 (45.73–45.91) | 17.41 (17.39–17.75) | 17.27 (17.25–17.27) |
+| towers | 1006.76 (1005.95–1009.34) | 27.93 (27.74–28.00) | 17.39 (17.35–17.39) | 13.46 (13.46–13.47) |
+| bounce | 609.68 (607.72–611.13) | 31.72 (31.52–32.06) | 10.94 (10.91–11.10) | 23.75 (23.59–23.84) |
+| storage | 929.17 (928.41–931.82) | 119.67 (118.61–121.15) | 18.12 (18.10–18.24) | 217.88 (214.26–219.25) |
+| json | 953.55 (953.52–962.60) | 123.11 (123.10–123.27) | 53.22 (53.20–60.81) | 14.76 (14.64–14.80) |
+| richards | 1684.25 (1682.14–1685.14) | 52.83 (52.80–52.84) | 72.70 (72.69–72.72) | 44.75 (44.70–44.77) |
+| deltablue | 664.70 (660.92–666.68) | 25.31 (25.29–25.32) | 11.47 (11.34–11.79) | 8.04 (7.89–8.13) |
+| cd | 1675.17 (1671.33–1677.57) | 70.23 (70.12–70.38) | 25.11 (25.10–25.28) | 46.02 (45.92–46.20) |
+| havlak | 2112.50 (2109.04–2114.28) | 144.71 (144.70–145.44) | 28.61 (28.55–28.98) | 66.85 (66.61–68.36) |
+
+The [scorecard](#scorecard) columns divide process-median summaries.
+Paired columns divide within each rotated round and show the median
+and range of three ratios. The VM comparison is unpaired. Group rows
+give equal-weight geometric means of the corresponding per-case
+statistics. Below one favors the numerator.
+
+| Case | JIT/Java | Paired Java (range) | JIT/Go | Paired Go (range) | VM/JIT |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| sieve | 0.894 | 0.894 (0.861–0.922) | 1.049 | 1.049 (1.036–1.066) | 11.10 |
+| mandelbrot | 1.026 | 1.026 (1.023–1.026) | 1.061 | 1.061 (1.036–1.061) | 4.84 |
+| nbody | 1.380 | 1.380 (1.379–1.381) | 0.498 | 0.497 (0.497–0.498) | 19.00 |
+| queens | 2.136 | 2.141 (2.128–2.153) | 2.350 | 2.350 (2.345–2.355) | 25.93 |
+| permute | 2.450 | 2.448 (2.378–2.457) | 2.258 | 2.255 (2.206–2.267) | 19.30 |
+| list | 2.630 | 2.633 (2.576–2.637) | 2.651 | 2.653 (2.648–2.657) | 14.58 |
+| towers | 1.606 | 1.610 (1.595–1.610) | 2.075 | 2.073 (2.060–2.081) | 36.05 |
+| bounce | 2.900 | 2.900 (2.841–2.938) | 1.335 | 1.335 (1.322–1.359) | 19.22 |
+| storage | 6.604 | 6.561 (6.554–6.685) | 0.549 | 0.553 (0.549–0.554) | 7.76 |
+| json | 2.313 | 2.313 (2.024–2.317) | 8.342 | 8.342 (8.320–8.422) | 7.75 |
+| richards | 0.727 | 0.727 (0.726–0.727) | 1.180 | 1.181 (1.179–1.182) | 31.88 |
+| deltablue | 2.207 | 2.208 (2.146–2.230) | 3.148 | 3.149 (3.113–3.207) | 26.26 |
+| cd | 2.797 | 2.793 (2.784–2.798) | 1.526 | 1.529 (1.518–1.529) | 23.85 |
+| havlak | 5.058 | 5.058 (4.992–5.094) | 2.165 | 2.173 (2.117–2.176) | 14.60 |
+| **micro** | **2.010** | **2.010** | **1.316** | **1.317** | **15.070** |
+| **macro** | **2.208** | **2.208** | **2.524** | **2.527** | **18.653** |
+| **all** | **2.079** | **2.078** | **1.661** | **1.662** | **16.263** |
+
+The incoming light screen and this baseline have the same interpreted
+probe counts on all 14 cases. For example, DeltaBlue visited
+7,573,914 frames. The old observer already suppressed the interpreter
+evaluator. Equal diagnostic frame counts therefore do not imply
+equal work in unobserved execution. Relative to that screen, median
+VM time increased by 16.0% geometrically. DeltaBlue (1.551),
+JSON (1.354) and CD (1.345) show the largest differences. The call
+and forwarding controls above isolate a cost of frame admission
+and copying. They cannot apportion the full workload differences
+between those operations, dispatch, heap work and collection.
+
+Against the same light screen, unpaired JIT time increased by 7.6%
+geometrically. List (1.693) and Permute (1.562) are the largest
+increases. Both involve recursive calls. A separate `jit-dump` run
+on the same artifacts with `KAGARI_JIT_METRICS=1` counted private
+machine entries per invocation. With expansion off/on, List took
+8,509,164/4,294,164 private entries, 46,501 allocations and five
+collections in either mode. Permute took 18,738,633/8,659,633
+private entries, 1,002 allocations and zero collections. Millions
+of calls survive even after expansion. The matched controls above
+isolate the cost of a surviving handoff. The two screens alone do
+not establish how much of the difference comes from those calls.
+
+The 2.010 / 2.208 / 2.079 JIT-to-Java ratios exceed the respective
+NA07 micro, macro and overall targets of 1.30 / 1.80 / 1.50.
+These numbers establish the pre-Route B baseline. The largest
+Java gaps here are Storage and Havlak. The largest Go gap is JSON.
+The three implementations differ in representation and allocation.
+The measurements alone cannot assign these gaps to one pass.
+
+###### Consolidation and review
+
+Across all six checkpoints including A+, the two emitters shed
+8,112 net source lines. Shared codegen gained
+6,215. The full change added 17,902 and removed 19,714, a net reduction
+of 1,812 lines against `6f55bfe19` or 1,905 against the incoming working
+tree. Count Rust, assembly and Python including tests and benchmark
+tools with `git diff --numstat --no-renames`. The incoming edits to
+interface result handling and variant proofs contributed 93 net lines.
+The table uses each commit's parent. Intermediate edits can cancel
+between commits, so only the net column adds to the final diff.
+
+| Checkpoint | Added | Removed | Net | Retired work |
+| --- | ---: | ---: | ---: | --- |
+| P0-1 | 1,972 | 411 | +1,561 | Bytecode-only renamer, hot poll callbacks, observation-wide exclusions |
+| P0-2 | 3,092 | 2,700 | +392 | Separate VM group dispatch, transport and parallel body views |
+| P0-3 | 2,479 | 5,044 | −2,565 | Countdown solver, backend ranges and invariants, adjacent field reuse |
+| P0-2A | 2,178 | 384 | +1,794 | VM single-word assumptions for complete values, outgoing windows and parked roots |
+| P0-4 | 4,917 | 7,586 | −2,669 | Scalar evaluator, specialized entries, recursive and region expansion, object placement plans |
+| P0-5 | 4,415 | 4,740 | −325 | Backend representation logic, enum side tables, second method linker, cancellation exclusions |
+
+The independent review after P0-2 verified the removal of the
+parallel VM views and the fixes to graph and frame validation
+before P0-3. The second independent review covered the full
+change and A+, found the four gaps above and verified the corrections.
+The final source check retained only the public C entry and a single
+internal convention. Native projection actions describe component
+transport at the C boundary. The VM uses the original Compact
+operations with precomputed frame offsets. No grouped interpreter
+dispatch or per-shape call entry was restored. The next scheduled
+work remains Route B.
 
 #### NA05 resource limits and large programs
 
@@ -7742,7 +8168,7 @@ controls and E for the measured selector decision.
   warm execution, preparation and growth before changing the shared
   [expansion budget](#na05-p0-mid-end-ssa-and-specialization-consolidation).
 - Keep representation-based enum storage, [shared bounds proofs](../crates/kagari-codegen/src/compact/guards.rs)
-  consumed by [LLVM](../crates/kagari-codegen-llvm/src/function/access.rs)
+  consumed through [shared indexed access](../crates/kagari-codegen/src/compact/physical/access.rs)
   and class-based heap reservation. Go 1.24 [nextFreeFast](https://github.com/golang/go/blob/go1.24.0/src/runtime/malloc.go#L881-L906)
   also consumes available slots from a bitmap. Kagari owns actor quotas,
   initialization and publication. Reference repeats and Buffer already
@@ -8508,8 +8934,8 @@ facts through nested branches using bounded dominance traversal as in
 At joins require agreement after edge renaming. Bind lengths to the actual
 receiver and installed dependency. Require the same successful proof in
 all three controls. Keep checks for changing arrays, disagreeing incoming
-values, real overflow and exhausted analysis budgets. Compare [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/numeric.rs)
-and [LLVM](../crates/kagari-codegen-llvm/src/numeric.rs) before and after
+values, real overflow and exhausted analysis budgets. Compare [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/lower/emit.rs)
+and [LLVM](../crates/kagari-codegen-llvm/src/function/emit.rs) before and after
 backend optimization. Verify fault origin and completed effects.
 
 **Range checkpoint 2026-12-16.** Stripped [bare, cold, nested and

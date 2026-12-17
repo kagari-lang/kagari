@@ -1,16 +1,15 @@
 //! Cross the C boundary while the supplying frame is still rooted.
 //! VM and native components have independent positions and eligibility.
-use super::Reply;
 use crate::{
     code::PreparedFunc,
     heap::GcSlot,
     vm::{
         CallFrame, Execution, Fault, NATIVE_WINDOW, ReturnTo, Returned,
-        aggregate::value::Components,
+        aggregate::value::Components, call::Reply,
     },
 };
-use kagari_bytecode::{verify::groups::Action, word::ResultSlot};
-use kagari_exec::layout::transport::GroupLayout;
+use kagari_bytecode::word::ResultSlot;
+use kagari_exec::{jit::ComponentHome, layout::transport::GroupLayout};
 
 impl Execution<'_> {
     /// A VM frame was admitted with the declared parameters. Reserve native
@@ -97,27 +96,35 @@ impl Execution<'_> {
         Ok(())
     }
 
-    /// The canonical callee has already published into the root bank.
-    /// Validate all component words and the optional root before replacement.
-    pub(super) fn callback_reply(
+    /// The approved reference component is a script struct. An empty
+    /// alternative has already been checked against the discriminator.
+    pub(super) fn validate_component_root(&self, parts: &Components) -> Result<(), Fault> {
+        // SAFETY: the return frame or provider published a live same-actor
+        // edge. Only an initialized root bank can supply this component.
+        if let Some(root) = parts.root
+            && !root.is_null()
+            && unsafe { self.heap.struct_tag(root) }.is_none()
+        {
+            return Err(Fault::InvalidEntry);
+        }
+        Ok(())
+    }
+
+    /// Until conversion succeeds the caller still owns its old value.
+    /// The child frame or Native adapter keeps the managed result live.
+    pub(in crate::vm) fn commit_managed(
         &mut self,
         caller: CallFrame,
-        site: Option<Action>,
+        home: ComponentHome,
         result: ResultSlot,
-        value: Returned,
+        returned: Returned,
     ) -> Result<Reply, Fault> {
-        let Some(Action::Call {
-            result: Some((home, shape)),
-            ..
-        }) = site
-        else {
-            return Ok(Reply::Value(value));
-        };
-        let (Returned::Ref(value), ResultSlot::Ref(slot)) = (value, result) else {
+        let (Returned::Ref(value), ResultSlot::Ref(slot)) = (returned, result) else {
             return Err(Fault::InvalidEntry);
         };
-        let components = self.components(shape, value)?;
-        self.commit_components(caller, slot, home, shape, components)?;
+        let components = self.components(home.layout, value)?;
+        self.validate_component_root(&components)?;
+        self.commit_components(caller, slot, home, components)?;
         Ok(Reply::Components(components))
     }
 
@@ -129,21 +136,17 @@ impl Execution<'_> {
         words: Components,
     ) -> Result<(), Fault> {
         let caller = self.scratch.frames[self.scratch.frames.len() - 2];
-        let (_, site) = self.body(caller).native_site(caller.pc);
-        let Some(Action::Call {
-            result: Some((home, shape)),
-            ..
-        }) = site
-        else {
-            return Err(Fault::InvalidEntry);
-        };
+        let home = self
+            .body(caller)
+            .native_output(caller.pc)
+            .ok_or(Fault::InvalidEntry)?;
         let ReturnTo::Caller(ResultSlot::Ref(slot)) = child.destination() else {
             return Err(Fault::InvalidEntry);
         };
-        if self.body(child).native_result() != Some(shape) {
+        if self.body(child).native_result() != Some(home.layout) {
             return Err(Fault::InvalidEntry);
         }
-        self.commit_components(caller, slot, home, shape, words)?;
+        self.commit_components(caller, slot, home, words)?;
         if !child.plain_caller_return() {
             self.release_guards_above(self.scratch.frames.len() - 1);
         }
@@ -155,20 +158,20 @@ impl Execution<'_> {
         &mut self,
         caller: CallFrame,
         slot: u32,
-        home: u16,
-        shape: GroupLayout,
+        home: ComponentHome,
         components: Components,
     ) -> Result<(), Fault> {
         let body = self.body(caller);
         let words = components.words.as_slice();
-        if slot as usize >= body.local_refs
-            || usize::from(home) + words.len() > body.native_locals()
-            || shape.width() != words.len()
-            || shape.has_root() != components.root.is_some()
+        if slot != u32::from(home.logical)
+            || slot as usize >= body.local_refs
+            || usize::from(home.first) + words.len() > body.native_locals()
+            || home.layout.width() != words.len()
+            || home.layout.has_root() != components.root.is_some()
         {
             return Err(Fault::InvalidEntry);
         }
-        let start = caller.scalar_base as usize + usize::from(home);
+        let start = caller.scalar_base as usize + usize::from(home.first);
         self.scratch.refs[caller.ref_base as usize + slot as usize] =
             components.root.unwrap_or(GcSlot::NULL);
         self.scratch.scalars[start..start + words.len()].copy_from_slice(words);

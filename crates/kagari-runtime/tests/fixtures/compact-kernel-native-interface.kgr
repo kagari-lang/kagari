@@ -8,6 +8,8 @@ pub trait Readout {
     fn alternate(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
 
     fn halt(self, interrupt: bool) -> !;
+
+    fn samples(self) ->(i32, i32);
 }
 
 impl Readout for Meter {
@@ -18,6 +20,8 @@ impl Readout for Meter {
     native fn alternate(self, delta: i32, other: Meter, adjust: fn(i32) -> i32) -> i32;
 
     native fn halt(self, interrupt: bool) -> !;
+
+    native fn samples(self) ->(i32, i32);
 }
 
 native fn meter(value: i32) -> Meter;
@@ -43,4 +47,9 @@ pub fn stop_direct(value: i32, interrupt: bool) -> ! {
 
 pub fn stop_interface(value: Readout, interrupt: bool) -> ! {
     value.halt(interrupt)
+}
+
+pub fn difference(value: Readout) -> i32 {
+    val (left, right) = value.samples();
+    right - left
 }

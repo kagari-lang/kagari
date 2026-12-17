@@ -593,7 +593,8 @@ calibration uses 20 ms, six warmups and eleven samples. Report public
 entry and managed work separately. The reload driver logs
 `old,first_retained` before warming either closure. A separate
 `--features jit-dump` build of `embedding_jit --reload --check`
-with cancellation off waits for 5002 physical entries to fall to two.
+waits for 5002 physical entries to fall to two. Repeat with
+`--features jit-dump,kagari/cancellation` to check the same route.
 Its `old,first_expanded` interval includes sampling and diagnostic
 overhead. Use the ordinary build for timings.
 

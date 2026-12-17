@@ -83,8 +83,9 @@ Both source and source-free builds pass through the same verification
 boundary. LLVM consumes the [shared native input](native-execution-architecture-design.md#na05-shared-optimization-and-interpreter-acceptance)
 derived from verified Compact, including stripped KBC. Use the same
 definitions, use facts and candidate identities as the JIT. Apply only
-bindings justified by the deployment mode. LLVM owns its
-private calling convention. Cross-image and cross-backend calls use a
+bindings justified by the deployment mode. LLVM maps the
+[shared internal handoff](../crates/kagari-codegen/src/compact/physical/call.rs)
+to `fastcc`. Cross-image and cross-backend calls use a
 checked adapter. Start with the [existing projection](../crates/kagari-bytecode/src/native/jit.rs)
 and its canonical call sites. Keep body slots, closure entry PCs, scalar
 widths, reference banks, call windows, exact fault origins and actual Return
@@ -201,10 +202,11 @@ computing `2 * damage(10)` returns 22 before adoption and 26 after adoption.
 Its captured multiplier stays 2. An actor still executing v1 sees 22.
 An unconditional inlined copy of v1 `damage` would break the later call.
 
-Use the [existing verified expressions](compiler-mir-modernization-plan.md#oc03oc04-current-image-substitution)
-to identify pure work. The active execution must independently establish
-target identity, stack capacity, observation, cancellation and exclusion
-eligibility. A synchronous activation has a stable adopted image. Test
+Use the [shared working graph](../crates/kagari-codegen/src/compact/graph.rs)
+to identify pure work. The active execution checks target identity,
+stack capacity and exclusions. Preserve enabled polls on private edges.
+Backend counters leave call selection unchanged.
+A synchronous activation has a stable adopted image. Test
 image assumptions at admission where sufficient. Test dynamic receivers
 at use. Private visibility alone never freezes an ordinary call.
 
@@ -581,7 +583,7 @@ remain open. No bundle is published by this prototype.
 ### LA01 projected integer domains
 
 **Decision.** From scratch, separate the script operation domain from
-the Compact carrier in [integer lowering](../crates/kagari-codegen-llvm/src/numeric.rs).
+the Compact carrier in [integer lowering](../crates/kagari-codegen/src/compact/physical/numeric.rs).
 Use the projected IntegerType, its bounds and the shared builtin
 representation. A u8 add receives two I64 slots. Checking the slot add
 would accept 255 + 1. Truncate to i8, perform the applicable operation
@@ -610,7 +612,7 @@ further control flow, Windows execution and CI remain open.
 ### LA01 IEEE operations and constant references
 
 **Decision.** From scratch keep Compact floating bits through edges and
-[interpret them at the operation](../crates/kagari-codegen-llvm/src/numeric/float.rs).
+[interpret them at the operation](../crates/kagari-codegen-llvm/src/function/emit.rs).
 Use ordered comparisons except unordered-or-unequal for !=, no fast math,
 and one integer-to-float rounding. Use the destination width of
 [LLVM 22.1.8 saturating conversions](https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/llvm/docs/LangRef.rst#L19793-L19873)
@@ -816,7 +818,7 @@ Kagari private lowering, Windows execution and CI are still open.
 
 **Decision.** From scratch, retain one call relation from the shared
 [effect analysis](../crates/kagari-codegen/src/compact/effects.rs).
-For a fixed image, [schedule](../crates/kagari-codegen-llvm/src/plan.rs)
+For a fixed image, [schedule](../crates/kagari-codegen/src/compact/physical/call.rs)
 local, root-free callers only after all their callees have emitted. Leave
 cycles and unresolved callers out of this convention. A target with
 incoming local edges gets an internal fastcc body and a public adapter.
@@ -825,9 +827,10 @@ itself fails selection can still leave an adapter for O2 to fold.
 
 In [thrice](../crates/kagari/tests/fixtures/embedding/jit/mixed-calls.kgr),
 the first multiply in checked can fail before the remainder. Pass typed
-SSA operands directly. The private result carries scalar bits and a
-nonnegative Return PC on success. A negative trap status carries the
-leaf fault PC, with the payload reserved for the origin. Each caller
+SSA operands directly. P0-5 shares the two-word reply with Cranelift.
+Success carries scalar bits and the return word plus one. On failure
+bit 31 is set and the upper half carries the status. The trap status
+names the fault word, with the payload reserved for the origin. Each caller
 retains the innermost body and substitutes its own call PC. Only the
 physical entry publishes the result or failure. No intermediate scalar
 bank, runtime call or second expansion pass is needed.
@@ -841,8 +844,10 @@ untouched on failure. With inlining disabled the two public paths each
 require 128 bytes on x64 (56 + 40 + 0 fixed, three return addresses and
 one callback allowance). The test checks each against the actual frame
 reports. The four standalone disassembly controls above still match.
-The scalar dispatch and private call tests also passed with cancellation,
-where poll-bearing calls stay out of the private graph. Focused SDK
+The original cancellation run excluded polling calls from the private
+graph. P0-5 keeps these calls in the same graph. The native test also
+cancels at the second nested transfer with LLVM inlining disabled and
+checks the origin, untouched result and missing return PC. Focused SDK
 publication, Cranelift checked uses and variant effects, scoped dependency
 checks and local gates passed. The mixed SDK fixture now uses a managed
 caller to retain the interpreted-to-native boundary. Windows execution,
@@ -964,7 +969,7 @@ rows[0] can affect the following read and two rows can share samples.
 No payload write can overlap an array length. Express these physical
 classes with [LLVM 22 TBAA](https://llvm.org/docs/LangRef.html#tbaa-metadata)
 under one root for lengths, fields, reference elements and scalar elements.
-The [lowering](../crates/kagari-codegen-llvm/src/function/access.rs)
+The [lowering](../crates/kagari-codegen-llvm/src/function/memory.rs)
 gives aliases the same tag regardless of access mode. No disjoint
 receiver assumption or search for repeated index expressions is needed.
 

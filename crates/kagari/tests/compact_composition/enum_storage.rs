@@ -469,10 +469,17 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         let mut original = run(80);
         assert_eq!(original.call(tracked, (i64::MIN,)).unwrap(), i64::MIN + 13);
         assert_eq!(original.jit_entries() > 0, jit);
-        // Only the closure and Tracker fit. Neither engine needs
-        // an additional wrapper to enter the original method.
-        let short = run(47).call(tracked, (7,)).unwrap_err();
+        // The stored closure always escapes. Before replacement the JIT can
+        // scalarize its fresh Tracker across the factory and method. The VM
+        // must also fit the 32-byte receiver, without an Option wrapper.
+        let required = if jit { 16 } else { 48 };
+        let short = run(required - 1).call(tracked, (7,)).unwrap_err();
         assert_eq!(short.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        if jit {
+            assert_eq!(run(required).call(tracked, (7,)).unwrap(), 20);
+        }
+        // Keep a 48-byte actor through both updates. Its old closure
+        // must now pass a real receiver to the current implementation.
         let mut exact = run(48);
         assert_eq!(exact.call(tracked, (7,)).unwrap(), 20);
         // The first resume keeps +100, but the new managed helper adds 5.

@@ -1,11 +1,16 @@
 //! Materialize a pending same-image chain before its first Runtime
 //! operation. Roots stay in place. Only the innermost scalar stage is live.
-use super::{Invocation, Reply};
+use super::Invocation;
 #[cfg(feature = "jit-dump")]
 use crate::jit_metrics;
 use crate::{
     heap::GcSlot,
-    vm::{CallFrame, Execution, Fault, call::CallHandoff, roots::RootSite, scratch::ScalarBank},
+    vm::{
+        CallFrame, Execution, Fault,
+        call::{CallHandoff, Reply},
+        roots::RootSite,
+        scratch::ScalarBank,
+    },
 };
 use kagari_bytecode::{verify::groups::Action, word::Opcode};
 use kagari_exec::{

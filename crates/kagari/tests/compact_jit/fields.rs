@@ -14,7 +14,6 @@ use kagari_codegen::compact::{
     graph::{Binding, Graph},
 };
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
     ids::FunctionRef,
     jit::{CallTarget, JitBody, JitInstruction, Transfer},
 };
@@ -750,8 +749,7 @@ fn guarded_publication_preserves_one_key_across_collection_and_failure() {
     // With private credit, rejection needs no materialized key or
     // physical child. Until private admission is enabled, the ordinary
     // path still expands inside but enters shift and offer.
-    let expected = if EXECUTION_CANCELLATION { 3 } else { 1 };
-    assert_eq!(actor.jit_entries() - before, expected);
+    assert_eq!(actor.jit_entries() - before, 1);
     assert_eq!(state(&mut actor), (1, 4.0, 4.0, true));
 
     // The callback changes the rejected key from -1 to 9 exactly once.

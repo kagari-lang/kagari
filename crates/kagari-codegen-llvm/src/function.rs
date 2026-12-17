@@ -1,18 +1,23 @@
 //! Block parameters and the public Compact entry ABI.
 mod abi;
-mod access;
 mod banks;
 mod dispatch;
-mod enumeration;
+mod emit;
+mod memory;
 mod runtime;
 
-use crate::{invalid, plan::Convention};
+use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
     compact::{
         check_cancel,
         graph::{Graph, Polls},
         guards::Guards,
+        physical::{
+            access,
+            call::{self, Offline},
+            enumeration, numeric, width,
+        },
     },
     diagnostic::BackendCompileError,
 };
@@ -24,7 +29,7 @@ use kagari_exec::{
     },
     operations::LoopPredicate,
 };
-use kagari_types::{arithmetic::IntegerBinaryOp, scalar::IntegerType};
+
 use runtime::Frame;
 use std::{
     collections::BTreeMap,
@@ -39,12 +44,13 @@ pub(crate) struct Function<'a> {
     polls: &'a Polls,
     pub(crate) floats: bool,
     data: String,
-    convention: Convention,
+    placement: Offline<'a>,
     pub(crate) guards: &'a Guards,
     scalar_result: bool,
     frame: Frame<'a>,
     bank_uses: usize,
     lengths: BTreeMap<u32, ScalarOperand>,
+    fresh: u32,
 }
 
 impl<'a> Function<'a> {
@@ -52,7 +58,7 @@ impl<'a> Function<'a> {
         ir: &'a mut String,
         index: u32,
         graph: &'a Graph<'_>,
-        convention: Convention,
+        placement: Offline<'a>,
         guards: &'a Guards,
         cancel: &CancellationToken,
     ) -> Result<bool, BackendCompileError> {
@@ -65,16 +71,17 @@ impl<'a> Function<'a> {
             bodies,
             floats: false,
             data: String::new(),
-            convention,
+            placement,
             guards,
             scalar_result: false,
             frame: Frame::default(),
             bank_uses: 0,
             lengths: BTreeMap::new(),
+            fresh: 0,
         };
-        if convention == Convention::Core {
+        if f.placement.core.is_some() {
             f.begin_core(index, cancel)?;
-        } else if convention == Convention::Entry {
+        } else if !f.placement.physical {
             f.begin_entry(index, cancel)?;
         }
         let start = f.ir.len();
@@ -87,7 +94,7 @@ impl<'a> Function<'a> {
                     check_cancel(cancel)?;
                     match body.ssa.homes.get(dst as usize) {
                         Some(Home::Local(_)) | Some(Home::Root(_))
-                            if convention == Convention::Entry
+                            if !f.placement.physical
                                 || matches!(body.ssa.homes[dst as usize], Home::Local(_)) =>
                         {
                             write!(f.ir, "  %v{dst} = phi ptr ").unwrap();
@@ -121,11 +128,11 @@ impl<'a> Function<'a> {
             f.terminate(n, &block.terminator, cancel)?;
         }
         writeln!(f.ir, "}}").unwrap();
-        if convention == Convention::Unbound || f.frame.has_reply() {
+        if f.placement.physical || f.frame.has_reply() {
             // Size one result area per caller after seeing every call. Keep
             // the alloca outside loops, including in private scalar callers.
             let body = f.ir.split_off(start);
-            if convention == Convention::Unbound {
+            if f.placement.physical {
                 f.begin_entry(index, cancel)?;
             } else {
                 f.frame.allocate(f.ir);
@@ -133,7 +140,7 @@ impl<'a> Function<'a> {
             f.ir.push_str(&body);
         }
         f.ir.push_str(&f.data);
-        if convention == Convention::Core {
+        if f.placement.core.is_some() {
             f.adapter(index, cancel)?;
         }
         Ok(f.floats)
@@ -167,8 +174,9 @@ impl<'a> Function<'a> {
                 writeln!(self.ir, "  %v{dst} = add i{ty} 0, %v{src}").unwrap();
             }
             JitInstruction::Enum { pc, dst, operation } => {
-                self.enumeration(pc, dst, operation, cancel)?
+                enumeration::emit(self, pc, dst, operation, cancel)?
             }
+            JitInstruction::Hash { dst, src, kind } => numeric::hash(self, dst, src, kind)?,
             JitInstruction::Numeric {
                 pc,
                 op,
@@ -177,7 +185,7 @@ impl<'a> Function<'a> {
                 rhs,
                 ..
             } => {
-                self.numeric(pc, op, dst, lhs, rhs)?;
+                numeric::emit(self, pc, op, dst, lhs, rhs)?;
             }
             JitInstruction::Literal { pc, .. } | JitInstruction::StaticRoot { pc, .. } => {
                 self.effect(pc);
@@ -194,8 +202,8 @@ impl<'a> Function<'a> {
                 storage,
                 value,
                 count,
-                ..
-            } => self.array_repeat(pc, storage, value, count)?,
+                dst,
+            } => access::repeat(self, pc, dst, storage, value, count)?,
             JitInstruction::BindArrayLength { root, length } => {
                 // The binding names the reaching definition. Its count
                 // survives collection even when the physical root moves.
@@ -207,20 +215,27 @@ impl<'a> Function<'a> {
                 layout,
                 transfer,
                 ..
-            } => self.field(pc, receiver, layout, transfer)?,
+            } => access::field(self, pc, receiver, layout, transfer)?,
             JitInstruction::Array {
                 pc,
                 receiver,
                 index,
                 storage,
                 transfer,
-            } => self.array(pc, receiver, index, storage, transfer)?,
+            } => access::array(self, pc, receiver, index, storage, transfer)?,
             JitInstruction::CopyRoot { dst, src } => {
                 let value = self.load_root(src)?;
                 self.define_root(dst, &value)?;
             }
             JitInstruction::ClearRoot { dst } => self.define_root(dst, "null")?,
             JitInstruction::StageRoot { dst, src } => self.copy_root(dst, src)?,
+            JitInstruction::Poll { pc } => {
+                if let Some(site) = self.polls.call(pc) {
+                    let n = self.fresh;
+                    self.fresh += 1;
+                    self.poll(format_args!("op{n}"), site);
+                }
+            }
             JitInstruction::Direct(ref site) => self.direct(site, cancel)?,
             JitInstruction::Call(site) => self.callback(site, cancel)?,
             _ => return Err(BackendCompileError::unsupported("LLVM operation")),
@@ -282,20 +297,7 @@ impl<'a> Function<'a> {
                 back,
                 exit,
             } => {
-                let domain = match self.carrier(index)? {
-                    ValueType::I32 => IntegerType::I32,
-                    ValueType::I64 => IntegerType::I64,
-                    _ => return Err(invalid("invalid loop carrier")),
-                };
-                let bits = domain.layout().0;
-                self.integer(
-                    pc as usize,
-                    domain,
-                    IntegerBinaryOp::Add,
-                    next,
-                    ScalarOperand::Slot(index),
-                    ScalarOperand::Immediate(step),
-                )?;
+                let bits = numeric::step(self, pc as usize, index, next, step)?;
                 let cmp = match predicate {
                     LoopPredicate::Less => "slt",
                     LoopPredicate::NotEqual => "ne",
@@ -348,7 +350,12 @@ impl<'a> Function<'a> {
 slow{n}:"
         )
         .unwrap();
-        self.site_callback(&n, offset_of!(JitVmCtx, poll), site.encode());
+        let encoded = if self.placement.core.is_some() {
+            site.encode() | PollSite::UNFRAMED
+        } else {
+            site.encode()
+        };
+        self.site_callback(&n, offset_of!(JitVmCtx, poll), encoded);
         writeln!(self.ir, "  br label %run{n}\nrun{n}:").unwrap();
     }
 
@@ -364,37 +371,33 @@ slow{n}:"
   %status{n} = call i32 %callback{n}(ptr %runtime, i64 {site})
   %ok{n} = icmp eq i32 %status{n}, {JIT_STATUS_OK}
   br i1 %ok{n}, label %resume{n}, label %stop{n}
-stop{n}:
-  ret i32 %status{n}
-resume{n}:"
+stop{n}:"
         )
         .unwrap();
-    }
-
-    pub(crate) fn guard(
-        &mut self,
-        name: &str,
-        dst: impl Display,
-        trap: JitTrap,
-        pc: usize,
-    ) -> Result<(), BackendCompileError> {
-        writeln!(
-            self.ir,
-            "  br i1 %{name}{dst}, label %fail_{name}{dst}, label %continue_{name}{dst}
-fail_{name}{dst}:"
-        )
-        .unwrap();
-        self.trap(trap, pc)?;
-        writeln!(self.ir, "continue_{name}{dst}:").unwrap();
-        Ok(())
+        if self.placement.core.is_some() {
+            let failure = call::FAILURE;
+            writeln!(
+                self.ir,
+                "  %wide{n} = zext i32 %status{n} to i64
+  %statusbits{n} = shl i64 %wide{n}, 32
+  %failure{n} = or i64 %statusbits{n}, {failure}
+  %failedpair{n} = insertvalue {{i64, i64}} zeroinitializer, i64 %failure{n}, 1
+  ret {{i64, i64}} %failedpair{n}"
+            )
+            .unwrap();
+        } else {
+            writeln!(self.ir, "  ret i32 %status{n}").unwrap();
+        }
+        writeln!(self.ir, "resume{n}:").unwrap();
     }
 
     pub(crate) fn trap(&mut self, trap: JitTrap, pc: usize) -> Result<(), BackendCompileError> {
         let status = trap
             .status(pc)
             .ok_or_else(|| invalid("unrepresentable fault PC"))?;
-        if self.convention == Convention::Core {
-            writeln!(self.ir, "  ret {{i64, i32}} {{i64 0, i32 {status}}}").unwrap();
+        if self.placement.core.is_some() {
+            let failure = call::failure(status);
+            writeln!(self.ir, "  ret {{i64, i64}} {{i64 0, i64 {failure}}}").unwrap();
         } else {
             writeln!(self.ir, "  ret i32 {status}").unwrap();
         }
@@ -406,16 +409,5 @@ pub(crate) fn operand(value: ScalarOperand) -> String {
     match value {
         ScalarOperand::Slot(id) => format!("%v{id}"),
         ScalarOperand::Immediate(bits) => bits.to_string(),
-    }
-}
-
-pub(crate) fn width(ty: ValueType) -> Result<u32, BackendCompileError> {
-    match ty {
-        ValueType::I32 | ValueType::Char | ValueType::F32 => Ok(32),
-        ValueType::I64 | ValueType::U64 | ValueType::F64 => Ok(64),
-        ValueType::Bool | ValueType::Unit => Ok(1),
-        _ => Err(BackendCompileError::unsupported(
-            "LLVM scalar representation",
-        )),
     }
 }

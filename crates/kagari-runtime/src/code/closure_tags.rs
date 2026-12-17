@@ -3,10 +3,7 @@
 //! Every successor shares the same pool, even across a dispatch-free image.
 use super::{LinkError, PreparedFunc, StagedProgram, poll};
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBody, JitInstruction, LeafExport},
-};
+use kagari_exec::jit::{JitBody, JitInstruction, LeafExport};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Default)]
@@ -29,7 +26,7 @@ impl ClosureTags {
         cancel: &CancellationToken,
     ) -> Result<Option<Self>, LinkError> {
         let base = previous.and_then(|base| base.image.code.closure_tags.as_ref());
-        if base.is_none() && (projected.is_empty() || EXECUTION_CANCELLATION) {
+        if base.is_none() && projected.is_empty() {
             return Ok(None);
         }
         let mut lease = base.map(Self::successor).unwrap_or_default();

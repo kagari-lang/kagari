@@ -49,9 +49,6 @@ pub(crate) fn link_projected(
     product: VerifiedCompactProgram,
     cancel: &CancellationToken,
 ) -> Result<StagedProgram, LinkError> {
-    let config = JitPreparationConfig {
-        backend: Some(Arc::new(ProjectionOnly::default())),
-        ..Default::default()
-    };
+    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly::default()), false);
     StagedProgram::link_initial(product, Bindings::default(), &config, cancel)
 }

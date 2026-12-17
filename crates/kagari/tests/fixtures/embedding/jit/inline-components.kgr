@@ -1,0 +1,22 @@
+use core::option::{Option, Some, None};
+
+fn component(x: u64, y: u64) -> u64 {
+    val pair = (y, x);
+    val (a, b) = pair;
+    val choice: Option<u64> = if a < b {
+        Some(a)
+    } else {
+        None
+    };
+    val extra = match choice {
+        None => b,
+        Some(n) => n,
+    };
+    val large = (a, b, extra, x);
+    val (first, second, third, last) = large;
+    first + 2u64 * second + third + last
+}
+
+pub fn total(x: u64, y: u64) -> u64 {
+    component(x, y) + 2u64 * component(y, x)
+}

@@ -19,6 +19,7 @@ struct Recovery {
     banks: JitBanks,
     argument: Option<(usize, u64)>,
     origin: Option<JitTrapOrigin>,
+    polls: Vec<usize>,
 }
 
 unsafe extern "C" fn record_trap(runtime: *mut c_void, control: u64, result: u64) -> i32 {
@@ -123,10 +124,22 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         rhs: Some(Immediate(delta)),
     };
     // The machine child can fail its own add or either expanded add.
-    // Without polling both machine edges fit in the outer bound.
+    // Both machine edges fit in the outer bound in either mode.
     // General admission still replays the first call at word 3.
     let mut leaf = vec![add(13, 1)];
+    unsafe extern "C" fn cancel_expansion(runtime: *mut c_void, raw: usize) -> i32 {
+        // SAFETY: The caller keeps Recovery live until this entry returns.
+        unsafe { &mut *runtime.cast::<Recovery>() }.polls.push(raw);
+        match PollSite::inlined(raw) {
+            Some((PollSite::Instruction(27), Some(_))) => JitTrap::Cancelled
+                .status(27)
+                .unwrap_or(JIT_STATUS_ENGINE_FAULT),
+            _ => JIT_STATUS_OK,
+        }
+    }
+
     enum Route {
+        Cancel,
         Current,
         Adapter,
         Pending,
@@ -139,16 +152,17 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         (i32::MAX, Route::Current),
         (41, Route::Miss),
     ];
-    let outgoing = usize::from(!EXECUTION_CANCELLATION);
-    if !EXECUTION_CANCELLATION {
-        leaf.extend([call(14, 3), Copy { src: 1, dst: 3 }]);
-        probes.extend([
-            (i32::MAX - 1, Route::Current),
-            (i32::MAX - 1, Route::Adapter),
-            (i32::MAX - 1, Route::Pending),
-            (i32::MAX - 2, Route::Retained),
-        ]);
+    if EXECUTION_CANCELLATION {
+        probes.push((41, Route::Cancel));
     }
+    let outgoing = 1;
+    leaf.extend([call(14, 3), Copy { src: 1, dst: 3 }]);
+    probes.extend([
+        (i32::MAX - 1, Route::Current),
+        (i32::MAX - 1, Route::Adapter),
+        (i32::MAX - 1, Route::Pending),
+        (i32::MAX - 2, Route::Retained),
+    ]);
     leaf.extend(
         (leaf.len() as u32..=OptConfig::default().growth as u32)
             .map(|src| Copy { src, dst: src + 1 }),
@@ -162,16 +176,16 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
     middle.as_mut().unwrap().export_leaf = Some(LeafExport::Slot(0));
     // Force a physical frame by requiring a callback after the call.
     // The same machine leaf must trap before that effect is reached.
-    let framed = (!EXECUTION_CANCELLATION).then(|| {
+    let framed = {
         let mut body = caller(8, 2).unwrap();
         body.blocks[0].instructions.push(Effect {
             pc: 9,
             inputs: [JitSlot::Empty; 3],
             output: JitSlot::Empty,
         });
-        body
-    });
-    let parent = framed.as_ref().and_then(|_| caller(3, 7));
+        Some(body)
+    };
+    let parent = caller(3, 7);
     let image = CraneliftBackend::for_host()
         .unwrap()
         .compile_jit(
@@ -189,7 +203,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             &CancellationToken::default(),
         )
         .unwrap();
-    if !EXECUTION_CANCELLATION {
+    {
         let owner = image
             .functions()
             .iter()
@@ -252,6 +266,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         let mut scalars = [input as u64, 0, 0];
         let mut recovery = Recovery {
             origin: None,
+            polls: Vec::new(),
             argument: None,
             banks: JitBanks {
                 sites: sites.as_mut_ptr(),
@@ -262,16 +277,21 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         };
         let mut ctx = JitVmCtx::new(
             ptr::from_mut(&mut recovery).cast(),
-            unexpected_poll,
+            cancel_expansion,
             record_miss,
             unexpected_effect,
         );
         let admitted = !matches!(route, Route::Miss);
-        let current = EXECUTION_CANCELLATION
-            || matches!(route, Route::Current | Route::Adapter | Route::Pending);
+        if matches!(route, Route::Cancel) {
+            ctx.cancel_flag = &REQUESTED;
+        }
+        let current = matches!(
+            route,
+            Route::Cancel | Route::Current | Route::Adapter | Route::Pending
+        );
         let mut page = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
         let directory;
-        ctx.capacity = if EXECUTION_CANCELLATION || matches!(route, Route::Pending) {
+        ctx.capacity = if matches!(route, Route::Pending) {
             JitCapacity::available(1, 1 + u32::from(admitted), [0, 2])
         } else if current {
             JitCapacity::available(0, 0, [0, 0])
@@ -311,14 +331,9 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
         let banks = recovery.banks;
         if !admitted {
             // The miss must still recover the value preceding the overwrite.
-            let (pc, pending, first) = if EXECUTION_CANCELLATION {
-                (8, 1, 3)
-            } else {
-                (3, 0, u32::MAX)
-            };
-            assert_eq!(ctx.direct_entries, counted_private(pending as u64));
-            assert_eq!(recovery.argument, Some((pc, 41)));
-            assert_eq!((banks.pending, sites), (pending, [first, u32::MAX]));
+            assert_eq!(ctx.direct_entries, 0);
+            assert_eq!(recovery.argument, Some((3, 41)));
+            assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
             assert_eq!(status, JIT_STATUS_ENGINE_FAULT);
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
             continue;
@@ -329,7 +344,32 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             ctx.direct_entries,
             counted_private(if adapter { 1 } else { 2 })
         );
-        if input != 41 {
+        if matches!(route, Route::Cancel) {
+            // The unframed innermost poll names the expansion within
+            // body 2. Two machine returns rebase it to the public caller.
+            let raw = *recovery.polls.last().unwrap();
+            assert_ne!(raw & PollSite::UNFRAMED, 0);
+            assert_eq!(
+                PollSite::inlined(raw),
+                Some((
+                    PollSite::Instruction(27),
+                    Some(JitTrapOrigin {
+                        body: 5,
+                        caller_pc: 14
+                    })
+                ))
+            );
+            assert_eq!(
+                JitTrapOrigin::decode(ctx.trap_origin),
+                Some(JitTrapOrigin {
+                    body: 5,
+                    caller_pc: 3
+                })
+            );
+            assert_eq!(status, JitTrap::Cancelled.status(27).unwrap());
+            assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
+            assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
+        } else if input != 41 {
             let (body, word) = match i32::MAX - input {
                 0 => (2, 13),
                 1 => (3, 21),
@@ -338,7 +378,7 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             };
             assert_eq!(status, JitTrap::Overflow.status(word).unwrap());
             assert_eq!((ctx.return_pc, out), (usize::MAX, UNWRITTEN));
-            if EXECUTION_CANCELLATION || matches!(route, Route::Pending) {
+            if matches!(route, Route::Pending) {
                 assert_eq!((banks.pending, sites), (1, [3, u32::MAX]));
                 assert_eq!(recovery.origin, Some(JitTrapOrigin { body, caller_pc: 8 }));
             } else {
@@ -354,22 +394,17 @@ fn a_scalar_leaf_needs_only_machine_space_and_reports_its_exact_trap() {
             }
         } else {
             assert_eq!((status, ctx.return_pc, out), (JIT_STATUS_OK, 5, 42));
-            let first = if EXECUTION_CANCELLATION { 3 } else { u32::MAX };
-            assert_eq!((banks.pending, sites), (0, [first, u32::MAX]));
+            assert_eq!((banks.pending, sites), (0, [u32::MAX; 2]));
         }
     }
 }
 
 #[test]
 fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roots() {
-    unsafe extern "C" fn back(_: *mut c_void, site: usize) -> i32 {
-        if site == PollSite::ForLoopBackEdge(1).encode()
-            || site == PollSite::Instruction(12).encode()
-        {
-            JIT_STATUS_OK
-        } else {
-            JIT_STATUS_ENGINE_FAULT
-        }
+    unsafe extern "C" fn back(runtime: *mut c_void, site: usize) -> i32 {
+        // SAFETY: the synchronous entry lends this recovery until return.
+        unsafe { &mut *runtime.cast::<Recovery>() }.polls.push(site);
+        JIT_STATUS_OK
     }
 
     let call = |pc, target, bases: [u16; 2]| {
@@ -470,10 +505,10 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
             terminator: Trap { pc: 17 },
         },
     ]);
-    // With no required poll, the staged arm fails inside an expanded
+    // The staged arm fails inside an expanded
     // Unit call. Its parent already has a pending frame. The failure
     // payload must survive even though no success value would be read.
-    let nested = (!EXECUTION_CANCELLATION).then(|| {
+    let nested = {
         trapping.blocks[2].terminator = Branch {
             condition: Truthy(2),
             yes: 3,
@@ -514,8 +549,8 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
                 instructions: vec![],
                 terminator,
             }));
-        child
-    });
+        Some(child)
+    };
     let mut dirty = vec![StaticRoot {
         pc: 11,
         slot: Some(0),
@@ -658,7 +693,15 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
                 .invoke(&mut ctx, [0, 2].as_ptr(), &mut out)
         };
         let banks = recovery.banks;
-        let expanded = !EXECUTION_CANCELLATION && second == held;
+        let expanded = second == held;
+        let mut expected = Vec::new();
+        if EXECUTION_CANCELLATION {
+            expected.extend([PollSite::ForLoopBackEdge(1).encode(), 3, 5, 12, 8]);
+            if expanded {
+                expected.push(15);
+            }
+        }
+        assert_eq!(recovery.polls, expected);
         let pc = if expanded { 21 } else { 17 };
         assert_eq!(status, JitTrap::Trap.status(pc).unwrap());
         assert_eq!(
@@ -691,6 +734,12 @@ fn after_a_wide_child_both_a_pending_trap_and_a_public_return_expose_precise_roo
     unsafe extern "C" fn observe(runtime: *mut c_void, site: usize) -> i32 {
         // SAFETY: entry four borrows this renewal through its child.
         let state = unsafe { &mut *runtime.cast::<Renewal>() };
+        if site == PollSite::Instruction(4).encode()
+            && state.banks.pending == 0
+            && state.banks.roots == state.fresh
+        {
+            return JIT_STATUS_OK;
+        }
         if site != PollSite::Instruction(12).encode() || state.observed.is_some() {
             return JIT_STATUS_ENGINE_FAULT;
         }
@@ -847,9 +896,7 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
     let empty = ptr::null_mut();
     for index in 0..3 {
         let entry = image.entry(index).unwrap();
-        if !EXECUTION_CANCELLATION {
-            assert!(entry.leaf().is_some());
-        }
+        assert!(entry.leaf().is_some());
         for (flag, pc, expected) in [(1, 4, [empty, left]), (0, 7, [right, empty])] {
             let mut roots = [left, right, empty, empty];
             let mut banks = JitBanks {
@@ -886,9 +933,6 @@ fn leaf_adapter_publishes_only_the_selected_reference_home() {
 
 #[test]
 fn unpredicted_closure_checks_lease_and_borrows_only_captures() {
-    if EXECUTION_CANCELLATION {
-        return;
-    }
     let leaf = choose_root(LeafExport::Closure {
         signature: 7,
         tag: 65,

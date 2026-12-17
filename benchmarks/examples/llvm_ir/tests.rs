@@ -32,6 +32,7 @@ struct Probe {
     calls: Vec<(usize, Vec<u64>)>,
     reply: Option<(usize, i32, u64)>,
     cancel: bool,
+    cancel_at: Option<usize>,
 }
 
 unsafe extern "C" fn poll(runtime: *mut c_void, site: usize) -> i32 {
@@ -39,7 +40,7 @@ unsafe extern "C" fn poll(runtime: *mut c_void, site: usize) -> i32 {
     let probe = unsafe { &mut *runtime.cast::<Probe>() };
     probe.site = Some(site);
     probe.count += 1;
-    if probe.cancel {
+    if probe.cancel || probe.cancel_at == Some(probe.count) {
         JIT_STATUS_CANCELLED
     } else {
         JIT_STATUS_OK
@@ -286,21 +287,13 @@ fn private_scalar_calls() {
         .find(|op| op.opcode == Opcode::CallDirect)
         .unwrap()
         .start_pc;
-    if EXECUTION_CANCELLATION {
-        let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
-        let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
-        let mut probe = Probe {
-            reply: Some((2, JIT_STATUS_CANCELLED, 0)),
-            ..Default::default()
-        };
-        assert_eq!(
-            invoke(&library, outer, &[5, 11], &mut probe),
-            (JIT_STATUS_CANCELLED, UNTOUCHED, usize::MAX)
-        );
-        assert_eq!(probe.calls, [(caller_pc, vec![5, 11])]);
-        assert_eq!(probe.count, 0);
-        return;
-    }
+    let middle_pc = verified
+        .instructions(FunctionRef::new(middle))
+        .unwrap()
+        .iter()
+        .find(|op| op.opcode == Opcode::CallDirect)
+        .unwrap()
+        .start_pc;
     let return_pc = ops
         .iter()
         .find(|op| op.opcode == Opcode::ReturnScalar)
@@ -349,6 +342,29 @@ fn private_scalar_calls() {
                 assert_eq!(bounds[id], Some(frame(&symbol(id as u32)) + nested + 4 * 8));
             }
         }
+        if EXECUTION_CANCELLATION {
+            // Neither the caller nor its terminal child needs a Runtime
+            // transfer. A nested poll must relay the child's exact origin.
+            for (count, site) in [(1, caller_pc), (2, middle_pc | PollSite::UNFRAMED)] {
+                let mut probe = Probe {
+                    cancel_at: Some(count),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    invoke(&library, outer, &[5, 11], &mut probe),
+                    (JIT_STATUS_CANCELLED, UNTOUCHED, usize::MAX)
+                );
+                assert!(probe.calls.is_empty());
+                assert_eq!((probe.count, probe.site), (count, Some(site)));
+                assert_eq!(
+                    JitTrapOrigin::decode(probe.origin),
+                    (count == 2).then_some(JitTrapOrigin {
+                        body: middle as u32,
+                        caller_pc: caller_pc as u32
+                    })
+                );
+            }
+        }
         let mut probe = Probe::default();
         for (x, y) in [(i32::MAX, 0), (1, 0)] {
             let error = actor.call(handle, (x, y)).unwrap_err();
@@ -368,7 +384,13 @@ fn private_scalar_calls() {
             invoke(&library, outer, &[5, 11], &mut probe),
             (JIT_STATUS_OK, 4, return_pc)
         );
-        assert_eq!((probe.origin, probe.count), (0, 0));
+        assert!(probe.calls.is_empty());
+        // Two short-circuiting failures at the first leaf, then four
+        // successful calls through the original three-body DAG.
+        assert_eq!(
+            (probe.origin, probe.count),
+            (0, usize::from(EXECUTION_CANCELLATION) * 8)
+        );
     }
 }
 

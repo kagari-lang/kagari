@@ -1,15 +1,13 @@
 //! Lower a bound integer cursor to ordinary scalar definitions at the
 //! replaced Compact operations. No cursor survives as a managed object.
 
-use super::{BlockStarts, Pending, Projection};
 use crate::{
     native::ssa::definitions::Definitions,
     verify::iteration::Action,
     word::numeric::{NumericBinaryOp, NumericOp},
 };
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBlock, JitInstruction, JumpKind, ScalarCondition, ScalarOperand, ScalarTerminator},
+    jit::{JitInstruction, ScalarOperand},
     numeric_exec::payload::operation::ScalarOperation,
 };
 use kagari_types::scalar::BuiltinType;
@@ -136,53 +134,5 @@ fn binary(
         dst,
         lhs: ScalarOperand::Slot(lhs),
         rhs: Some(ScalarOperand::Slot(rhs)),
-    }
-}
-
-// MIR cannot rotate an effectful next call. After binding the entire
-// header can be just a boolean copy and a branch. Repeat that exact copy
-// at a backedge, before SSA naming, so *both* successors see the new value.
-impl Projection<'_> {
-    pub(super) fn iteration_latch(
-        &mut self,
-        header: usize,
-        pc: usize,
-        instructions: &mut Vec<JitInstruction>,
-        starts: &mut BlockStarts,
-    ) -> Option<ScalarTerminator> {
-        let ops = self.flow.operations(header);
-        if EXECUTION_CANCELLATION || ops.len() != 3 {
-            return None;
-        }
-        let Action::Test { cursor, dst } = self.iteration?.action(ops.start + 1)? else {
-            return None;
-        };
-        let [yes, no] = *self.flow.successors(header) else {
-            return None;
-        };
-        let mut copy = JitInstruction::Copy {
-            dst,
-            src: cursor + 2,
-        };
-        self.definitions.instruction(&mut copy);
-        instructions.push(copy);
-        let target = starts.include(yes as usize);
-        let no = starts.include(no as usize);
-        // Keep the original latch PC for loop classification. The empty
-        // taken edge carries the ordinary parallel assignments.
-        let yes = starts.schedule(Pending::Residual(Box::new(JitBlock {
-            parameters: Default::default(),
-            staged_entry: 0,
-            instructions: Vec::new(),
-            terminator: ScalarTerminator::Jump {
-                target,
-                kind: JumpKind::BackEdge(pc),
-            },
-        })));
-        Some(ScalarTerminator::Branch {
-            condition: ScalarCondition::Truthy(dst),
-            yes,
-            no,
-        })
     }
 }

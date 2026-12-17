@@ -58,7 +58,6 @@ use self::{
     host::{BodyHostFields, HostFields, HostInstallation, ModuleHostFields},
     interfaces::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
-        methods::MethodTable,
     },
     native::{
         AdmittedNatives, NativeAdmission, NativeDispatch, NativeProviders, NativeSlots,
@@ -381,7 +380,6 @@ pub(super) struct ProgramImage {
     pub(super) retained: Retained,
     literals: StringLiteralPool,
     interfaces: InterfaceTables,
-    pub(super) methods: MethodTable,
     statics: Box<[StaticBinding]>,
     host: HostInstallation,
     natives: NativeDispatch,
@@ -403,6 +401,10 @@ impl ProgramImage {
 
     pub(super) fn function(&self, slot: FunctionRef) -> Option<&PreparedFunc> {
         self.code.body(self.body_index(slot)?)
+    }
+
+    pub(super) fn method_rows(&self) -> &[usize] {
+        &self.interfaces.rows
     }
 
     pub(super) fn interface_method(
@@ -704,7 +706,7 @@ impl StagedProgram {
             cancel,
         )?;
         natives.require_calls(&program, &owners, &decoded, cancel)?;
-        let interfaces =
+        let mut interfaces =
             interface_link.resolve(&program.modules, &natives.imports, previous, cancel)?;
         let demands = publication.check(
             &program,
@@ -781,14 +783,7 @@ impl StagedProgram {
             &natives.dispatch,
             cancel,
         )?;
-        let methods = interface_link.method_table(
-            &program.modules,
-            &vtable_abis,
-            &interfaces,
-            &active_funcs,
-            &mut projected,
-            cancel,
-        )?;
+        interfaces.bind_native(&active_funcs, &mut projected, cancel)?;
         let (compiled, jit) = code.prepare(&mut projected, wire_entry, cancel)?;
         let (templates, retained) = Retained::link(
             previous,
@@ -840,7 +835,6 @@ impl StagedProgram {
                 retained,
                 literals,
                 interfaces,
-                methods,
                 statics,
                 host,
                 natives: natives.dispatch,

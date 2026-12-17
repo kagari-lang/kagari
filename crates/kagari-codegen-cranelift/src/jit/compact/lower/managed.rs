@@ -1,27 +1,22 @@
 //! Short, non-collecting accesses to admitted Runtime banks.
 //! Never retain a bank base or interior pointer across a stateful callback.
-mod enumeration;
 
 use std::mem::offset_of;
 
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
-use kagari_codegen::{compact::guards::ArrayBounds, diagnostic::BackendCompileError};
+use kagari_codegen::{compact::physical::access, diagnostic::BackendCompileError};
 use kagari_exec::{
-    abi::representation::{ValueType, builtin_representation},
-    heap::{self, ArrayKind},
+    abi::representation::ValueType,
+    heap,
     jit::{
-        CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, Intrinsic, JitBanks,
-        JitSlot, JitTrap, JitVmCtx, NativeEffect, ScalarOperand, ScalarSnapshot, Transfer,
-        origins::Transition,
+        CallArgs, ClosureInputs, InstalledOp, Intrinsic, JitBanks, JitSlot, JitVmCtx, NativeEffect,
+        ScalarOperand, ScalarSnapshot, origins::Transition,
     },
-    layout::{
-        storage::ArrayStorage,
-        transport::{GroupLayout, ScalarGroup},
-    },
+    layout::transport::ScalarGroup,
     numeric_exec::payload::operation::FloatType,
 };
 
-use super::{BodyLowering, Captures, Exit, Guard, Root, abi};
+use super::{BodyLowering, Captures, Root, abi};
 use crate::{
     internal_error,
     jit::compact::banks::{bank_word, offset},
@@ -71,7 +66,6 @@ impl BodyLowering<'_> {
         inputs: [JitSlot; 3],
         output: JitSlot,
     ) -> Result<(), BackendCompileError> {
-        self.prepare_outgoing()?;
         let words = |slot| match slot {
             JitSlot::Scalar(id) => Some(ScalarGroup::One([id])),
             JitSlot::Group(ids, _) => Some(ids),
@@ -135,7 +129,11 @@ impl BodyLowering<'_> {
 
     // Elided moves retain their source definitions. Materialized inputs
     // live in the user window, which may also be a verified local range.
-    fn root_input_home(&self, args: CallArgs, index: u16) -> Result<u32, BackendCompileError> {
+    pub(super) fn root_input_home(
+        &self,
+        args: CallArgs,
+        index: u16,
+    ) -> Result<u32, BackendCompileError> {
         if !args.deferred {
             return Ok(u32::from(args.ref_base) + u32::from(index));
         }
@@ -260,11 +258,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn copy_root(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
         let value = self.load_root(src)?;
-        self.store_root(dst, value)?;
-        if let Some(&value) = self.flow.enums.get(&src) {
-            self.flow.enums.insert(dst, value);
-        }
-        Ok(())
+        self.store_root(dst, value)
     }
 
     pub(super) fn stage_copy(&mut self, dst: u32, src: u32) -> Result<(), BackendCompileError> {
@@ -281,30 +275,6 @@ impl BodyLowering<'_> {
         self.builder.switch_to_block(next);
     }
 
-    fn require_object(&mut self, ptr: ir::Value, miss: ir::Block) {
-        let live = self.builder.ins().icmp_imm_u(IntCC::NotEqual, ptr, 0);
-        let low = self.builder.ins().band_imm_s(ptr, heap::INLINE as i64);
-        let even = self.builder.ins().icmp_imm_u(IntCC::Equal, low, 0);
-        let object = self.builder.ins().band(live, even);
-        self.require(object, miss);
-    }
-
-    fn access_effect(
-        &mut self,
-        pc: usize,
-        index: Option<u32>,
-        transfer: Transfer,
-    ) -> Result<(), BackendCompileError> {
-        let (input, output) = match transfer {
-            Transfer::WriteScalar(src) => (Some(ScalarGroup::One([src])), None),
-            Transfer::ReadScalar(dst) => (None, Some(ScalarGroup::One([dst]))),
-            Transfer::WriteGroup(src) => (Some(src), None),
-            Transfer::ReadGroup(dst) => (None, Some(dst)),
-            Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => (None, None),
-        };
-        self.effect_words(pc, [index.map(|id| ScalarGroup::One([id])), input], output)
-    }
-
     pub(super) fn write_bits(
         &mut self,
         dst: u32,
@@ -318,74 +288,6 @@ impl BodyLowering<'_> {
     pub(super) fn read_bits(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
         let (ty, value) = self.read(src)?;
         Ok(self.pack_scalar(ty, value))
-    }
-
-    fn field_load(&mut self, ptr: ir::Value, offset: i32) -> ir::Value {
-        self.payload_load(types::I64, ptr, offset)
-    }
-
-    pub(super) fn field(
-        &mut self,
-        pc: usize,
-        receiver: u32,
-        layout: FieldLayout,
-        transfer: Transfer,
-    ) -> Result<(), BackendCompileError> {
-        if !self.plan.direct_heap {
-            self.prepare_outgoing()?;
-            return self.access_effect(pc, None, transfer);
-        }
-        let index = field_index(layout, transfer)?;
-        if let Transfer::ReadGroup(words) | Transfer::WriteGroup(words) = transfer {
-            self.flow.group_types(words)?;
-        }
-        let offset = heap::HEADER + 8 * index;
-        let ptr = self.load_root(receiver)?;
-        let selected =
-            matches!(layout.shape, FieldShape::Variant(_)) && self.plan.summary.guards.selected(pc);
-        let miss = if selected {
-            None
-        } else {
-            self.variant_guard(ptr, layout)
-        };
-        match transfer {
-            Transfer::WriteRoot(src) => {
-                let child = self.load_root(src)?;
-                self.payload_store(ptr, offset, child);
-            }
-            Transfer::ReadRoot(dst) => {
-                let value = self.field_load(ptr, offset);
-                self.store_root(dst, value)?;
-            }
-            Transfer::ReadScalar(dst) => {
-                let bits = if selected && layout.refs == 0 && layout.scalars == 1 {
-                    self.selected_scalar(ptr, offset)
-                } else {
-                    self.field_load(ptr, offset)
-                };
-                self.write_bits(dst, bits)?;
-            }
-            Transfer::WriteScalar(src) => {
-                let bits = self.read_bits(src)?;
-                self.payload_store(ptr, offset, bits);
-            }
-            Transfer::ReadGroup(words) => {
-                for (i, &dst) in words.as_slice().iter().enumerate() {
-                    let bits = self.field_load(ptr, offset + 8 * i as i32);
-                    self.write_bits(dst, bits)?;
-                }
-            }
-            Transfer::WriteGroup(words) => {
-                for (i, &src) in words.as_slice().iter().enumerate() {
-                    let bits = self.read_bits(src)?;
-                    self.payload_store(ptr, offset + 8 * i as i32, bits);
-                }
-            }
-        }
-        if let Some(miss) = miss {
-            self.recover(miss, |this| this.access_effect(pc, None, transfer))?;
-        }
-        Ok(())
     }
 
     /// A verified interface box and a closure have immutable argument
@@ -424,235 +326,6 @@ impl BodyLowering<'_> {
         })
     }
 
-    fn variant_guard(&mut self, ptr: ir::Value, layout: FieldLayout) -> Option<ir::Block> {
-        let FieldShape::Variant(tag) = layout.shape else {
-            return None;
-        };
-        let miss = self.miss_block();
-        self.require_object(ptr, miss);
-        let header = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::new(), ptr, 0);
-        let mask = !0xff_i64 | i64::from(heap::STRUCT | heap::TUPLE);
-        let expected = (i64::from(layout.refs) << 32)
-            | (i64::from(layout.scalars) << 48)
-            | (i64::from(heap::FIELDS) << 8)
-            | (i64::from(tag) << 16);
-        let shape = self.builder.ins().band_imm_s(header, mask);
-        let valid = self.builder.ins().icmp_imm_s(IntCC::Equal, shape, expected);
-        self.require(valid, miss);
-        Some(miss)
-    }
-}
-
-fn field_index(layout: FieldLayout, transfer: Transfer) -> Result<i32, BackendCompileError> {
-    layout
-        .word(transfer)
-        .ok_or_else(|| internal_error("invalid managed field transfer"))
-}
-
-impl BodyLowering<'_> {
-    pub(super) fn array(
-        &mut self,
-        pc: usize,
-        receiver: u32,
-        index: u32,
-        storage: ArrayStorage,
-        transfer: Transfer,
-    ) -> Result<(), BackendCompileError> {
-        if !transfer.matches_array(storage) {
-            return Err(internal_error("invalid managed array transfer"));
-        }
-        if let Transfer::ReadGroup(ids) | Transfer::WriteGroup(ids) = transfer {
-            let ScalarGroup::Two(pair) = ids else {
-                return Err(internal_error("invalid array width"));
-            };
-            self.check_wide_array(storage, pair)?;
-        }
-        if !self.plan.direct_heap {
-            self.prepare_outgoing()?;
-            return self.access_effect(pc, Some(index), transfer);
-        }
-        let position = self.read_bits(index)?;
-        let home = self.flow.root(receiver)?;
-        let ptr = self.load_root_at(home)?;
-        let bounds = self.plan.summary.guards.bounds(pc);
-        if bounds != ArrayBounds::InRange {
-            let length = if let ArrayBounds::Exact(n) = bounds {
-                self.builder.ins().iconst(types::I64, i64::from(n))
-            } else if let Some(&count) = self.array_lengths.get(&home) {
-                self.builder.use_var(count)
-            } else {
-                self.physical_length(ptr)
-            };
-            // Projected reference writes exclude Host and tuple carriers.
-            // The original effect retains their storage check and fault order.
-            self.check_index(position, length, Exit::Trap(pc))?;
-        }
-        let kind = storage.physical();
-        let base = self.element_address(ptr, position, kind);
-        match transfer {
-            Transfer::WriteGroup(ScalarGroup::Two([tag, payload])) => {
-                let bits = self.read_bits(payload)?;
-                let tag = self.read_bits(tag)?;
-                self.store_wide_element(base, tag, bits);
-            }
-            Transfer::ReadGroup(ScalarGroup::Two(dst)) => {
-                self.load_wide_element(base, dst, None)?
-            }
-            Transfer::ReadGroup(_) | Transfer::WriteGroup(_) => unreachable!("checked array width"),
-            Transfer::WriteRoot(src) => {
-                if let Some(layout) = storage.packed() {
-                    let code = self.pack_enum(layout, src)?;
-                    self.store_element(kind, base, (ValueType::U64, code))?;
-                } else {
-                    let child = self.load_root(src)?;
-                    self.payload_store(base, 0, child);
-                }
-            }
-            Transfer::ReadRoot(dst) => {
-                // Fixed arrays are fully initialized. Only Buffer can have holes.
-                let raw = self.payload_load(element_type(kind)?, base, 0);
-                let child = storage
-                    .packed()
-                    .map_or(raw, |layout| self.unpack_enum(dst, layout, raw));
-                self.store_root(dst, child)?;
-            }
-            Transfer::ReadScalar(dst) => {
-                self.load_element(base, kind, dst)?;
-            }
-            Transfer::WriteScalar(src) => {
-                let value = self.read(src)?;
-                self.store_element(kind, base, value)?;
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn occupied_tag(&mut self, ordinal: ir::Value) -> ir::Value {
-        let code = self.builder.ins().iadd_imm_u(ordinal, 1);
-        self.builder.ins().ireduce(types::I8, code)
-    }
-
-    fn store_wide_element(&mut self, base: ir::Value, tag: ir::Value, bits: ir::Value) {
-        let byte = self.occupied_tag(tag);
-        // Only the tag is naturally aligned. No guard splits this commit.
-        self.store_payload_with_flags(base, 0, bits, MemFlagsData::new().with_notrap());
-        self.payload_store(base, 8, byte);
-    }
-
-    fn load_wide_element(
-        &mut self,
-        base: ir::Value,
-        [tag, payload]: [u32; 2],
-        vacancy: Option<Exit>,
-    ) -> Result<(), BackendCompileError> {
-        // Even vacant slots have initialized bytes. Forward both physical
-        // lanes before checking occupancy or publishing either result.
-        let raw = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::new().with_notrap(), base, 0);
-        let bits = raw;
-        let byte = self.payload_load(types::I8, base, 8);
-        if let Some(exit) = vacancy {
-            self.check_occupied(byte, exit)?;
-        }
-        let code = self.builder.ins().uextend(types::I64, byte);
-        let ordinal = self.builder.ins().iadd_imm_s(code, -1);
-        self.write_bits(tag, ordinal)?;
-        self.write_bits(payload, bits)
-    }
-
-    pub(super) fn check_wide_array(
-        &self,
-        storage: ArrayStorage,
-        ids: [u32; 2],
-    ) -> Result<(), BackendCompileError> {
-        let layout = storage
-            .wide()
-            .ok_or_else(|| internal_error("expected wide array layout"))?;
-        let expected = GroupLayout::Enum(layout)
-            .types()
-            .map(builtin_representation);
-        if self.flow.group_types(ScalarGroup::Two(ids))? != expected {
-            return Err(internal_error("invalid wide array group"));
-        }
-        Ok(())
-    }
-
-    // An admitted String owns exactly this many UTF-8 bytes. For
-    // arrays and Buffer the same field counts physical elements.
-    fn physical_length(&mut self, ptr: ir::Value) -> ir::Value {
-        let length =
-            self.builder
-                .ins()
-                .load(types::I32, MemFlagsData::trusted(), ptr, heap::AUX as i32);
-        self.builder.ins().uextend(types::I64, length)
-    }
-
-    // Compare the entire carrier before any narrowing, scaling or
-    // zero-width Unit access.
-    fn check_index(
-        &mut self,
-        position: ir::Value,
-        length: ir::Value,
-        exit: Exit,
-    ) -> Result<(), BackendCompileError> {
-        let valid = self
-            .builder
-            .ins()
-            .icmp(IntCC::UnsignedLessThan, position, length);
-        self.guard(JitTrap::ArrayIndexOutOfBounds, exit, Guard::Require(valid))
-    }
-
-    fn element_address(
-        &mut self,
-        ptr: ir::Value,
-        position: ir::Value,
-        kind: ArrayKind,
-    ) -> ir::Value {
-        // A zero displacement lets the ISA fold scaling into the memory operation.
-        let width = kind.width();
-        if width == 0 {
-            ptr
-        } else {
-            let offset = if width.is_power_of_two() {
-                self.builder
-                    .ins()
-                    .ishl_imm_u(position, i64::from(width.trailing_zeros()))
-            } else {
-                self.builder.ins().imul_imm_u(position, width as i64)
-            };
-            let data = self.builder.ins().iadd_imm_s(ptr, i64::from(heap::HEADER));
-            self.builder.ins().iadd(data, offset)
-        }
-    }
-
-    fn load_element(
-        &mut self,
-        base: ir::Value,
-        kind: ArrayKind,
-        dst: u32,
-    ) -> Result<(), BackendCompileError> {
-        let (ty, _) = self.flow.value(dst)?;
-        let register = abi::scalar_type(ty)?;
-        let value = if kind.width() == 0 {
-            self.builder.ins().iconst(register, 0)
-        } else {
-            let raw = self.payload_load(element_type(kind)?, base, 0);
-            if register.is_float() {
-                self.builder
-                    .ins()
-                    .bitcast(register, MemFlagsData::new(), raw)
-            } else {
-                self.extend_element(kind, raw, register)
-            }
-        };
-        self.write(dst, ty, value)
-    }
-
     pub(super) fn require_no_host_handles(&mut self, miss: ir::Block) {
         let absent = self.builder.ins().load(
             types::I8,
@@ -684,6 +357,7 @@ impl BodyLowering<'_> {
             self.prepare_outgoing()?;
             return self.replay(pc, args, result, false, self.cancel);
         }
+        self.poll_call(pc)?;
         if let InstalledOp::Intrinsic(op, dst) = kind {
             self.intrinsic(op, args, dst)?;
             return self.retire_staged();
@@ -710,8 +384,7 @@ impl BodyLowering<'_> {
         if let InstalledOp::NativeLeaf { slot, dst } = kind {
             self.native_leaf(slot, dst, args, miss.expect("leaf can miss"))?;
         } else {
-            let exit = miss.map_or_else(|| Exit::Trap(pc), Exit::Miss);
-            self.installed_element(pc, kind, args, exit)?;
+            access::buffer(self, pc, kind, args, miss, Self::require_no_host_handles)?;
         }
         self.retire_staged()?;
         if let Some(miss) = miss {
@@ -748,7 +421,7 @@ impl BodyLowering<'_> {
                     self.builder.use_var(count)
                 } else {
                     let ptr = self.load_root_at(home)?;
-                    self.physical_length(ptr)
+                    access::length(self, ptr)
                 };
                 self.write_bits(dst, value)?;
             }
@@ -794,145 +467,6 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
-    fn installed_element(
-        &mut self,
-        pc: usize,
-        kind: InstalledOp,
-        args: CallArgs,
-        exit: Exit,
-    ) -> Result<(), BackendCompileError> {
-        let home = self.root_input_home(args, 0)?;
-        let ptr = self.load_root_at(home)?;
-        let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
-        if !self.plan.summary.guards.in_range(pc) {
-            let length = if let Some(&count) = self.array_lengths.get(&home) {
-                self.builder.use_var(count)
-            } else {
-                self.physical_length(ptr)
-            };
-            self.check_index(position, length, exit)?;
-        }
-        match kind {
-            InstalledOp::ReadScalar(element, dst)
-                if !matches!(
-                    element,
-                    ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never | ArrayKind::Wide
-                ) =>
-            {
-                let base = self.element_address(ptr, position, element);
-                self.load_element(base, element, dst)
-            }
-            InstalledOp::ReadRoot(dst) => {
-                let edge = self.occupied_element(ptr, position, ArrayKind::Ref, exit)?;
-                self.store_root(dst, edge)
-            }
-            InstalledOp::ReadPacked(layout, dst) => {
-                let raw = self.occupied_element(ptr, position, layout.kind(), exit)?;
-                let word = self.unpack_enum(dst, layout, raw);
-                self.store_root(dst, word)
-            }
-            InstalledOp::ReadWide(dst) => {
-                let base = self.element_address(ptr, position, ArrayKind::Wide);
-                self.load_wide_element(base, dst, Some(exit))
-            }
-            InstalledOp::WriteWide => {
-                let base = self.element_address(ptr, position, ArrayKind::Wide);
-                let tag = self.argument_bits(self.scalar_input(args.scalars, 1)?)?;
-                let bits = self.argument_bits(self.scalar_input(args.scalars, 2)?)?;
-                self.store_wide_element(base, tag, bits);
-                Ok(())
-            }
-            InstalledOp::WritePacked(layout) => {
-                let base = self.element_address(ptr, position, layout.kind());
-                let code = self.packed_input(layout, args, 1)?;
-                self.store_element(layout.kind(), base, (ValueType::U64, code))
-            }
-            InstalledOp::Write(element) if element != ArrayKind::Wide => {
-                let base = self.element_address(ptr, position, element);
-                if element == ArrayKind::Ref {
-                    // Runtime checks incoming storage and parking before
-                    // physical bounds. Even a failed index must replay.
-                    let Exit::Miss(miss) = exit else {
-                        return Err(internal_error("unguarded reference store"));
-                    };
-                    self.require_no_host_handles(miss);
-                    let child = self.root_input(args, 1)?;
-                    self.payload_store(base, 0, child);
-                    Ok(())
-                } else {
-                    let value = self.argument(self.scalar_input(args.scalars, 1)?)?;
-                    self.store_element(element, base, value)
-                }
-            }
-            _ => Err(internal_error("invalid installed element operation")),
-        }
-    }
-
-    // The full index passed. Forward writes at the physical width before
-    // distinguishing a vacant Buffer slot from an initialized empty variant.
-    fn occupied_element(
-        &mut self,
-        ptr: ir::Value,
-        position: ir::Value,
-        kind: ArrayKind,
-        exit: Exit,
-    ) -> Result<ir::Value, BackendCompileError> {
-        let base = self.element_address(ptr, position, kind);
-        let raw = self.payload_load(element_type(kind)?, base, 0);
-        self.check_occupied(raw, exit)?;
-        Ok(raw)
-    }
-
-    fn check_occupied(&mut self, code: ir::Value, exit: Exit) -> Result<(), BackendCompileError> {
-        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, code, 0);
-        self.guard(JitTrap::Trap, exit, Guard::Require(valid))
-    }
-
-    fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value, ty: ir::Type) -> ir::Value {
-        if self.builder.func.dfg.value_type(raw) == ty {
-            raw
-        } else if kind.signed() {
-            self.builder.ins().sextend(ty, raw)
-        } else {
-            self.builder.ins().uextend(ty, raw)
-        }
-    }
-
-    // Verification fixes the exact element type for both indexed stores
-    // and installed Buffer writes. The register can be wider than the
-    // value domain. Only a transfer to Runtime needs a full bank word.
-    fn store_element(
-        &mut self,
-        kind: ArrayKind,
-        base: ir::Value,
-        (ty, value): (ValueType, ir::Value),
-    ) -> Result<(), BackendCompileError> {
-        if kind == ArrayKind::Unit {
-            return Ok(());
-        }
-        let bits = self.scalar_bits(ty, value);
-        let storage = element_type(kind)?;
-        let raw = if self.builder.func.dfg.value_type(bits) == storage {
-            bits
-        } else {
-            self.builder.ins().ireduce(storage, bits)
-        };
-        self.payload_store(base, 0, raw);
-        Ok(())
-    }
-}
-
-fn element_type(kind: ArrayKind) -> Result<ir::Type, BackendCompileError> {
-    match kind.width() {
-        1 => Ok(types::I8),
-        2 => Ok(types::I16),
-        4 => Ok(types::I32),
-        8 => Ok(types::I64),
-        _ => Err(internal_error("unexpected packed element width")),
-    }
-}
-
-impl BodyLowering<'_> {
     pub(super) fn equal(
         &mut self,
         pc: usize,
@@ -967,7 +501,7 @@ impl BodyLowering<'_> {
     }
 
     fn text_equal(&mut self, a: ir::Value, b: ir::Value, miss: ir::Block) -> ir::Value {
-        let [alen, blen] = [a, b].map(|ptr| self.physical_length(ptr));
+        let [alen, blen] = [a, b].map(|ptr| access::length(self, ptr));
         let done = self.builder.create_block();
         self.builder.append_block_param(done, types::I8);
         let compare = self.builder.create_block();

@@ -14,12 +14,17 @@ interpreter frames (P0-2). Their independent review is complete.
 P0-3 moved proofs to shared SSA. [P0-2A](#canonical-vm-frame-layout)
 replaced the one-word reference implementation with typed component
 spans. P0-4 brought inlining and scalar replacement to the same
-[working graph](../crates/kagari-codegen/src/compact/graph.rs). Resume at P0-5.
+[working graph](../crates/kagari-codegen/src/compact/graph.rs). P0-5 shares
+[physical lowering](../crates/kagari-codegen/src/compact/physical.rs)
+and the [internal handoff](../crates/kagari-codegen/src/compact/physical/call.rs).
 Apply the [target architecture](#target-architecture) and
 [layout acceptance criteria](#layout-acceptance-criteria)
-to existing consumers before adding more types or call paths. Keep
-logical components available through P0-4. Only surviving operations
-need physical lowering in P0-5.
+to existing consumers before adding more types or call paths. The graph
+retains logical components through inlining and scalar replacement. The
+backends request decomposition only for surviving operations.
+[Arithmetic and storage](native-execution-architecture-design.md#p0-exit-controls)
+may use different machine carriers. A floating value preserves its bits
+when copied through an Array or Buffer.
 
 ## Goal and motivating example
 
@@ -55,7 +60,7 @@ share one word with a tag when every payload qualifies. A sole one-field
 script struct, array or linked Buffer variant with ordinal below 255 can use its existing
 reference. The other variants must be empty. Smaller targets currently box.
 See [values and roots](architecture/runtime.md#values-and-roots) and
-[Cranelift construction](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/enumeration.rs).
+[shared construction](../crates/kagari-codegen/src/compact/physical/enumeration.rs).
 
 **Allocation diagnosis.** At `f905f8a65`, Windows 11 x64, i9-12900K,
 Rust 1.100.0, Cranelift 0.137.1, Release, default Cargo parallelism,
@@ -351,6 +356,15 @@ Debugger watches and parked frames must reconstruct the same logical
 value. A retained caller uses its own layout until the checked handoff
 to the selected body. Convert compatible representations at the boundary
 and reject incompatible changes under the existing reload rules.
+
+At a [machine callback](../crates/kagari-runtime/src/vm/jit/boundary.rs)
+the original logical destination, scalar offset and layout travel
+together. A Native interface provider or a retained script can supply
+a managed wrapper even when the caller expects components. Root the
+published old destination through collection, decode the wrapper
+while its supplier is live and check its tag, payload and root kind.
+Only then replace both banks and retire a returning script frame.
+Dead machine registers need no shadow copy.
 
 The [logical table](../crates/kagari-exec/src/layout/logical.rs)
 records completed children before their parents. The
@@ -2002,13 +2016,12 @@ layout rebuilt a 64-bit word from one byte and masked out its tag again.
 Stores took a known variant, built a word and rediscovered the variant.
 This was lost producer information in CLIF lowering.
 
-* [Enum lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/enumeration.rs)
-  keeps a loaded code or evaluated constructor parts on the exact SSA
-  definition, through copies and expanded arguments. A predicate compares
-  directly against one code or a payload interval. Stores consume parts
-  or forward a matching code. An independent call still receives the
-  complete immediate. The facts are per instantiation and never survive
-  recompilation, a new definition or an unknown join.
+* At that checkpoint a Cranelift table forwarded codes and constructor
+  parts. P0-5 retired the table. [Shared enum lowering](../crates/kagari-codegen/src/compact/physical/enumeration.rs)
+  consumes a verified layout and the working graph's tag proofs. A
+  remaining call carries the complete immediate. A packed array or Buffer
+  [access](../crates/kagari-codegen/src/compact/physical/access.rs) converts
+  between storage codes and the live value at the actual load or store.
 * [Installed extents](../crates/kagari-runtime/src/code/compiled/extents.rs)
   attach only to single-writer roots. Success of from_fn or prefix copy
   proves the count. Whole-array copies inherit the source count through
@@ -3377,7 +3390,16 @@ frame even for a one-operation callee.
 
 Apply these checks within VL1–VL4. The [consistency review](#layout-consistency-review-2026-12-17)
 records the P0-2 consumers. P0-4 supplies the inliner and escape
-analysis. Keep VL3's separate cursor controls and full platform CI.
+analysis. For example, the [stripped reload control](../crates/kagari/tests/compact_composition/enum_storage.rs)
+keeps a 16-byte closure. Before replacement its fresh Tracker needs
+another 32 bytes in the VM. JIT removes that receiver through the
+factory and the method, passing with 16 bytes and failing with 15.
+A 48-byte actor keeps the same closure after a change to the method.
+The retained machine call now needs both the real receiver and a
+managed argument. It fails before committing the result. The VM moves
+the same argument in its typed frame. A later replacement restores
+the original result in both engines. Keep VL3's separate cursor
+controls and full platform CI.
 
 | Decision under review | Evidence required |
 | --- | --- |

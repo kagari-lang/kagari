@@ -1,4 +1,4 @@
-//! Internal machine entries use the platform register convention with
+//! Internal machine entries use Cranelift Fast with
 //! two word results. Rust only calls the ordinary C entry adapter.
 use super::{banks, check_cancel, origins::Output};
 use crate::internal_error;
@@ -6,76 +6,41 @@ use cranelift_codegen::{
     Context, RelocTarget,
     ir::{
         self, AbiParam, InstBuilder, MemFlagsData, Signature,
-        condcodes::IntCC,
         immediates::{Ieee32, Ieee64},
         types,
     },
+    isa::CallConv,
     settings::Flags,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::FrameExposure, diagnostic::BackendCompileError, object::ObjectBody};
+use kagari_codegen::{
+    compact::physical::call::{self, Handoff, Input},
+    diagnostic::BackendCompileError,
+    object::ObjectBody,
+};
 use kagari_exec::{
-    abi::{
-        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
-        representation::ValueType,
-    },
+    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{
-        JitBanks, JitBody, JitSlot, JitVmCtx, LeafExport, ScalarTerminator,
+        JitBanks, JitBody, JitSlot, JitVmCtx, ScalarTerminator,
         origins::{Part, Transition},
     },
 };
-use std::{iter, mem::offset_of};
+use std::mem::offset_of;
 
-/// An unframed closure reads its capture prefixes through two borrowed
-/// pointers. Only the explicit arguments affect the indirect signature.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Environment {
-    pub(super) refs: usize,
-    pub(super) scalars: usize,
-}
-
-#[derive(Default)]
-pub(super) enum Entry {
-    #[default]
-    Ordinary,
-    Closure(Environment),
-}
-
-/// A private declaration in one JIT module. The platform ABI assigns
-/// typed arguments to registers and the caller's outgoing area.
+/// The target-specific symbol for one shared handoff.
 #[derive(Clone, Copy)]
 pub(super) struct Target {
     pub(super) id: FuncId,
-    exposure: FrameExposure,
-    pub(super) environment: Option<Environment>,
+    pub(super) handoff: Handoff,
     pub(super) literals: Option<u32>,
 }
 
 impl Target {
     pub(super) fn framed(self) -> bool {
-        self.exposure == FrameExposure::DuringCall
+        self.handoff.framed()
     }
-}
-
-pub(super) fn inputs(
-    body: &JitBody,
-    ctx: ir::Value,
-    credit: Option<ir::Value>,
-    environment: Option<Environment>,
-) -> Vec<ir::Value> {
-    let implicit = environment.map_or(0, |env| env.scalars + env.refs);
-    let mut values = Vec::with_capacity(
-        1 + body.param_count
-            + 2 * usize::from(environment.is_some())
-            + usize::from(body.group_result.is_some())
-            + if credit.is_none() { body.ref_count } else { 3 }
-            - implicit,
-    );
-    values.push(ctx);
-    values.extend(credit);
-    values
 }
 
 pub(super) fn scalar_type(ty: ValueType) -> Result<ir::Type, BackendCompileError> {
@@ -153,101 +118,43 @@ fn parameter_word(
 
 pub(super) fn core_signature(
     module: &dyn Module,
-    framed: bool,
-    closure: bool,
-    refs: usize,
-) -> Signature {
-    let mut sig = module.make_signature();
-    sig.params
-        .push(AbiParam::new(module.target_config().pointer_type()));
-    if framed {
-        // Remaining credit, this frame's root base, unpublished depth.
-        sig.params.extend([AbiParam::new(types::I64); 3]);
-    } else {
-        if closure {
-            sig.params
-                .extend([AbiParam::new(module.target_config().pointer_type()); 2]);
-        }
-        sig.params
-            .extend(iter::repeat_n(AbiParam::new(types::I64), refs));
+    handoff: Handoff,
+    mut scalar: impl FnMut(usize) -> Result<ValueType, BackendCompileError>,
+    cancel: &CancellationToken,
+) -> Result<Signature, BackendCompileError> {
+    let mut signature = Signature::new(CallConv::Fast);
+    let pointer = module.target_config().pointer_type();
+    for input in handoff.inputs() {
+        check_cancel(cancel)?;
+        let ty = match input {
+            Input::Scalar(id) => scalar_type(scalar(id)?)?,
+            Input::Root(_) | Input::Receiver | Input::Depth | Input::Credit => types::I64,
+            Input::Context
+            | Input::RootBase
+            | Input::CaptureRoots
+            | Input::CaptureScalars
+            | Input::Reply => pointer,
+        };
+        signature.params.push(AbiParam::new(ty));
     }
-    sig.returns.extend([AbiParam::new(types::I64); 2]);
-    sig
+    signature.returns.extend([AbiParam::new(types::I64); 2]);
+    Ok(signature)
 }
 
 pub(super) fn declare_core(
     module: &mut impl Module,
     child: &JitBody,
     literals: Option<u32>,
-    exposure: FrameExposure,
-    entry: &Entry,
+    handoff: Handoff,
     cancel: &CancellationToken,
 ) -> Result<Target, BackendCompileError> {
-    let environment = match child.export_leaf {
-        Some(LeafExport::Closure {
-            refs,
-            scalars,
-            signature,
-            ..
-        }) if exposure == FrameExposure::Never => {
-            let env = Environment {
-                refs: usize::from(refs),
-                scalars: usize::from(scalars),
-            };
-            if signature == 0 {
-                return Err(internal_error("invalid closure leaf environment"));
-            }
-            Some(env)
-        }
-        _ => match entry {
-            Entry::Closure(env) => Some(*env),
-            _ => None,
-        },
-    };
-    if let Some(env) = environment
-        && (exposure != FrameExposure::Never
-            || child.scalar_receiver
-            || env.refs > child.ref_count
-            || env.scalars > child.param_count)
-    {
-        return Err(internal_error("invalid closure capture prefix"));
-    }
-    let captures = environment.unwrap_or_default();
-    let params = child
-        .slots
-        .get(captures.scalars..child.param_count)
-        .ok_or_else(|| internal_error("Compact JIT parameters exceed slot count"))?;
-    let mut sig = core_signature(
-        module,
-        exposure == FrameExposure::DuringCall,
-        environment.is_some(),
-        child.ref_count - captures.refs,
-    );
-    let params = if child.scalar_receiver && exposure == FrameExposure::Never {
-        sig.params.push(AbiParam::new(types::I64));
-        params
-            .get(1..)
-            .ok_or_else(|| internal_error("missing scalar receiver"))?
-    } else {
-        params
-    };
-    for &ty in params {
-        check_cancel(cancel)?;
-        sig.params.push(AbiParam::new(scalar_type(ty)?));
-    }
-    // Keep the two native results for bits or trap origin and control.
-    // Only a scalar group result needs a disjoint caller result area.
-    if child.group_result.is_some() {
-        sig.params
-            .push(AbiParam::new(module.target_config().pointer_type()));
-    }
+    let sig = core_signature(module, handoff, |id| Ok(child.slots[id]), cancel)?;
     let id = module
         .declare_anonymous_function(&sig)
         .map_err(|e| internal_error(e.to_string()))?;
     Ok(Target {
         id,
-        exposure,
-        environment,
+        handoff,
         literals,
     })
 }
@@ -312,24 +219,15 @@ pub(super) fn publish(
     b.ins().return_(&[ok]);
 }
 
-/// Zero returns directly to a private caller. Bias every published
-/// PC (including word zero) and failure control by one. A verified
-/// PC fits the low word and failures have zero low bits before bias.
-pub(super) fn framed_control(b: &mut FunctionBuilder, control: ir::Value) -> ir::Value {
-    b.ins().iadd_imm_s(control, 1)
-}
-
-/// Only adapters and the nonzero edge of a private return decode this.
+/// Restore the original return word before it crosses the C boundary.
+/// A failure carries its status in the high half and ignores the word.
 pub(super) fn runtime_control(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
-    b.ins().iadd_imm_s(code, -1)
+    b.ins().iadd_imm_s(code, -(call::PC_BIAS as i64))
 }
 
-/// An unframed core can fail only with a negative native trap status.
-/// Success carries the verified PC below and the u16 source home of
-/// a returned reference above. A framed child can also fail with a
-/// positive Runtime status and never encodes a home.
-pub(super) fn leaf_failed(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
-    b.ins().icmp_imm_s(IntCC::SignedLessThan, code, 0)
+/// Check the common terminal failure bit before reading a payload.
+pub(super) fn failed(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
+    b.ins().band_imm_u(code, call::FAILURE as i64)
 }
 
 pub(super) fn high_word(b: &mut FunctionBuilder, code: ir::Value) -> ir::Value {
@@ -367,60 +265,27 @@ pub(super) fn adapter(
     b.append_block_params_for_function_params(entry);
     b.switch_to_block(entry);
     let [ctx, args, out] = *b.block_params(entry).first_chunk::<3>().expect("C entry");
-    let available = core.framed().then(|| credit(&mut b, ctx));
-    let mut inputs = inputs(body, ctx, available, core.environment);
-    if core.framed() {
-        // A scalar entry need not even have a Runtime bank. Only an
-        // admitted machine edge can require one in that case.
-        let zero = b.ins().iconst(types::I64, 0);
-        let roots = if body.banked() {
-            root_bank(&mut b, ctx)
-        } else {
-            zero
-        };
-        inputs.extend([roots, zero]);
-    }
-    let receiver = !core.framed() && body.scalar_receiver;
-    if receiver {
-        inputs.push(parameter_word(
-            &mut b,
-            args,
-            0,
-            body.slots[0],
-            MemFlagsData::trusted(),
-        )?);
-    }
-    let captures = core.environment.unwrap_or_default();
-    if !core.framed() && (body.ref_count != 0 || core.environment.is_some()) {
-        let roots = if body.ref_count == 0 {
-            b.ins().iconst(module.target_config().pointer_type(), 0)
-        } else {
-            root_bank(&mut b, ctx)
-        };
-        if core.environment.is_some() {
-            inputs.extend([roots, args]);
-        }
-        for index in captures.refs..body.ref_count {
-            check_cancel(cancel)?;
-            inputs.push(banks::bank_word(&mut b, roots, index as u32)?);
-        }
-    }
-    for (index, &ty) in body.slots[..body.param_count]
-        .iter()
-        .enumerate()
-        .skip(usize::from(receiver) + captures.scalars)
-    {
+    // A scalar entry need not have a Runtime bank.
+    let roots = if (core.framed() && body.banked()) || body.ref_count != 0 {
+        root_bank(&mut b, ctx)
+    } else {
+        b.ins().iconst(module.target_config().pointer_type(), 0)
+    };
+    let flags = MemFlagsData::trusted();
+    let mut inputs = Vec::new();
+    for input in core.handoff.inputs() {
         check_cancel(cancel)?;
-        inputs.push(load_parameter(
-            &mut b,
-            args,
-            index,
-            ty,
-            MemFlagsData::trusted(),
-        )?);
-    }
-    if body.group_result.is_some() {
-        inputs.push(out);
+        inputs.push(match input {
+            Input::Context => ctx,
+            Input::Credit => credit(&mut b, ctx),
+            Input::RootBase | Input::CaptureRoots => roots,
+            Input::Depth => b.ins().iconst(types::I64, 0),
+            Input::CaptureScalars => args,
+            Input::Receiver => parameter_word(&mut b, args, 0, body.slots[0], flags)?,
+            Input::Root(i) => banks::bank_word(&mut b, roots, i as u32)?,
+            Input::Scalar(i) => load_parameter(&mut b, args, i, body.slots[i], flags)?,
+            Input::Reply => out,
+        });
     }
     let call = b.ins().call(function, &inputs);
     if let Some(maps) = output.maps() {
@@ -433,17 +298,8 @@ pub(super) fn adapter(
     let error = b.create_block();
     let ok = b.create_block();
     b.set_cold_block(error);
-    let code = if core.framed() {
-        runtime_control(&mut b, code)
-    } else {
-        code
-    };
     let high = high_word(&mut b, code);
-    let failure = if core.framed() {
-        high
-    } else {
-        leaf_failed(&mut b, code)
-    };
+    let failure = failed(&mut b, code);
     b.ins().brif(failure, error, &[], ok, &[]);
     b.switch_to_block(error);
     b.ins().store(
@@ -460,7 +316,7 @@ pub(super) fn adapter(
         ScalarTerminator::Return { value, .. } => Some(value),
         _ => None,
     });
-    let mut pc = code;
+    let mut pc = runtime_control(&mut b, code);
     if matches!(result, Some(JitSlot::Scalar(_))) {
         b.ins().store(MemFlagsData::trusted(), bits, out, 0);
     } else if !core.framed()
@@ -471,12 +327,12 @@ pub(super) fn adapter(
         let offset = b.ins().ishl_imm_u(home, 3);
         let address = b.ins().iadd(base, offset);
         b.ins().store(MemFlagsData::trusted(), bits, address, 0);
-        pc = b.ins().band_imm_u(code, i64::from(u32::MAX));
+        pc = b.ins().band_imm_u(pc, i64::from(u32::MAX));
     }
     // Runtime can observe the caller again. A successful core may have
     // borrowed this entire suffix for a chain of private children.
     // Use the renewed root base, never the one preceding the call.
-    if !EXECUTION_CANCELLATION && body.outgoing_refs != 0 {
+    if body.outgoing_refs != 0 {
         let pointer = module.target_config().pointer_type();
         let roots = root_bank(&mut b, ctx);
         banks::clear_words(&mut b, roots, banks::root_window(body, pointer)?)?;

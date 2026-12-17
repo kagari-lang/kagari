@@ -2,9 +2,9 @@
 mod allocation;
 mod call;
 mod direct;
+mod emit;
 mod flow;
 mod managed;
-mod numeric;
 mod operands;
 mod payload;
 mod roots;
@@ -31,12 +31,20 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
 use cranelift_module::{FuncId, Linkage, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::graph::Polls, diagnostic::BackendCompileError, object::ObjectBody};
-use kagari_exec::{
-    abi::{
-        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
-        representation::ValueType,
+use kagari_codegen::{
+    compact::{
+        graph::Polls,
+        physical::{
+            access,
+            call::{self as handoff, Environment},
+            enumeration, numeric,
+        },
     },
+    diagnostic::BackendCompileError,
+    object::ObjectBody,
+};
+use kagari_exec::{
+    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     heap::ArrayKind,
     jit::{
         CallArgs, JitBody, JitInstruction, JitSlot, JitTrap, JitTrapOrigin, JitVmCtx, PollSite,
@@ -44,10 +52,9 @@ use kagari_exec::{
         origins::{Part, Position, Transition},
         working::WorkingSet,
     },
-    layout::transport::ScalarGroup,
     operations::LoopPredicate,
 };
-use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy};
+use kagari_types::arithmetic::OverflowPolicy;
 use std::{collections::BTreeMap, mem::offset_of, ops::Range};
 
 // Ordered reference and scalar prefixes from one live closure.
@@ -127,8 +134,8 @@ pub(super) fn define_linked(
         (
             Ingress::Core {
                 block: prologue,
-                receiver: !core.framed() && body.scalar_receiver,
-                environment: core.environment,
+                receiver: core.handoff.receiver,
+                environment: core.handoff.environment,
             },
             None,
             core.framed().then(|| builder.block_params(prologue)[1]),
@@ -176,20 +183,12 @@ pub(super) fn define_linked(
         maps: output.maps(),
         plan,
         cancel,
-        flow: Flow::new(
-            &mut builder,
-            body,
-            &plan.summary.packed_joins,
-            ingress,
-            cancel,
-        )?,
+        flow: Flow::new(&mut builder, body, ingress, cancel)?,
         root_base,
         root_bindings: Vec::new(),
         sync_masks: Vec::new(),
         outgoing_refs: banks::root_window(body, pointer)?,
-        private_outgoing: declared.is_some_and(|core| core.framed())
-            && !EXECUTION_CANCELLATION
-            && body.outgoing_refs != 0,
+        private_outgoing: declared.is_some_and(|core| core.framed()) && body.outgoing_refs != 0,
         staged_end: 0,
         builder,
         overflow: body.overflow,
@@ -259,25 +258,13 @@ fn optimize_graph(context: &mut Context, isa: &dyn TargetIsa) -> CodegenResult<(
     context.egraph_pass(isa, &mut ControlPlane::default())
 }
 
-/// A failed guard either reports its exact word or replays the untouched call.
-#[derive(Clone, Copy)]
-enum Exit {
-    Trap(usize),
-    Miss(ir::Block),
-}
-
-enum Guard {
-    FailIf(ir::Value),
-    Require(ir::Value),
-}
-
 #[derive(Clone, Copy)]
 enum Ingress {
     Bank(ir::Value),
     Core {
         block: ir::Block,
         receiver: bool,
-        environment: Option<abi::Environment>,
+        environment: Option<Environment>,
     },
 }
 
@@ -406,11 +393,10 @@ impl<'a> BodyLowering<'a> {
         } else {
             let word = self.builder.ins().uextend(types::I64, status);
             let failure = self.builder.ins().ishl_imm_u(word, 32);
-            let failure = if self.pending.is_some() {
-                abi::framed_control(&mut self.builder, failure)
-            } else {
-                failure
-            };
+            let failure = self
+                .builder
+                .ins()
+                .bor_imm_u(failure, handoff::FAILURE as i64);
             self.builder.ins().return_(&[origin, failure]);
         }
     }
@@ -451,13 +437,7 @@ impl<'a> BodyLowering<'a> {
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Copy { dst, src } => self.copy_scalar(dst, src)?,
-            JitInstruction::Hash { dst, src, kind } => {
-                let tag = self.builder.ins().iconst(types::I64, kind as i64);
-                let bits = self.read_bits(src)?;
-                let hash =
-                    self.scalar_leaf(types::I64, offset_of!(JitVmCtx, hash_scalar), tag, bits);
-                self.write(dst, ValueType::I64, hash)?;
-            }
+            JitInstruction::Hash { dst, src, kind } => numeric::hash(self, dst, src, kind)?,
             JitInstruction::Numeric {
                 pc,
                 op,
@@ -466,10 +446,7 @@ impl<'a> BodyLowering<'a> {
                 rhs,
                 ..
             } => {
-                let lhs = self.operand(lhs)?;
-                let rhs = rhs.map(|operand| self.operand(operand)).transpose()?;
-                let (ty, value) = self.numeric(Exit::Trap(pc), op, lhs, rhs)?;
-                self.write(dst, ty, value)?;
+                numeric::emit(self, pc, op, dst, lhs, rhs)?;
             }
             JitInstruction::Array {
                 pc,
@@ -477,7 +454,7 @@ impl<'a> BodyLowering<'a> {
                 index,
                 storage,
                 transfer,
-            } => self.array(pc, receiver, index, storage, transfer)?,
+            } => access::array(self, pc, receiver, index, storage, transfer)?,
             JitInstruction::Equal {
                 pc,
                 dst,
@@ -488,14 +465,16 @@ impl<'a> BodyLowering<'a> {
             } => self.equal(pc, dst, [left, right], text, invert)?,
             JitInstruction::Literal { pc, dst, index, .. } => self.literal(pc, dst, index)?,
             JitInstruction::StaticRoot { pc, slot, dst } => self.static_root(pc, slot, dst)?,
-            JitInstruction::Enum { pc, dst, operation } => self.enumeration(pc, dst, operation)?,
+            JitInstruction::Enum { pc, dst, operation } => {
+                enumeration::emit(self, pc, dst, operation, cancel)?
+            }
             JitInstruction::Field {
                 pc,
                 receiver,
                 layout,
                 transfer,
                 ..
-            } => self.field(pc, receiver, layout, transfer)?,
+            } => access::field(self, pc, receiver, layout, transfer)?,
             JitInstruction::ClearRoot { dst } => {
                 let vacant = self.builder.ins().iconst(self.pointer, 0);
                 self.store_root(dst, vacant)?;
@@ -512,9 +491,7 @@ impl<'a> BodyLowering<'a> {
             }
             JitInstruction::ReleaseWindow => self.retire_staged()?,
             JitInstruction::Poll { pc } => {
-                if let Some(site) = self.plan.polls.call(pc) {
-                    self.poll(site)?;
-                }
+                self.poll_call(pc)?;
             }
 
             JitInstruction::Allocate(ref plan) => self.allocate(plan)?,
@@ -540,19 +517,10 @@ impl<'a> BodyLowering<'a> {
                 count,
                 storage,
             } => {
-                if let JitSlot::Group(words, root) = value {
-                    let (ScalarGroup::Two(ids), None) = (words, root) else {
-                        return Err(internal_error("invalid wide repeat input"));
-                    };
-                    self.check_wide_array(storage, ids)?;
-                }
-                self.frame_effect(
-                    pc,
-                    [value, JitSlot::Scalar(count), JitSlot::Empty],
-                    JitSlot::Root(dst),
-                )?;
+                access::repeat(self, pc, dst, storage, value, count)?;
             }
             JitInstruction::Effect { pc, inputs, output } => {
+                self.prepare_outgoing()?;
                 self.frame_effect(pc as usize, inputs, output)?
             }
         }
@@ -573,15 +541,6 @@ impl<'a> BodyLowering<'a> {
                 self.edge(from, target)?.jump(&mut self.builder);
             }
             ScalarTerminator::Branch { condition, yes, no } => {
-                if let Some((id, unmatched)) = self.flow.pending_branch.take() {
-                    debug_assert!(matches!(condition, ScalarCondition::Truthy(test) if test == id));
-                    self.edge(from, yes)?.jump(&mut self.builder);
-                    self.builder.switch_to_block(unmatched);
-                    let zero = self.builder.ins().iconst(types::I8, 0);
-                    self.write(id, ValueType::Bool, zero)?;
-                    self.edge(from, no)?.jump(&mut self.builder);
-                    return Ok(());
-                }
                 let (yes, no) = (self.edge(from, yes)?, self.edge(from, no)?);
                 let condition = self.condition(condition)?;
                 Edge::branch(&mut self.builder, condition, &yes, &no);
@@ -639,6 +598,9 @@ impl<'a> BodyLowering<'a> {
             }
             ScalarTerminator::Return { pc, value } => self.return_value(pc, value)?,
             ScalarTerminator::NativeFailure { pc, .. } if self.plan.installed => {
+                if let Some(site) = self.plan.polls.edge(from) {
+                    self.poll(site)?;
+                }
                 self.fault_label(JitTrap::NativeFailure, pc);
                 self.trap(JitTrap::NativeFailure, pc)?;
             }
@@ -733,16 +695,8 @@ impl<'a> BodyLowering<'a> {
         step: i32,
         predicate: LoopPredicate,
     ) -> Result<ir::Value, BackendCompileError> {
-        let (ty, value) = self.read(index)?;
-        if !matches!(ty, ValueType::I32 | ValueType::I64) {
-            return Err(internal_error("Compact JIT loop index requires I32 or I64"));
-        }
-        let step = self
-            .builder
-            .ins()
-            .iconst(abi::scalar_type(ty)?, i64::from(step));
-        let next = self.arithmetic(Exit::Trap(pc), IntegerBinaryOp::Add, true, value, step)?;
-        self.write(dst, ty, next)?;
+        numeric::step(self, pc, index, dst, step)?;
+        let (ty, next) = self.read(dst)?;
         let limit = self.read_as(limit, ty)?;
         let condition = match predicate {
             LoopPredicate::Less => IntCC::SignedLessThan,
@@ -800,35 +754,6 @@ impl<'a> BodyLowering<'a> {
         Ok(())
     }
 
-    fn guard(
-        &mut self,
-        trap: JitTrap,
-        exit: Exit,
-        condition: Guard,
-    ) -> Result<(), BackendCompileError> {
-        let failed = match exit {
-            Exit::Trap(pc) => {
-                self.fault_label(trap, pc);
-                self.builder.create_block()
-            }
-            Exit::Miss(miss) => miss,
-        };
-        let next = self.builder.create_block();
-        let (condition, yes, no) = match condition {
-            Guard::FailIf(value) => (value, failed, next),
-            Guard::Require(value) => (value, next, failed),
-        };
-        self.builder.ins().brif(condition, yes, &[], no, &[]);
-        if let Exit::Trap(pc) = exit {
-            // Materialize the status and word PC only on a taken failure.
-            self.builder.set_cold_block(failed);
-            self.builder.switch_to_block(failed);
-            self.trap(trap, pc)?;
-        }
-        self.builder.switch_to_block(next);
-        Ok(())
-    }
-
     // Pointer-sized context fields and linked heap words on 64-bit targets.
     // Reload at the point of use. Stateful calls can relocate the banks.
     fn header_word(&mut self, base: ir::Value, offset: usize) -> ir::Value {
@@ -883,6 +808,13 @@ impl<'a> BodyLowering<'a> {
         })
     }
 
+    fn poll_call(&mut self, pc: usize) -> Result<(), BackendCompileError> {
+        if let Some(site) = self.plan.polls.call(pc) {
+            self.poll(site)?;
+        }
+        Ok(())
+    }
+
     fn poll(&mut self, site: PollSite) -> Result<(), BackendCompileError> {
         // CLIF 0.137 exposes only SC atomic loads. Keep the pointer in
         // the prologue and issue a single byte load at each dynamic site.
@@ -899,9 +831,20 @@ impl<'a> BodyLowering<'a> {
         let (PollSite::Instruction(pc) | PollSite::ForLoopBackEdge(pc)) = site;
         let working = &self.flow.body.ssa.working;
         self.publish_roots(working.physical(pc))?;
-        let (site, encoded) = site
+        self.prepare_outgoing()?;
+        let (site, mut encoded) = site
             .in_frame(working)
             .ok_or_else(|| internal_error("invalid inlined poll origin"))?;
+        let mut nested = None;
+        if self.root_base.is_none() {
+            encoded |= PollSite::UNFRAMED;
+            if let Some(scope) = working.scope(pc) {
+                nested = Some(
+                    JitTrapOrigin::encode(scope.target, working.physical(pc))
+                        .ok_or_else(|| internal_error("invalid terminal poll origin"))?,
+                );
+            }
+        }
         let signature = self.site_callback();
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, poll));
         let origin = match site {
@@ -911,6 +854,16 @@ impl<'a> BodyLowering<'a> {
         let encoded = self.builder.ins().iconst(self.pointer, encoded as i64);
         let saved = self.expose_poll();
         let status = self.transfer(origin, signature, callback, &[self.runtime, encoded]);
+        if let Some(raw) = nested {
+            let exit = self.builder.create_block();
+            self.builder.set_cold_block(exit);
+            self.builder.ins().brif(status, exit, &[], resume, &[]);
+            self.builder.switch_to_block(exit);
+            let origin = self.builder.ins().iconst(types::I64, raw as i64);
+            self.return_failure(status, origin);
+            self.builder.switch_to_block(resume);
+            return Ok(());
+        }
         self.check_status(status);
         self.restore_poll(saved);
         self.builder.ins().jump(resume, &[]);
@@ -978,7 +931,7 @@ impl<'a> BodyLowering<'a> {
             let pc = self.builder.ins().iconst(self.pointer, pc as i64);
             abi::publish(&mut self.builder, self.vmctx, pc, out, self.flow.body);
         } else {
-            let mut control = pc as i64;
+            let mut source = None;
             let bits = match slot {
                 JitSlot::Empty | JitSlot::Group(_, None) => {
                     self.builder.ins().iconst(types::I64, 0)
@@ -988,16 +941,21 @@ impl<'a> BodyLowering<'a> {
                     let home = self.flow.root(src)?;
                     if self.root_base.is_none() {
                         // The C adapter alone needs the physical destination.
-                        control |= i64::from(home) << 32;
+                        source = Some(home);
                     }
                     self.load_root_at(home)?
                 }
             };
-            let code = self.builder.ins().iconst(types::I64, control);
+            let code = self
+                .builder
+                .ins()
+                .iconst(types::I64, handoff::success(pc, source) as i64);
             let code = if let Some(depth) = self.pending {
                 let pending = self.builder.use_var(depth);
-                let code = abi::framed_control(&mut self.builder, code);
-                let private = self.builder.ins().iconst(types::I64, 0);
+                let private = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, handoff::PENDING as i64);
                 self.builder.ins().select(pending, private, code)
             } else {
                 code

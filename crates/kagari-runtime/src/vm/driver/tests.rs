@@ -718,11 +718,7 @@ mod native_return {
             .push(SlotType::Value(Ty::builtin(BuiltinType::I32)));
         emit(body, Opcode::LoadImmI, Operands::Imm { dst: 0, imm: 7 });
         emit(body, Opcode::ReturnUnit, Operands::None);
-        let jit = JitPreparationConfig {
-            queue: None,
-            backend: Some(Arc::new(ReturnShim)),
-            require_entry: true,
-        };
+        let jit = JitPreparationConfig::eager(Arc::new(ReturnShim), true);
         let staged =
             StagedProgram::link_initial(verify(draft), Default::default(), &jit, &cancel).unwrap();
         let mut vm = Vm::dedicated(staged.image, RuntimeLimits::default());

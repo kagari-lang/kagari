@@ -105,7 +105,7 @@ pub enum Action {
     /// The Compact result always supplies its canonical managed home.
     Call {
         base: Option<u16>,
-        result: Option<(u16, GroupLayout)>,
+        result: Option<ComponentHome>,
     },
     /// A managed return of a proved fieldless variant. The caller still
     /// receives its normal reference, with no backing object.

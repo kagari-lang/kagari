@@ -1,14 +1,14 @@
 //! Translate one shared SSA graph to CLIF variables and block parameters.
 use super::{BodyLowering, Ingress, abi};
 use crate::{internal_error, jit::compact::check_cancel};
-use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{BlockParams, GroupResult, Home, JitBody, JitSlot, Join},
-    layout::{storage::PackedEnum, transport::ScalarGroup},
+    layout::transport::ScalarGroup,
 };
 use std::collections::BTreeMap;
 
@@ -36,32 +36,16 @@ enum Binding {
     RootWindow,
 }
 
-/// Non-root components available independently of the immediate word.
-/// Always keyed by an exact SSA definition within one instantiation.
-#[derive(Clone, Copy)]
-pub(super) enum EnumValue {
-    Constructed { tag: u16, bits: Option<ir::Value> },
-    Loaded { layout: PackedEnum, code: ir::Value },
-    // One binding per instantiation. A cloned recovery loop can enter
-    // the same join again with a different set of block arguments.
-    Joined { layout: PackedEnum, code: Variable },
-}
-
 pub(super) struct Flow<'a> {
     pub(super) blocks: Vec<ir::Block>,
     pub(super) body: &'a JitBody,
     values: Vec<Binding>,
-    pub(super) enums: BTreeMap<u32, EnumValue>,
-    // The current continuation handles the matched arm. Consume the
-    // other edge at the immediate terminator, even if the test lives on.
-    pub(super) pending_branch: Option<(u32, ir::Block)>,
 }
 
 impl<'a> Flow<'a> {
     pub(super) fn new(
         builder: &mut FunctionBuilder<'_>,
         body: &'a JitBody,
-        packed: &BTreeMap<u32, PackedEnum>,
         ingress: Ingress,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
@@ -84,13 +68,12 @@ impl<'a> Flow<'a> {
                 values.push(Binding::Capture { ty, base, home });
             }
         }
-        Self::declare(builder, body, packed, values, cancel)
+        Self::declare(builder, body, values, cancel)
     }
 
     fn declare(
         builder: &mut FunctionBuilder<'_>,
         body: &'a JitBody,
-        packed: &BTreeMap<u32, PackedEnum>,
         mut values: Vec<Binding>,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
@@ -126,18 +109,10 @@ impl<'a> Flow<'a> {
             };
             values.push(binding);
         }
-        let mut enums = BTreeMap::new();
-        for (&id, &layout) in packed {
-            check_cancel(cancel)?;
-            let code = builder.declare_var(types::I64);
-            enums.insert(id, EnumValue::Joined { layout, code });
-        }
         let mut flow = Self {
             blocks: Vec::with_capacity(body.blocks.len()),
             body,
             values,
-            enums,
-            pending_branch: None,
         };
         for index in 0..body.blocks.len() {
             check_cancel(cancel)?;
@@ -163,17 +138,13 @@ impl<'a> Flow<'a> {
                 check_cancel(cancel)?;
                 if let Binding::Scalar { ty, .. } = self.binding(id)? {
                     builder.append_block_param(block, abi::scalar_type(ty)?);
-                } else if matches!(self.enums.get(&id), Some(EnumValue::Joined { .. })) {
-                    builder.append_block_param(block, types::I64);
                 }
             }
         }
         Ok(block)
     }
 
-    // The same definition can be lowered in a successful inline loop
-    // and its slow clone. Each entry binds the simultaneous arguments
-    // before either copy reads any definition.
+    // Bind simultaneous arguments before reading any definitions.
     pub(super) fn enter(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -188,9 +159,6 @@ impl<'a> Flow<'a> {
                 check_cancel(cancel)?;
                 if let Binding::Scalar { var, .. } = self.binding(id)? {
                     builder.def_var(var, builder.block_params(block)[i]);
-                    i += 1;
-                } else if let Some(&EnumValue::Joined { code, .. }) = self.enums.get(&id) {
-                    builder.def_var(code, builder.block_params(block)[i]);
                     i += 1;
                 }
             }
@@ -344,13 +312,6 @@ impl BodyLowering<'_> {
                 check_cancel(self.cancel)?;
                 if let Binding::Scalar { .. } = self.flow.binding(parameter)? {
                     edge.args.push(self.read(value)?.1.into());
-                } else if let Some(&EnumValue::Joined { layout, .. }) =
-                    self.flow.enums.get(&parameter)
-                {
-                    // Only the scalar ordinal crosses this edge. If the
-                    // definition appears later in emission order, derive
-                    // the same code from its live managed word.
-                    edge.args.push(self.pack_enum(layout, value)?.into());
                 }
             }
         }

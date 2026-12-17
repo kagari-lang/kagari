@@ -1,16 +1,19 @@
 //! Keep the pointer-based Compact ABI at the exported boundary. The
 //! internal return carries scalar bits and the return PC, or a trap
-//! origin and a negative status. Scalar groups use a caller-owned area
+//! origin and a flagged status. Scalar groups use a caller-owned area
 //! on both routes. Only the public entry appends a completion word.
 use super::{Function, width};
-use crate::{core_symbol, invalid, plan::Convention};
+use crate::{core_symbol, invalid};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
-use kagari_exec::{
-    abi::{
-        native_call::{EXECUTION_CANCELLATION, JIT_STATUS_OK},
-        representation::ValueType,
+use kagari_codegen::{
+    compact::{
+        check_cancel,
+        physical::call::{self, Input},
     },
+    diagnostic::BackendCompileError,
+};
+use kagari_exec::{
+    abi::{native_call::JIT_STATUS_OK, representation::ValueType},
     jit::{DirectCall, JitBody, JitSlot, JitTrapOrigin, JitVmCtx, ScalarSnapshot},
     layout::transport::ScalarGroup,
     native_bundle::symbol,
@@ -48,25 +51,45 @@ impl<'a> Function<'a> {
     ) -> Result<(), BackendCompileError> {
         write!(
             self.ir,
-            "\ndefine internal fastcc {{i64, i32}} @{}(ptr %ctx",
+            "\ndefine internal fastcc {{i64, i64}} @{}(ptr %ctx",
             core_symbol(index as usize)
         )
         .unwrap();
         self.parameters(cancel)?;
         self.ir.push_str(") nounwind uwtable {\nentry:\n");
+        self.context(self.polls.active(), false);
         Ok(())
     }
 
     fn parameters(&mut self, cancel: &CancellationToken) -> Result<(), BackendCompileError> {
-        if self.body.group_result.is_some() {
-            self.ir.push_str(", ptr %out");
-        }
-        for id in 0..self.body.param_count {
+        for input in self.placement.core.expect("scheduled core").inputs() {
             check_cancel(cancel)?;
-            let bits = width(self.carrier(id as u32)?)?;
-            write!(self.ir, ", i{bits} %v{id}").unwrap();
+            match input {
+                Input::Context => {}
+                Input::Reply => self.ir.push_str(", ptr %out"),
+                Input::Scalar(id) => {
+                    let bits = width(self.carrier(id as u32)?)?;
+                    write!(self.ir, ", i{bits} %v{id}").unwrap();
+                }
+                _ => return Err(invalid("unsupported offline handoff")),
+            }
         }
         Ok(())
+    }
+
+    fn context(&mut self, polls: bool, banks: bool) {
+        if polls {
+            let offset = offset_of!(JitVmCtx, cancel_flag);
+            writeln!(self.ir, "  %signal_addr = getelementptr i8, ptr %ctx, i64 {offset}\n  %cancel_flag = load ptr, ptr %signal_addr").unwrap();
+        }
+        if polls || banks {
+            // The invocation outlives every callback. Only its borrowed
+            // bank projections change across a collecting transfer.
+            self.ir.push_str("  %runtime = load ptr, ptr %ctx\n");
+        }
+        if banks {
+            self.frame.allocate(self.ir);
+        }
     }
 
     pub(super) fn begin_entry(
@@ -83,17 +106,11 @@ impl<'a> Function<'a> {
         let restarts = self.frame.has_restarts();
         let label = if restarts { "prologue" } else { "entry" };
         writeln!(self.ir, "{label}:").unwrap();
-        if EXECUTION_CANCELLATION && (restarts || self.body.has_loop()) {
-            let offset = offset_of!(JitVmCtx, cancel_flag);
-            writeln!(self.ir, "  %signal_addr = getelementptr i8, ptr %ctx, i64 {offset}\n  %cancel_flag = load ptr, ptr %signal_addr").unwrap();
-        }
-        if self.convention == Convention::Unbound || self.body.banked() {
-            // The invocation outlives every callback. Only its borrowed
-            // bank projections change across a collecting transfer.
-            self.ir.push_str("  %runtime = load ptr, ptr %ctx\n");
-            self.frame.allocate(self.ir);
-        }
-        if self.convention == Convention::Entry && self.body.banked() {
+        self.context(
+            self.placement.core.is_none() && self.polls.active(),
+            self.placement.physical || self.body.banked(),
+        );
+        if !self.placement.physical && self.body.banked() {
             self.load_roots(cancel)?;
         }
         if restarts {
@@ -139,7 +156,7 @@ impl<'a> Function<'a> {
         self.begin_entry(index, cancel)?;
         write!(
             self.ir,
-            "  %pair = notail call fastcc {{i64, i32}} @{}(ptr %ctx",
+            "  %pair = notail call fastcc {{i64, i64}} @{}(ptr %ctx",
             core_symbol(index as usize)
         )
         .unwrap();
@@ -147,22 +164,30 @@ impl<'a> Function<'a> {
         let origin = offset_of!(JitVmCtx, trap_origin);
         writeln!(
             self.ir,
-            ")\n  %value = extractvalue {{i64, i32}} %pair, 0
-  %status = extractvalue {{i64, i32}} %pair, 1
-  %ok = icmp sge i32 %status, 0
+            ")\n  %value = extractvalue {{i64, i64}} %pair, 0
+  %control = extractvalue {{i64, i64}} %pair, 1
+  %low = trunc i64 %control to i32
+  %ok = icmp sge i32 %low, 0
   br i1 %ok, label %success, label %failure
 failure:
   %origin = getelementptr i8, ptr %ctx, i64 {origin}
   store i64 %value, ptr %origin
+  %high = lshr i64 %control, 32
+  %status = trunc i64 %high to i32
   ret i32 %status
-success:
-  %control = zext i32 %status to i64"
+success:"
         )
         .unwrap();
         if self.scalar_result {
             self.ir.push_str("  store i64 %value, ptr %out\n");
         }
-        self.publish("", "%control");
+        writeln!(
+            self.ir,
+            "  %return_pc = sub i64 %control, {}",
+            call::PC_BIAS
+        )
+        .unwrap();
+        self.publish("", "%return_pc");
         self.ir.push_str("}\n");
         Ok(())
     }
@@ -218,7 +243,7 @@ success:
             JitSlot::Group(ids, root) => {
                 if let Some(id) = root {
                     self.root_home(id)?;
-                    if self.convention == Convention::Core {
+                    if self.placement.core.is_some() {
                         return Err(invalid("private scalar body requires a root bank"));
                     }
                 }
@@ -247,7 +272,7 @@ success:
         self.check_result(value, Some(self.body))?;
         // Only an entry without callbacks holds roots in SSA. Publish the
         // verified home before completing the scalar part of the same result.
-        if self.convention == Convention::Entry
+        if !self.placement.physical
             && let JitSlot::Root(id) | JitSlot::Group(_, Some(id)) = value
         {
             self.store_root(self.root_home(id)?, &format!("%v{id}"));
@@ -271,11 +296,12 @@ success:
                 "0".to_owned()
             }
         };
-        if self.convention == Convention::Core {
+        if self.placement.core.is_some() {
+            let code = call::success(pc, None);
             writeln!(
                 self.ir,
-                "  %return{n} = insertvalue {{i64, i32}} {{i64 0, i32 {pc}}}, i64 {value}, 0
-  ret {{i64, i32}} %return{n}"
+                "  %return{n} = insertvalue {{i64, i64}} {{i64 0, i64 {code}}}, i64 {value}, 0
+  ret {{i64, i64}} %return{n}"
             )
             .unwrap();
         } else {
@@ -295,32 +321,52 @@ success:
         let pc = site.pc;
         let child = self.bodies.get(site.target).and_then(Option::as_ref);
         self.check_result(site.result, child)?;
-        if self.convention == Convention::Unbound {
+        if self.placement.physical {
             return self.runtime_call(pc, site.args, site.result, false, cancel);
+        }
+        if let Some(site) = self.polls.call(pc) {
+            self.poll(format_args!("call{pc}"), site);
         }
         let child = child.ok_or_else(|| invalid("missing private LLVM callee"))?;
         let target = core_symbol(site.target);
         let operands = self.arguments(site.args.scalars)?;
         write!(
             self.ir,
-            "  %call{pc} = notail call fastcc {{i64, i32}} @{target}(ptr %ctx"
+            "  %call{pc} = notail call fastcc {{i64, i64}} @{target}(ptr %ctx"
         )
         .unwrap();
-        if child.group_result.is_some() {
-            self.frame.reserve_reply(site.result);
-            self.ir.push_str(", ptr %reply");
+        let handoff =
+            self.placement.callees[site.target].ok_or_else(|| invalid("missing LLVM core"))?;
+        if operands.len() != child.param_count {
+            return Err(invalid("invalid private argument count"));
         }
-        for &id in operands {
+        for input in handoff.inputs() {
             check_cancel(cancel)?;
-            let bits = width(self.carrier(id)?)?;
-            write!(self.ir, ", i{bits} %v{id}").unwrap();
+            match input {
+                Input::Context => {}
+                Input::Reply => {
+                    self.frame.reserve_reply(site.result);
+                    self.ir.push_str(", ptr %reply");
+                }
+                Input::Scalar(n) => {
+                    let id = operands[n];
+                    let ty = self.carrier(id)?;
+                    if ty != child.slots[n] {
+                        return Err(invalid("mismatched private parameter"));
+                    }
+                    let bits = width(ty)?;
+                    write!(self.ir, ", i{bits} %v{id}").unwrap();
+                }
+                _ => return Err(invalid("unsupported offline handoff")),
+            }
         }
         writeln!(
             self.ir,
             ")
-  %payload{pc} = extractvalue {{i64, i32}} %call{pc}, 0
-  %control{pc} = extractvalue {{i64, i32}} %call{pc}, 1
-  %failed{pc} = icmp slt i32 %control{pc}, 0
+  %payload{pc} = extractvalue {{i64, i64}} %call{pc}, 0
+  %control{pc} = extractvalue {{i64, i64}} %call{pc}, 1
+  %low{pc} = trunc i64 %control{pc} to i32
+  %failed{pc} = icmp slt i32 %low{pc}, 0
   br i1 %failed{pc}, label %error{pc}, label %continue{pc}
 error{pc}:"
         )
@@ -385,11 +431,11 @@ error{pc}:"
   %origin{pc} = select i1 %local{pc}, i64 {origin}, i64 %nested{pc}"
         )
         .unwrap();
-        if self.convention == Convention::Core {
+        if self.placement.core.is_some() {
             writeln!(
                 self.ir,
-                "  %relayed{pc} = insertvalue {{i64, i32}} %call{pc}, i64 %origin{pc}, 0
-  ret {{i64, i32}} %relayed{pc}"
+                "  %relayed{pc} = insertvalue {{i64, i64}} %call{pc}, i64 %origin{pc}, 0
+  ret {{i64, i64}} %relayed{pc}"
             )
             .unwrap();
         } else {
@@ -398,7 +444,9 @@ error{pc}:"
                 self.ir,
                 "  %trap{pc} = getelementptr i8, ptr %ctx, i64 {offset}
   store i64 %origin{pc}, ptr %trap{pc}
-  ret i32 %control{pc}"
+  %high{pc} = lshr i64 %control{pc}, 32
+  %status{pc} = trunc i64 %high{pc} to i32
+  ret i32 %status{pc}"
             )
             .unwrap();
         }

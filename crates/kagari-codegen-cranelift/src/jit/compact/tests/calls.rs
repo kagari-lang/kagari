@@ -241,7 +241,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
             unexpected_call,
             unexpected_effect,
         );
-        ctx.capacity = JitCapacity::available(0, u32::from(EXECUTION_CANCELLATION), [0, 0]);
+        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
         ctx.finish = Some(finish);
         let mut out = UNWRITTEN;
         // SAFETY: both entries share this readable prefix. The leaf has
@@ -261,7 +261,7 @@ fn wide_mixed_arguments_cross_the_adapter_and_private_call_without_scalar_stagin
 
         // The retained signature comes from evaluated arguments. Exercise
         // the same mixed register and stack boundary through a stable slot.
-        if index == 1 && !EXECUTION_CANCELLATION {
+        if index == 1 {
             let (function, _) = image.entry(0).unwrap().leaf().unwrap();
             let empty = [JitLeafBinding::default(); JIT_LEAF_PAGE_SIZE];
             let mut bindings = empty;
@@ -919,7 +919,7 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
                                         count: 1,
                                     },
                                 },
-                                requires_host_check: true,
+                                requires_host_check: false,
                             }),
                         ]);
                         call

@@ -439,13 +439,14 @@ landed independently. [NA05 is active](native-execution-architecture-design.md#n
 Follow the [single-machine execution order](native-execution-architecture-design.md#na05-execution-order).
 The first three P0 repairs cover tiered publication, MIR reachability
 and forwarded closures. Keep their [automated controls](native-execution-architecture-design.md#na05-optimization-stability).
-General VM inlining remains deferred after the guarded scalar choice.
+The VM now uses ordinary frame admission for calls. General VM inlining remains deferred.
 P0–P2 set priorities within NA05. VL and W identify the corresponding
 layout and workload steps.
 
 The surviving-call, shared binding, [VL1](#general-value-layout),
 integer iteration, VL2 and [inline budget](native-execution-architecture-design.md#na05-c-jit-inline-budget-allocation)
-controls remain regression checks. Resume with the following work.
+controls remain regression checks. The P0 checkpoints and queued work
+follow in execution order.
 
 1. **[P0 — Shared native SSA (`P0-1` → `P0-5`, Option A+)](native-execution-architecture-design.md#na05-p0-mid-end-ssa-and-specialization-consolidation).**
    P0-1 delivered the baseline, editable checked graph, explicit polls and
@@ -459,10 +460,13 @@ controls remain regression checks. Resume with the following work.
    values. P0-4 moved inlining, escape analysis, scalar replacement
    and allocation sinking to shared SSA. It retired the interpreter
    evaluator, recursive worker and specialized field/guard entries.
-   Resume at P0-5 with shared representation lowering and two logical
-   calling conventions for Cranelift and LLVM, lifting remaining cancellation
-   exclusions and finishing with the 14-case three-way baseline. Keep
-   independent MIR and debugger changes off this critical path.
+   P0-5 shares representation lowering, the C entry and the private handoff.
+   Calls keep the same routing with cancellation enabled. One interface
+   relation and one engine compiler serve current and retained code.
+   Both independent reviews are complete. See the [P0 exit controls](native-execution-architecture-design.md#p0-exit-controls)
+   and the [14-case baseline](native-execution-architecture-design.md#checked-awfy-baseline-for-route-b)
+   for interpreter costs, warmed handler ratios and measured JIT gaps.
+   P0 ends here. The following steps remain separate work.
 2. **P2b — [Iterator Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters) and W2.**
    Measure cursor costs and generic growth first. Migrate the approved
    `Iterable::Iter`, `dyn_iter` on `List`, `Map` and `Set`, static adapters
@@ -3358,10 +3362,12 @@ preparation and execution.
 
 ## General value layout
 
-**Layout separation in NA05-C P0-2.** The
+**Layout separation in NA05-C P0-2 and P0-2A.** The
 [VL2 and VL4 decisions](value-layout-design.md#layout-consistency-review-2026-12-17)
 separate logical derivation and storage from the three-word transport
-budget. Preserve the [target architecture](value-layout-design.md#target-architecture)
+budget. The [canonical VM layout](value-layout-design.md#canonical-vm-frame-layout)
+has its own component positions and root map for each application.
+Preserve the [target architecture](value-layout-design.md#target-architecture)
 and [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria).
 Revisit the remaining RangeCursor results under [Route B](native-execution-architecture-design.md#na05-c-concrete-iterator-types-through-adapters)
 before attributing interface calls or boxes to layout.

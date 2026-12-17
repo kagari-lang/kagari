@@ -10,7 +10,12 @@ use super::{assert_vm_idle, function};
 use crate::{
     code::tests::{add_body, emit, empty_product, projection::link_projected, verify},
     heap::GcSlot,
-    vm::{Fault, RuntimeLimits, Value, Vm, call::ScriptCall, jit::Reply, tests::compile},
+    vm::{
+        Fault, Returned, RuntimeLimits, Value, Vm,
+        call::{Reply, ScriptCall},
+        roots::RootSite,
+        tests::compile,
+    },
 };
 
 #[test]
@@ -159,13 +164,12 @@ fn check_scalar_publication(
         let (call, site) = parent.native_site(caller.pc);
         let result = call.direct_result().unwrap();
         let Some(Action::Call {
-            result: Some((first, _)),
-            ..
+            result: Some(home), ..
         }) = site
         else {
             panic!("expected a group destination");
         };
-        let first = first as usize;
+        let first = usize::from(home.first);
         execution.scratch.scalars[first..first + width].fill(99);
         let target = ScriptCall::direct(execution.image, callee).unwrap();
         let body = target.body;
@@ -230,7 +234,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
         vm.run(entry, &[], &cancel).unwrap(),
         Value::Scalar(37)
     ));
-    for active in [true, false] {
+    for (active, managed) in [(true, false), (false, false), (true, true)] {
         vm.with_execution(banks, &cancel, |execution| {
             execution.enter(entry, &[]).unwrap();
             let parent = execution.image.function(entry).unwrap();
@@ -241,8 +245,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
             let (call, site) = parent.native_site(caller.pc);
             let result = call.direct_result().unwrap();
             let Some(Action::Call {
-                result: Some((first, _)),
-                ..
+                result: Some(home), ..
             }) = site
             else {
                 panic!("expected a mixed destination");
@@ -251,7 +254,7 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
                 panic!("missing canonical destination")
             };
             let dest = dest as usize;
-            let first = first as usize;
+            let first = usize::from(home.first);
             let epoch = execution.image.epoch();
             // SAFETY: both actors have one integer field and no edges.
             // No collection intervenes before their publication.
@@ -287,18 +290,54 @@ fn native_mixed_return_checks_tag_and_root_before_committing_either_bank() {
                 assert_eq!(execution.scratch.refs[dest], old);
                 assert_eq!(&execution.scratch.scalars[first..first + 2], &[99; 2]);
             }
+            // A retained callee or a declined machine entry can return a
+            // managed wrapper instead. Tag 1 requires an edge, not a scalar.
+            let invalid = execution.heap.alloc_leaf(1, &[37]).unwrap();
+            execution.scratch.refs[source] = invalid;
+            assert!(matches!(
+                execution.return_to_caller(child, Returned::Ref(invalid)),
+                Err(Fault::InvalidAggregateLayout)
+            ));
+            // SAFETY: the leaf is a live edge with the wrong object kind.
+            let invalid = unsafe { execution.heap.alloc_edge(1, wrong) }.unwrap();
+            execution.scratch.refs[source] = invalid;
+            assert!(matches!(
+                execution.return_to_caller(child, Returned::Ref(invalid)),
+                Err(Fault::InvalidEntry)
+            ));
+            assert_eq!(execution.scratch.frames.as_slice(), &[caller, child]);
+            assert_eq!(execution.scratch.refs[dest], old);
+            assert_eq!(&execution.scratch.scalars[first..first + 2], &[99; 2]);
             let (root, reply) = if active {
                 (new, [1, 0, 6, 0])
             } else {
                 (GcSlot::NULL, [0, 37, 6, 0])
             };
-            execution.scratch.refs[source] = root;
-            let returned = execution.return_from_jit(body, return_pc, reply).unwrap();
-            let completed = *execution.scratch.frames.last().unwrap();
-            let Reply::Components(parts) = returned else {
-                panic!("expected a complete native result")
-            };
-            execution.finish_components(completed, parts).unwrap();
+            if managed {
+                // SAFETY: new is live and no poll precedes its publication.
+                let wrapper = unsafe { execution.heap.alloc_edge(1, new) }.unwrap();
+                execution.scratch.refs[source] = wrapper;
+                execution.scratch.frames[0].publish(caller.pc, RootSite::Suspended);
+                execution.heap.collect_after_next_allocation();
+                execution.heap.alloc_leaf(0, &[0; 512]).unwrap();
+                assert!(execution.heap.collection_due());
+                execution.poll_tail([0, 0]).unwrap();
+                assert!(!execution.heap.collection_due());
+                assert_eq!(execution.scratch.refs[dest], old);
+                let returned = execution
+                    .return_to_caller(child, Returned::Ref(wrapper))
+                    .unwrap();
+                assert!(matches!(returned, Reply::Components(parts) if parts.root == Some(new)));
+            } else {
+                execution.scratch.refs[source] = root;
+                let returned = execution.return_from_jit(body, return_pc, reply).unwrap();
+                let completed = *execution.scratch.frames.last().unwrap();
+                let Reply::Components(parts) = returned else {
+                    panic!("expected a complete native result")
+                };
+                execution.finish_components(completed, parts).unwrap();
+            }
+            assert_eq!(execution.scratch.frames[0].pc, caller.pc.next());
             assert_eq!(execution.scratch.refs[dest], root);
             assert_eq!(&execution.scratch.scalars[first..first + 2], &reply[..2]);
         });

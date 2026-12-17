@@ -1,5 +1,5 @@
 //! Per-compilation origin tree and cancellation-site coordinates.
-use super::{JitTrapOrigin, PollSite};
+use super::{JitTrapOrigin, PollSite, ScalarSnapshot};
 use crate::{
     abi::representation::SlotType,
     decode_limits::{MAX_FUNCTIONS, MAX_INSTRUCTIONS},
@@ -29,10 +29,35 @@ pub struct InlineScope {
     pub target: usize,
     /// First nested operand in the caller's flat snapshot.
     pub operands: u32,
+    /// Origin of the fresh definition and root banks. The immutable
+    /// target owns the component declarations for these names.
+    pub definitions: u32,
+    pub roots: u16,
+    /// Explicit scalar formals borrow the caller's evaluated SSA IDs.
+    pub arguments: ScalarSnapshot,
     /// Leading formals read from the verified live receiver.
     pub inputs: Option<ReceiverFields>,
     /// Caller instruction key, which can itself belong to a parent scope.
     pub call: usize,
+}
+
+impl InlineScope {
+    /// Recover a verified callee definition in this expansion. This
+    /// includes formals, repeated arguments and independent group lanes.
+    pub fn definition(self, id: u32, operands: &[u32]) -> Option<u32> {
+        let prefix = self.inputs.map_or(0, |c| u32::from(c.scalars));
+        if let Some(input) = id.checked_sub(prefix) {
+            if input < u32::from(self.arguments.count) {
+                return operands
+                    .get(self.arguments.first.checked_add(input)? as usize)
+                    .copied();
+            }
+            self.definitions
+                .checked_add(id - u32::from(self.arguments.count))
+        } else {
+            self.definitions.checked_add(id)
+        }
+    }
 }
 
 /// Immutable prefix of an interface box or generated closure.
@@ -67,6 +92,9 @@ const _: () = assert!(MAX_INSTRUCTIONS < 1 << 20 && MAX_FUNCTIONS <= 1 << 16);
 
 impl PollSite {
     const BACK_EDGE: usize = 1 << (usize::BITS - 1);
+    /// A register-only activation has no frame to publish. Its caller
+    /// relays a cancellation status just like any other terminal failure.
+    pub const UNFRAMED: usize = 1 << (usize::BITS - 2);
 
     pub fn encode(self) -> usize {
         match self {
@@ -96,6 +124,7 @@ impl PollSite {
 
     pub fn inlined(raw: usize) -> Option<(Self, Option<JitTrapOrigin>)> {
         const MASK: u64 = (1 << 20) - 1;
+        let raw = raw & !Self::UNFRAMED;
         let bits = (raw & !Self::BACK_EDGE) as u64;
         if bits <= MASK {
             return Some((Self::decode(raw)?, None));

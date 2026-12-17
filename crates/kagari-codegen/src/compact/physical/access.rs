@@ -1,0 +1,449 @@
+//! Lower one checked access at a time. Bounds precede vacancy. A store
+//! contains no callback or guard between its first and last physical write.
+use super::{
+    Bin, enumeration,
+    memory::{
+        Area, Effect, Load, Memory, Receiver, Recovery, add, bin, bits, cmp, scalar_arg, write,
+    },
+};
+use crate::{
+    compact::{guards::ArrayBounds, invalid},
+    diagnostic::BackendCompileError,
+};
+use kagari_exec::{
+    abi::representation::builtin_representation,
+    heap::{self, ArrayKind},
+    jit::{CallArgs, FieldLayout, FieldShape, InstalledOp, JitBody, JitSlot, JitTrap, Transfer},
+    layout::{
+        storage::{ArrayStorage, PackedEnum},
+        transport::{GroupLayout, ScalarGroup},
+    },
+    numeric_exec::payload::comparison::Comparison,
+};
+
+fn effect(pc: usize, index: Option<u32>, transfer: Transfer) -> Effect {
+    let (input, output) = match transfer {
+        Transfer::ReadRoot(dst) => (JitSlot::Empty, JitSlot::Root(dst)),
+        Transfer::WriteRoot(src) => (JitSlot::Root(src), JitSlot::Empty),
+        Transfer::ReadScalar(dst) => (JitSlot::Empty, JitSlot::Scalar(dst)),
+        Transfer::WriteScalar(src) => (JitSlot::Scalar(src), JitSlot::Empty),
+        Transfer::ReadGroup(ids) => (JitSlot::Empty, JitSlot::Group(ids, None)),
+        Transfer::WriteGroup(ids) => (JitSlot::Group(ids, None), JitSlot::Empty),
+    };
+    Effect::new(
+        pc,
+        &[index.map_or(JitSlot::Empty, JitSlot::Scalar), input],
+        output,
+    )
+}
+
+fn field_word<B: Memory>(b: &mut B, ptr: B::V, offset: i32) -> B::V {
+    b.load(
+        ptr,
+        Load {
+            area: Area::Field,
+            bits: 64,
+            offset,
+        },
+    )
+}
+
+pub fn field<B: Memory>(
+    b: &mut B,
+    pc: usize,
+    receiver: u32,
+    layout: FieldLayout,
+    transfer: Transfer,
+) -> Result<(), BackendCompileError> {
+    let word = layout
+        .word(transfer)
+        .ok_or_else(|| invalid("invalid managed field transfer"))?;
+    if !b.direct_heap() {
+        return b.effect_at(Recovery::Always, effect(pc, None, transfer));
+    }
+    let ptr = b.root(receiver)?;
+    let offset = heap::HEADER + word * 8;
+    let variant = matches!(layout.shape, FieldShape::Variant(_));
+    let miss = if let FieldShape::Variant(tag) = layout.shape
+        && !b.guards().selected(pc)
+    {
+        let miss = b.cold();
+        let live = cmp(b, Comparison::NotEq, ptr, 0);
+        let pointer = enumeration::pointer(b, ptr);
+        let object = b.bin(Bin::And, live, pointer);
+        b.require(object, miss);
+        let header = b.load(
+            ptr,
+            Load {
+                area: Area::Header,
+                bits: 64,
+                offset: 0,
+            },
+        );
+        let mask = !0xff_i64 | i64::from(heap::STRUCT | heap::TUPLE);
+        let expected = (i64::from(layout.refs) << 32)
+            | (i64::from(layout.scalars) << 48)
+            | (i64::from(heap::FIELDS) << 8)
+            | (i64::from(tag) << 16);
+        let shape = bin(b, Bin::And, header, mask);
+        let valid = cmp(b, Comparison::Eq, shape, expected);
+        b.require(valid, miss);
+        Some(miss)
+    } else {
+        None
+    };
+    match transfer {
+        Transfer::ReadRoot(dst) => {
+            let word = field_word(b, ptr, offset);
+            b.set_root(dst, word)?;
+        }
+        Transfer::WriteRoot(src) => {
+            let word = b.root(src)?;
+            b.store(ptr, offset, Area::Field, word);
+        }
+        Transfer::ReadScalar(dst) => {
+            let value = if variant && miss.is_none() && layout.refs == 0 && layout.scalars == 1 {
+                enumeration::selected_scalar(b, ptr, offset)
+            } else {
+                field_word(b, ptr, offset)
+            };
+            write(b, dst, value, false)?;
+        }
+        Transfer::WriteScalar(src) => {
+            let word = bits(b, src)?;
+            b.store(ptr, offset, Area::Field, word);
+        }
+        Transfer::ReadGroup(ids) | Transfer::WriteGroup(ids) => {
+            for (lane, &id) in ids.as_slice().iter().enumerate() {
+                let offset = offset + 8 * lane as i32;
+                if matches!(transfer, Transfer::ReadGroup(_)) {
+                    let word = field_word(b, ptr, offset);
+                    write(b, id, word, false)?;
+                } else {
+                    let word = bits(b, id)?;
+                    b.store(ptr, offset, Area::Field, word);
+                }
+            }
+        }
+    }
+    if let Some(miss) = miss {
+        b.effect_at(Recovery::Retry(miss), effect(pc, None, transfer))?;
+    }
+    Ok(())
+}
+
+pub fn check_wide(
+    body: &JitBody,
+    storage: ArrayStorage,
+    ids: ScalarGroup<u32>,
+) -> Result<(), BackendCompileError> {
+    let wide = storage
+        .wide()
+        .ok_or_else(|| invalid("expected wide array storage"))?;
+    let expected = GroupLayout::Enum(wide).types().map(builtin_representation);
+    if ids.map(|id| body.value_type(id)) != expected.map(Some) {
+        return Err(invalid("invalid wide element components"));
+    }
+    Ok(())
+}
+
+pub fn repeat<B: Memory>(
+    b: &mut B,
+    pc: usize,
+    dst: u32,
+    storage: ArrayStorage,
+    value: JitSlot,
+    count: u32,
+) -> Result<(), BackendCompileError> {
+    match value {
+        JitSlot::Group(words, None) => check_wide(b.body(), storage, words)?,
+        JitSlot::Root(_) => {}
+        JitSlot::Scalar(_) if storage.wide().is_none() => {}
+        _ => return Err(invalid("invalid array repeat input")),
+    }
+    b.effect_at(
+        Recovery::Always,
+        Effect::new(pc, &[value, JitSlot::Scalar(count)], JitSlot::Root(dst)),
+    )
+}
+
+enum Move<V> {
+    Read(JitSlot),
+    Write(V),
+    WriteWide { tag: V, payload: V },
+}
+
+struct Index<V> {
+    pc: usize,
+    receiver: Receiver,
+    position: u32,
+    kind: ArrayKind,
+    packed: Option<PackedEnum>,
+    action: Move<V>,
+}
+
+pub fn array<B: Memory>(
+    b: &mut B,
+    pc: usize,
+    receiver: u32,
+    index: u32,
+    storage: ArrayStorage,
+    transfer: Transfer,
+) -> Result<(), BackendCompileError> {
+    if !transfer.matches_array(storage) {
+        return Err(invalid("invalid managed array transfer"));
+    }
+    if let Transfer::ReadGroup(ids) | Transfer::WriteGroup(ids) = transfer {
+        check_wide(b.body(), storage, ids)?;
+    }
+    if !b.direct_heap() {
+        return b.effect_at(Recovery::Always, effect(pc, Some(index), transfer));
+    }
+    let action = match transfer {
+        Transfer::ReadRoot(dst) => Move::Read(JitSlot::Root(dst)),
+        Transfer::ReadScalar(dst) => Move::Read(JitSlot::Scalar(dst)),
+        Transfer::ReadGroup(dst) => Move::Read(JitSlot::Group(dst, None)),
+        Transfer::WriteRoot(src) => Move::Write(b.root(src)?),
+        Transfer::WriteScalar(src) => Move::Write(b.read_bits(src)?.1),
+        Transfer::WriteGroup(ScalarGroup::Two([tag, payload])) => Move::WriteWide {
+            tag: bits(b, tag)?,
+            payload: bits(b, payload)?,
+        },
+        Transfer::WriteGroup(_) => return Err(invalid("invalid wide array store")),
+    };
+    indexed(
+        b,
+        Index {
+            pc,
+            receiver: Receiver::Local(receiver),
+            position: index,
+            kind: storage.physical(),
+            packed: storage.packed(),
+            action,
+        },
+        None,
+    )
+}
+
+/// An installed Buffer operation uses already evaluated Native arguments.
+/// A possibly Host-bearing edge must first pass the installation's retention
+/// check. Every miss replays the original invocation, including its error order.
+pub fn buffer<B: Memory>(
+    b: &mut B,
+    pc: usize,
+    op: InstalledOp,
+    args: CallArgs,
+    miss: Option<B::Miss>,
+    admit: impl FnOnce(&mut B, B::Miss),
+) -> Result<(), BackendCompileError> {
+    let arg = |b: &B, index| scalar_arg(args.scalars, b.body(), index);
+    let position = arg(b, 0)?;
+    let (kind, packed, action) = match op {
+        InstalledOp::ReadScalar(kind, dst)
+            if !matches!(
+                kind,
+                ArrayKind::Ref | ArrayKind::Never | ArrayKind::Unit | ArrayKind::Wide
+            ) =>
+        {
+            (kind, None, Move::Read(JitSlot::Scalar(dst)))
+        }
+        InstalledOp::ReadPacked(layout, dst) => {
+            (layout.kind(), Some(layout), Move::Read(JitSlot::Root(dst)))
+        }
+        InstalledOp::ReadRoot(dst) => (ArrayKind::Ref, None, Move::Read(JitSlot::Root(dst))),
+        InstalledOp::ReadWide(ids) => (
+            ArrayKind::Wide,
+            None,
+            Move::Read(JitSlot::Group(ScalarGroup::Two(ids), None)),
+        ),
+        InstalledOp::WriteWide => (
+            ArrayKind::Wide,
+            None,
+            Move::WriteWide {
+                tag: bits(b, arg(b, 1)?)?,
+                payload: bits(b, arg(b, 2)?)?,
+            },
+        ),
+        InstalledOp::WritePacked(layout) => (
+            layout.kind(),
+            Some(layout),
+            Move::Write(b.root_arg(args, 1)?),
+        ),
+        InstalledOp::Write(ArrayKind::Ref) => {
+            admit(b, miss.ok_or_else(|| invalid("unguarded reference store"))?);
+            (ArrayKind::Ref, None, Move::Write(b.root_arg(args, 1)?))
+        }
+        InstalledOp::Write(kind) if !matches!(kind, ArrayKind::Wide | ArrayKind::Never) => {
+            (kind, None, Move::Write(b.read_bits(arg(b, 1)?)?.1))
+        }
+        _ => return Err(invalid("invalid installed indexed operation")),
+    };
+    indexed(
+        b,
+        Index {
+            pc,
+            receiver: Receiver::Window(args),
+            position,
+            kind,
+            packed,
+            action,
+        },
+        miss,
+    )
+}
+
+fn check<B: Memory>(
+    b: &mut B,
+    pc: usize,
+    bad: B::V,
+    trap: JitTrap,
+    miss: Option<B::Miss>,
+) -> Result<(), BackendCompileError> {
+    if let Some(miss) = miss {
+        let zero = b.int(1, 0);
+        let valid = b.cmp(Comparison::Eq, false, bad, zero);
+        b.require(valid, miss);
+        Ok(())
+    } else {
+        b.trap_if(bad, pc, trap)
+    }
+}
+
+pub fn length<B: Memory>(b: &mut B, ptr: B::V) -> B::V {
+    let count = b.load(
+        ptr,
+        Load {
+            area: Area::Header,
+            offset: heap::AUX as i32,
+            bits: 32,
+        },
+    );
+    b.resize(count, 64, false)
+}
+
+pub fn store_wide<B: Memory>(b: &mut B, base: B::V, offset: i32, tag: B::V, payload: B::V) {
+    let code = add(b, tag, 1);
+    let byte = b.resize(code, 8, false);
+    b.store(base, offset, Area::Unaligned, payload);
+    b.store(base, offset + 8, Area::Elements, byte);
+}
+
+fn indexed<B: Memory>(
+    b: &mut B,
+    access: Index<B::V>,
+    miss: Option<B::Miss>,
+) -> Result<(), BackendCompileError> {
+    let Index {
+        pc,
+        receiver,
+        position,
+        kind,
+        packed,
+        action,
+    } = access;
+    let ptr = match receiver {
+        Receiver::Local(id) => b.root(id)?,
+        Receiver::Window(args) => b.root_arg(args, 0)?,
+    };
+    let position = bits(b, position)?;
+    let bounds = b.guards().bounds(pc);
+    if bounds != ArrayBounds::InRange {
+        let limit = if let ArrayBounds::Exact(n) = bounds {
+            b.int(64, i64::from(n))
+        } else if let Some(count) = b.bound_length(receiver)? {
+            count
+        } else {
+            length(b, ptr)
+        };
+        let outside = b.cmp(Comparison::Ge, false, position, limit);
+        check(b, pc, outside, JitTrap::ArrayIndexOutOfBounds, miss)?;
+    }
+    // The full-width comparison also guards zero-size accesses.
+    if kind == ArrayKind::Unit {
+        if let Move::Read(JitSlot::Scalar(dst)) = action {
+            let zero = b.int(1, 0);
+            write(b, dst, zero, false)?;
+        }
+        return Ok(());
+    }
+    let base = b.address(pc, ptr, heap::HEADER, position, kind.width());
+    let area = if kind == ArrayKind::Ref {
+        Area::Roots
+    } else {
+        Area::Elements
+    };
+    let width = kind.width() as u32 * 8;
+    let vacant = matches!(receiver, Receiver::Window(_));
+    match action {
+        Move::WriteWide { tag, payload } => store_wide(b, base, 0, tag, payload),
+        Move::Write(value) => {
+            let word = if let Some(layout) = packed {
+                enumeration::pack(b, layout, value)
+            } else {
+                value
+            };
+            let raw = b.resize(word, width, false);
+            b.store(base, 0, area, raw);
+        }
+        Move::Read(JitSlot::Group(ScalarGroup::Two([tag, payload]), None)) => {
+            let raw = b.load(
+                base,
+                Load {
+                    area: Area::Unaligned,
+                    bits: 64,
+                    offset: 0,
+                },
+            );
+            let code = b.load(
+                base,
+                Load {
+                    area,
+                    bits: 8,
+                    offset: 8,
+                },
+            );
+            let code = b.resize(code, 64, false);
+            if vacant {
+                let empty = cmp(b, Comparison::Eq, code, 0);
+                check(b, pc, empty, JitTrap::Trap, miss)?;
+            }
+            let ordinal = add(b, code, -1);
+            write(b, tag, ordinal, false)?;
+            write(b, payload, raw, false)?;
+        }
+        Move::Read(JitSlot::Scalar(dst)) => {
+            let raw = b.load(
+                base,
+                Load {
+                    area,
+                    bits: width,
+                    offset: 0,
+                },
+            );
+            write(b, dst, raw, kind.signed())?;
+        }
+        Move::Read(JitSlot::Root(dst)) => {
+            let raw = b.load(
+                base,
+                Load {
+                    area,
+                    bits: width,
+                    offset: 0,
+                },
+            );
+            let code = b.resize(raw, 64, false);
+            if vacant {
+                let empty = cmp(b, Comparison::Eq, code, 0);
+                check(b, pc, empty, JitTrap::Trap, miss)?;
+            }
+            let word = if let Some(layout) = packed {
+                enumeration::unpack(b, layout, code)
+            } else {
+                code
+            };
+            b.set_root(dst, word)?;
+        }
+        Move::Read(_) => return Err(invalid("invalid indexed load")),
+    }
+    Ok(())
+}

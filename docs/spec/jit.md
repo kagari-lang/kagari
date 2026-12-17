@@ -20,17 +20,18 @@ See the [backend contract](codegen-backend.md).
 Runtime projects verified bodies before consuming the seal. The
 [ordinary call](../../crates/kagari-exec/src/jit.rs) carries its word PC,
 binding, evaluated scalar inputs, root range and exact result destination.
-Exhausting the substitution budget leaves an independent private call
-candidate where the ABI permits one. Both canonical AOT and JIT receive
-verified single-writer lengths at successful array constructors and
-per-use bounds facts at individual indexed operations.
+Exhausting the inline budget leaves an independent private call
+candidate where the ABI permits one. For both AOT and JIT, the
+[shared graph analysis](../../crates/kagari-codegen/src/compact/guards.rs)
+derives lengths from successful constructions and proves bounds at
+individual indexed operations. A known length alone still needs a check.
 
-Once imports
-are linked, exact installed adapters may authorize length, capacity,
+Once imports are linked, exact installed adapters may authorize length, capacity,
 packed reads, Buffer reads and writes, and width-specific square roots.
-Only the exact active installation without exclusions, sticky
-failure or execution cancellation may take that route. It requires no
-spare Script frame. A selected square root, length, element read or
+This route requires the exact active installation without exclusions
+or sticky failure. Both cancellation modes use the same route. When
+enabled, the call poll precedes the operation. It requires no spare
+Script frame. A selected square root, length, element read or
 scalar element write can execute without any Runtime transition,
 including inside an adopted private call. The general entry preserves the original Native call
 whether its arguments use scalar snapshots or rooted banks.
@@ -94,8 +95,8 @@ failure, a current expansion can report that failure at the Native
 call word. Runtime resolves the message from the admitted adapter
 at the faulting instruction. The general entry still invokes the
 provider. An arbitrary Native returning `!` can have side effects
-and does not qualify on its signature alone. Execution cancellation
-keeps the Native call and its poll.
+and does not qualify on its signature alone. Poll the Native call
+before reporting the installed failure when cancellation is enabled.
 
 Every invocation has a fixed-layout
 [`JitVmCtx`](../../crates/kagari-exec/src/jit.rs) with `return_pc: usize` initialized
@@ -189,8 +190,11 @@ It preserves private binding, expansion, retained dispatch and tier sampling.
 A private machine entry contributes to diagnostic `jit_entries()` only.
 The debugger's observed drive still withholds native capability.
 
-A private leaf without shared staging, polls or stateful transfers
-needs no additional Scratch frame or bank space. A checked store
+A private leaf without shared staging or stateful transfers needs
+no additional Scratch frame or bank space. Its enabled polls test
+the same token. A requested cancellation on a register-only path
+returns a terminal status through the selected caller, preserving
+the physical call, fault word and taken-edge origin. A checked store
 can commit directly when no subsequent exit can replay the call.
 A later trap keeps the write. A store that needs a Runtime admission
 check still requires a recoverable frame.
@@ -399,8 +403,8 @@ equality. Neither pointer escapes. Longer comparisons preserve Runtime's
 polls. Cell reads and scalar writes can use the field
 layout. Cell reference writes retain Runtime parkability checks. Ranges,
 strings and tuples being hashed, and checked character hashes use the
-ordinary effect callback. With execution cancellation disabled a verified
-built-in integer, boolean or unit hash may use the shared scalar leaf.
+ordinary effect callback. A verified built-in integer, boolean or
+unit hash may use the shared scalar leaf in both cancellation modes.
 It preserves the structural hash's atom tag, carrier width and count
 prefix. It cannot access Runtime or introduce a safepoint. Cancellation
 retains both checks around the original hash operation.
@@ -479,9 +483,9 @@ A retained general JIT entry can call an adopted unframed leaf
 implementation through an ordinary stable slot. Keep the original
 argument evaluation and the compatible signature checked at link.
 The adopted implementation supplies its own effect and stack proofs.
-The old caller receives no current-image capacity. Bind only without
-execution cancellation, exclusions or sticky reentry
-failure. When the implementation cannot be bound, including for
+The old caller receives no current-image capacity. Exclusions or
+a sticky reentry failure prevent binding. Cancellation preserves the
+same slot selection and checks the call before entering the target. When the implementation cannot be bound, including for
 insufficient headroom or a stateful replacement, use the ordinary
 call at its original PC. Never replay a started call. On a terminal
 native trap the caller's lease owns the call word and the adopted
@@ -493,9 +497,8 @@ against the adopted ordinary callees. Keep the exact caller's captures,
 literals, root maps, return and fault PCs. Rebind only ordinary edges.
 Discard defining-image field reuse across those edges. A surviving
 substitution, installed operation or unproved dependency keeps the
-general route. The initial implementation admits independent unframed
-exports with execution cancellation off. No retained specialization
-can publish a pending adopted frame.
+general route. Both cancellation modes admit independent unframed
+exports. No retained specialization can publish a pending adopted frame.
 
 The adopted image owns the optional batches. The worker uses weak
 references to defining inputs and receives no actor or capture values.
@@ -549,8 +552,9 @@ Instances of the same tagged body in the same lease may share a binding.
 Each instance still has its own identity, capture tails and allocation
 charge. Sweep retires a tagged binding only when no instance is reachable
 in that actor. Untagged bindings expire before individual address reuse.
-Named callables keep ordinary current-body selection. A build with
-cooperative cancellation retains the full capture walk and its polls.
+Named callables keep ordinary current-body selection. When a Host
+capture walk is required it retains its polls. A proof excluding
+issued handles permits the same finite tail copy in both modes.
 
 [Scalar replacement](../../crates/kagari-codegen/src/compact/graph/escape.rs)
 can represent a fresh struct, tuple or closure by its private fields.

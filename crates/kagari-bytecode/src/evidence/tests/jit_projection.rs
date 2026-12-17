@@ -15,10 +15,7 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::definition::DefinitionId};
 use kagari_exec::{
-    abi::{
-        native_call::EXECUTION_CANCELLATION,
-        representation::{SlotType, ValueType},
-    },
+    abi::representation::{SlotType, ValueType},
     declarations::{FnDecl, TraitDef, callable::CallableImplementation},
     exec_types::{GeneratedEntry, PublicItem, bridges::ProtocolHelper, named::NamedContract},
     ids::FunctionRef,
@@ -490,25 +487,18 @@ fn jit_projection_shares_scalar_operands_across_scalar_and_managed_helpers() {
     let hash = project(&program, FunctionRef::new(2), &cancel)
         .unwrap()
         .unwrap();
-    if EXECUTION_CANCELLATION {
-        assert_eq!(
-            hash.blocks[0].instructions,
-            [JitInstruction::Effect {
-                pc: 0,
-                inputs: [JitSlot::Scalar(0), JitSlot::Empty, JitSlot::Empty],
-                output: JitSlot::Scalar(1)
-            }]
-        );
-    } else {
-        assert_eq!(
-            hash.blocks[0].instructions,
-            [JitInstruction::Hash {
+    assert_eq!(
+        hash.blocks[0].instructions,
+        [
+            JitInstruction::Poll { pc: 0 },
+            JitInstruction::Hash {
                 dst: 1,
                 src: 0,
                 kind: ScalarHash::I32,
-            }]
-        );
-    }
+            },
+            JitInstruction::Poll { pc: 0 }
+        ]
+    );
 }
 
 #[test]

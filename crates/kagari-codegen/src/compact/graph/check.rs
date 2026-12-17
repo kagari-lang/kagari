@@ -104,6 +104,29 @@ impl Definitions<'_> {
     }
 }
 
+fn declarations(body: &JitBody, cancel: &CancellationToken) -> Result<()> {
+    if let Some(layouts) = &body.ssa.applications {
+        for entry in &layouts.groups {
+            check_cancel(cancel)?;
+            let logical = body
+                .refs
+                .get(usize::from(entry.logical))
+                .ok_or_else(|| invalid("undeclared aggregate root"))?;
+            let first = usize::from(entry.first);
+            let types = entry.layout.types().map(builtin_representation);
+            if layouts
+                .values
+                .transport(logical.semantic_type(), true, types.width())
+                != Ok(entry.layout)
+                || body.slots.get(first..first + types.width()) != Some(types.as_slice())
+            {
+                return Err(invalid("SSA aggregate component types"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn signature(
     body: &JitBody,
     call: &DirectCall,
@@ -224,25 +247,7 @@ pub(super) fn verify(
     if body.ssa.applications != source.ssa.applications {
         return Err(invalid("SSA edit changed original component declarations"));
     }
-    if let Some(layouts) = &body.ssa.applications {
-        for entry in &layouts.groups {
-            check_cancel(cancel)?;
-            let logical = body
-                .refs
-                .get(usize::from(entry.logical))
-                .ok_or_else(|| invalid("undeclared aggregate root"))?;
-            let first = usize::from(entry.first);
-            let types = entry.layout.types().map(builtin_representation);
-            if layouts
-                .values
-                .transport(logical.semantic_type(), true, types.width())
-                != Ok(entry.layout)
-                || body.slots.get(first..first + types.width()) != Some(types.as_slice())
-            {
-                return Err(invalid("SSA aggregate component types"));
-            }
-        }
-    }
+    declarations(body, cancel)?;
     origins::verify(body, input, index, nodes, budget, cancel)?;
     for id in 0..body.param_count + body.ref_count {
         let expected = if id < body.param_count {

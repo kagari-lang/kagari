@@ -1,7 +1,7 @@
 //! Entries without transfers use reference SSA until return. Stateful
 //! entries use physical homes and renew both bases across callbacks.
 use super::Function;
-use crate::{invalid, plan::Convention};
+use crate::invalid;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{compact::check_cancel, diagnostic::BackendCompileError};
 use kagari_exec::{
@@ -63,7 +63,7 @@ impl Function<'_> {
             return Ok(format!("%v{id}"));
         }
         let src = self.root_home(id)?;
-        if self.convention == Convention::Entry {
+        if !self.placement.physical {
             return Ok(format!("%v{id}"));
         }
         let n = self.bank(offset_of!(JitBanks, roots));
@@ -77,7 +77,7 @@ impl Function<'_> {
     }
 
     pub(super) fn define_root(&mut self, id: u32, value: &str) -> Result<(), BackendCompileError> {
-        if self.convention == Convention::Entry
+        if !self.placement.physical
             || matches!(self.body.ssa.homes.get(id as usize), Some(Home::Local(_)))
         {
             writeln!(self.ir, "  %v{id} = getelementptr i8, ptr {value}, i64 0").unwrap();

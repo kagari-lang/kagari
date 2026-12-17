@@ -3,7 +3,6 @@
 use crate::jit_metrics;
 use std::{slice, sync::Arc};
 
-use super::Reply;
 use kagari_bytecode::verify::groups::Action;
 use kagari_bytecode::word::{Opcode, ResultSlot, read::PreparedInstruction};
 use kagari_exec::ids::FunctionRef;
@@ -14,7 +13,7 @@ use crate::{
     vm::{
         CallFrame, Execution, Fault, FaultOrigin, ReturnTo, Returned,
         aggregate::value::Components,
-        call::{CallHandoff, CallPrefix, ScriptCall},
+        call::{CallHandoff, CallPrefix, Reply, ScriptCall},
         interfaces::{InterfaceDispatch, InterfaceMode},
         roots::RootSite,
     },
@@ -97,8 +96,9 @@ impl Execution<'_> {
                 unsafe { self.stage_snapshot(args, &handoff, refs, scalars, result)? };
             }
             self.check_cancel()?;
-            self.call_linked_native(caller, result, linked, handoff)?;
-            return Ok(Some(Reply::Value(self.completed_jit_call(caller, result))));
+            return self
+                .call_linked_native(caller, result, linked, handoff)
+                .map(Some);
         }
         if !matches!(
             instruction.opcode(),
@@ -203,8 +203,7 @@ impl Execution<'_> {
         )?;
         self.check_reserved_call_stack(&reserved, true)?;
         reserved.enter(self.scratch, &self.image.code);
-        self.finish_callback(floor, caller, site, result, origin)
-            .map(Some)
+        self.finish_callback(floor, site, origin).map(Some)
     }
 
     // Keep callback and receiver selection off direct/exact script admission.
@@ -222,28 +221,13 @@ impl Execution<'_> {
                 self.check_cancel()?;
                 let floor = self.scratch.frames.len();
                 self.call_closure(caller_body, &instruction, true)?;
-                let result = instruction
-                    .extension()
-                    .closure_result()
-                    .ok_or(Fault::InvalidEntry)?;
-                self.finish_callback(floor, caller, site, result, origin)
+                self.finish_callback(floor, site, origin)
             }
             Opcode::CallInterface => {
                 let floor = self.scratch.frames.len();
                 match self.call_interface(caller, &instruction, InterfaceMode::Native)? {
-                    InterfaceDispatch::CompletedNative(result) => self.callback_reply(
-                        caller,
-                        site,
-                        result,
-                        self.completed_jit_call(caller, result),
-                    ),
-                    InterfaceDispatch::Script => {
-                        let result = instruction
-                            .extension()
-                            .interface_result()
-                            .ok_or(Fault::InvalidEntry)?;
-                        self.finish_callback(floor, caller, site, result, origin)
-                    }
+                    InterfaceDispatch::CompletedNative(reply) => Ok(reply),
+                    InterfaceDispatch::Script => self.finish_callback(floor, site, origin),
                     InterfaceDispatch::InBatch => {
                         unreachable!("native calls cannot batch VM frames")
                     }
@@ -255,21 +239,18 @@ impl Execution<'_> {
 
     // Keep a complete physical result when both admissions agree. On
     // a lease change, a managed consumer or a declined machine entry,
-    // the canonical return goes through the ordinary root bank.
+    // validate the managed return before retiring the supplying frame.
     fn finish_callback(
         &mut self,
         floor: usize,
-        caller: CallFrame,
         site: Option<Action>,
-        result: ResultSlot,
         origin: &mut FaultOrigin,
     ) -> Result<Reply, Fault> {
         let child = *self.scratch.frames.last().ok_or(Fault::InvalidEntry)?;
         if let Some(Action::Call {
-            result: Some((_, shape)),
-            ..
+            result: Some(home), ..
         }) = site
-            && self.body(child).native_result() == Some(shape)
+            && self.body(child).native_result() == Some(home.layout)
             && self
                 .select_native_entry(self.frame_lease(child), child.body)
                 .is_some()
@@ -282,8 +263,7 @@ impl Execution<'_> {
             self.finish_components(completed, parts)?;
             return Ok(Reply::Components(parts));
         }
-        let value = self.finish_jit_child(floor, origin)?;
-        self.callback_reply(caller, site, result, value)
+        self.finish_jit_child(floor, origin)
     }
 
     /// Transfer only scalar bits from a verified native stack snapshot.
@@ -312,24 +292,12 @@ impl Execution<'_> {
         Ok(())
     }
 
-    fn completed_jit_call(&self, caller: CallFrame, result: ResultSlot) -> Returned {
-        match result {
-            ResultSlot::Unit => Returned::Unit,
-            ResultSlot::Scalar(slot) => {
-                Returned::Scalar(self.scratch.scalars[caller.scalar_base as usize + slot as usize])
-            }
-            ResultSlot::Ref(slot) => {
-                Returned::Ref(self.scratch.refs[caller.ref_base as usize + slot as usize])
-            }
-        }
-    }
-
     #[inline]
     pub(super) fn finish_jit_child(
         &mut self,
         floor: usize,
         origin: &mut FaultOrigin,
-    ) -> Result<Returned, Fault> {
+    ) -> Result<Reply, Fault> {
         let returned = self.run_sync(floor, origin)?;
         let frame = *self.scratch.frames.last().expect("completed callee");
         self.return_to_caller(frame, returned)

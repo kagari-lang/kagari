@@ -3,13 +3,13 @@
 use super::BodyLowering;
 use crate::{
     internal_error,
-    jit::compact::{abi, banks::offset, check_cancel},
+    jit::compact::{banks::offset, check_cancel},
 };
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
-    jit::{DirectCall, JitBanks, JitBody, ScalarSnapshot, ScalarWindow},
+    jit::{JitBanks, ScalarSnapshot, ScalarWindow},
     layout::transport::ScalarGroup,
 };
 use std::{cmp::Reverse, mem::offset_of, ops::Range};
@@ -37,41 +37,6 @@ impl BodyLowering<'_> {
         operand: usize,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         self.read(self.flow.body.ssa.operands[operand])
-    }
-
-    /// Machine calls and expanded regions bind the same evaluated operands.
-    /// Only closure fields still arrive as packed words.
-    pub(super) fn bind_scalars(
-        &mut self,
-        site: &DirectCall,
-        body: &JitBody,
-        implicit: usize,
-        captures: &[ir::Value],
-        mut bind: impl FnMut(ValueType, ir::Value) -> Result<(), BackendCompileError>,
-    ) -> Result<(), BackendCompileError> {
-        let operands = self.arguments(site.args.scalars)?;
-        if implicit + captures.len() + operands.len() != body.param_count {
-            return Err(internal_error("inconsistent direct scalar arity"));
-        }
-        let params = body
-            .slots
-            .get(implicit..body.param_count)
-            .ok_or_else(|| internal_error("invalid direct scalar parameters"))?;
-        let (prefix, users) = params.split_at(captures.len());
-        for (&ty, &bits) in prefix.iter().zip(captures) {
-            check_cancel(self.cancel)?;
-            let value = abi::unpack_scalar(&mut self.builder, ty, bits)?;
-            bind(ty, value)?;
-        }
-        for (&ty, operand) in users.iter().zip(operands) {
-            check_cancel(self.cancel)?;
-            let (actual, value) = self.argument(operand)?;
-            if actual != ty {
-                return Err(internal_error("mismatched direct scalar parameter"));
-            }
-            bind(ty, value)?;
-        }
-        Ok(())
     }
 
     pub(super) fn argument_bits(

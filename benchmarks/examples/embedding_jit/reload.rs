@@ -1,7 +1,5 @@
 //! Compare adoption with steady execution and ordinary calls from old code.
 
-#[cfg(feature = "jit-dump")]
-use super::EXECUTION_CANCELLATION;
 use super::{Kernel, N, measure, setup};
 use kagari::{
     AsyncFunc, Completion, DriveStatus, Engine, Executable, Result, Runtime, SharedProgram, Task,
@@ -214,7 +212,7 @@ pub(super) fn run(engine: &Engine, check: bool, reverse: bool) -> Result<()> {
     let first = setup("old", "first_retained", || live.call(retained, (N,)))?;
     assert_eq!(first, expected);
     #[cfg(feature = "jit-dump")]
-    if !EXECUTION_CANCELLATION {
+    {
         // The diagnostic build counts actual machine
         // entries until only the caller and its retained closure survive.
         let start = Instant::now();

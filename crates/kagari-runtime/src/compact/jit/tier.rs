@@ -279,10 +279,6 @@ impl Tiered {
         let _ = slot.compare_exchange(REQUESTED, next, Ordering::Relaxed, Ordering::Relaxed);
     }
 
-    pub(crate) fn worker(&self) -> Queue {
-        self.queue.clone()
-    }
-
     pub(crate) fn shared(&self) -> usize {
         self.state.shared
     }

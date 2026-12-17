@@ -1,29 +1,17 @@
 //! Committed payload traffic and the common cold edge to Runtime.
-use super::BodyLowering;
-use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData};
-use kagari_codegen::diagnostic::BackendCompileError;
+use super::{BodyLowering, emit::int_type};
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
+use kagari_base::cancellation::CancellationToken;
+use kagari_codegen::{
+    compact::physical::{
+        Emit,
+        memory::{Area, Effect, Load, Memory, Receiver, Recovery},
+    },
+    diagnostic::BackendCompileError,
+};
+use kagari_exec::jit::{CallArgs, JitBody};
 
 impl<'a> BodyLowering<'a> {
-    pub(super) fn payload_store(&mut self, base: ir::Value, offset: i32, value: ir::Value) {
-        self.store_payload_with_flags(base, offset, value, MemFlagsData::trusted());
-    }
-
-    pub(super) fn store_payload_with_flags(
-        &mut self,
-        base: ir::Value,
-        offset: i32,
-        value: ir::Value,
-        flags: MemFlagsData,
-    ) {
-        self.builder.ins().store(flags, value, base, offset);
-    }
-
-    pub(super) fn payload_load(&mut self, ty: ir::Type, base: ir::Value, offset: i32) -> ir::Value {
-        self.builder
-            .ins()
-            .load(ty, MemFlagsData::trusted(), base, offset)
-    }
-
     pub(super) fn miss_block(&mut self) -> ir::Block {
         let miss = self.builder.create_block();
         self.builder.set_cold_block(miss);
@@ -45,5 +33,126 @@ impl<'a> BodyLowering<'a> {
         self.builder.ins().jump(join, &[]);
         self.builder.switch_to_block(join);
         Ok(())
+    }
+}
+
+fn flags(area: Area) -> MemFlagsData {
+    if matches!(area, Area::Unaligned) {
+        MemFlagsData::new().with_notrap()
+    } else {
+        MemFlagsData::trusted()
+    }
+}
+
+impl Memory for BodyLowering<'_> {
+    type Miss = ir::Block;
+
+    fn body(&self) -> &JitBody {
+        self.flow.body
+    }
+
+    fn direct_heap(&self) -> bool {
+        self.plan.direct_heap
+    }
+
+    fn direct_window(&self) -> bool {
+        self.plan.direct_heap
+    }
+
+    fn consume(
+        &mut self,
+        pc: usize,
+        args: CallArgs,
+        _: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        self.window_effect(pc, args)
+    }
+
+    fn retire(&mut self) -> Result<(), BackendCompileError> {
+        self.retire_staged()
+    }
+
+    fn root(&mut self, id: u32) -> Result<Self::V, BackendCompileError> {
+        self.load_root(id)
+    }
+
+    fn set_root(&mut self, id: u32, word: Self::V) -> Result<(), BackendCompileError> {
+        let word = self.resize(word, self.pointer.bits(), false);
+        self.store_root(id, word)
+    }
+
+    fn root_arg(&mut self, args: CallArgs, index: u16) -> Result<Self::V, BackendCompileError> {
+        self.root_input(args, index)
+    }
+
+    fn bound_length(&mut self, owner: Receiver) -> Result<Option<Self::V>, BackendCompileError> {
+        let home = match owner {
+            Receiver::Local(id) => self.flow.root(id)?,
+            Receiver::Window(args) => self.root_input_home(args, 0)?,
+        };
+        Ok(self
+            .array_lengths
+            .get(&home)
+            .map(|&var| self.builder.use_var(var)))
+    }
+
+    fn address(
+        &mut self,
+        _: usize,
+        base: Self::V,
+        start: i32,
+        index: Self::V,
+        stride: usize,
+    ) -> Self::V {
+        let offset = self.builder.ins().imul_imm_u(index, stride as i64);
+        let data = self.builder.ins().iadd_imm_s(base, i64::from(start));
+        self.builder.ins().iadd(data, offset)
+    }
+
+    fn load(&mut self, ptr: Self::V, load: Load) -> Self::V {
+        self.builder
+            .ins()
+            .load(int_type(load.bits), flags(load.area), ptr, load.offset)
+    }
+
+    fn store(&mut self, ptr: Self::V, offset: i32, area: Area, value: Self::V) {
+        self.builder.ins().store(flags(area), value, ptr, offset);
+    }
+
+    fn load_or(&mut self, condition: Self::V, ptr: Self::V, load: Load, other: Self::V) -> Self::V {
+        let read = self.builder.create_block();
+        let join = self.builder.create_block();
+        self.builder.append_block_param(join, types::I64);
+        self.builder
+            .ins()
+            .brif(condition, read, &[], join, &[other.into()]);
+        self.builder.switch_to_block(read);
+        let raw = self.load(ptr, load);
+        let word = self.resize(raw, 64, false);
+        self.builder.ins().jump(join, &[word.into()]);
+        self.builder.switch_to_block(join);
+        self.builder.block_params(join)[0]
+    }
+
+    fn cold(&mut self) -> Self::Miss {
+        self.miss_block()
+    }
+
+    fn require(&mut self, condition: Self::V, miss: Self::Miss) {
+        self.require(condition, miss)
+    }
+
+    fn effect_at(
+        &mut self,
+        miss: Recovery<Self::Miss>,
+        effect: Effect,
+    ) -> Result<(), BackendCompileError> {
+        let emit = |this: &mut Self| this.frame_effect(effect.pc, effect.inputs, effect.output);
+        if let Recovery::Retry(miss) | Recovery::Inactive(miss) = miss {
+            self.recover(miss, emit)
+        } else {
+            self.prepare_outgoing()?;
+            emit(self)
+        }
     }
 }

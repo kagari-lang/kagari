@@ -9,7 +9,6 @@ use std::{
 };
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 
 use crate::{
     code::{
@@ -26,11 +25,7 @@ fn tag(vm: &Vm, closure: &TypedRoot) -> u16 {
     let rooted = vm.heap.root_slot(closure.root()).unwrap();
     // SAFETY: this actor's typed root keeps its exact closure alive.
     let tag = unsafe { vm.heap.layout_tag(rooted) }.unwrap();
-    if EXECUTION_CANCELLATION {
-        assert_eq!(tag, 0);
-    } else {
-        assert!((1..u16::MAX).contains(&tag));
-    }
+    assert!((1..u16::MAX).contains(&tag));
     tag
 }
 
@@ -40,10 +35,7 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
     let armed = Arc::new(AtomicBool::new(false));
     let product = compile_as(URI, SOURCE);
     let ids = ["make", "invoke"].map(|name| identity(&product, name));
-    let config = JitPreparationConfig {
-        backend: Some(Arc::new(ProjectionOnly(Arc::clone(&armed)))),
-        ..Default::default()
-    };
+    let config = JitPreparationConfig::eager(Arc::new(ProjectionOnly(Arc::clone(&armed))), false);
     let first =
         StagedProgram::link_initial(product, Bindings::default(), &config, &cancel).unwrap();
     let retired = Arc::downgrade(&first.image.code);
@@ -68,7 +60,7 @@ fn releasing_one_generation_cannot_orphan_other_live_closures() {
         .unwrap();
     shared.publish(next).unwrap();
     let fresh = create(&mut one, 100, 4);
-    assert_eq!(tag(&one, &fresh) == old_tag, EXECUTION_CANCELLATION);
+    assert_ne!(tag(&one, &fresh), old_tag);
     // Both old bodies must retain addition and see the new helper.
     invoke(&mut one, &call, &older, 1, 34);
     invoke(&mut two, &call, &peer, 2, 67);

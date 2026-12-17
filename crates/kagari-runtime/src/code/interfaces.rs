@@ -1,7 +1,5 @@
-pub(crate) mod methods;
-
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet, hash_map::Entry},
     mem,
 };
 
@@ -27,6 +25,7 @@ use kagari_exec::{
         named::correspondence::normalization::{DefinitionNormalization, NormalizeDefinitions},
         trait_contract,
     },
+    jit::{JitBody, LeafExport},
 };
 use kagari_types::{
     callable::Signature,
@@ -88,7 +87,8 @@ pub(crate) enum InterfaceTarget {
 #[derive(Debug)]
 struct Application<T = InterfaceTarget> {
     view: ViewId,
-    receiver: u32,
+    // Stable application IDs in verified supplier ancestry order.
+    ancestors: Box<[u32]>,
     targets: Box<[T]>,
 }
 
@@ -103,17 +103,51 @@ enum PendingTarget {
     Native(u16),
 }
 
-type ViewApplications = Box<[(u32, u32)]>;
-
 #[derive(Debug, Default)]
 pub(crate) struct InterfaceTables {
     applications: Box<[Application]>,
-    // Sorted by exact (image-local) receiver ID within each lineage-stable view.
-    // Only an independently verified upcast site may select another view.
-    views: Box<[ViewApplications]>,
+    // The direct machine projection of those same resolved applications.
+    pub(super) rows: Box<[usize]>,
 }
 
 impl InterfaceTables {
+    /// Flatten the resolved VM applications for native calls. Bases
+    /// before a method row address the same ancestors in reverse order.
+    /// Reserve one final null binding for unresolved and Native targets.
+    pub(super) fn bind_native(
+        &mut self,
+        active: &[ActiveSlot],
+        projected: &mut [Option<JitBody>],
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        if projected.is_empty() {
+            return Ok(());
+        }
+        let mut rows = Vec::with_capacity(self.applications.len());
+        let mut offset = self.applications.len();
+        for app in &self.applications {
+            poll(cancel)?;
+            let base = offset + app.ancestors.len();
+            rows.push(base);
+            offset = base + app.targets.len();
+        }
+        rows.reserve_exact(offset - rows.len());
+        let mut next = active.len() as u32;
+        for app in &self.applications {
+            poll(cancel)?;
+            for &ancestor in app.ancestors.iter().rev() {
+                poll(cancel)?;
+                rows.push(rows[ancestor as usize]);
+            }
+            for &target in &app.targets {
+                poll(cancel)?;
+                rows.push(binding(target, active, projected, &mut next));
+            }
+        }
+        self.rows = rows.into_boxed_slice();
+        Ok(())
+    }
+
     /// Resolve through the same box view and witness as ordinary selection.
     /// Native providers always use the general path.
     pub(super) fn bind_script(
@@ -154,11 +188,11 @@ impl InterfaceTables {
         if source == target {
             return Some(application);
         }
-        let view = self.views.get(target.0 as usize)?;
-        let index = view
-            .binary_search_by_key(&boxed.receiver, |&(receiver, _)| receiver)
-            .ok()?;
-        Some(view[index].1)
+        boxed
+            .ancestors
+            .iter()
+            .copied()
+            .find(|&id| self.applications[id as usize].view == target)
     }
 
     pub(crate) fn method(
@@ -359,7 +393,6 @@ impl StagedProgram {
 pub(super) struct InterfaceLink<'a> {
     slots: InterfaceSlots,
     pending: Box<[PendingApplication]>,
-    views: Box<[ViewApplications]>,
     vtables: HashMap<&'a ModuleIdentity, Box<[u32]>>,
     traits: HashMap<(&'a ModuleIdentity, &'a str), &'a TraitDef>,
 }
@@ -399,7 +432,7 @@ impl<'a> InterfaceLink<'a> {
         }
         let mut physical = Vec::with_capacity(module_facts.len());
         let mut traits = HashMap::new();
-        let mut receivers = HashMap::new();
+        let mut receivers = HashSet::new();
         for (owner, (module, abis)) in module_facts.iter().zip(vtable_abis).enumerate() {
             poll(cancel)?;
             let mut local = vec![None; module.vtables.len()];
@@ -421,21 +454,10 @@ impl<'a> InterfaceLink<'a> {
                 let TyKind::Trait(view) = abi.interface.kind() else {
                     unreachable!("verified interface declaration");
                 };
-                let receiver = receivers.len() as u32;
+                let view_id = slots.view(view)?.id;
                 let application = Application {
-                    view: slots.view(view)?.id,
-                    // Intrinsic Hash views have no ancestors. Keep each module's
-                    // exact generated helper even when another module boxes this type.
-                    receiver: *receivers
-                        .entry((
-                            &abi.receiver,
-                            table
-                                .application
-                                .key
-                                .is_bridge()
-                                .then_some(&module.identity),
-                        ))
-                        .or_insert(receiver),
+                    view: view_id,
+                    ancestors: Box::default(),
                     targets: table
                         .targets
                         .iter()
@@ -482,7 +504,15 @@ impl<'a> InterfaceLink<'a> {
                     },
                     old_slot,
                 )?;
-                if slots.applications.insert(key, slot).is_some() {
+                // Generated Hash bridges have module-local receivers.
+                let bridge = table
+                    .application
+                    .key
+                    .is_bridge()
+                    .then_some(&module.identity);
+                if !receivers.insert((view_id.0, &abi.receiver, bridge))
+                    || slots.applications.insert(key, slot).is_some()
+                {
                     return Err(LinkError::IncompatibleInterface { slot });
                 }
                 local[index] = Some(slot);
@@ -502,39 +532,36 @@ impl<'a> InterfaceLink<'a> {
                     let (supplier, row) = abi
                         .supplier
                         .map_or((owner, index), |(module, row)| (module.index(), row));
-                    Ok(physical[supplier][row].expect("verified supplier interface table"))
+                    let id = physical[supplier][row].expect("verified supplier interface table");
+                    // Relocate only the physical supplier. A foreign alias
+                    // selects this exact row through the same application ID.
+                    if abi.supplier.is_none() {
+                        let app = applications[id as usize].as_mut().expect("reserved table");
+                        app.table.ancestors = abi
+                            .ancestors
+                            .iter()
+                            .map(|&ancestor| {
+                                poll(cancel)?;
+                                Ok(physical[owner][ancestor as usize].expect("verified ancestor"))
+                            })
+                            .collect::<Result<_, LinkError>>()?;
+                    }
+                    Ok(id)
                 })
                 .collect::<Result<Box<[_]>, LinkError>>()?;
             vtables.insert(&module.identity, local);
         }
-        let mut views = vec![Vec::new(); slots.views.len()];
-        let applications = applications
+        let pending = applications
             .into_iter()
             .enumerate()
             .map(|(slot, application)| {
                 poll(cancel)?;
-                let application =
-                    application.ok_or(LinkError::IncompatibleInterface { slot: slot as u32 })?;
-                views[application.table.view.0 as usize]
-                    .push((application.table.receiver, slot as u32));
-                Ok(application)
-            })
-            .collect::<Result<_, LinkError>>()?;
-        let views = views
-            .into_iter()
-            .map(|mut view| {
-                poll(cancel)?;
-                view.sort_unstable();
-                if let Some(pair) = view.windows(2).find(|pair| pair[0].0 == pair[1].0) {
-                    return Err(LinkError::IncompatibleInterface { slot: pair[1].1 });
-                }
-                Ok(view.into_boxed_slice())
+                application.ok_or(LinkError::IncompatibleInterface { slot: slot as u32 })
             })
             .collect::<Result<_, LinkError>>()?;
         Ok(Self {
             slots,
-            pending: applications,
-            views,
+            pending,
             vtables,
             traits,
         })
@@ -613,7 +640,7 @@ impl<'a> InterfaceLink<'a> {
                 let owner = pending.owner;
                 let Application {
                     view,
-                    receiver,
+                    ancestors,
                     targets,
                 } = pending.table;
                 let targets = targets
@@ -644,20 +671,20 @@ impl<'a> InterfaceLink<'a> {
                     .collect::<Result<Box<[_]>, _>>()?;
                 if let Some(old) =
                     previous.and_then(|base| base.image.interfaces.applications.get(slot))
-                    && (old.view != view || old.targets != targets)
+                    && (old.view != view || old.ancestors != ancestors || old.targets != targets)
                 {
                     return Err(LinkError::IncompatibleInterface { slot: slot as u32 });
                 }
                 Ok(Application {
                     view,
-                    receiver,
+                    ancestors,
                     targets,
                 })
             })
             .collect::<Result<_, LinkError>>()?;
         Ok(InterfaceTables {
             applications,
-            views: mem::take(&mut self.views),
+            rows: Box::default(),
         })
     }
 
@@ -684,5 +711,41 @@ fn reserve_application(
         let slot = applications.len() as u32;
         applications.push(Some(application));
         Ok(slot)
+    }
+}
+
+fn binding(
+    target: InterfaceTarget,
+    active: &[ActiveSlot],
+    projected: &mut [Option<JitBody>],
+    next: &mut u32,
+) -> usize {
+    let missing = projected.len();
+    let (wire, slot) = match target {
+        InterfaceTarget::Script(ClosureTarget::Named(slot)) => {
+            let binding = &active[slot.index()];
+            if !binding.uniform_transport {
+                return missing;
+            }
+            (binding.body, Some(slot.index() as u32))
+        }
+        InterfaceTarget::Script(ClosureTarget::Exact(body)) => (body, None),
+        InterfaceTarget::Native(_) => return missing,
+    };
+    let Some(body) = &mut projected[wire.index() as usize] else {
+        return missing;
+    };
+    match body.export_leaf {
+        Some(LeafExport::Slot(index)) => index as usize,
+        Some(LeafExport::Closure { .. }) => missing,
+        None => {
+            let slot = slot.unwrap_or_else(|| {
+                let index = *next;
+                *next += 1;
+                index
+            });
+            body.export_leaf = Some(LeafExport::Slot(slot));
+            slot as usize
+        }
     }
 }

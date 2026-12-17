@@ -10,10 +10,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{verify::VerifiedCompactProgram, word::Opcode};
 use kagari_codegen::compact::CompactJitCompiler;
 use kagari_codegen_cranelift::CraneliftBackend;
-use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
-    jit::{JitBody, JitImage},
-};
+use kagari_exec::jit::{JitBody, JitImage};
 use kagari_runtime::{
     compact::{
         ArrayRoot, Program,
@@ -348,21 +345,16 @@ fn an_interface_caller_uses_a_method_published_in_a_later_batch() {
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(error.location().unwrap().word_pc(), pc);
 
-    let transfers = if EXECUTION_CANCELLATION { 2 } else { 1 };
-    assert_eq!(publish_next(2, false, 19), (0, transfers, 0));
+    assert_eq!(publish_next(2, false, 19), (0, 1, 0));
     // First.read is still cold and must not use Second's private entry.
     let error = shallow.call(selected, (true,)).unwrap_err();
     assert_eq!(error.kind(), RuntimeErrorKind::StackOverflow);
     assert_eq!(error.location().unwrap().word_pc(), pc);
-    if !EXECUTION_CANCELLATION {
-        assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
-    }
+    assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
     // Publishing First must retain Second's earlier binding and owner.
-    assert_eq!(publish_next(3, true, 73), (0, transfers, 0));
-    if !EXECUTION_CANCELLATION {
-        assert_eq!(shallow.call(selected, (true,)).unwrap(), 73);
-        assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
-    }
+    assert_eq!(publish_next(3, true, 73), (0, 1, 0));
+    assert_eq!(shallow.call(selected, (true,)).unwrap(), 73);
+    assert_eq!(shallow.call(selected, (false,)).unwrap(), 19);
     let before = actor.jit_entries();
     assert_eq!(actor.call(selected, (false,)).unwrap(), 19);
     assert_eq!(actor.jit_entries() - before, counted_entries(1, 2));
@@ -415,17 +407,7 @@ fn late_closure_publication_preserves_capture_banks_aliases_and_trap_origin() {
         actor.start_backend_observation();
         assert_eq!(actor.call(selected, (&items, 0, 1, false)).unwrap(), 5);
         let counts = actor.take_backend_observation().unwrap();
-        assert_eq!(
-            (counts.jit, counts.interpreted),
-            (
-                if EXECUTION_CANCELLATION {
-                    batch as u64
-                } else {
-                    1
-                },
-                2 - batch as u64
-            )
-        );
+        assert_eq!((counts.jit, counts.interpreted), (1, 2 - batch as u64));
     }
     let before = actor.jit_entries();
     assert_eq!(actor.call(selected, (&items, 7, 3, false)).unwrap(), 4);
@@ -487,21 +469,24 @@ fn retained_loop_rebinds_only_ordinary_edges_and_retires_their_proofs() {
     install(NEW);
     // The old body adds 10 and keeps 7. Each iteration now adds i + 2.
     let mut run = || {
+        // Cold slot calls and the warmed expansion both stay in machine
+        // code. Observation sees only invoke and the saved closure.
+        actor.start_backend_observation();
         let before = actor.jit_entries();
         assert_eq!(actor.call(invoke, (4, 0)).unwrap(), 31);
+        let seen = actor.take_backend_observation().unwrap();
+        assert_eq!((seen.jit, seen.interpreted, seen.aot), (2, 0, 0));
         actor.jit_entries() - before
     };
     assert_eq!(run(), counted_entries(2, 6));
-    if !EXECUTION_CANCELLATION {
-        until(|| {
-            assert_eq!(run(), counted_entries(2, 6));
-            receive.try_recv().is_ok()
-        });
-        release.send(true).unwrap();
-        // With physical accounting enabled, four surviving calls cannot
-        // look like the two public entries of the expanded loop.
-        until(|| run() == 2);
-    }
+    until(|| {
+        assert_eq!(run(), counted_entries(2, 6));
+        receive.try_recv().is_ok()
+    });
+    release.send(true).unwrap();
+    // With physical accounting enabled, four surviving calls cannot
+    // look like the two public entries of the expanded loop.
+    until(|| run() == 2);
     let failure = actor.call(invoke, (1, i32::MAX - 1)).unwrap_err();
     assert_eq!(failure.kind(), RuntimeErrorKind::ScriptTrap);
     let site = failure.location().unwrap();

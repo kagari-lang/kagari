@@ -7,15 +7,17 @@ use crate::{
     jit::compact::{
         abi,
         banks::clear_words,
-        plan::{Admission, Call, Plan},
+        plan::{Call, Plan},
     },
 };
-use cranelift_codegen::ir::{self, AbiParam, InstBuilder, MemFlagsData, condcodes::IntCC, types};
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_module::{FuncId, Module};
 use kagari_base::cancellation::CancellationToken;
-use kagari_codegen::diagnostic::BackendCompileError;
+use kagari_codegen::{
+    compact::physical::call::{Admission, Handoff, Input},
+    diagnostic::BackendCompileError,
+};
 use kagari_exec::{
-    abi::native_call::EXECUTION_CANCELLATION,
     heap,
     jit::{
         COUNT_PRIVATE_ENTRIES, CallArgs, CallSite, CallTarget, ClosureDispatch, DirectCall,
@@ -75,7 +77,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         let replay = |this: &mut Self| this.replay(site.pc, site.args, site.result, false, cancel);
         let slot = match site.slot {
-            Some(slot) if self.plan.direct_heap && !EXECUTION_CANCELLATION => slot,
+            Some(slot) if self.plan.direct_heap => slot,
             _ => return replay(self),
         };
         // The evaluated operands carry the stable slot's signature even
@@ -129,7 +131,7 @@ impl BodyLowering<'_> {
                 ancestor,
                 method,
                 ..
-            } if self.plan.direct_heap && !EXECUTION_CANCELLATION => (receiver, ancestor, method),
+            } if self.plan.direct_heap => (receiver, ancestor, method),
             _ => {
                 self.prepare_outgoing()?;
                 return replay(self);
@@ -293,17 +295,12 @@ impl BodyLowering<'_> {
             offset_of!(JitLeafBinding, function) as i32,
         );
         self.require(function, miss);
-        let mut inputs = vec![self.vmctx];
-        let closure = matches!(prefix, LeafPrefix::Closure(_));
-        let mut refs = usize::from(site.args.roots);
-        match prefix {
-            LeafPrefix::Ordinary(receiver) => {
-                refs += usize::from(receiver.is_some());
-                inputs.extend(receiver);
-            }
+        self.poll_call(site.pc)?;
+        let (receiver, env) = match prefix {
+            LeafPrefix::Ordinary(receiver) => (receiver, None),
             LeafPrefix::Closure(owner) => {
-                // Only a checked, non-collecting leaf can borrow these
-                // addresses. The live object's prefix counts govern layout.
+                // The live object owns the prefix counts. The call borrows
+                // its immutable capture bases only after checking the lease.
                 let count = self.builder.ins().uload16(
                     self.pointer,
                     MemFlagsData::trusted(),
@@ -313,20 +310,52 @@ impl BodyLowering<'_> {
                 let offset = self.builder.ins().ishl_imm_u(count, 3);
                 let roots = self.builder.ins().iadd_imm_u(owner, heap::HEADER as i64);
                 let scalars = self.builder.ins().iadd(roots, offset);
-                inputs.extend([roots, scalars]);
+                (None, Some((roots, scalars)))
             }
-        }
-        let mut signature = abi::core_signature(self.module, false, closure, refs);
-        self.root_arguments(site.args, &mut inputs)?;
-        for operand in self.arguments(site.args.scalars)? {
+        };
+        // A boxed scalar and a reference use the same leading word.
+        let refs = usize::from(receiver.is_some()) + usize::from(site.args.roots);
+        let operands = &self.flow.body.ssa.operands;
+        let user = self.arguments(site.args.scalars)?;
+        let first = user.start;
+        let shape = Handoff::import(
+            env.is_some(),
+            refs,
+            user.len(),
+            matches!(site.result, JitSlot::Group(..)),
+        );
+        let signature = abi::core_signature(
+            self.module,
+            shape,
+            |index| {
+                let ty = self
+                    .flow
+                    .body
+                    .value_type(
+                        *operands
+                            .get(first + index)
+                            .ok_or_else(|| internal_error("missing scalar argument"))?,
+                    )
+                    .ok_or_else(|| internal_error("invalid scalar argument"))?;
+                Ok(ty)
+            },
+            self.cancel,
+        )?;
+        let mut inputs = Vec::new();
+        for input in shape.inputs() {
             check_cancel(self.cancel)?;
-            let (ty, value) = self.argument(operand)?;
-            signature.params.push(AbiParam::new(abi::scalar_type(ty)?));
-            inputs.push(value);
-        }
-        if matches!(site.result, JitSlot::Group(..)) {
-            signature.params.push(AbiParam::new(self.pointer));
-            inputs.push(self.result_address(site.result));
+            inputs.push(match input {
+                Input::Context => self.vmctx,
+                Input::CaptureRoots => env.expect("borrowed prefix").0,
+                Input::CaptureScalars => env.expect("borrowed prefix").1,
+                Input::Root(0) if receiver.is_some() => receiver.expect("receiver"),
+                Input::Root(i) => {
+                    self.root_input(site.args, (i - usize::from(receiver.is_some())) as u16)?
+                }
+                Input::Scalar(i) => self.argument(first + i)?.1,
+                Input::Reply => self.result_address(site.result),
+                _ => return Err(internal_error("invalid imported handoff")),
+            });
         }
         let signature = self.builder.import_signature(signature);
         let call = self
@@ -360,9 +389,7 @@ impl BodyLowering<'_> {
         let CallTarget::Closure(source) = call.target else {
             return Err(internal_error("missing closure receiver"));
         };
-        let indirect = group
-            .signature
-            .filter(|_| self.plan.direct_heap && !EXECUTION_CANCELLATION);
+        let indirect = group.signature.filter(|_| self.plan.direct_heap);
         if indirect.is_none()
             && !group
                 .arms
@@ -409,7 +436,7 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, actual, i64::from(expected));
             self.builder.ins().brif(hit, matched, &[], next, &[]);
             self.builder.switch_to_block(matched);
-            if let Some(words) = self.route(site, route, miss, cancel)? {
+            if let Some(words) = self.route(site, route, miss, cancel, site.pc)? {
                 // A verified group has one original caller, argument window
                 // and result. Only ingress and the callee depend on the arm.
                 let exit = *returned.get_or_insert_with(|| {
@@ -463,6 +490,7 @@ impl BodyLowering<'_> {
         site: &DirectCall,
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
+        let key = site.pc;
         let route = self.plan.route(site);
         // The shared graph keys different copies of a recursive call
         // separately. Its physical frame still uses the original word.
@@ -481,7 +509,7 @@ impl BodyLowering<'_> {
             return self.fallback_call(site, cancel);
         };
         let miss = self.miss_block();
-        if let Some(words) = self.route(site, route, miss, cancel)? {
+        if let Some(words) = self.route(site, route, miss, cancel, key)? {
             self.complete_child(site.pc, site.result, words)?;
         }
         if matches!(route.1, Admission::Reserved) {
@@ -498,6 +526,7 @@ impl BodyLowering<'_> {
         route: &Call,
         miss: ir::Block,
         cancel: &CancellationToken,
+        key: usize,
     ) -> Result<Option<[ir::Value; 2]>, BackendCompileError> {
         let Call(target, demand) = *route;
         let function = self.direct_calls.imports[&target.id];
@@ -506,7 +535,7 @@ impl BodyLowering<'_> {
             let available = self.calls.credit()?;
             let ready = capacity(&mut self.builder, available, need);
             self.require(ready, miss);
-            cost.map(|cost| self.builder.ins().iadd_imm_s(available, -(cost as i64)))
+            Some(self.builder.ins().iadd_imm_s(available, -(cost as i64)))
         } else {
             None
         };
@@ -530,7 +559,8 @@ impl BodyLowering<'_> {
                 .icmp_imm_u(IntCC::Equal, table, i64::from(owner));
             self.require(same, miss);
         }
-        let inputs = self.child_inputs(site, credit, target.environment, cancel)?;
+        self.poll_call(key)?;
+        let inputs = self.child_inputs(site, credit, target.handoff, cancel)?;
         let call = self.builder.ins().call(function, &inputs);
         self.mark_call(call, Transition::Private(site.pc as u32));
         let [bits, terminal] = *self
@@ -565,7 +595,7 @@ impl BodyLowering<'_> {
     ) -> Result<(), BackendCompileError> {
         // A leaf can fail only with a native trap. Preserve the actual
         // parent for publication and send the child's origin on this exit.
-        let failed = abi::leaf_failed(&mut self.builder, terminal);
+        let failed = abi::failed(&mut self.builder, terminal);
         let fault = self.miss_block();
         let done = self.builder.create_block();
         self.builder.ins().brif(failed, fault, &[], done, &[]);
@@ -703,94 +733,89 @@ impl BodyLowering<'_> {
         &mut self,
         site: &DirectCall,
         credit: Option<ir::Value>,
-        environment: Option<abi::Environment>,
+        handoff: Handoff,
         cancel: &CancellationToken,
     ) -> Result<Vec<ir::Value>, BackendCompileError> {
-        let captures = if environment.is_some() {
-            Default::default()
-        } else {
-            self.captures(site.captures)?
-        };
         let body = self
             .bodies
             .get(site.target)
             .and_then(Option::as_ref)
             .ok_or_else(|| internal_error("unknown direct target"))?;
-        let implicit = environment.unwrap_or_default();
-        if implicit.refs + captures.refs.len() + usize::from(site.args.roots) != body.ref_count {
-            return Err(internal_error("inconsistent direct root arity"));
-        }
         self.flow.check_group(site.result, body.group_result)?;
-        let mut inputs = abi::inputs(body, self.vmctx, credit, environment);
-        if let Some(env) = environment {
-            let source = site
-                .captures
-                .ok_or_else(|| internal_error("missing closure environment"))?;
-            if credit.is_some()
-                || env.refs != usize::from(source.refs)
-                || env.scalars != usize::from(source.scalars)
-            {
-                return Err(internal_error("inconsistent direct closure environment"));
-            }
-            let owner = self.load_root(source.receiver)?;
-            let roots = self
-                .builder
-                .ins()
-                .iadd_imm_u(owner, i64::from(heap::HEADER));
-            let scalars = self.builder.ins().iadd_imm_u(roots, (env.refs * 8) as i64);
-            inputs.extend([roots, scalars]);
-        }
-        if credit.is_some() {
-            self.publish_roots(site.pc)?;
-            let roots = self.roots();
-            let top = self
-                .builder
-                .ins()
-                .iadd_imm_s(roots, i64::from(site.args.ref_base) * 8);
-            let root_count = if EXECUTION_CANCELLATION {
-                body.refs.len() + body.outgoing_refs
-            } else {
-                body.refs.len()
-            };
-            self.populate_roots(site, top, root_count, &captures.refs, cancel)?;
-            inputs.extend([top, self.push_child(site)]);
+        let environment = handoff.environment.unwrap_or_default();
+        let captures = if handoff.environment.is_some() {
+            Default::default()
         } else {
-            inputs.extend(captures.refs);
-            self.root_arguments(site.args, &mut inputs)?;
+            self.captures(site.captures)?
+        };
+        let prefix = environment.scalars + captures.scalars.len();
+        let roots = environment.refs + captures.refs.len();
+        let operands = self.arguments(site.args.scalars)?;
+        if roots + usize::from(site.args.roots) != body.ref_count
+            || prefix + operands.len() != body.param_count
+        {
+            return Err(internal_error("inconsistent direct arity"));
         }
-        self.bind_scalars(
-            site,
-            body,
-            implicit.scalars,
-            &captures.scalars,
-            |_, value| {
-                inputs.push(value);
-                Ok(())
-            },
-        )?;
-        if credit.is_none() && body.scalar_receiver {
-            let first = 1 + body.ref_count;
-            inputs[first] = self.pack_scalar(body.slots[0], inputs[first]);
-            inputs[1..=first].rotate_right(1);
-        }
-        if body.group_result.is_some() {
-            inputs.push(self.result_address(site.result));
+        let mut inputs = Vec::new();
+        let mut bases = None;
+        for input in handoff.inputs() {
+            check_cancel(cancel)?;
+            inputs.push(match input {
+                Input::Context => self.vmctx,
+                Input::Credit => credit.expect("admitted frame"),
+                Input::RootBase => {
+                    self.publish_roots(site.pc)?;
+                    let base = self.roots();
+                    let top = self
+                        .builder
+                        .ins()
+                        .iadd_imm_s(base, i64::from(site.args.ref_base) * 8);
+                    self.populate_roots(site, top, body.refs.len(), &captures.refs, cancel)?;
+                    top
+                }
+                Input::Depth => self.push_child(site),
+                Input::CaptureRoots => {
+                    let source = site
+                        .captures
+                        .ok_or_else(|| internal_error("missing closure environment"))?;
+                    if environment.refs != usize::from(source.refs)
+                        || environment.scalars != usize::from(source.scalars)
+                    {
+                        return Err(internal_error("inconsistent closure environment"));
+                    }
+                    let owner = self.load_root(source.receiver)?;
+                    let base = self
+                        .builder
+                        .ins()
+                        .iadd_imm_u(owner, i64::from(heap::HEADER));
+                    bases = Some(base);
+                    base
+                }
+                Input::CaptureScalars => self.builder.ins().iadd_imm_u(
+                    bases.expect("closure prefix"),
+                    (environment.refs * 8) as i64,
+                ),
+                Input::Root(i) => match captures.refs.get(i) {
+                    Some(&word) => word,
+                    None => self.root_input(site.args, (i - roots) as u16)?,
+                },
+                Input::Receiver => self.argument_bits(operands.start)?,
+                Input::Scalar(i) => {
+                    let expected = body.slots[i];
+                    if let Some(&word) = captures.scalars.get(i) {
+                        abi::unpack_scalar(&mut self.builder, expected, word)?
+                    } else {
+                        let (actual, value) = self.argument(operands.start + i - prefix)?;
+                        if actual != expected {
+                            return Err(internal_error("mismatched direct scalar parameter"));
+                        }
+                        value
+                    }
+                }
+                Input::Reply => self.result_address(site.result),
+            });
         }
         Ok(inputs)
-    }
-
-    // Deferred operands name their original definitions. Other arguments
-    // may have been staged before a later expression mutated their source.
-    fn root_arguments(
-        &mut self,
-        args: CallArgs,
-        inputs: &mut Vec<ir::Value>,
-    ) -> Result<(), BackendCompileError> {
-        for index in 0..args.roots {
-            check_cancel(self.cancel)?;
-            inputs.push(self.root_input(args, index)?);
-        }
-        Ok(())
     }
 
     fn push_child(&mut self, site: &DirectCall) -> ir::Value {

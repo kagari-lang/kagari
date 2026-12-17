@@ -8,8 +8,8 @@ mod memory;
 pub(super) mod values;
 
 use self::{flow::Dominance, values::Values};
-use super::{check_cancel, guards::Guards};
-use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
+use super::{check_cancel, guards::Guards, invalid};
+use crate::diagnostic::BackendCompileError;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::{native_call::EXECUTION_CANCELLATION, representation::ValueType},
@@ -23,6 +23,8 @@ pub struct OptConfig {
     /// Retain this many independent ranges, selectors and twice as
     /// many difference limits per control-flow edge.
     pub edge_facts: usize,
+    /// Shared credit for call expansion and positive graph edits.
+    /// Count at least the added instructions and join inputs.
     pub growth: usize,
     pub inline_depth: usize,
     pub analysis_steps: usize,
@@ -56,7 +58,7 @@ impl Poll {
             JitInstruction::Call(call) => call.pc as usize,
             JitInstruction::Direct(call) => call.pc,
             JitInstruction::Dispatch(group) => group.call.pc as usize,
-            JitInstruction::Poll { pc } => *pc,
+            JitInstruction::Poll { pc } | JitInstruction::Primitive { pc, .. } => *pc,
             _ => return None,
         }))
     }
@@ -68,6 +70,7 @@ impl Poll {
                 ..
             } => Some(Self::Jump(pc)),
             ScalarTerminator::ForLoop { pc, .. } => Some(Self::Taken(pc as usize)),
+            ScalarTerminator::NativeFailure { pc, .. } => Some(Self::Call(pc)),
             _ => None,
         }
     }
@@ -189,15 +192,6 @@ fn exhausted() -> BackendCompileError {
     BackendCompileError::unsupported("native SSA work budget exhausted")
 }
 
-fn invalid(message: impl Into<String>) -> BackendCompileError {
-    BackendCompileError {
-        diagnostics: vec![BackendDiagnostic {
-            kind: BackendDiagnosticKind::InvalidInput,
-            message: message.into(),
-        }],
-    }
-}
-
 /// Estimate the owned snapshot, including variable-length operands. Shared
 /// declaration types, layout tables and recovery maps are borrowed through Arc.
 fn footprint(body: &JitBody) -> (usize, usize) {
@@ -299,9 +293,7 @@ impl<'a> Graph<'a> {
                     || body.blocks.iter().flat_map(|b| &b.instructions).any(|op| {
                         matches!(
                             op,
-                            JitInstruction::FrameFits { .. }
-                                | JitInstruction::ReleaseWindow
-                                | JitInstruction::Poll { .. }
+                            JitInstruction::FrameFits { .. } | JitInstruction::ReleaseWindow
                         )
                     })
                 {

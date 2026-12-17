@@ -36,8 +36,8 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         Home::Scalar,
-        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap, JitVmCtx,
-        NativeSsa, PollSite, ScalarTerminator,
+        JitBlock, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, JitTrap, JitTrapOrigin,
+        JitVmCtx, NativeSsa, PollSite, ScalarTerminator,
         working::{InlineScope, WorkingSet},
     },
     native_import::{NativeImport, binding_id},
@@ -64,12 +64,12 @@ use crate::{
     native::binding::{NativeBindings, NativeFault, NativeFn, NativeRef, Script, typed},
     vm::{
         Argument, Fault, Returned, RuntimeLimits, Value, Vm,
+        call::Reply,
         debug::DebugTarget,
         driver::{
             DriveStatus,
             join::{ColdJoin, JoinValue},
         },
-        jit::Reply,
         native::NativeCtx,
     },
 };
@@ -226,11 +226,7 @@ fn link(
     stack_bytes: usize,
     cancel: &CancellationToken,
 ) -> StagedProgram {
-    let jit = JitPreparationConfig {
-        queue: None,
-        backend: Some(Arc::new(ScalarShim::new(target, stack_bytes))),
-        require_entry: false,
-    };
+    let jit = JitPreparationConfig::eager(Arc::new(ScalarShim::new(target, stack_bytes)), false);
     StagedProgram::link_initial(verify(draft), bindings, &jit, cancel).unwrap()
 }
 
@@ -663,7 +659,7 @@ fn native_scalar_return_records_its_pc_without_checking_cancellation() {
 
 struct LoopFault {
     pc: usize,
-    interrupt: Option<(CancellationToken, usize)>,
+    interrupt: Option<(CancellationToken, usize, u64)>,
 }
 
 struct ForLoopFaultShim {
@@ -674,7 +670,7 @@ struct ForLoopFaultShim {
 }
 
 // SAFETY: This probe is installed only for the verified counted fixture and
-// invoked only for its two first-iteration failures, neither of which writes a result.
+// invoked only for first-iteration failures, none of which write a result.
 unsafe impl JitPreparation for ForLoopFaultShim {
     fn prepare(
         &self,
@@ -717,7 +713,7 @@ unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *
         return JIT_STATUS_INVALID_RUNTIME;
     };
     // SAFETY: Admission supplies the live context and two readable scalar arguments.
-    let (ctx, [index, limit]) = unsafe { (&*ctx, args.cast::<[u64; 2]>().read()) };
+    let (ctx, [index, limit]) = unsafe { (&mut *ctx, args.cast::<[u64; 2]>().read()) };
 
     // The first accumulation (0 + index) cannot overflow. The step can.
     let Some(next) = (index as i32).checked_add(1) else {
@@ -727,11 +723,17 @@ unsafe extern "C" fn first_loop_fault(ctx: *mut JitVmCtx, args: *const u64, _: *
     };
     if EXECUTION_CANCELLATION
         && next < limit as i32
-        && let Some((cancel, site)) = interrupt
+        && let Some((cancel, site, origin)) = interrupt
     {
         cancel.cancel();
         // SAFETY: The shim supplied the checked edge and its actual caller.
         let status = unsafe { (ctx.poll)(ctx.runtime, site) };
+        if site & PollSite::UNFRAMED != 0 {
+            if JitTrap::from_status(status) != Some((JitTrap::CancelledBackEdge, pc)) {
+                return JIT_STATUS_INVALID_RUNTIME;
+            }
+            ctx.trap_origin = origin;
+        }
         if status != JIT_STATUS_OK {
             return status;
         }
@@ -777,16 +779,15 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
     let edge_span = span(product.for_loop_back_edge_origin(target, pc).unwrap());
     assert_ne!(step_span, edge_span);
 
-    let jit = JitPreparationConfig {
-        queue: None,
-        backend: Some(Arc::new(ForLoopFaultShim {
+    let jit = JitPreparationConfig::eager(
+        Arc::new(ForLoopFaultShim {
             target,
             parent,
             call,
             pc,
-        })),
-        require_entry: false,
-    };
+        }),
+        false,
+    );
     let staged = StagedProgram::link_initial(
         product,
         Bindings {
@@ -809,6 +810,9 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
             call,
             inputs: None,
             operands: 0,
+            definitions: 0,
+            roots: 0,
+            arguments: Default::default(),
         }],
         ..Default::default()
     };
@@ -817,7 +821,8 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
         .unwrap();
     for (entry, args, site, expected_span) in [
         (entry, [1, 30], Some(edge), edge_span.clone()),
-        (outer, [1, 30], Some(nested), edge_span),
+        (outer, [1, 30], Some(nested), edge_span.clone()),
+        (outer, [1, 30], Some(edge | PollSite::UNFRAMED), edge_span),
         (entry, [i32::MAX as u64; 2], None, step_span),
     ] {
         let at_back_edge = site.is_some();
@@ -830,7 +835,13 @@ fn jit_fused_loop_faults_keep_the_step_and_back_edge_source_origins_distinct() {
         LOOP_FAULT.with(|slot| {
             slot.set(Some(LoopFault {
                 pc,
-                interrupt: site.map(|raw| (cancel.clone(), raw)),
+                interrupt: site.map(|raw| {
+                    (
+                        cancel.clone(),
+                        raw,
+                        JitTrapOrigin::encode(target.index(), call).unwrap(),
+                    )
+                }),
             }))
         });
         let result = vm.run(entry, &args.map(Argument::Scalar), &cancel);
@@ -1089,11 +1100,7 @@ fn observed_branches_interpret_and_resumed_branches_enter_only_new_sync_frames()
     )
     .unwrap();
     let (identity, _) = function(&verified, "identity");
-    let jit = JitPreparationConfig {
-        queue: None,
-        backend: Some(Arc::new(BranchIdentityShim(identity))),
-        require_entry: false,
-    };
+    let jit = JitPreparationConfig::eager(Arc::new(BranchIdentityShim(identity)), false);
     let staged = StagedProgram::link_initial(
         verified,
         Bindings {

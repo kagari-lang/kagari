@@ -70,9 +70,13 @@ impl CallFrame {
         };
         let start = self.ref_base as usize;
         let values = body.values.as_deref().filter(|_| !self.native_window());
-        let output = values
-            .and_then(|_| body.access(self.pc))
-            .and_then(|op| op.output);
+        let output = if self.native_window() {
+            body.native_output(self.pc).map(|home| home.logical)
+        } else {
+            values
+                .and_then(|_| body.access(self.pc))
+                .and_then(|op| op.output)
+        };
         for (chunk, live) in roots.masks(point).enumerate() {
             let base = chunk * 64;
             for bit in 0..(roots.locals - base).min(64) {

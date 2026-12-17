@@ -1,18 +1,18 @@
 //! Offline LLVM lowering of independently verified Compact SSA.
 mod function;
-mod numeric;
-mod plan;
 pub mod win64;
 
 use function::Function;
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::{
-    compact::check_cancel,
-    compact::graph::{Binding, Graph, OptConfig},
+    compact::{
+        check_cancel,
+        graph::{Binding, Graph, OptConfig},
+        physical::call::Schedule,
+    },
     diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind},
 };
 use kagari_exec::{jit::JitBody, native_bundle::TARGET};
-use plan::{Convention, Plan};
 
 /// Coverage policy for projected operations outside LLVM lowering.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -69,19 +69,28 @@ target triple = "{TARGET}"
     );
     let mut selected = vec![false; bodies.len()];
     let mut floats = false;
-    let mut plan = Plan::new(&graph, cancel)?;
-    while let Some((index, convention, guards)) = plan.next() {
+    let plan = Schedule::derive(&graph, cancel)?;
+    let mut cores = vec![None; bodies.len()];
+    for index in plan.order {
         check_cancel(cancel)?;
-        if bodies[index].is_some() {
+        if let Some(body) = &bodies[index] {
+            let prepared = &plan.functions[index];
+            let selection = prepared.offline(body, &cores);
+            let core = selection.core;
             let wire = u32::try_from(index).map_err(|_| invalid("function index exceeds u32"))?;
             let start = ir.len();
-            match Function::emit(&mut ir, wire, &graph, convention, guards, cancel) {
+            match Function::emit(
+                &mut ir,
+                wire,
+                &graph,
+                selection,
+                &prepared.summary.guards,
+                cancel,
+            ) {
                 Ok(uses_fp) => {
                     floats |= uses_fp;
                     selected[index] = true;
-                    if convention == Convention::Core {
-                        plan.emitted_core(index, cancel)?;
-                    }
+                    cores[index] = core;
                 }
                 Err(error) if unsupported == Unsupported::Interpret && error.is_unsupported() => {
                     ir.truncate(start);

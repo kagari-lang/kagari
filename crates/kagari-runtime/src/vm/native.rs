@@ -53,7 +53,7 @@ use crate::{
 use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
     backtrace::ErrorTrace,
-    call::CallHandoff,
+    call::{CallHandoff, Reply},
     check_execution_cancel,
     driver::TaskOrigin,
     dto::{
@@ -70,20 +70,19 @@ impl Registers<'_> {
         result: ResultSlot,
         returned: Returned,
         cancel: &CancellationToken,
-    ) -> Result<(), Fault> {
+    ) -> Result<Reply, Fault> {
         match (result, returned) {
             (ResultSlot::Unit, Returned::Unit) => {}
             (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
                 self.scalars[dst as usize] = bits;
             }
             (ResultSlot::Ref(dst), Returned::Ref(slot)) => {
-                self.refs[dst as usize] = slot;
-                // Publication is non-allocating; only check cancellation here.
                 check_execution_cancel(cancel)?;
+                self.refs[dst as usize] = slot;
             }
             _ => unreachable!("link proved the adapter result carrier"),
         }
-        Ok(())
+        Ok(Reply::Value(returned))
     }
 }
 
@@ -574,6 +573,7 @@ impl Execution<'_> {
         let result = instruction.direct_result().expect("verified Native result");
         let handoff = CallHandoff::new(body, frame, [instruction.a(), instruction.b()]);
         self.call_linked_native(frame, result, linked, handoff)
+            .map(drop)
     }
 
     #[inline]
@@ -583,12 +583,18 @@ impl Execution<'_> {
         result: ResultSlot,
         linked: &PreparedNativeCall,
         handoff: CallHandoff,
-    ) -> Result<(), Fault> {
+    ) -> Result<Reply, Fault> {
         self.invoke_native(
             linked,
             handoff.argument_bases(),
             Some(handoff),
             |execution, returned| {
+                if frame.native_window()
+                    && let Some(home) = execution.body(frame).native_output(frame.pc)
+                {
+                    execution.check_cancel()?;
+                    return execution.commit_managed(frame, home, result, returned);
+                }
                 execution.scratch.registers(frame).publish_native_return(
                     result,
                     returned,

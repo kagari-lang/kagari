@@ -159,6 +159,22 @@ working roots cannot survive a collecting operation. An absent target,
 an unlinked object or an admission miss uses the original Runtime
 operation. Reconstruct deferred inputs in verified order.
 
+Each [inline scope](../../crates/kagari-exec/src/jit/working.rs)
+keeps its original body, definition and root offsets, and the
+caller’s scalar argument snapshot. Explicit scalar formals can
+share a definition. Local component declarations remain in the
+original body and map to distinct fresh definitions in each copy.
+Check the map before publishing the edited graph.
+
+After graph edits the [shared physical layer](../../crates/kagari-codegen/src/compact/physical.rs)
+decomposes the surviving enum, indexed and checked numeric operations.
+Emitters translate the primitives at the recorded word, including any
+recovery edge. The [schedule](../../crates/kagari-codegen/src/compact/physical/call.rs)
+selects frame exposure, argument order and reply encoding before
+machine location assignment. The external C entry and one internal
+handoff cover machine calls. Each target owns its physical convention.
+Only compatible bindings within that producer may exchange code pointers.
+
 Managed access candidates describe the 64-bit little-endian heap
 encoding. Verification classifies enum payloads from admitted types
 independently of the machine doing the verification. The executing
@@ -222,9 +238,13 @@ manifest and trusted dynamic library. See [JIT](jit.md) and [AOT](aot.md).
 ## Current Cranelift subset
 
 JIT and AOT handle eligible synchronous bodies with Compact control flow,
-including multiple returns, back edges and switch tables. It preserves
-the executable's width-exact arithmetic policy, shifts and conversions. Floating remainder uses
-an ABI leaf helper. The JIT can substitute [admitted calls](jit.md#runtime-abi-and-safepoints).
+including multiple returns, back edges and switch tables. Both preserve
+the executable's width-exact arithmetic policy, shifts and conversions.
+The [physical emitter](../../crates/kagari-codegen/src/compact/physical.rs)
+distinguishes ordinary SSA operands from raw bit transfers. CLIF keeps
+float values in their typed registers across arithmetic. Packing,
+unpacking and memory transfers preserve their IEEE bits. Floating
+remainder uses an ABI leaf helper. The JIT can substitute [admitted calls](jit.md#runtime-abi-and-safepoints).
 Eligible direct calls and checked generated callbacks can also link to a body in the same immutable
 JIT image, subject to [frame and root publication](../architecture/runtime/calls.md#same-image-machine-calls).
 Runtime specializes sealed primitives only after authenticating and

@@ -19,8 +19,8 @@ use crate::{
     heap::{GcHeap, GcSlot},
     vm::{
         Argument, Returned, RuntimeLimits, Vm,
-        call::ScriptCall,
-        jit::{Reply, invoke_effect_for_test, invoke_poll_for_test},
+        call::{Reply, ScriptCall},
+        jit::{invoke_effect_for_test, invoke_poll_for_test},
         native::guard::GuardOperation::{Leave, Probe},
         tests::{assert_idle, interpolation::root_string, parameter},
     },
@@ -327,7 +327,7 @@ fn jit_root_windows_survive_effect_and_internal_reference_return() {
         assert_eq!(body.word_pc(completed.pc), callee_return);
         assert!(matches!(
             execution.return_to_caller(completed, returned).unwrap(),
-            Returned::Ref(slot) if slot == array
+            Reply::Value(Returned::Ref(slot)) if slot == array
         ));
         let resumed = *execution.scratch.frames.last().unwrap();
         assert_eq!(execution.body(resumed).word_pc(resumed.pc), return_pc);

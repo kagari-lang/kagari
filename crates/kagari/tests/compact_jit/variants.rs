@@ -1,16 +1,19 @@
-//! Immediate, direct and propagated variants across native call boundaries.
+//! Scalar components and managed variants across native call boundaries.
 use super::{
     MIXED, MIXED_URI, compile, counted_entries, function_ref, instructions, link_jit, opcode_pc,
 };
 use kagari::engine::{
     core_engine,
-    source::{SourceSession, export},
+    source::{ArtifactOptions, SourceSession, export},
     with_jit,
 };
-use kagari_base::cancellation::CancellationToken;
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{artifact::CompactArtifact, native::jit, word::Opcode};
-use kagari_codegen::compact::{effects, graph::Graph};
-use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
+use kagari_codegen::compact::graph::{Binding, EditCost, Graph, OptConfig};
+use kagari_exec::{
+    jit::{ConstructorKind, EnumOp, Home, JitInstruction},
+    layout::transport::GroupLayout,
+};
 use kagari_runtime::{
     compact::{ArrayRoot, Program, RuntimeLimits},
     error::RuntimeErrorKind,
@@ -200,10 +203,7 @@ fn check_buffer_elements(
     let before = actor.jit_entries();
     assert!(actor.call_method(&flags, &fill, (true, 1)).unwrap());
     if jit {
-        assert_eq!(
-            actor.jit_entries() - before,
-            if EXECUTION_CANCELLATION { 2 } else { 1 }
-        );
+        assert_eq!(actor.jit_entries() - before, 1);
     }
     let miss = actor.call_method(&flags, &fill, (false, 3)).unwrap_err();
     assert_eq!(miss.kind(), RuntimeErrorKind::ScriptTrap);
@@ -221,6 +221,17 @@ fn check_buffer_elements(
         actor.call(shrink, (1,)).unwrap_err().kind(),
         RuntimeErrorKind::IndexOutOfBounds
     );
+
+    // A move across both indexed storage formats must preserve every
+    // bit, including the sign of zero and the payload of a quiet NaN.
+    let copy = program.bind::<(f32, u64), f32>("copy_sample").unwrap();
+    let before = actor.jit_entries();
+    for value in [-0.0f32, f32::from_bits(0x7fc0_5381)] {
+        let result = actor.call(copy, (value, 1)).unwrap();
+        assert_eq!(result.to_bits(), value.to_bits());
+    }
+    assert_eq!(actor.call(copy, (3.0, 0)).unwrap().to_bits(), 0);
+    assert_eq!(actor.jit_entries() - before, if jit { 3 } else { 0 });
 
     // Six four-byte codes and the header fit one 32-byte slot. The
     // payload interval sits between two distinct empty variants.
@@ -323,27 +334,10 @@ fn enum_slots_preserve_the_sign_bit_and_an_array_between_two_empty_variants() {
 }
 
 #[test]
-fn returned_variants_keep_checked_effects_before_selecting_the_caller_edge() {
+fn enum_returns_keep_checked_effects_before_selecting_the_caller_edge() {
     let cancel = CancellationToken::default();
     let product = compile(MIXED_URI, MIXED, &cancel);
-    let call = opcode_pc(&product, "choose_number", Opcode::CallDirect);
     let divide = opcode_pc(&product, "picked", Opcode::NumericBinary);
-    {
-        let image = jit::project_image(&product, &cancel).unwrap();
-        let graph = Graph::new(&image, Default::default(), &cancel).unwrap();
-        let summaries = effects::summarize(&graph, &cancel).unwrap().bodies;
-        let facts = |name| &summaries[function_ref(&product, name).index()];
-        assert_eq!(
-            facts("choose_number")
-                .guards
-                .variant_branch(call)
-                .map(|test| test.tag),
-            Some(0)
-        );
-        assert_eq!(facts("picked").returned_variants.len(), 2);
-        assert!(facts("opaque").returned_variants.is_empty());
-    }
-
     let program = link_jit(product, &cancel);
     let make = program.bind::<(i32,), ArrayRoot<i32>>("make").unwrap();
     let read = program.bind::<(ArrayRoot<i32>,), i32>("read").unwrap();
@@ -377,4 +371,133 @@ fn returned_variants_keep_checked_effects_before_selecting_the_caller_edge() {
         i64::from(u32::MAX)
     );
     assert_eq!(actor.call(forward, (u32::MAX, false)).unwrap(), -1);
+}
+
+#[test]
+fn repeated_inline_scopes_keep_distinct_tuple_lanes_and_eliminate_private_storage() {
+    let source = include_str!("../fixtures/embedding/jit/inline-components.kgr");
+    let cancel = CancellationToken::default();
+    // Keep MIR projections in the Compact input so only the shared
+    // post-verification passes can eliminate the managed constructor.
+    let checked = SourceSession::core(None, &cancel)
+        .unwrap()
+        .compile_source(SourceFile::new("memory:///inline-components.kgr", source))
+        .unwrap();
+    let artifact = export(
+        &checked,
+        ArtifactOptions {
+            lowering: Default::default(),
+            retain_source: false,
+        },
+    )
+    .unwrap();
+    let bytes = artifact.to_bytes(&cancel).unwrap();
+    let (product, _) = artifact.into_parts();
+    let caller = function_ref(&product, "total").index();
+    let child = function_ref(&product, "component").index();
+    let (_, image) = product
+        .prepare_for_link(
+            false,
+            &Default::default(),
+            true,
+            &Default::default(),
+            &cancel,
+            |product| Ok::<_, Cancelled>(jit::project_image(product, &cancel).unwrap()),
+        )
+        .unwrap();
+    let original = image[child].as_ref().unwrap();
+    assert!(image[caller].as_ref().unwrap().ssa.applications.is_none());
+    let pair = original
+        .ssa
+        .applications
+        .as_ref()
+        .unwrap()
+        .groups
+        .iter()
+        .find(|g| matches!(g.layout, GroupLayout::Tuple(_)))
+        .unwrap();
+    let lanes = original
+        .ssa
+        .homes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, home)| {
+            matches!(home, Home::Scalar(n) if *n == pair.first || *n == pair.first + 1)
+                .then_some(id as u32)
+        })
+        .collect::<Vec<_>>();
+    assert!(lanes.len() >= 2);
+    // Four scalars exceed the native handoff bound. This constructor
+    // must reach escape analysis through the ordinary managed projection.
+    let mut instructions = original.blocks.iter().flat_map(|b| &b.instructions);
+    assert!(instructions.any(|op| {
+        matches!(op, JitInstruction::Construct(site)
+            if site.kind == ConstructorKind::Tuple && site.args.scalars.count == 4)
+    }));
+    // Give both unoptimized copies room here. Runtime below uses its
+    // normal budget, so residual calls still have to scalarize locally.
+    let limits = OptConfig {
+        growth: 2048,
+        ..Default::default()
+    };
+    let mut graph = Graph::optimized(&image, limits, Binding::Current, &cancel).unwrap();
+    let body = graph.bodies()[caller].as_ref().unwrap();
+    let scopes = body
+        .ssa
+        .working
+        .scopes
+        .iter()
+        .filter(|s| s.target == child)
+        .collect::<Vec<_>>();
+    let [first, second] = scopes.as_slice() else {
+        panic!("missing expansions {scopes:?}")
+    };
+    for id in lanes {
+        let a = first.definition(id, &body.ssa.operands).unwrap();
+        let b = second.definition(id, &body.ssa.operands).unwrap();
+        assert_ne!(a, b);
+        for local in [a, b] {
+            assert_eq!(body.value_type(local), original.value_type(id));
+        }
+    }
+    // Both tag and payload are u64. Their roles are still distinct.
+    let err = graph
+        .edit(caller, EditCost::default(), &cancel, |candidate, _| {
+            let replaced = candidate
+                .blocks
+                .iter_mut()
+                .flat_map(|b| &mut b.instructions)
+                .find_map(|op| {
+                    let JitInstruction::Enum {
+                        operation:
+                            EnumOp::PairPayload {
+                                receiver, payload, ..
+                            },
+                        ..
+                    } = op
+                    else {
+                        return None;
+                    };
+                    *payload = *receiver;
+                    Some(())
+                });
+            assert!(replaced.is_some());
+        })
+        .unwrap_err();
+    assert!(err.diagnostics[0].message.contains("origin"));
+    let (product, sources) = CompactArtifact::from_bytes(&bytes, &cancel)
+        .unwrap()
+        .into_parts();
+    assert!(sources.is_none());
+    let program = link_jit(product, &cancel);
+    let total = program.bind::<(u64, u64), u64>("total").unwrap();
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: 0,
+        ..Default::default()
+    });
+    actor.start_backend_observation();
+    // 19 + 2 * 27. Reversing the pair fields would give 69.
+    assert_eq!(actor.call(total, (3, 7)).unwrap(), 73);
+    let counts = actor.take_backend_observation().unwrap();
+    assert_eq!((counts.jit, counts.interpreted), (1, 0));
 }

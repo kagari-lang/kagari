@@ -139,7 +139,9 @@ impl<'a> Layouts<'a> {
                 (dst, ConstructorKind::ScalarArray, true)
             }
             (Opcode::MakeTuple, Operands::MakeTuple { dst, .. }) => {
-                (dst, ConstructorKind::Tuple, true)
+                // Tuples keep the individual loans of their elements.
+                // Like VM construction, they impose no storage check.
+                (dst, ConstructorKind::Tuple, false)
             }
             _ => return None,
         };

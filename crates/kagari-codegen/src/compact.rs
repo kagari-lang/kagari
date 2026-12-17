@@ -3,11 +3,21 @@ pub mod column;
 pub mod effects;
 pub mod graph;
 pub mod guards;
+pub mod physical;
 pub mod repetition;
 
-use crate::diagnostic::BackendCompileError;
+use crate::diagnostic::{BackendCompileError, BackendDiagnostic, BackendDiagnosticKind};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{JitBody, JitImage};
+
+fn invalid(message: impl Into<String>) -> BackendCompileError {
+    BackendCompileError {
+        diagnostics: vec![BackendDiagnostic {
+            kind: BackendDiagnosticKind::InvalidInput,
+            message: message.into(),
+        }],
+    }
+}
 
 /// Abort the whole native compilation on cancellation, including offline emission.
 pub fn check_cancel(cancel: &CancellationToken) -> Result<(), BackendCompileError> {
@@ -61,8 +71,8 @@ pub unsafe trait CompactJitCompiler {
 /// place of the call. Valid only for this compilation and binding.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum FrameExposure {
-    /// Only the machine frame is live. A terminal native trap carries
-    /// its own origin. References can live in registers. No polls,
+    /// Only the machine frame is live. A terminal trap or cancellation
+    /// carries its own origin. References can live in registers. No
     /// recoverable misses or stateful transfers are possible. A direct
     /// heap write commits in order even if a later operation traps.
     Never,

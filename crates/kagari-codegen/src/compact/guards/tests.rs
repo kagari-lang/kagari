@@ -3,7 +3,7 @@ use kagari_exec::{
     heap::ArrayKind,
     jit::{
         BlockParams, CallArgs, InstalledOp, Intrinsic, JitBlock, JitSlot, Join, JumpKind,
-        NativeSsa, ScalarSnapshot, Transfer,
+        NativeSsa, ScalarCondition, ScalarSnapshot, TagStorage, Transfer,
     },
     layout::storage::{ArrayStorage, PackedEnum},
     numeric_exec::payload::comparison::{Comparison, ComparisonDomain},

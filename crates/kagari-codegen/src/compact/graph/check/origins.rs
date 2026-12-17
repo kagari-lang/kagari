@@ -1,12 +1,14 @@
 //! Compare edited effects to the immutable projection. An operation owns
 //! both its recovery site and its typed inputs, even for a sparse callee.
-use super::{Op, Result, Term, Ty, Values, invalid, terminal, ty};
-use crate::compact::graph::{Budget, Poll, check_cancel, inline::splice::relocate, origin};
+use super::{Op, Result, Term, Ty, Values, declarations, invalid, terminal, ty};
+use crate::compact::graph::{
+    Budget, Poll, check_cancel, inline::splice::relocate, origin, values::snapshot,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::jit::{
-    CallTarget, FieldShape, JitBody, JitCapacity, JitSlot, Transfer,
+    CallTarget, FieldShape, Home, JitBody, JitCapacity, JitSlot, Transfer,
     rename::{self, Rename},
-    working::WorkingSet,
+    working::{InlineScope, WorkingSet},
 };
 use kagari_exec::{abi::representation::ValueType, decode_limits::MAX_INSTRUCTIONS};
 use std::{
@@ -140,6 +142,48 @@ fn cycles(body: &JitBody, cancel: &CancellationToken) -> Result<()> {
     Ok(())
 }
 
+/// A child declaration still names its component lanes after the caller
+/// stops using the child's physical banks. Explicit scalar inputs can
+/// alias, but each new definition and each logical root has a private home.
+fn instance(
+    body: &JitBody,
+    child: &JitBody,
+    scope: InlineScope,
+    budget: &mut Budget,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    let Some(layouts) = &child.ssa.applications else {
+        return Ok(());
+    };
+    budget.spend(child.ssa.homes.len() + layouts.groups.len(), 0)?;
+    declarations(child, cancel)?;
+    let first = usize::from(scope.roots);
+    if body.ssa.working.roots.get(first..first + child.refs.len()) != Some(&child.refs)
+        || child.param_count
+            != usize::from(scope.arguments.count)
+                + scope.inputs.map_or(0, |i| usize::from(i.scalars))
+    {
+        return Err(invalid("SSA inline component declarations"));
+    }
+    for (id, &home) in child.ssa.homes.iter().enumerate() {
+        let actual = scope
+            .definition(id as u32, &body.ssa.operands)
+            .ok_or_else(|| invalid("missing SSA inline definition"))?;
+        let mapped = body.ssa.homes.get(actual as usize);
+        let same_home = match home {
+            Home::Scalar(_) => id < child.param_count || matches!(mapped, Some(Home::Value(_))),
+            Home::Root(r) => {
+                matches!(mapped, Some(Home::Local(slot)) if Some(*slot) == scope.roots.checked_add(r))
+            }
+            _ => false,
+        };
+        if !same_home || ty(body, actual)? != ty(child, id as u32)? {
+            return Err(invalid("SSA inline component type or lane"));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn verify(
     body: &JitBody,
     input: &[Option<JitBody>],
@@ -207,6 +251,13 @@ pub(super) fn verify(
                 .get(&scope.call)
                 .into_iter()
                 .flatten()
+                .filter(|(_, op)| {
+                    snapshot(op).is_some_and(|args| {
+                        let first = work.scope(scope.call).map_or(0, |parent| parent.operands);
+                        args.scalars.first.checked_add(first) == Some(scope.arguments.first)
+                            && args.scalars.count == scope.arguments.count
+                    })
+                })
                 .any(|&(_, op)| match op {
                     Op::Direct(site) => {
                         site.target == scope.target
@@ -235,10 +286,12 @@ pub(super) fn verify(
             if !valid {
                 return Err(invalid("invalid SSA inline binding"));
             }
-            input
+            let child = input
                 .get(scope.target)
                 .and_then(Option::as_ref)
-                .ok_or_else(|| invalid("missing SSA inline target"))?
+                .ok_or_else(|| invalid("missing SSA inline target"))?;
+            instance(body, child, scope, budget, cancel)?;
+            child
         };
         let region = number
             .checked_sub(1)
@@ -269,7 +322,7 @@ pub(super) fn verify(
                 polls.push(match poll {
                     Poll::Taken(pc) => Poll::Taken(base + pc),
                     Poll::Jump(pc) => Poll::Jump(base + pc),
-                    Poll::Call(_) => unreachable!(),
+                    Poll::Call(pc) => Poll::Call(base + pc),
                 });
             }
             if let Some(pc) = terminal(&block.terminator) {
@@ -307,7 +360,11 @@ pub(super) fn verify(
                 continue;
             }
             if let Op::Poll { .. } = op {
-                if !entries.contains_key(&pc) {
+                if !entries.contains_key(&pc)
+                    && !ops.get(&pc).is_some_and(|list| {
+                        list.iter().any(|(_, op)| matches!(op, Op::Poll { .. }))
+                    })
+                {
                     return Err(invalid("unbound SSA call poll"));
                 }
                 continue;
@@ -351,14 +408,25 @@ pub(super) fn verify(
                 if let Some(scope) = work.scope(pc) {
                     relocate(&mut expected, pc - WorkingSet::word(pc), scope.operands);
                 }
-                if expected == key
-                    && same_types(
-                        body,
-                        actual,
-                        source,
-                        &Values::instruction(original, source, budget)?,
-                    )?
+                let original = Values::instruction(original, source, budget)?;
+                // A matching integer type cannot distinguish an enum tag
+                // from a payload of the same width.
+                if matches!(op, Op::Enum { .. })
+                    && let Some(scope) = work.scope(pc)
+                    && !original
+                        .reads
+                        .iter()
+                        .chain(&original.writes)
+                        .map(|&(id, _)| scope.definition(id, &body.ssa.operands))
+                        .eq(actual
+                            .reads
+                            .iter()
+                            .chain(&actual.writes)
+                            .map(|&(id, _)| Some(id)))
                 {
+                    continue;
+                }
+                if expected == key && same_types(body, actual, source, &original)? {
                     matched = true;
                     break;
                 }

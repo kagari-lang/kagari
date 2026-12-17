@@ -312,7 +312,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
         base.instructions,
         [JitInstruction::Construct(Constructor {
             pc: 23,
-            requires_host_check: true,
+            requires_host_check: false,
             dst: tuple,
             kind: ConstructorKind::Tuple,
             args: CallArgs {

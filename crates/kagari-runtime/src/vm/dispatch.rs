@@ -323,6 +323,9 @@ impl Execution<'_> {
                         scalars!(instruction.c()) = scalars!(instruction.index());
                     }
                     Dispatch::RangeOpenSigned | Dispatch::RangeOpenUnsigned => {
+                        poll!({
+                            self.publish_pc(pc);
+                        });
                         let cursor = instruction.a();
                         let first = scalars!(instruction.b());
                         let limit = scalars!(instruction.c());

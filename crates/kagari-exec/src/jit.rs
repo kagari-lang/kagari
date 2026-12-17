@@ -428,7 +428,8 @@ pub enum JitInstruction {
         dst: u32,
         need: u64,
     },
-    /// A script call removed from the working graph still polls before entry.
+    /// A displaced call or a finite operation with explicit entry and
+    /// exit checks retains its original word through working graph edits.
     Poll {
         pc: usize,
     },
@@ -1234,6 +1235,10 @@ pub enum JitTrap {
     ArrayIndexOutOfBounds,
     /// The installed adapter at this word owns the failure message.
     NativeFailure,
+    /// A cold poll returns the exact word when there is no physical
+    /// frame. The parent attaches the adopted body and caller word.
+    Cancelled,
+    CancelledBackEdge,
 }
 
 impl JitTrap {
@@ -1261,6 +1266,8 @@ impl JitTrap {
             4 => Self::Trap,
             5 => Self::ArrayIndexOutOfBounds,
             6 => Self::NativeFailure,
+            7 => Self::Cancelled,
+            8 => Self::CancelledBackEdge,
             _ => return None,
         };
         let pc = (raw & Self::PC_MASK) as usize;
@@ -1465,6 +1472,7 @@ pub struct JitVmCtx {
     pub cancel_flag: *const AtomicBool,
     /// Checks cancellation at a call or taken back edge without collecting.
     /// Success leaves the activation, pending calls and both banks untouched.
+    /// An unframed failure relays a terminal status to the nearest frame.
     pub poll: unsafe extern "C" fn(*mut c_void, usize) -> i32,
     pub call: JitCallFn,
     pub effect: JitEffectFn,

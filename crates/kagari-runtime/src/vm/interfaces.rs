@@ -1,6 +1,6 @@
 mod reflection;
 
-use kagari_bytecode::word::{ResultSlot, read::PreparedInstruction};
+use kagari_bytecode::word::read::PreparedInstruction;
 use kagari_exec::abi::representation::SlotBank;
 
 use crate::{
@@ -11,14 +11,14 @@ use crate::{
 
 use super::{
     CallFrame, Execution, Fault,
-    call::{CallPrefix, ScriptCall},
+    call::{CallPrefix, Reply, ScriptCall},
 };
 
 pub(super) enum InterfaceDispatch {
     /// Continue in the active interpreter after substitution or frame setup.
     InBatch,
     Script,
-    CompletedNative(ResultSlot),
+    CompletedNative(Reply),
 }
 
 #[derive(Clone, Copy)]
@@ -188,8 +188,9 @@ impl Execution<'_> {
                     linked.argument_counts,
                     self.limits,
                 )?;
-                self.call_linked_native(caller, result, linked, handoff)?;
-                return Ok(InterfaceDispatch::CompletedNative(result));
+                return self
+                    .call_linked_native(caller, result, linked, handoff)
+                    .map(InterfaceDispatch::CompletedNative);
             }
         };
         let body = image.code.body(index).expect("linked interface target");

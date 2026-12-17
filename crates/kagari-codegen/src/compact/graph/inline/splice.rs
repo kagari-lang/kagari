@@ -276,6 +276,9 @@ pub(super) fn apply(
         target: site.target,
         call: site.pc,
         operands: first,
+        definitions: u32::try_from(body.ssa.homes.len()).ok()?,
+        roots: u16::try_from(body.ssa.working.roots.len()).ok()?,
+        arguments: site.args.scalars,
         inputs,
     });
     let block = &mut body.blocks[from];

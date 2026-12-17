@@ -33,10 +33,7 @@ use crate::{
 };
 use kagari_base::{cancellation::CancellationToken, identity::DefinitionKind};
 use kagari_exec::{
-    abi::{
-        native_call::EXECUTION_CANCELLATION,
-        representation::{SlotBank, ValueType, builtin_representation},
-    },
+    abi::representation::{SlotBank, ValueType, builtin_representation},
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
@@ -68,15 +65,13 @@ pub fn project_image(
     check(cancel)?;
     let functions = &program.program().functions;
     let mut targets = Targets::default();
-    if !EXECUTION_CANCELLATION {
-        for (id, f) in functions.iter().enumerate() {
-            check(cancel)?;
-            if !f.is_async && program.closure_entry(FunctionRef::new(id)).is_some() {
-                let signature = (f.signature.params.as_slice(), &f.signature.result);
-                let group = targets.closures.entry(signature).or_default();
-                if group.len() <= DISPATCH_LIMIT {
-                    group.push(id as u32);
-                }
+    for (id, f) in functions.iter().enumerate() {
+        check(cancel)?;
+        if !f.is_async && program.closure_entry(FunctionRef::new(id)).is_some() {
+            let signature = (f.signature.params.as_slice(), &f.signature.result);
+            let group = targets.closures.entry(signature).or_default();
+            if group.len() <= DISPATCH_LIMIT {
+                group.push(id as u32);
             }
         }
     }
@@ -295,6 +290,14 @@ impl Projection<'_> {
                 check(self.cancel)?;
                 let instruction = self.code[index];
                 if let Some(action) = self.iteration.and_then(|plan| plan.action(index)) {
+                    if matches!(
+                        instruction.opcode,
+                        Opcode::CallDirect | Opcode::CallInterface
+                    ) {
+                        instructions.push(JitInstruction::Poll {
+                            pc: instruction.start_pc,
+                        });
+                    }
                     iteration::project(
                         action,
                         instruction.start_pc,
@@ -314,12 +317,12 @@ impl Projection<'_> {
                         let tag = u32::from(home);
                         JitSlot::Group(ScalarGroup::Two([tag, tag + 1]), None)
                     }),
-                    Some(Action::Call { result, .. }) => result.map(|(start, layout)| {
+                    Some(Action::Call { result, .. }) => result.map(|home| {
                         let root = match self.flow.operands.operations[index].write {
                             Some(Slot::Root(r)) => Some(u32::from(r)),
                             _ => None,
                         };
-                        groups::slot(u32::from(start), layout, root)
+                        groups::slot(u32::from(home.first), home.layout, root)
                     }),
                     Some(action) => {
                         self.project_group(index, action, &mut instructions);
@@ -383,7 +386,18 @@ impl Projection<'_> {
                 }
                 self.definitions.instruction(&mut projected);
                 let binding = self.binding(instruction.start_pc, &projected);
-                instructions.push(projected);
+                if matches!(projected, JitInstruction::Hash { .. }) {
+                    // A scalar hash keeps the same entry and exit checks as
+                    // the finite Runtime operation, before publishing it.
+                    let pc = instruction.start_pc;
+                    instructions.extend([
+                        JitInstruction::Poll { pc },
+                        projected,
+                        JitInstruction::Poll { pc },
+                    ]);
+                } else {
+                    instructions.push(projected);
+                }
                 if let Some(binding) = binding {
                     instructions.push(binding);
                 }
@@ -405,16 +419,6 @@ impl Projection<'_> {
                 target: starts.include(edges[0] as usize),
                 kind: JumpKind::Fallthrough,
             });
-            if self.iteration.is_some()
-                && let ScalarTerminator::Jump {
-                    kind: JumpKind::BackEdge(pc),
-                    ..
-                } = terminator
-                && let Some(rotated) =
-                    self.iteration_latch(edges[0] as usize, pc, &mut instructions, &mut starts)
-            {
-                terminator = rotated;
-            }
             self.definitions.terminator(&mut terminator);
             blocks.push(JitBlock {
                 parameters: Default::default(),
@@ -730,9 +734,7 @@ impl Projection<'_> {
             (Opcode::MoveScalar, Operands::Ab { a, b }) => JitInstruction::Copy { dst: a, src: b },
             (Opcode::HashValue, Operands::Abc { a: dst, b: src, c }) => {
                 let input = HashInput::decode(c).ok_or(ProjectionError::Function(self.id))?;
-                // Only the execution contract selects the polling adapter.
-                if !EXECUTION_CANCELLATION
-                    && let HashInput::Scalar(ty) = input
+                if let HashInput::Scalar(ty) = input
                     && let Some(kind) = ScalarHash::for_slot(builtin_representation(ty))
                 {
                     JitInstruction::Hash { dst, src, kind }

@@ -6,7 +6,7 @@ use kagari_bytecode::{
     verify::VerifiedCompactProgram,
     word::{AggregateMember, Opcode, Operands},
 };
-use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, ids::FunctionRef};
+use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
     compact::{LinkError, RuntimeLimits, SharedProgram},
     error::RuntimeErrorKind,
@@ -168,20 +168,18 @@ fn stripped_range_iteration_obeys_the_installed_step_and_current_user_calls() {
         // A cold Option use can reuse the iterator result's slot between
         // traversals. Keep its real allocation off the hot path. A zero
         // budget catches even one surviving range, cursor or yielded pair.
-        if !EXECUTION_CANCELLATION {
-            let sweep = program.bind::<(i32,), i32>("sweep").unwrap();
-            let mut probe = program.runtime(RuntimeLimits {
-                max_heap_bytes: 0,
-                ..RuntimeLimits::default()
-            });
-            assert_eq!(probe.call(sweep, (50_001,)).unwrap(), 500_031);
-            assert_eq!(probe.jit_entries() > 0, jit);
-            let overflow = probe.call(sweep, (65_536,)).unwrap_err();
-            assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
-            assert_eq!(overflow.to_string(), "integer overflow");
-            assert_eq!(probe.call(sweep, (-2,)).unwrap(), 1);
-            assert_eq!(faults.call(sweep, (-3,)).unwrap(), -3);
-        }
+        let sweep = program.bind::<(i32,), i32>("sweep").unwrap();
+        let mut probe = program.runtime(RuntimeLimits {
+            max_heap_bytes: 0,
+            ..RuntimeLimits::default()
+        });
+        assert_eq!(probe.call(sweep, (50_001,)).unwrap(), 500_031);
+        assert_eq!(probe.jit_entries() > 0, jit);
+        let overflow = probe.call(sweep, (65_536,)).unwrap_err();
+        assert_eq!(overflow.kind(), RuntimeErrorKind::ScriptTrap);
+        assert_eq!(overflow.to_string(), "integer overflow");
+        assert_eq!(probe.call(sweep, (-2,)).unwrap(), 1);
+        assert_eq!(faults.call(sweep, (-3,)).unwrap(), -3);
         let mut actor = program.runtime(Default::default());
         assert_eq!(actor.call(score, ()).unwrap(), 50);
         reject(&program, &changed, "successor", &cancel);

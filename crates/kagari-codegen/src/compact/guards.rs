@@ -17,8 +17,8 @@ use crate::diagnostic::BackendCompileError as Error;
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     jit::{
-        EnumOp, FieldLayout, FieldShape, JitBody, JitInstruction, JitSlot, NativeEffect,
-        ScalarCondition, ScalarOperand, ScalarTerminator, TagStorage, Transfer,
+        EnumOp, FieldLayout, FieldShape, JitBody, JitInstruction, NativeEffect, ScalarOperand,
+        ScalarTerminator, Transfer,
     },
     numeric_exec::payload::operation::ScalarOperation,
 };
@@ -45,13 +45,6 @@ pub struct Guards {
     accesses: BTreeMap<usize, ArrayBounds>,
     arithmetic: BTreeMap<usize, bool>,
     selected: BTreeMap<usize, bool>,
-    branches: BTreeMap<usize, VariantBranch>,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub struct VariantBranch {
-    pub tag: u16,
-    pub condition: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,10 +72,6 @@ impl Guards {
 
     pub fn selected(&self, pc: usize) -> bool {
         self.selected.get(&pc) == Some(&true)
-    }
-
-    pub fn variant_branch(&self, pc: usize) -> Option<VariantBranch> {
-        self.branches.get(&pc).copied()
     }
 
     fn payload(&mut self, pc: usize, ok: bool) {
@@ -415,47 +404,6 @@ impl<'a> Solver<'a> {
                 self.proofs.checked(pc as usize, fits);
             }
         }
-        if record {
-            self.returned_branch(id);
-        }
         Ok(())
-    }
-
-    // Keep the existing returned-tag handoff until representation
-    // lowering replaces it. This is not required for any bounds proof.
-    fn returned_branch(&mut self, id: usize) {
-        let block = &self.body.blocks[id];
-        if let ScalarTerminator::Branch {
-            condition: ScalarCondition::Truthy(condition),
-            yes,
-            no,
-        } = block.terminator
-            && let [
-                ..,
-                JitInstruction::Direct(site),
-                JitInstruction::Enum {
-                    dst,
-                    operation:
-                        EnumOp::Tag {
-                            storage: TagStorage::Immediate,
-                            receiver,
-                            expected: Some(tag),
-                        },
-                    ..
-                },
-            ] = block.instructions.as_slice()
-            && *dst == condition
-            && site.result == JitSlot::Root(*receiver)
-            && self.body.blocks[yes].staged_entry == 0
-            && self.body.blocks[no].staged_entry == 0
-        {
-            self.proofs.branches.insert(
-                site.pc,
-                VariantBranch {
-                    tag: *tag,
-                    condition,
-                },
-            );
-        }
     }
 }
