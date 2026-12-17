@@ -1,11 +1,17 @@
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
+use kagari_bytecode::word::{
+    Opcode,
+    read::{Dispatch, PreparedInstruction},
+};
 use kagari_exec::{
     abi::representation::SlotBank,
     heap::ArrayKind,
-    layout::storage::{ArrayStorage, PackedEnum},
+    layout::{
+        storage::ArrayStorage,
+        transport::{GroupLayout, WideEnum},
+    },
 };
 use kagari_types::ty::{Ty, TyKind};
 
@@ -21,7 +27,9 @@ use crate::{
 use super::{
     Argument, CallFrame, Execution, Fault, Returned, TypedRoot, Value, Vm,
     aggregate::{ReflectionAccessError, check_reflection_type, read_field},
-    check_execution_cancel, poll_with,
+    check_execution_cancel,
+    group::GroupValue,
+    poll_with,
     scratch::Registers,
 };
 
@@ -40,6 +48,22 @@ impl Vm {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
                 let storage = self.active.code.packed_enums.array(element);
+                if storage.physical() == ArrayKind::Wide {
+                    return self.with_execution([0, 0], cancel, |execution| {
+                        // SAFETY: the external receiver stays rooted across the
+                        // conversion. A fresh scalar leaf retains no other edges.
+                        let slot = unsafe {
+                            execution.load_array_ref(receiver, index, storage, array_fault)
+                        }?;
+                        execution.check_cancel()?;
+                        // SAFETY: register the fresh leaf before any safepoint.
+                        let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
+                        Ok(Value::Ref(TypedRoot {
+                            ty: ty.clone(),
+                            root,
+                        }))
+                    });
+                }
                 // SAFETY: the exact typed root is live and the array's bank matches.
                 unsafe { load_array_element(&self.heap, receiver, storage, index) }?
             }
@@ -76,12 +100,12 @@ impl Vm {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
                 let value = self.reflect_argument(ty, value)?;
-                let packed = self.active.code.packed_enums.array(element).packed();
+                let storage = self.active.code.packed_enums.array(element);
                 self.with_execution([0, 0], cancel, |execution| {
                     execution.check_reflected_store(value)?;
                     // SAFETY: checked operands stay rooted. Bounds and ordinary
                     // Host storage checks run before the store commits.
-                    unsafe { execution.store_array_element(receiver, index, value, packed) }
+                    unsafe { execution.store_array_element(receiver, index, value, storage) }
                 })?;
                 root.root().clone()
             }
@@ -218,22 +242,20 @@ impl Execution<'_> {
                 let start = frame.ref_base as usize + base as usize;
                 let refs = &self.scratch.refs[start..start + count as usize];
                 self.reject_host_storage(refs)?;
-                if let Some(layout) = storage.packed() {
+                if storage.physical() != ArrayKind::Ref {
                     // Zero is private until every slot holds an initialized
                     // enum. Cancellation cannot collect or publish a prefix.
                     let array = self
                         .heap
-                        .alloc_array(layout.kind(), count, |_, _| Ok::<_, Fault>(()))?;
-                    for (index, &child) in refs.iter().enumerate() {
+                        .alloc_array(storage.physical(), count, |_, _| Ok::<_, Fault>(()))?;
+                    for index in 0..count as usize {
                         if index.is_multiple_of(1024) {
                             self.check_cancel()?;
                         }
                         // SAFETY: the private tail and admitted input are both
                         // live. No safepoint precedes publication.
-                        unsafe {
-                            self.heap
-                                .array_set_element_ref(array, index, child, Some(layout))
-                        }?;
+                        let child = self.scratch.refs[start + index];
+                        unsafe { self.write_array_ref(array, index, child, storage) }?;
                     }
                     array
                 } else {
@@ -247,8 +269,15 @@ impl Execution<'_> {
             SlotBank::Scalar => {
                 let start = frame.scalar_base as usize + base as usize;
                 let (roots, scalars) = self.scratch.roots_and_scalars(&self.image.code);
-                let init =
-                    ArrayInit::Scalars(storage.physical(), &scalars[start..start + count as usize]);
+                let init = if storage.physical() == ArrayKind::Wide {
+                    ArrayInit::Wide(
+                        scalars[start..start + count as usize * 2]
+                            .as_chunks::<2>()
+                            .0,
+                    )
+                } else {
+                    ArrayInit::Scalars(storage.physical(), &scalars[start..start + count as usize])
+                };
                 // SAFETY: the outgoing banks retain all inputs until publication.
                 unsafe {
                     self.heap
@@ -263,32 +292,39 @@ impl Execution<'_> {
     pub(super) fn repeat_array(
         &mut self,
         frame: CallFrame,
-        dst: u32,
-        src: u32,
-        count: u32,
-        bank: SlotBank,
+        instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
+        let (dst, src, count) = (instruction.a(), instruction.b(), instruction.c());
         let refs = frame.ref_base as usize;
         let scalars = frame.scalar_base as usize;
         let count = u32::try_from(self.scratch.scalars[scalars + count as usize])
             .map_err(|_| Fault::ArrayTooLong)?;
         let storage = self.body(frame).array_storage(dst);
-        let value = match bank {
-            SlotBank::Ref => {
+        let value = match instruction.dispatch {
+            Dispatch::GroupArray => {
+                let first = scalars + src as usize;
+                let pair = [self.scratch.scalars[first], self.scratch.scalars[first + 1]];
+                ArrayInit::RepeatWide(pair, count)
+            }
+            Dispatch::Word(Opcode::ArrayRepeatRef) => {
                 let value = self.scratch.refs[refs + src as usize];
                 self.reject_host_storage(&[value])?;
-                match ArrayValue::element_ref(value, storage.packed())? {
+                match self.array_ref_input(value, storage, Fault::from)? {
+                    ArrayValue::Wide(tag, bits) => {
+                        ArrayInit::RepeatWide([u64::from(tag), bits], count)
+                    }
                     ArrayValue::Ref(edge) => ArrayInit::RepeatRef(edge, count),
                     ArrayValue::Scalar(bits) => {
                         ArrayInit::RepeatScalar(storage.physical(), bits, count)
                     }
                 }
             }
-            SlotBank::Scalar => ArrayInit::RepeatScalar(
+            Dispatch::Word(Opcode::ArrayRepeatScalar) => ArrayInit::RepeatScalar(
                 storage.physical(),
                 self.scratch.scalars[scalars + src as usize],
                 count,
             ),
+            _ => unreachable!("verified array repeat"),
         };
         // SAFETY: a reference input stays in its verified frame local through
         // the poll, even when the instruction has a zero count. Checked ingress
@@ -308,6 +344,84 @@ impl Execution<'_> {
         Ok(())
     }
 
+    /// Load into a managed destination after the caller has published the
+    /// current PC and all input roots. A wide read may need a fresh leaf.
+    pub(super) fn get_array_ref(
+        &mut self,
+        frame: CallFrame,
+        body: &PreparedFunc,
+        instruction: &PreparedInstruction,
+    ) -> Result<(), Fault> {
+        let registers = self.scratch.registers(frame);
+        let array = registers.refs[instruction.a() as usize];
+        let index = tail_index(registers.scalars[instruction.b() as usize])?;
+        let storage = body.array_transfer(instruction);
+        // SAFETY: the checked receiver stays rooted across conversion.
+        let value = unsafe { self.load_array_ref(array, index, storage, array_fault) }?;
+        self.scratch.refs[frame.ref_base as usize + instruction.c() as usize] = value;
+        Ok(())
+    }
+
+    /// # Safety
+    /// The exact receiver remains rooted through any allocation. Register
+    /// the result before polling again. Only access faults are translated
+    /// to the owner's vacancy or bounds error, never conversion failures.
+    pub(super) unsafe fn load_array_ref(
+        &mut self,
+        array: GcSlot,
+        index: usize,
+        storage: ArrayStorage,
+        fault: fn(GcError) -> Fault,
+    ) -> Result<GcSlot, Fault> {
+        if let Some(layout) = storage.wide() {
+            let pair = unsafe { self.heap.array_wide(array, index) }.map_err(fault)?;
+            return self.box_array_pair(layout, pair);
+        }
+        unsafe { self.heap.array_element_ref(array, index, storage.packed()) }.map_err(fault)
+    }
+
+    pub(super) fn box_array_pair(
+        &mut self,
+        layout: WideEnum,
+        pair: [u64; 2],
+    ) -> Result<GcSlot, Fault> {
+        if !layout.valid(pair) {
+            return Err(Fault::InvalidAggregateLayout);
+        }
+        self.box_group(GroupLayout::Enum(layout), GroupValue::Pair(pair))
+    }
+
+    /// Encode a rooted, admitted input before the first write or shift.
+    /// Reading the managed leaf and validating its shape cannot collect.
+    pub(super) fn array_ref_input(
+        &self,
+        child: GcSlot,
+        storage: ArrayStorage,
+        fault: fn(GcError) -> Fault,
+    ) -> Result<ArrayValue, Fault> {
+        if let Some(layout) = storage.wide() {
+            let GroupValue::Pair(pair) = self.split_group(GroupLayout::Enum(layout), child)? else {
+                return Err(Fault::InvalidAggregateLayout);
+            };
+            return ArrayValue::wide(pair).map_err(fault);
+        }
+        ArrayValue::element_ref(child, storage.packed()).map_err(fault)
+    }
+
+    /// # Safety
+    /// The receiver and admitted input must be live. The caller checks
+    /// retention policy before supplying a physical reference.
+    pub(super) unsafe fn write_array_ref(
+        &mut self,
+        array: GcSlot,
+        index: usize,
+        child: GcSlot,
+        storage: ArrayStorage,
+    ) -> Result<(), Fault> {
+        let input = self.array_ref_input(child, storage, Fault::from)?;
+        unsafe { self.heap.array_set_value(array, index, input) }.map_err(array_fault)
+    }
+
     /// Reference stores can reject Host capabilities before the write.
     pub(super) fn set_array_ref(
         &mut self,
@@ -325,7 +439,7 @@ impl Execution<'_> {
                 array,
                 index,
                 Returned::Ref(edge),
-                body.array_packing(instruction),
+                body.array_transfer(instruction),
             )
         }
     }
@@ -337,12 +451,12 @@ impl Execution<'_> {
         array: GcSlot,
         index: usize,
         value: Returned,
-        packed: Option<PackedEnum>,
+        storage: ArrayStorage,
     ) -> Result<(), Fault> {
         match value {
             Returned::Ref(edge) => {
                 self.reject_host_storage(slice::from_ref(&edge))?;
-                unsafe { self.heap.array_set_element_ref(array, index, edge, packed) }
+                return unsafe { self.write_array_ref(array, index, edge, storage) };
             }
             Returned::Scalar(bits) => unsafe { self.heap.array_set_scalar(array, index, bits) },
             Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
@@ -353,6 +467,32 @@ impl Execution<'_> {
 }
 
 impl Registers<'_> {
+    /// An initialized fixed array has no vacant elements. The verifier
+    /// matched its declaration to the exact two-word transport layout.
+    #[inline]
+    pub(super) fn wide_access(
+        &mut self,
+        heap: &mut GcHeap,
+        instruction: &PreparedInstruction,
+    ) -> Result<(), Fault> {
+        let array = self.refs[instruction.a() as usize];
+        let index = tail_index(self.scalars[instruction.b() as usize])?;
+        let first = instruction.c() as usize;
+        let pair = &mut self.scalars[first..first + 2];
+        // SAFETY: the verified receiver is live. Both operations check bounds
+        // before commit and neither can collect or retain a payload address.
+        match instruction.opcode() {
+            Opcode::ArrayGetRef => {
+                let words = unsafe { heap.array_wide(array, index) }.map_err(array_fault)?;
+                pair.copy_from_slice(&words);
+                Ok(())
+            }
+            Opcode::ArraySetRef => unsafe { heap.array_set_wide(array, index, [pair[0], pair[1]]) }
+                .map_err(array_fault),
+            _ => unreachable!("verified grouped array transfer"),
+        }
+    }
+
     /// The interpreter and projected effects consume the same linked operand.
     /// Reference stores enter here only when the actor has issued no Host
     /// handles. Other stores use the retention policy in `store_array_element`.
@@ -375,14 +515,19 @@ impl Registers<'_> {
         match instruction.opcode() {
             Opcode::ArrayGetRef => {
                 self.refs[value as usize] = unsafe {
-                    heap.array_element_ref(array, index, body.array_packing(instruction))
+                    heap.array_element_ref(array, index, body.array_transfer(instruction).packed())
                 }
                 .map_err(array_fault)?;
             }
             Opcode::ArraySetRef => {
                 let edge = self.refs[value as usize];
                 unsafe {
-                    heap.array_set_element_ref(array, index, edge, body.array_packing(instruction))
+                    heap.array_set_element_ref(
+                        array,
+                        index,
+                        edge,
+                        body.array_transfer(instruction).packed(),
+                    )
                 }
                 .map_err(array_fault)?;
             }

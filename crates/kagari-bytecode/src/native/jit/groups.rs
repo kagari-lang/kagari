@@ -240,7 +240,10 @@ impl Projection<'_> {
                     });
                 }
             }
-            Action::Call { .. } | Action::Return { .. } => {
+            Action::Call { .. }
+            | Action::Return { .. }
+            | Action::WideArray { .. }
+            | Action::WideLiteral { .. } => {
                 unreachable!("handled by call and return projection")
             }
         }

@@ -54,13 +54,39 @@ use super::{
     Argument, CallFrame, Execution, ExecutionError, Fault, Returned, TypedRoot, Value, Vm,
     backtrace::ErrorTrace,
     call::CallHandoff,
+    check_execution_cancel,
     driver::TaskOrigin,
     dto::{
         element::Types,
         types::{Conversion, Dto, DtoDecode, DtoEncode, DtoReference},
     },
+    scratch::Registers,
     valid_scalar,
 };
+
+impl Registers<'_> {
+    fn publish_native_return(
+        &mut self,
+        result: ResultSlot,
+        returned: Returned,
+        cancel: &CancellationToken,
+    ) -> Result<(), Fault> {
+        match (result, returned) {
+            (ResultSlot::Unit, Returned::Unit) => {}
+            (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
+                self.scalars[dst as usize] = bits;
+            }
+            (_, Returned::Group(_)) => return Err(Fault::InvalidEntry),
+            (ResultSlot::Ref(dst), Returned::Ref(slot)) => {
+                self.refs[dst as usize] = slot;
+                // Publication is non-allocating; only check cancellation here.
+                check_execution_cancel(cancel)?;
+            }
+            _ => unreachable!("link proved the adapter result carrier"),
+        }
+        Ok(())
+    }
+}
 
 impl Vm {
     pub(crate) fn run_native_member(
@@ -543,14 +569,11 @@ impl Execution<'_> {
         frame: CallFrame,
         body: &PreparedFunc,
         instruction: &PreparedInstruction,
+        linked: &PreparedNativeCall,
     ) -> Result<(), Fault> {
         self.check_cancel()?;
         let result = instruction.direct_result().expect("verified Native result");
         let handoff = CallHandoff::new(body, frame, [instruction.a(), instruction.b()]);
-        // The exact body supplies the bank coordinates. The current image
-        // supplies an adapter admitted for that exact witness.
-        let image = self.image;
-        let linked = image.native_call(instruction.extension().function_target());
         self.call_linked_native(frame, result, linked, handoff)
     }
 
@@ -566,7 +589,13 @@ impl Execution<'_> {
             linked,
             handoff.argument_bases(),
             Some(handoff),
-            |execution, returned| execution.publish_native_return(frame, result, returned),
+            |execution, returned| {
+                execution.scratch.registers(frame).publish_native_return(
+                    result,
+                    returned,
+                    execution.cancel,
+                )
+            },
         )
     }
 
@@ -645,28 +674,6 @@ impl Execution<'_> {
         let returned =
             self.materialize_native_output(linked, output.map_err(NativeFault::into_fault)?)?;
         publish(self, returned)
-    }
-
-    fn publish_native_return(
-        &mut self,
-        frame: CallFrame,
-        result: ResultSlot,
-        returned: Returned,
-    ) -> Result<(), Fault> {
-        match (result, returned) {
-            (ResultSlot::Unit, Returned::Unit) => {}
-            (ResultSlot::Scalar(dst), Returned::Scalar(bits)) => {
-                self.scratch.scalars[frame.scalar_base as usize + dst as usize] = bits;
-            }
-            (_, Returned::Group(_)) => return Err(Fault::InvalidEntry),
-            (ResultSlot::Ref(dst), Returned::Ref(slot)) => {
-                self.scratch.refs[frame.ref_base as usize + dst as usize] = slot;
-                // Publication is non-allocating; only check cancellation here.
-                self.check_cancel()?;
-            }
-            _ => unreachable!("link proved the adapter result carrier"),
-        }
-        Ok(())
     }
 
     fn finish_native(&mut self, handoff: Option<CallHandoff>) -> Result<(), Fault> {

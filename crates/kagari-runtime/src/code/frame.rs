@@ -142,6 +142,22 @@ impl FrameLayout {
         // indices, including nonzero bases in the outgoing root window.
         let roots = |dst: u32, src: u32| dst | (src << 16);
         let (dispatch, lanes, payload) = match action {
+            Action::WideLiteral { base } => (
+                Dispatch::GroupArray,
+                [record.a(), u32::from(base), 0],
+                record.extension().bits(),
+            ),
+            Action::WideArray { home } => {
+                let transfer = [record.a(), record.b(), home];
+                match record.opcode() {
+                    Opcode::ArrayRepeatRef => {
+                        (Dispatch::GroupArray, [record.a(), home, record.c()], 0)
+                    }
+                    Opcode::ArrayGetRef => (Dispatch::GroupArrayGet, transfer, 0),
+                    Opcode::ArraySetRef => (Dispatch::GroupArraySet, transfer, 0),
+                    _ => unreachable!("verified grouped array"),
+                }
+            }
             // A mixed enum's only staged root is consumed exactly once.
             // Bit 16 identifies a scalar variant, which vacates the root.
             Action::Make {

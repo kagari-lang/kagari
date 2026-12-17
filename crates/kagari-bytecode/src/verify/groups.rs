@@ -21,6 +21,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// offset is relative to the outgoing bank. Call bases are absolute.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
+    /// Use the two contiguous scalar words starting at home for the element.
+    WideArray {
+        home: u32,
+    },
+    /// A contiguous sequence of tag and integer pairs in the scalar bank.
+    WideLiteral {
+        base: u16,
+    },
     Make {
         mixed: bool,
         dst: u32,

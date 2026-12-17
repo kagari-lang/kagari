@@ -1,0 +1,23 @@
+use alloc::buffer::Buffer;
+
+use core::array;
+
+use core::ops::Index;
+
+use core::option::Option;
+
+pub fn snapshot(values: [Option<i64>], retire: bool) -> [Option<i64>] {
+    val slots: Buffer<Option<i64>> = Buffer::new(4u64);
+    slots.write(0u64, values.index(1u64));
+    slots.write(1u64, values.index(2u64));
+    slots.write(2u64, values.index(3u64));
+    slots.shift_right(1u64, 2u64, values.index(0u64));
+    if retire {
+        slots.release(0u64, 1u64);
+    }
+    val saved = slots.to_array(4u64);
+    values.fill(Option::Some(0i64));
+    values[0] = slots.read(0u64);
+    values[1] = slots.read(1u64);
+    array::from_fn(4u64, |i| saved.index(i))
+}

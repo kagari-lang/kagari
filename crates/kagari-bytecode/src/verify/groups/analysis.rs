@@ -225,7 +225,14 @@ pub(super) fn analyze(
         let flow = program.flow(id);
         let mut fallback = Frame::default();
         let frame = frames.get_mut(&index).unwrap_or(&mut fallback);
-        discover(frame, flow, code, &signatures, graph, cancel)?;
+        let body = &program.program.functions[index];
+        let array = |receiver: u32| {
+            let ty = body.refs[receiver as usize]
+                .array_element()
+                .expect("verified array");
+            program.packed_enums().array(ty).wide()
+        };
+        discover(frame, flow, code, &signatures, graph, array, cancel)?;
         if !fallback.sites.is_empty() {
             frames.insert(index, fallback);
         }
@@ -241,6 +248,7 @@ fn discover(
     code: &[DecodedInstruction],
     signatures: &[Signature],
     graph: &mut Components,
+    array: impl Fn(u32) -> Option<WideEnum>,
     cancel: &CancellationToken,
 ) -> Result<(), Cancelled> {
     for block in 0..flow.len() {
@@ -253,6 +261,51 @@ fn discover(
             cancel.check()?;
             let op = &flow.operands.operations[i];
             match code[i].operands {
+                Operands::MakeArray { dst, count, .. }
+                    if code[i].opcode == Opcode::MakeArrayRef
+                        && count != 0
+                        && !frame.shapes.is_empty()
+                        && array(dst).is_some() =>
+                {
+                    match &op.outgoing {
+                        Outgoing::LocalRefs(run) => {
+                            // Parameter words and ordinary local words occupy
+                            // distinct ranges. A run crossing that boundary has
+                            // no single contiguous scalar window.
+                            let boundary = flow.inputs[0];
+                            if !(u32::from(run.start) < boundary && boundary < u32::from(run.end))
+                                && frame.eligible(run.start.into())
+                            {
+                                frame.sites.entry(i).or_default().value = graph.node();
+                            }
+                        }
+                        Outgoing::Consume { .. } if staged == Some(count as usize) => {
+                            let node = graph.node();
+                            frame.stage(flow, code, range.start..i, node, cancel)?;
+                        }
+                        _ => {}
+                    }
+                }
+                Operands::Abc { a, b, c }
+                    if matches!(
+                        code[i].opcode,
+                        Opcode::ArrayGetRef | Opcode::ArraySetRef | Opcode::ArrayRepeatRef
+                    ) =>
+                {
+                    // Only the element changes banks. Receiver and index stay
+                    // live, including across allocation of a repeated tail.
+                    let element = if code[i].opcode == Opcode::ArrayRepeatRef {
+                        b
+                    } else {
+                        c
+                    };
+                    if let Some(Some(GroupLayout::Enum(layout))) =
+                        frame.shapes.get(element as usize)
+                        && array(a) == Some(*layout)
+                    {
+                        frame.sites.entry(i).or_default().value = graph.node();
+                    }
+                }
                 Operands::MakeClosure { target, .. } | Operands::MakeFuture { target, .. } => {
                     let sig = signatures[target as usize];
                     graph.join(sig.params, EXTERNAL);
@@ -483,6 +536,7 @@ impl Frame {
             return Ok(());
         };
         let (ref_base, scalar_base) = match code[call].operands {
+            Operands::MakeArray { base, .. } => (base, 0),
             Operands::CallDirect {
                 ref_base,
                 scalar_base,

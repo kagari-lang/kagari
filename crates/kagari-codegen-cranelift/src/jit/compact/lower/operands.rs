@@ -10,8 +10,9 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{DirectCall, JitBanks, JitBody, ScalarSnapshot, ScalarWindow},
+    layout::transport::ScalarGroup,
 };
-use std::{mem::offset_of, ops::Range};
+use std::{cmp::Reverse, mem::offset_of, ops::Range};
 
 impl BodyLowering<'_> {
     pub(super) fn arguments(
@@ -125,31 +126,44 @@ impl BodyLowering<'_> {
 
     pub(super) fn effect_inputs(
         &mut self,
-        inputs: [Option<u32>; 2],
+        inputs: [Option<ScalarGroup<u32>>; 2],
     ) -> Result<(), BackendCompileError> {
         let [a, b] = inputs;
         let Some(first) = a.or(b) else { return Ok(()) };
-        // Pending ranges are ordered by physical bank coordinate. Their
-        // definition IDs follow evaluation order and need not be monotonic.
-        let input = |id| Ok::<_, BackendCompileError>((self.flow.scalar_home(id)?, id));
+        // A group occupies one contiguous physical range. Its component
+        // definitions can be unrelated after SSA renaming. Keep ranges
+        // ordered and disjoint for overlapping pending frame publication.
+        let input = |ids: ScalarGroup<u32>| {
+            self.flow.group_types(ids)?;
+            Ok::<_, BackendCompileError>((self.flow.scalar_home(ids.as_slice()[0])?, ids))
+        };
         let mut pair = [input(first)?, input(b.unwrap_or(first))?];
-        pair.sort_unstable();
+        pair.sort_unstable_by_key(|&(home, ids)| (home, Reverse(ids.width())));
         let bank = self.scalar_bank();
         let mut ranges = [ScalarWindow::default(); 2];
-        for (i, (home, id)) in pair.into_iter().enumerate() {
-            if i == 1 && pair[0].0 == home {
-                break;
+        for (i, (home, ids)) in pair.into_iter().enumerate() {
+            if i == 1 {
+                let start = usize::from(home - pair[0].0);
+                let previous = pair[0].1.as_slice();
+                if start < previous.len() {
+                    if previous.get(start..start + ids.width()) != Some(ids.as_slice()) {
+                        return Err(internal_error("overlapping frame effect inputs"));
+                    }
+                    break;
+                }
             }
-            let bits = self.read_bits(id)?;
-            self.builder.ins().store(
-                MemFlagsData::trusted(),
-                bits,
-                bank,
-                offset(u32::from(home), 8)?,
-            );
+            for (lane, &id) in ids.as_slice().iter().enumerate() {
+                let bits = self.read_bits(id)?;
+                self.builder.ins().store(
+                    MemFlagsData::trusted(),
+                    bits,
+                    bank,
+                    offset(u32::from(home) + lane as u32, 8)?,
+                );
+            }
             ranges[i] = ScalarWindow {
                 base: home,
-                count: 1,
+                count: ids.width() as u16,
             };
         }
         self.describe_inputs(ranges);

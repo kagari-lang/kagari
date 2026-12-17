@@ -49,6 +49,8 @@ pub enum ArrayKind {
     F32,
     F64,
     Ref,
+    /// Eight unaligned payload bytes and one occupied tag byte. No roots.
+    Wide,
 }
 
 impl ArrayKind {
@@ -83,6 +85,7 @@ impl ArrayKind {
             Self::Char | Self::I32 | Self::U32 | Self::F32 => 4,
             Self::I64 | Self::U64 | Self::F64 => 8,
             Self::Ref => size_of::<usize>(),
+            Self::Wide => 9,
         }
     }
 

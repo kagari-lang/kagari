@@ -1,7 +1,10 @@
 //! Dispatch operations that can use the heap, a provider, or another frame.
 
 use kagari_bytecode::word::{
-    Opcode, formatting::BuiltinFormat, hashing::HashInput, read::PreparedInstruction,
+    Opcode,
+    formatting::BuiltinFormat,
+    hashing::HashInput,
+    read::{Dispatch, PreparedInstruction},
 };
 use kagari_exec::abi::representation::SlotBank;
 
@@ -40,7 +43,9 @@ impl Execution<'_> {
         let r = |slot: u32| frame.ref_base as usize + slot as usize;
         match op {
             Opcode::MakeArrayScalar | Opcode::MakeArrayRef => {
-                let bank = if op == Opcode::MakeArrayScalar {
+                let bank = if op == Opcode::MakeArrayScalar
+                    || instruction.dispatch == Dispatch::GroupArray
+                {
                     SlotBank::Scalar
                 } else {
                     SlotBank::Ref
@@ -48,23 +53,13 @@ impl Execution<'_> {
                 self.make_array(frame, instruction.a(), instruction.b(), ext.bits(), bank)?;
             }
             Opcode::ArrayRepeatScalar | Opcode::ArrayRepeatRef => {
-                let bank = if op == Opcode::ArrayRepeatScalar {
-                    SlotBank::Scalar
-                } else {
-                    SlotBank::Ref
-                };
-                self.repeat_array(
-                    frame,
-                    instruction.a(),
-                    instruction.b(),
-                    instruction.c(),
-                    bank,
-                )?;
+                self.repeat_array(frame, instruction)?;
             }
-            Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar => self
+            Opcode::ArrayGetScalar | Opcode::ArraySetScalar => self
                 .scratch
                 .registers(frame)
                 .array_access(self.heap, body, instruction)?,
+            Opcode::ArrayGetRef => self.get_array_ref(frame, body, instruction)?,
             Opcode::ArraySetRef => self.set_array_ref(frame, body, instruction)?,
             Opcode::DisplayString => {
                 self.display_string(frame, instruction.a(), instruction.b())?;
@@ -192,7 +187,8 @@ impl Execution<'_> {
                 return Ok(FrameEffect::EnteredFrame);
             }
             Opcode::CallNative => {
-                self.call_native(frame, body, instruction)?;
+                let linked = self.image.native_call(ext.function_target());
+                self.call_native(frame, body, instruction, linked)?;
             }
             Opcode::MakeRange => {
                 self.make_range(

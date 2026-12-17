@@ -877,6 +877,20 @@ impl Qualification<'_, '_> {
                 writes = effects.prefix;
             }
             for (position, op) in block.instructions.iter().enumerate() {
+                // A wide transfer performs two physical accesses. Charge
+                // each lane for emission, forwarding and copied commits.
+                let lanes = if matches!(
+                    op,
+                    JitInstruction::Array {
+                        transfer: Transfer::ReadWide(_) | Transfer::WriteWide(_),
+                        ..
+                    }
+                ) {
+                    *budget = budget.checked_sub(1)?;
+                    2
+                } else {
+                    1
+                };
                 // The complete graph already proved each non-call operation
                 // can finish or trap in place. Only growth and argument binding
                 // remain to be checked in nested bodies.
@@ -925,7 +939,7 @@ impl Qualification<'_, '_> {
                         ..
                     }
                     | JitInstruction::Array {
-                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_),
+                        transfer: Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadWide(_),
                         ..
                     }
                     | JitInstruction::Primitive {
@@ -933,7 +947,7 @@ impl Qualification<'_, '_> {
                         ..
                     } => {
                         // Charge every pending write, even when its width differs.
-                        *budget = budget.checked_sub(writes)?;
+                        *budget = budget.checked_sub(writes * lanes)?;
                         continue;
                     }
                     JitInstruction::Field {
@@ -941,7 +955,7 @@ impl Qualification<'_, '_> {
                         ..
                     }
                     | JitInstruction::Array {
-                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_),
+                        transfer: Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteWide(_),
                         ..
                     }
                     | JitInstruction::Primitive {
@@ -959,10 +973,10 @@ impl Qualification<'_, '_> {
                                 if index != 0 || !outer || path.is_some() {
                                     return None;
                                 }
-                                effects.prefix += 1;
+                                effects.prefix += lanes;
                             }
                         }
-                        writes += 1;
+                        writes += lanes;
                         continue;
                     }
                     // Calls and other readers could observe stale payloads.

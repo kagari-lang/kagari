@@ -18,6 +18,7 @@ use kagari_bytecode::word::{
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
+    heap::ArrayKind,
     ids::FunctionRef,
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
@@ -272,6 +273,12 @@ impl Execution<'_> {
                     }
                     Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
+                    }
+                    Dispatch::GroupArrayGet | Dispatch::GroupArraySet => {
+                        if let Err(fault) = registers.wide_access(self.heap, instruction) {
+                            self.publish_pc(pc);
+                            return Err(fault);
+                        }
                     }
                     Dispatch::GroupMake => registers.make_group(instruction),
                     Dispatch::MixedMake => registers.make_mixed(instruction),
@@ -683,9 +690,25 @@ impl Execution<'_> {
 
                     // The current image selects the adapter.
                     Word(Opcode::CallNative) => {
-                        let caller = self.publish_site(pc, call);
-                        self.call_native(caller, body, instruction)?;
-                        registers = self.scratch.registers(frame);
+                        let linked = image.native_call(instruction.extension().function_target());
+                        match registers.try_native(
+                            self.heap,
+                            linked,
+                            instruction,
+                            body.local_refs,
+                            self.cancel,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let caller = self.publish_site(pc, call);
+                                self.call_native(caller, body, instruction, linked)?;
+                                registers = self.scratch.registers(frame);
+                            }
+                            Err(fault) => {
+                                self.publish_site(pc, call);
+                                return Err(fault);
+                            }
+                        }
                     }
                     Word(Trap) => {
                         self.publish_pc(pc);
@@ -717,7 +740,10 @@ impl Execution<'_> {
                         | Opcode::ArrayGetRef
                         | Opcode::ArraySetScalar
                         | Opcode::ArraySetRef),
-                    ) if op != Opcode::ArraySetRef || !needs_host_checks => {
+                    ) if (op != Opcode::ArraySetRef || !needs_host_checks)
+                        && (!matches!(op, Opcode::ArrayGetRef | Opcode::ArraySetRef)
+                            || body.array_transfer(instruction).physical() != ArrayKind::Wide) =>
+                    {
                         if let Err(fault) = registers.array_access(self.heap, body, instruction) {
                             self.publish_pc(pc);
                             return Err(fault);
@@ -731,6 +757,7 @@ impl Execution<'_> {
                     | Dispatch::EnumRef
                         if registers.try_make_enum(body, instruction, needs_host_checks) => {}
                     Word(_)
+                    | Dispatch::GroupArray
                     | Dispatch::ReuseScalarField
                     | Dispatch::EnumPortable
                     | Dispatch::EnumTagOnly

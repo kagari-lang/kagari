@@ -14,6 +14,32 @@ use kagari_exec::heap::ArrayKind;
 
 use super::{GC_LARGE, GcPtr, HEADER_SIZE, ObjHeader, ObjKind};
 
+// Every payload bit is significant. Byte alignment keeps the stride
+// at nine even across odd addresses, without forming unaligned u64s.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WideElement {
+    payload: [u8; 8],
+    code: u8,
+}
+
+impl WideElement {
+    // admits_wide ran before the allocation or mutation was committed.
+    #[inline]
+    fn encode([tag, bits]: [u64; 2]) -> Self {
+        Self {
+            payload: bits.to_ne_bytes(),
+            code: tag as u8 + 1,
+        }
+    }
+
+    #[inline]
+    fn decode(self) -> Result<[u64; 2], GcError> {
+        let tag = self.code.checked_sub(1).ok_or(GcError::InvalidSlot)?;
+        Ok([u64::from(tag), u64::from_ne_bytes(self.payload)])
+    }
+}
+
 pub(in crate::heap) struct ArrayLayout {
     pub(in crate::heap) complete: Layout,
     kind: ArrayKind,
@@ -30,8 +56,13 @@ impl ArrayLayout {
         let bytes = width
             .checked_mul(count as usize)
             .ok_or(GcError::LayoutOverflow)?;
-        let tail =
-            Layout::from_size_align(bytes, width.max(1)).map_err(|_| GcError::LayoutOverflow)?;
+        let align = if kind == ArrayKind::Wide {
+            assert_eq!(width, size_of::<WideElement>());
+            align_of::<WideElement>()
+        } else {
+            width.max(1)
+        };
+        let tail = Layout::from_size_align(bytes, align).map_err(|_| GcError::LayoutOverflow)?;
         let (layout, offset) = Layout::new::<ObjHeader>()
             .extend(tail)
             .map_err(|_| GcError::LayoutOverflow)?;
@@ -73,6 +104,15 @@ impl ArrayLayout {
                     ptr::copy_nonoverlapping(values.as_ptr(), data.cast(), len)
                 }
                 Some(ArrayInit::RepeatRef(value, _)) => fill(data, len, value),
+                Some(ArrayInit::Wide(pairs)) => {
+                    let elements = data.cast::<WideElement>();
+                    for (index, &pair) in pairs.iter().enumerate() {
+                        elements.add(index).write(WideElement::encode(pair));
+                    }
+                }
+                Some(ArrayInit::RepeatWide(value, _)) => {
+                    fill(data, len, WideElement::encode(value))
+                }
                 Some(ArrayInit::RepeatScalar(_, bits, _)) => {
                     fill_scalar(data, len, self.kind, bits)
                 }
@@ -158,6 +198,15 @@ impl Array {
             ArrayValue::Scalar(bits) if admits(self.kind, bits) => {
                 unsafe { fill_scalar(self.data, self.len, self.kind, bits) };
             }
+            ArrayValue::Wide(tag, bits) if self.kind == ArrayKind::Wide && tag != u8::MAX => {
+                unsafe {
+                    fill(
+                        self.data,
+                        self.len,
+                        WideElement::encode([u64::from(tag), bits]),
+                    )
+                };
+            }
             ArrayValue::Ref(edge) if self.kind == ArrayKind::Ref && !edge.is_null() => {
                 unsafe { fill(self.data, self.len, edge) };
             }
@@ -181,7 +230,9 @@ impl Array {
         // scalar projection. Signed narrow values must recover their high bits.
         unsafe {
             Ok(match self.kind {
-                ArrayKind::Never | ArrayKind::Ref => return Err(GcError::InvalidSlot),
+                ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide => {
+                    return Err(GcError::InvalidSlot);
+                }
                 ArrayKind::Unit => 0,
                 ArrayKind::Bool | ArrayKind::U8 => self.data.add(index).read() as u64,
                 ArrayKind::I8 => self.data.cast::<i8>().add(index).read() as u64,
@@ -196,6 +247,17 @@ impl Array {
                 }
             })
         }
+    }
+
+    #[inline]
+    pub(in crate::heap) unsafe fn wide(self, index: usize) -> Result<[u64; 2], GcError> {
+        self.range(index, 1)?;
+        if self.kind != ArrayKind::Wide {
+            return Err(GcError::InvalidSlot);
+        }
+        // SAFETY: the checked element has nine initialized bytes, even
+        // when a Buffer slot is vacant or has just been retired.
+        unsafe { self.data.cast::<WideElement>().add(index).read() }.decode()
     }
 
     fn edge(&self, index: usize) -> Result<*mut GcSlot, GcError> {
@@ -236,6 +298,7 @@ impl Array {
         self.shift_range(start, count)?;
         let valid = match &value {
             ArrayValue::Scalar(bits) => admits(self.kind, *bits),
+            ArrayValue::Wide(tag, _) => self.kind == ArrayKind::Wide && *tag != u8::MAX,
             ArrayValue::Ref(child) => self.kind == ArrayKind::Ref && !child.is_null(),
         };
         if !valid {
@@ -249,6 +312,11 @@ impl Array {
             }
             match value {
                 ArrayValue::Scalar(bits) => write_bits(self.data, self.kind.width(), start, bits),
+                ArrayValue::Wide(tag, bits) => self
+                    .data
+                    .cast::<WideElement>()
+                    .add(start)
+                    .write(WideElement::encode([u64::from(tag), bits])),
                 ArrayValue::Ref(child) => self.data.cast::<GcSlot>().add(start).write(child),
             }
         }
@@ -348,10 +416,10 @@ impl Array {
                     GcSlot::NULL,
                 )
             };
-        } else if packed_enum {
+        } else if packed_enum || self.kind == ArrayKind::Wide {
             let width = self.kind.width();
             // SAFETY: the checked layout fits both byte products. Zero
-            // denotes a vacancy at every packed enum width.
+            // denotes a vacancy at every inline enum width.
             unsafe { self.data.add(start * width).write_bytes(0, count * width) };
         }
     }

@@ -65,8 +65,8 @@ impl Conversion<'_, '_> {
             }
             self.pack_refs(&roots)?
         } else {
-            // Fill private zeroed scalar storage directly, including packed
-            // bytes. No wider per-element staging buffer is required.
+            // Fill private scalar storage directly, including inline
+            // enums. No wider per-element staging buffer is required.
             let slot = self
                 .execution
                 .allocate_array_storage(storage.physical(), count)?;
@@ -74,21 +74,26 @@ impl Conversion<'_, '_> {
             let root = unsafe { self.execution.heap.root(slot) }?;
             for index in 0..count as usize {
                 let child = element(index, next(self))?;
-                let heap = &mut self.execution.heap;
-                // Only checked immediates enter a packed tail. They cannot
-                // retain a Host capability or a scoped edge.
-                let bits = match (child, storage.packed()) {
-                    (DtoValue::Scalar { bits, .. }, None) => Ok(bits),
-                    (DtoValue::Ref(child, _), Some(layout)) => heap
-                        .root_slot(child.root())
-                        .and_then(|edge| edge.to_packed(layout).ok_or(GcError::InvalidSlot)),
-                    _ => Err(GcError::InvalidSlot),
+                // SAFETY: the private array stays rooted across each
+                // conversion. Only exact scalar fields enter this tail.
+                let write = match child {
+                    DtoValue::Scalar { bits, .. } if storage.logical() != ArrayKind::Ref => {
+                        unsafe { self.execution.heap.array_set_scalar(slot, index, bits) }
+                            .map_err(Fault::from)
+                    }
+                    DtoValue::Ref(child, _) if storage.logical() == ArrayKind::Ref => {
+                        let edge = element(
+                            index,
+                            self.execution
+                                .heap
+                                .root_slot(child.root())
+                                .map_err(Fault::from),
+                        )?;
+                        unsafe { self.execution.write_array_ref(slot, index, edge, storage) }
+                    }
+                    _ => Err(Fault::Heap(GcError::InvalidSlot)),
                 };
-                let bits = element(index, bits.map_err(Fault::from))?;
-                // SAFETY: the private rooted array retains this exact scalar
-                // layout across child conversions on the nonmoving heap.
-                let write = unsafe { heap.array_set_scalar(slot, index, bits) };
-                element(index, write.map_err(Fault::from))?;
+                element(index, write)?;
             }
             root
         };
@@ -172,6 +177,25 @@ impl Conversion<'_, '_> {
             }
             for (index, child) in children.into_iter().enumerate() {
                 self.execution.check_cancel()?;
+                output.push(element(index, decode(child, self, depth + 1))?);
+            }
+        } else if let Some(layout) = storage.wide() {
+            // Preserve the snapshot contract even if the first visitor
+            // mutates a later element. No edge or boxed leaf is retained
+            // for the full snapshot. Materialize only the current child.
+            let mut snapshot = reserve(len)?;
+            for index in 0..len {
+                self.execution.check_cancel()?;
+                // SAFETY: the array root retains this exact wide layout.
+                let pair = unsafe { self.execution.heap.array_wide(slot, index) };
+                snapshot.push(element(index, pair.map_err(Fault::from))?);
+            }
+            for (index, pair) in snapshot.into_iter().enumerate() {
+                self.execution.check_cancel()?;
+                let leaf = element(index, self.execution.box_array_pair(layout, pair))?;
+                // SAFETY: register the fresh child before any safepoint.
+                let child = unsafe { self.execution.dto_child(&item, Returned::Ref(leaf)) };
+                let child = element(index, child)?;
                 output.push(element(index, decode(child, self, depth + 1))?);
             }
         } else {

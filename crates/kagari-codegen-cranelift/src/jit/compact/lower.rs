@@ -49,6 +49,7 @@ use kagari_exec::{
         PollSite, ScalarCondition, ScalarOperand, ScalarTerminator, Transfer,
         origins::{Part, Position, Transition},
     },
+    layout::transport::ScalarGroup,
     operations::LoopPredicate,
 };
 use kagari_types::arithmetic::{IntegerBinaryOp, OverflowPolicy};
@@ -640,12 +641,20 @@ impl<'a> BodyLowering<'a> {
                 dst,
                 value,
                 count,
-                ..
-            } => self.frame_effect(
-                pc,
-                [value, JitSlot::Scalar(count), JitSlot::Empty],
-                JitSlot::Root(dst),
-            )?,
+                storage,
+            } => {
+                if let JitSlot::Group(words, root) = value {
+                    let (ScalarGroup::Two(ids), None) = (words, root) else {
+                        return Err(internal_error("invalid wide repeat input"));
+                    };
+                    self.check_wide_array(storage, ids)?;
+                }
+                self.frame_effect(
+                    pc,
+                    [value, JitSlot::Scalar(count), JitSlot::Empty],
+                    JitSlot::Root(dst),
+                )?;
+            }
             JitInstruction::Effect { pc, inputs, output } => {
                 self.frame_effect(pc as usize, inputs, output)?
             }

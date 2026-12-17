@@ -4,11 +4,25 @@ use super::{Function, width};
 use crate::{invalid, numeric::cast};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
+    abi::representation::{ValueType, builtin_representation},
     heap::{self, ArrayKind},
-    jit::{ArrayBounds, FieldLayout, FieldShape, JitTrap, ScalarOperand, Transfer},
-    layout::storage::ArrayStorage,
+    jit::{ArrayBounds, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand, Transfer},
+    layout::{
+        storage::ArrayStorage,
+        transport::{GroupLayout, ScalarGroup, WideEnum},
+    },
 };
 use std::fmt::Write;
+
+fn check_wide(layout: WideEnum, carriers: &[ValueType]) -> Result<(), BackendCompileError> {
+    let expected = GroupLayout::Enum(layout)
+        .types()
+        .map(builtin_representation);
+    if carriers != expected.as_slice() {
+        return Err(invalid("inconsistent wide array element types"));
+    }
+    Ok(())
+}
 
 impl Function<'_> {
     pub(super) fn field(
@@ -32,6 +46,30 @@ impl Function<'_> {
         )
         .unwrap();
         self.transfer(pc, transfer, None)
+    }
+
+    pub(super) fn array_repeat(
+        &mut self,
+        pc: usize,
+        storage: ArrayStorage,
+        value: JitSlot,
+        count: u32,
+    ) -> Result<(), BackendCompileError> {
+        let count = JitSlot::Scalar(count);
+        if let Some(layout) = storage.wide() {
+            match value {
+                JitSlot::Group(pair @ ScalarGroup::Two([tag, bits]), None) => {
+                    // The helper reads consecutive scalar homes from the current
+                    // frame. The SSA definitions themselves can be unrelated IDs.
+                    check_wide(layout, self.group_types(pair)?)?;
+                    let inputs = [JitSlot::Scalar(tag), JitSlot::Scalar(bits), count];
+                    return self.local_effect(pc, &inputs, JitSlot::Empty);
+                }
+                JitSlot::Root(_) => {}
+                _ => return Err(invalid("unexpected wide array repeat input")),
+            }
+        }
+        self.local_effect(pc, &[value, count], JitSlot::Empty)
     }
 
     pub(super) fn array(
@@ -80,9 +118,16 @@ impl Function<'_> {
         }
         writeln!(
             self.ir,
-            "  %data{pc} = getelementptr i8, ptr {base}, i64 {}
-  %address{pc} = getelementptr i{}, ptr %data{pc}, i64 {position}",
-            heap::HEADER,
+            "  %data{pc} = getelementptr i8, ptr {base}, i64 {}",
+            heap::HEADER
+        )
+        .unwrap();
+        if let Some(layout) = storage.wide() {
+            return self.wide_array(pc, &position, layout, transfer);
+        }
+        writeln!(
+            self.ir,
+            "  %address{pc} = getelementptr i{}, ptr %data{pc}, i64 {position}",
             kind.width() * 8
         )
         .unwrap();
@@ -92,6 +137,54 @@ impl Function<'_> {
             (Some(layout), Transfer::WriteRoot(src)) => self.store_packed(pc, layout, src),
             _ => Err(invalid("packed enum requires root transfer")),
         }
+    }
+
+    // Only complete fixed arrays reach this operation. Code zero is
+    // reserved for Buffer vacancy, so a valid stored code is tag + 1.
+    fn wide_array(
+        &mut self,
+        pc: usize,
+        position: &str,
+        layout: WideEnum,
+        transfer: Transfer,
+    ) -> Result<(), BackendCompileError> {
+        let (pair, read) = match transfer {
+            Transfer::ReadWide(pair) => (pair, true),
+            Transfer::WriteWide(pair) => (pair, false),
+            _ => return Err(invalid("wide array requires a complete pair")),
+        };
+        let [tag, bits] = pair;
+        check_wide(layout, &[self.carrier(tag)?, self.carrier(bits)?])?;
+        // An LLVM integer's allocation size includes target alignment.
+        // Index a byte array to retain the exact unaligned payload stride.
+        writeln!(
+            self.ir,
+            "  %address{pc} = getelementptr [{} x i8], ptr %data{pc}, i64 {position}
+  %codeaddr{pc} = getelementptr i8, ptr %address{pc}, i64 {}",
+            ArrayKind::Wide.width(),
+            size_of::<u64>()
+        )
+        .unwrap();
+        if read {
+            writeln!(
+                self.ir,
+                "  %code{pc} = load i8, ptr %codeaddr{pc}, align 1, !tbaa !14
+  %ord{pc} = sub i8 %code{pc}, 1
+  %v{tag} = zext i8 %ord{pc} to i64
+  %v{bits} = load i64, ptr %address{pc}, align 1, !tbaa !14"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                self.ir,
+                "  %ord{pc} = trunc i64 %v{tag} to i8
+  %code{pc} = add i8 %ord{pc}, 1
+  store i64 %v{bits}, ptr %address{pc}, align 1, !tbaa !14
+  store i8 %code{pc}, ptr %codeaddr{pc}, align 1, !tbaa !14"
+            )
+            .unwrap();
+        }
+        Ok(())
     }
 
     /// Fields use canonical words. Arrays use their packed element type.
@@ -111,6 +204,9 @@ impl Function<'_> {
         };
         let bits = element.map_or(64, |kind| kind.width() as u32 * 8);
         match transfer {
+            Transfer::ReadWide(_) | Transfer::WriteWide(_) => {
+                return Err(invalid("wide transfer outside a wide array"));
+            }
             Transfer::ReadRoot(dst) => {
                 writeln!(
                     self.ir,

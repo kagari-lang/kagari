@@ -58,17 +58,21 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
     replays = 0
-    if name in ("flags", "fixed", "niche", "plain", "seating"):
+    if name in ("flags", "fixed", "niche", "plain", "seating", "readings", "intervals"):
         # Only allocation crosses the Native boundary. At these aligned
         # capacities the entire owner charge is the header plus the tail.
-        stride = 4 if name == "plain" else 1
+        stride = {"plain": 4, "readings": 9, "intervals": 9}.get(name, 1)
+        capacity = n // 2 if name == "intervals" else n
         owners = 2 if name == "seating" else 1
-        if f"JIT_HEAP,objects={owners},bytes={owners * (8 + n * stride)}," not in warm:
+        if f"JIT_HEAP,objects={owners},bytes={owners * (8 + capacity * stride)}," not in warm:
             raise SystemExit(f"{label} unexpected array storage\n{warm}")
-        if name in ("fixed", "niche", "seating"):
+        if name in ("fixed", "niche", "seating", "readings", "intervals"):
             if "JIT_HELPER,ArrayRepeatRef,1" not in warm.splitlines():
                 raise SystemExit(f"{label} expected one repeat constructor\n{warm}")
-        if name not in ("fixed", "niche"):
+        if name in ("readings", "intervals"):
+            if re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,ArrayRepeatRef,1"]:
+                raise SystemExit(f"{label} unexpected wide array helper\n{warm}")
+        elif name not in ("fixed", "niche"):
             expected_helpers = ["JIT_HELPER,CallNative,1"]
     if name == "catalog":
         # Each query visits the same ordered keys. Only the two arrays
@@ -94,10 +98,9 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     players = {"mixed": 1, "known": 1, "joined": 2, "quote": 0}.get(name)
     if players is not None and f"JIT_HEAP,objects={players}," not in warm:
         raise SystemExit(f"{label} expected only {players} player allocations\n{warm}")
-    # Two arrays and the original wide value. A managed round trip
-    # through the same generic application must reuse the stored box.
-    if name == "storage" and f"JIT_HEAP,objects={3 * N}," not in warm:
-        raise SystemExit(f"{label} reboxed a stored argument\n{warm}")
+    # A surviving generic call transfers the element without a wrapper.
+    if name == "storage" and f"JIT_HEAP,objects={2 * n}," not in warm:
+        raise SystemExit(f"{label} expected only two arrays per iteration\n{warm}")
     if name == "positions" and "JIT_HEAP,objects=3," not in warm:
         raise SystemExit(f"{label} materialized a rejected point\n{warm}")
     if name == "keys":
@@ -246,6 +249,12 @@ def main():
                   n=10_000, total=20_000, observed=0, expected=0)
             probe(worker, nested, "catalog", enabled, enabled,
                   n=10_000, total=40_000, observed=0, expected=0)
+
+        readings = compile_source(worker, SOURCE.with_name("jit-readings.kgr"), base)
+        for name in ("readings", "intervals"):
+            for enabled in (True, False):
+                probe(worker, readings, name, enabled, enabled,
+                      n=10_000, total=25_000_000, observed=0, expected=0)
 
         # Per row, 19 checks of the left seat, 9 of its neighbour and
         # 16 against the original reservation list after the trial.

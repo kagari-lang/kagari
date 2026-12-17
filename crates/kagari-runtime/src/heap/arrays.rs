@@ -17,7 +17,7 @@ mod tests;
 
 pub(super) fn admits(kind: ArrayKind, bits: u64) -> bool {
     match kind {
-        ArrayKind::Never | ArrayKind::Ref => false,
+        ArrayKind::Never | ArrayKind::Ref | ArrayKind::Wide => false,
         ArrayKind::Unit => <()>::decode(bits).is_some(),
         ArrayKind::Bool => bool::decode(bits).is_some(),
         ArrayKind::Char => char::decode(bits).is_some(),
@@ -32,13 +32,31 @@ pub(super) fn admits(kind: ArrayKind, bits: u64) -> bool {
     }
 }
 
+// The caller has validated the selected variant, payload and inactive
+// words. Reserve code zero for a hole before committing any byte move.
+#[inline]
+pub(super) fn admits_wide([tag, _]: [u64; 2]) -> bool {
+    tag < u64::from(u8::MAX)
+}
+
 /// One incoming value, not a root. Managed inputs must pass retention checks.
 pub(crate) enum ArrayValue {
     Scalar(u64),
+    /// Keep the ordinal beside the discriminant so scalar and reference
+    /// inputs still fit a two-register argument on 64-bit targets.
+    Wide(u8, u64),
     Ref(GcSlot),
 }
 
+const _: () = assert!(size_of::<ArrayValue>() <= 16);
+
 impl ArrayValue {
+    #[inline]
+    pub(crate) fn wide([tag, bits]: [u64; 2]) -> Result<Self, GcError> {
+        let ordinal = u8::try_from(tag).map_err(|_| GcError::InvalidSlot)?;
+        Ok(Self::Wide(ordinal, bits))
+    }
+
     /// Encode a logical reference before the first mutation of a physical tail.
     #[inline]
     pub(crate) fn element_ref(child: GcSlot, packed: Option<PackedEnum>) -> Result<Self, GcError> {
@@ -58,6 +76,9 @@ pub(crate) enum ArrayInit<'a> {
     Scalars(ArrayKind, &'a [u64]),
     Refs(&'a [GcSlot]),
     RepeatScalar(ArrayKind, u64, u32),
+    /// Interleaved ordinal and payload words in the verified scalar bank.
+    Wide(&'a [[u64; 2]]),
+    RepeatWide([u64; 2], u32),
     RepeatRef(GcSlot, u32),
 }
 
@@ -101,7 +122,7 @@ impl GcHeap {
         Some(slot)
     }
 
-    /// Allocate zero scalars or NULL managed slots. Never has only the empty layout.
+    /// Allocate zero scalars or vacant slots. Never has only the empty layout.
     /// `poll` is the actor's allocation safepoint. Keep all inputs in live banks
     /// or scoped roots; install the result in a reserved root before polling again.
     pub(crate) fn alloc_array<E: From<GcError>>(
@@ -125,7 +146,8 @@ impl GcHeap {
     ) -> Result<GcSlot, E> {
         let (kind, count) = match init {
             ArrayInit::Scalars(kind, values)
-                if kind != ArrayKind::Ref && values.iter().all(|&bits| admits(kind, bits)) =>
+                if !matches!(kind, ArrayKind::Ref | ArrayKind::Wide)
+                    && values.iter().all(|&bits| admits(kind, bits)) =>
             {
                 (kind, values.len())
             }
@@ -134,6 +156,12 @@ impl GcHeap {
             }
             ArrayInit::RepeatScalar(kind, bits, count) if admits(kind, bits) => {
                 (kind, count as usize)
+            }
+            ArrayInit::Wide(pairs) if pairs.iter().copied().all(admits_wide) => {
+                (ArrayKind::Wide, pairs.len())
+            }
+            ArrayInit::RepeatWide(value, count) if admits_wide(value) => {
+                (ArrayKind::Wide, count as usize)
             }
             ArrayInit::RepeatRef(slot, count) if !slot.is_null() => {
                 (ArrayKind::Ref, count as usize)
@@ -200,6 +228,18 @@ impl GcHeap {
         unsafe { slot.array()?.scalar(index) }
     }
 
+    /// Return the ordinal and all payload bits. A hole is `InvalidSlot`.
+    /// # Safety
+    /// The live receiver must have the linked wide element layout.
+    #[inline]
+    pub(crate) unsafe fn array_wide(
+        &self,
+        slot: GcSlot,
+        index: usize,
+    ) -> Result<[u64; 2], GcError> {
+        unsafe { slot.array()?.wide(index) }
+    }
+
     /// A hole is `InvalidSlot`, not an inline enum or a Script value.
     /// # Safety
     /// The receiver must be live in this actor. Root the result before any
@@ -240,6 +280,19 @@ impl GcHeap {
     }
 
     /// # Safety
+    /// The live, writable receiver has the exact wide element layout.
+    /// The caller has validated the complete pair against that layout.
+    #[inline]
+    pub(crate) unsafe fn array_set_wide(
+        &mut self,
+        slot: GcSlot,
+        index: usize,
+        value: [u64; 2],
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()?.insert(index, 0, ArrayValue::wide(value)?) }
+    }
+
+    /// # Safety
     /// The receiver must be live and writable. The child must be an admitted
     /// exact element with the same edge and lifetime contract as `alloc`.
     #[inline]
@@ -263,10 +316,25 @@ impl GcHeap {
         child: GcSlot,
         packed: Option<PackedEnum>,
     ) -> Result<(), GcError> {
-        match ArrayValue::element_ref(child, packed)? {
-            ArrayValue::Scalar(bits) => unsafe { self.array_set_scalar(slot, index, bits) },
-            ArrayValue::Ref(edge) => unsafe { self.array_set_ref(slot, index, edge) },
+        match packed {
+            Some(layout) => {
+                let bits = child.to_packed(layout).ok_or(GcError::InvalidSlot)?;
+                unsafe { self.array_set_scalar(slot, index, bits) }
+            }
+            None => unsafe { self.array_set_ref(slot, index, child) },
         }
+    }
+
+    /// # Safety
+    /// The exact receiver and admitted input must remain live through the store.
+    #[inline]
+    pub(crate) unsafe fn array_set_value(
+        &mut self,
+        slot: GcSlot,
+        index: usize,
+        value: ArrayValue,
+    ) -> Result<(), GcError> {
+        unsafe { slot.array()?.insert(index, 0, value) }
     }
 
     /// # Safety
@@ -323,7 +391,7 @@ impl GcHeap {
     }
 
     /// Remove `start`, shifting `count` successors left and vacating the last
-    /// slot for managed or packed enum elements.
+    /// slot for managed or inline enum elements.
     /// # Safety
     /// `slot` must be a live, writable Buffer in this actor.
     pub(crate) unsafe fn array_shift_left(
@@ -336,7 +404,7 @@ impl GcHeap {
         unsafe { slot.array()?.remove(start, count, packed_enum) }
     }
 
-    /// Vacate managed slots and packed enums. Ordinary scalars retain their bits.
+    /// Vacate managed slots and inline enums. Ordinary scalars retain their bits.
     /// # Safety
     /// `slot` must be a live, writable Buffer in this actor, not a fixed array.
     pub(crate) unsafe fn array_release(

@@ -207,7 +207,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         "select(saved[0u64], first, saved[1u64])",
         "if first { saved[1u64] } else { saved[0u64] }",
     ));
-    // Array storage consumes both inputs and supplies the result through
+    // Escaping fields consume both inputs and supply the result through
     // the managed ABI. Reverse the choice to observe current-body selection.
     let boxed = compile(
         &SOURCE
@@ -220,7 +220,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             .replace("(a[0], b[0])", "val inputs = [a]; val other = [b]; val pairs = [(other[0][0], inputs[0][0])]; pairs[0]")
             .replace(
                 "if first {\n        a\n    } else {\n        b\n    }",
-                "val values = [b, a]; values[index(values[0u64], first)]",
+                "val values = [Held { value: b }, Held { value: a }]; values[index(values[0u64].value, first)].value",
             )
             .replace(
                 "Some(n), first, Some(0i64)",

@@ -464,6 +464,11 @@ impl PreparedNativeCall {
                     (BufferMethod::Capacity, _, JitSlot::Scalar(dst)) => {
                         InstalledOp::Intrinsic(Intrinsic::Length, dst)
                     }
+                    (BufferMethod::Read | BufferMethod::Write, _, _)
+                        if buffer.storage.physical() == ArrayKind::Wide =>
+                    {
+                        return None;
+                    }
                     (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(dst)) => {
                         match buffer.storage.packed() {
                             Some(layout) => InstalledOp::ReadPacked(layout, dst),
@@ -502,6 +507,15 @@ fn allocation(
     let tail = match site.kind {
         ConstructorKind::Struct => NativeTail::Struct(body.epoch()),
         ConstructorKind::Variant(tag) => NativeTail::Variant(tag),
+        ConstructorKind::WideArray => {
+            let inst = body.instruction(site.pc as usize);
+            if body.array_storage(inst.a()).physical() != ArrayKind::Wide
+                || inst.extension().bits() as usize * 2 != scalars
+            {
+                return None;
+            }
+            NativeTail::WideArray
+        }
         ConstructorKind::RefArray => {
             // The reservation and initializer below require a full word for
             // every edge. A packed tail needs the original constructor. Its

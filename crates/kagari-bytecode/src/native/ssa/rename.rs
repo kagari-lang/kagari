@@ -68,6 +68,8 @@ fn access(transfer: &mut Transfer, names: &mut impl Rename) {
         Transfer::WriteScalar(src) => names.read(src),
         Transfer::ReadRoot(dst) => names.write_root(dst),
         Transfer::WriteRoot(src) => names.root(src),
+        Transfer::ReadWide(dst) => dst.iter_mut().for_each(|word| names.write(word)),
+        Transfer::WriteWide(src) => src.iter_mut().for_each(|word| names.read(word)),
     }
 }
 
@@ -111,6 +113,7 @@ fn inline(body: &mut InlineBody, args: &mut InlineArgs, names: &mut impl Rename)
             Transfer::ReadScalar(dst) => names.write(dst),
             Transfer::ReadRoot(dst) => names.write_root(dst),
             Transfer::WriteScalar(_) | Transfer::WriteRoot(_) => {}
+            Transfer::ReadWide(_) | Transfer::WriteWide(_) => unreachable!("array-only transfer"),
         },
     }
 }

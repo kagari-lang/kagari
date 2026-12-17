@@ -72,19 +72,21 @@ impl<'call> NativeCtx<'call, '_> {
             ArrayOperation::Index => {
                 let array = self.execution.scratch.refs[refs];
                 let index = tail_index(self.execution.scratch.scalars[scalars])?;
-                let heap = &mut self.execution.heap;
-                // SAFETY: the rooted array uses this exact installed layout.
-                let element = unsafe { heap.array_element_ref(array, index, storage.packed()) }
-                    .map_err(array_fault)?;
-                // SAFETY: the array retains any real edge until root registration.
-                NativeValue::Ref(unsafe { heap.root(element) }?)
+                // SAFETY: the installed argument remains rooted through a
+                // possible leaf allocation. Register before another poll.
+                unsafe {
+                    let element =
+                        self.execution
+                            .load_array_ref(array, index, storage, array_fault)?;
+                    NativeValue::Ref(self.execution.heap.root(element)?)
+                }
             }
             ArrayOperation::Fill => {
                 let exec = self.execution;
                 let input = if storage.logical() == ArrayKind::Ref {
                     let edge = exec.scratch.refs[refs + 1];
                     exec.reject_host_storage(&[edge])?;
-                    ArrayValue::element_ref(edge, storage.packed())?
+                    exec.array_ref_input(edge, storage, Fault::from)?
                 } else {
                     ArrayValue::Scalar(exec.scratch.scalars[scalars])
                 };
@@ -164,10 +166,7 @@ impl<'call> NativeCtx<'call, '_> {
                 Value::Ref(child) if kind == ArrayKind::Ref => {
                     let edge = exec.heap.root_slot(child.root())?;
                     exec.reject_host_storage(&[edge])?;
-                    unsafe {
-                        exec.heap
-                            .array_set_element_ref(array, i as usize, edge, storage.packed())
-                    }?;
+                    unsafe { exec.write_array_ref(array, i as usize, edge, storage) }?;
                 }
                 Value::Scalar(bits) if !matches!(kind, ArrayKind::Ref | ArrayKind::Never) => {
                     unsafe { exec.heap.array_set_scalar(array, i as usize, bits) }?;

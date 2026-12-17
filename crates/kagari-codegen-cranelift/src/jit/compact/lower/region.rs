@@ -47,7 +47,7 @@ pub(super) struct Region {
     pub(super) caller: Option<u32>,
     // Compile-time only. Values and guards are emitted in program order.
     // Writes commit in order before a return or a proven infallible suffix.
-    writes: Vec<(ir::Value, i32, ir::Value)>,
+    writes: Vec<(ir::Value, i32, ir::Value, MemFlagsData)>,
 }
 
 // A complete expansion may enter the caller on two distinct edges.
@@ -79,21 +79,31 @@ struct Expansion<'a> {
 
 impl<'a> BodyLowering<'a> {
     pub(super) fn payload_store(&mut self, base: ir::Value, offset: i32, value: ir::Value) {
+        self.store_payload_with_flags(base, offset, value, MemFlagsData::trusted());
+    }
+
+    // Defer the original alignment contract with the value. A wide
+    // element's full-width lane can start at any byte in the tail.
+    pub(super) fn store_payload_with_flags(
+        &mut self,
+        base: ir::Value,
+        offset: i32,
+        value: ir::Value,
+        flags: MemFlagsData,
+    ) {
         if let Some(region) = &mut self.region
             && matches!(region.failure, Failure::Replay(_))
         {
-            region.writes.push((base, offset, value));
+            region.writes.push((base, offset, value, flags));
         } else {
-            self.builder
-                .ins()
-                .store(MemFlagsData::trusted(), value, base, offset);
+            self.builder.ins().store(flags, value, base, offset);
         }
     }
 
-    // Fields use positive word offsets. Elements use their checked
-    // address and offset zero. A live array has one fixed stride, so
-    // distinct elements never partially overlap. Select raw bits in
-    // store order before extending a packed value or testing vacancy.
+    // Each field and element lane uses a stable base and offset.
+    // A live array has one fixed stride, so distinct elements never
+    // partially overlap. Select raw bits in store order before extending
+    // a packed value or testing vacancy.
     pub(super) fn payload_load(&mut self, ty: ir::Type, base: ir::Value, offset: i32) -> ir::Value {
         let value = self
             .builder
@@ -110,7 +120,7 @@ impl<'a> BodyLowering<'a> {
     ) -> ir::Value {
         let ty = self.builder.func.dfg.value_type(value);
         if let Some(region) = &self.region {
-            for &(previous, at, bits) in &region.writes {
+            for &(previous, at, bits, _) in &region.writes {
                 if at == offset && self.builder.func.dfg.value_type(bits) == ty {
                     let same = self.builder.ins().icmp(IntCC::Equal, previous, base);
                     value = self.builder.ins().select(same, bits, value);
@@ -487,10 +497,8 @@ impl<'a> BodyLowering<'a> {
                 scope.prefix = region.writes.len();
             }
             if !scope.defer_entry || matches!(block.terminator, ScalarTerminator::Return { .. }) {
-                for &(base, offset, bits) in &region.writes {
-                    self.builder
-                        .ins()
-                        .store(MemFlagsData::trusted(), bits, base, offset);
+                for &(base, offset, bits, flags) in &region.writes {
+                    self.builder.ins().store(flags, bits, base, offset);
                 }
                 // Only the entry dominates the other exits. Remove all
                 // local writes before emitting another block.

@@ -1,16 +1,114 @@
 //! Sealed Alloc Buffer primitives. The caller supplies a verified live argument
 //! window and must publish the returned carrier before another safepoint.
 
+use kagari_base::cancellation::CancellationToken;
+use kagari_bytecode::word::read::PreparedInstruction;
 use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
 
 use crate::{
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
-    native::array::PreparedBuffer,
+    native::{
+        array::PreparedBuffer,
+        binding::{NativeInvoker, PreparedNativeCall},
+    },
     vm::{
         Execution, Fault, Returned,
         arrays::{array_fault, tail_index},
+        check_execution_cancel,
+        scratch::Registers,
     },
 };
+
+impl Registers<'_> {
+    /// The active image selected this sealed operation. A successful
+    /// transfer cannot grow the banks, collect, suspend or call script.
+    #[inline]
+    pub(in crate::vm) fn try_native(
+        &mut self,
+        heap: &mut GcHeap,
+        linked: &PreparedNativeCall,
+        instruction: &PreparedInstruction,
+        locals: usize,
+        cancel: &CancellationToken,
+    ) -> Result<bool, Fault> {
+        let NativeInvoker::Buffer(buffer) = &linked.invoker else {
+            return Ok(false);
+        };
+        if !buffer.is_transfer() {
+            return Ok(false);
+        }
+        check_execution_cancel(cancel)?;
+        // SAFETY: the caller's verified outgoing windows and current adapter
+        // agree on types and positions. Retire even on a failed transfer.
+        let value = unsafe {
+            buffer.transfer(
+                heap,
+                &self.refs[instruction.a() as usize..],
+                &self.scalars[instruction.b() as usize..],
+            )
+        };
+        self.refs[locals..].fill(GcSlot::NULL);
+        let result = instruction.direct_result().expect("verified Native result");
+        self.publish_native_return(result, value?, cancel)?;
+        Ok(true)
+    }
+}
+
+impl PreparedBuffer {
+    /// Only reads requiring a managed conversion and writes that need
+    /// Host retention checks or a split need access to the full execution.
+    #[inline]
+    fn is_transfer(self) -> bool {
+        match self.operation {
+            BufferOperation::Capacity => true,
+            BufferOperation::Read => self.storage.physical() != ArrayKind::Wide,
+            BufferOperation::Write => {
+                !matches!(self.storage.physical(), ArrayKind::Ref | ArrayKind::Wide)
+            }
+            _ => false,
+        }
+    }
+
+    /// # Safety
+    /// The caller borrows this linked transfer's initialized windows and
+    /// roots all operands until the checked operation completes.
+    #[inline]
+    unsafe fn transfer(
+        self,
+        heap: &mut GcHeap,
+        refs: &[GcSlot],
+        scalars: &[u64],
+    ) -> Result<Returned, Fault> {
+        let receiver = refs[0];
+        if self.operation == BufferOperation::Capacity {
+            return Ok(Returned::Scalar(unsafe { heap.array_len(receiver) }? as u64));
+        }
+        let at = tail_index(scalars[0])?;
+        let kind = self.storage.logical();
+        if self.operation == BufferOperation::Read {
+            if kind == ArrayKind::Ref {
+                return unsafe { heap.array_element_ref(receiver, at, self.storage.packed()) }
+                    .map(Returned::Ref)
+                    .map_err(buffer_fault);
+            }
+            let bits = unsafe { heap.array_scalar(receiver, at) }.map_err(buffer_fault)?;
+            return Ok(if kind == ArrayKind::Unit {
+                Returned::Unit
+            } else {
+                Returned::Scalar(bits)
+            });
+        }
+        // Only scalar and packed slots can be written without retaining
+        // a graph. Use the same initializer as an insertion at count zero.
+        let value = if kind == ArrayKind::Ref {
+            ArrayValue::element_ref(refs[1], self.storage.packed()).map_err(buffer_fault)?
+        } else {
+            ArrayValue::Scalar(scalars[1])
+        };
+        unsafe { heap.array_set_value(receiver, at, value) }.map_err(buffer_fault)?;
+        Ok(Returned::Unit)
+    }
+}
 
 impl Execution<'_> {
     pub(super) fn buffer_operation(
@@ -18,6 +116,17 @@ impl Execution<'_> {
         prepared: PreparedBuffer,
         [refs, scalars]: [usize; 2],
     ) -> Result<Returned, Fault> {
+        if prepared.is_transfer() {
+            // SAFETY: selected calls and machine callbacks supply the same
+            // exact windows as the register interpreter.
+            return unsafe {
+                prepared.transfer(
+                    self.heap,
+                    &self.scratch.refs[refs..],
+                    &self.scratch.scalars[scalars..],
+                )
+            };
+        }
         let kind = prepared.storage.logical();
         // New has no receiver; Capacity has no scalar arguments. Only access
         // the bank coordinates established by the selected signature.
@@ -39,32 +148,14 @@ impl Execution<'_> {
                     .buffer_prefix(prepared, receiver(), index(0)?)
                     .map(Returned::Ref);
             }
-            BufferOperation::Capacity => {
-                // SAFETY: the linked receiver is a rooted Buffer in this actor.
-                let len = unsafe { self.heap.array_len(receiver()) }?;
-                return Ok(Returned::Scalar(len as u64));
-            }
+            BufferOperation::Capacity => unreachable!("register transfer"),
             BufferOperation::Read => {
                 let at = index(0)?;
-                // SAFETY: linking fixes the element bank. The receiver retains
-                // the edge until the caller publishes it without a safepoint.
-                return match kind {
-                    ArrayKind::Ref => unsafe {
-                        self.heap
-                            .array_element_ref(receiver(), at, prepared.storage.packed())
-                    }
-                    .map(Returned::Ref)
-                    .map_err(buffer_fault),
-                    _ => {
-                        let bits = unsafe { self.heap.array_scalar(receiver(), at) }
-                            .map_err(buffer_fault)?;
-                        Ok(if kind == ArrayKind::Unit {
-                            Returned::Unit
-                        } else {
-                            Returned::Scalar(bits)
-                        })
-                    }
-                };
+                // SAFETY: the published receiver survives managed conversion.
+                return unsafe {
+                    self.load_array_ref(receiver(), at, prepared.storage, buffer_fault)
+                }
+                .map(Returned::Ref);
             }
             op @ (BufferOperation::Write | BufferOperation::ShiftRight) => {
                 let start = index(0)?;
@@ -74,16 +165,14 @@ impl Execution<'_> {
                 };
                 let value = if kind == ArrayKind::Ref {
                     let child = self.scratch.refs[refs + 1];
-                    // A checked immediate cannot retain Host state or
-                    // a scoped borrow. Inspect graphs only for real edges.
-                    if prepared.storage.packed().is_none() {
+                    // Only physical edges can retain a Host capability.
+                    if prepared.storage.physical() == ArrayKind::Ref {
                         // Transparent Host fields are forbidden, and opaque owners
                         // may hide scoped capabilities. Inspect only the incoming graph.
                         self.reject_host_storage(&[child])?;
                         self.check_parkable(&[child], false)?;
                     }
-                    ArrayValue::element_ref(child, prepared.storage.packed())
-                        .map_err(buffer_fault)?
+                    self.array_ref_input(child, prepared.storage, buffer_fault)?
                 } else {
                     ArrayValue::Scalar(self.scratch.scalars[scalars + value_offset])
                 };
@@ -132,7 +221,9 @@ impl Execution<'_> {
                     // Check vacancies before allocating. Only sealed writes
                     // introduce nonzero codes. The copy preserves them verbatim.
                     // SAFETY: the linked layout fixes the rooted source bank.
-                    if prepared.storage.packed().is_some() {
+                    if prepared.storage.physical() == ArrayKind::Wide {
+                        unsafe { self.heap.array_wide(source, index) }.map_err(buffer_fault)?;
+                    } else if prepared.storage.packed().is_some() {
                         if unsafe { self.heap.array_scalar(source, index) }.map_err(buffer_fault)?
                             == 0
                         {
@@ -177,18 +268,17 @@ impl PreparedBuffer {
     ) -> Result<(), Fault> {
         let receiver = refs[0];
         let (first, second) = (tail_index(scalars[0])?, tail_index(scalars[1])?);
+        let packed = self.storage.packed().is_some();
         // SAFETY: the receiver and any copy destination satisfy the contract above.
         unsafe {
             match self.operation {
                 BufferOperation::Copy => {
                     heap.array_copy(receiver, first, refs[1], second, tail_index(scalars[2])?)
                 }
-                BufferOperation::Release => {
-                    heap.array_release(receiver, first, second, self.storage.packed().is_some())
-                }
+                BufferOperation::Release => heap.array_release(receiver, first, second, packed),
                 BufferOperation::Swap => heap.array_swap(receiver, first, second),
                 BufferOperation::ShiftLeft => {
-                    heap.array_shift_left(receiver, first, second, self.storage.packed().is_some())
+                    heap.array_shift_left(receiver, first, second, packed)
                 }
                 _ => return Err(Fault::InvalidEntry),
             }

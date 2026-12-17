@@ -81,6 +81,7 @@ pub(in crate::native) fn length(op: &JitInstruction) -> Option<(u32, ScalarOpera
             let n = match site.kind {
                 ConstructorKind::RefArray => site.args.roots,
                 ConstructorKind::ScalarArray => site.args.scalars.count,
+                ConstructorKind::WideArray => site.args.scalars.count / 2,
                 _ => return None,
             };
             Some((site.dst, ScalarOperand::Immediate(n.into())))

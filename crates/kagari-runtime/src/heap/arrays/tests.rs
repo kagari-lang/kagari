@@ -3,7 +3,7 @@ use crate::{
     vm::{Fault, poll_heap},
 };
 
-use super::{ArrayInit, ArrayKind};
+use super::{ArrayInit, ArrayKind, ArrayValue};
 
 fn admit(heap: &mut GcHeap, bytes: usize) -> Result<(), GcError> {
     heap.check_allocation(bytes)
@@ -55,6 +55,62 @@ fn packed_widths_charge_the_actual_page_or_individual_layout() {
             assert_eq!(heap.individual.len(), 1);
             assert_eq!(heap.live_bytes(), 512 + width.max(4) as usize);
         }
+    }
+}
+
+#[test]
+fn wide_boundary_preserves_vacancy_and_unaligned_payloads_through_moves() {
+    // 56 nine-byte slots and the header exactly fill the last page class.
+    // At 57 slots only the complete object rounds up to four-byte alignment.
+    let mut heap = GcHeap::with_limit(524);
+    let empty = [0, 0];
+    let full = [254, u64::MAX];
+    let alternate = [254, 0x8040_2010_0804_0200];
+    // SAFETY: these words have no edges. The only collecting calls below
+    // supply every live array explicitly, and admit cannot collect.
+    unsafe {
+        let repeated = heap
+            .init_array(ArrayInit::RepeatWide(full, 56), admit)
+            .unwrap();
+        assert!(heap.individual.is_empty());
+        assert_eq!(heap.live_bytes(), 512);
+        assert_eq!(heap.array_wide(repeated, 55), Ok(full));
+        assert_eq!(heap.array_wide(repeated, 56), Err(GcError::InvalidIndex));
+        heap.collect(&[]).unwrap();
+        let large = heap.alloc_array(ArrayKind::Wide, 57, admit).unwrap();
+        assert_eq!(heap.live_bytes(), 524);
+        assert_eq!(heap.array_wide(large, 56), Err(GcError::InvalidSlot));
+        heap.array_fill(large, ArrayValue::wide(alternate).unwrap())
+            .unwrap();
+        heap.collect(&[large]).unwrap();
+        assert!(heap.refs(large).unwrap().is_empty());
+        assert_eq!(heap.array_wide(large, 56), Ok(alternate));
+        heap.collect(&[]).unwrap();
+
+        let src = heap.alloc_array(ArrayKind::Wide, 3, admit).unwrap();
+        for (index, pair) in [empty, full, alternate].into_iter().enumerate() {
+            heap.array_set_wide(src, index, pair).unwrap();
+        }
+        let dst = heap.alloc_array(ArrayKind::Wide, 4, admit).unwrap();
+        heap.array_copy(src, 0, dst, 0, 3).unwrap();
+        let read = |heap: &GcHeap| [0, 1, 2, 3].map(|i| heap.array_wide(dst, i));
+        let hole = Err(GcError::InvalidSlot);
+        // A tag that would wrap to the vacant code must fail before memmove.
+        assert_eq!(
+            dst.array().unwrap().insert(0, 3, ArrayValue::Wide(255, 0)),
+            Err(GcError::InvalidSlot)
+        );
+        assert_eq!(dst.array().unwrap().scalar(0), Err(GcError::InvalidSlot));
+        assert_eq!(heap.array_ref(dst, 0), Err(GcError::InvalidSlot));
+        assert_eq!(read(&heap), [Ok(empty), Ok(full), Ok(alternate), hole]);
+        heap.array_shift_right(dst, 0, 3, ArrayValue::wide(full).unwrap())
+            .unwrap();
+        heap.array_swap(dst, 1, 3).unwrap();
+        assert_eq!(read(&heap), [Ok(full), Ok(alternate), Ok(full), Ok(empty)]);
+        heap.array_shift_left(dst, 0, 3, false).unwrap();
+        heap.array_release(dst, 1, 1, false).unwrap();
+        heap.array_set_wide(dst, 3, [254, 0]).unwrap();
+        assert_eq!(read(&heap), [Ok(alternate), hole, Ok(empty), Ok([254, 0])]);
     }
 }
 

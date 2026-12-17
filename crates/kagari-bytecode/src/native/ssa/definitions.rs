@@ -151,6 +151,25 @@ impl Definitions {
         Ok(args)
     }
 
+    pub(in crate::native) fn local_pairs(
+        &mut self,
+        base: u16,
+        elements: u32,
+        cancel: &CancellationToken,
+    ) -> Result<CallArgs, ProjectionError> {
+        let count = u16::try_from(elements * 2).expect("verified scalar bank");
+        let first = self.operands.len() as u32;
+        for offset in 0..count {
+            check(cancel)?;
+            let pos = self.bindings.local(Slot::Scalar(base + offset));
+            self.operands.push(self.bindings.read(self.block, pos));
+        }
+        Ok(CallArgs {
+            scalars: ScalarSnapshot { first, base, count },
+            ..CallArgs::default()
+        })
+    }
+
     pub(in crate::native) fn consume(
         &mut self,
         block: &mut Vec<JitInstruction>,

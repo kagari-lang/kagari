@@ -444,9 +444,41 @@ Lkg_branch_eq:
     ldrh w11, [x1, #8]
 .endm
 
+// The verified array element has no roots. The 64-bit payload is
+// unaligned for all but every eighth element. Use ordinary A64 loads
+// and stores for the payload, paired transfers only on the scalar bank.
+.macro kg_wide_element
+    kg_array
+    cmp w14, #{wide_kind}
+    b.ne Lkg_stop
+    add x10, x10, x10, lsl #3
+    add x12, x12, x10
+    add x11, x2, x11, lsl #3
+.endm
+
+Lkg_array_wide_get:
+    kg_wide_element
+    ldrb w14, [x12, #8]
+    cbz w14, Lkg_stop
+    ldr x13, [x12]
+    sub w14, w14, #1
+    stp x14, x13, [x11]
+    kg_next
+
+Lkg_array_wide_set:
+    kg_wide_element
+    ldp x14, x13, [x11]
+    cmp x14, #255
+    b.hs Lkg_stop
+    add w14, w14, #1
+    str x13, [x12]
+    strb w14, [x12, #8]
+    kg_next
+
 Lkg_array_ref:
     kg_array
     cmp w14, #{ref_kind}
+    b.hi Lkg_stop
     b.ne Lkg_packed_read
     ldr x13, [x12, x10, lsl #3]
     cbz x13, Lkg_stop
@@ -485,6 +517,7 @@ Lkg_array_set_ref:
     cbnz w5, Lkg_stop
     kg_array
     cmp w14, #{ref_kind}
+    b.hi Lkg_stop
     b.ne Lkg_packed_write
     ldr x13, [x3, x11, lsl #3]
     cbz x13, Lkg_stop
@@ -817,6 +850,7 @@ Lkg_test:
 .purgem kg_char_gap
 .purgem kg_encode_ordinal
 .purgem kg_storage_site
+.purgem kg_wide_element
 .purgem kg_array
 .purgem kg_header
 .purgem kg_branch

@@ -10,8 +10,7 @@ use kagari_bytecode::{
     },
 };
 use kagari_exec::{
-    heap::ArrayKind,
-    layout::storage::{ArrayStorage, PackedEnum},
+    heap::ArrayKind, layout::storage::ArrayStorage,
     numeric_exec::payload::operation::ScalarOperation,
 };
 use std::{collections::BTreeMap, mem::offset_of};
@@ -456,9 +455,13 @@ impl PreparedFunc {
 
     /// A reference transfer uses the layout of its own leased body.
     #[inline]
-    pub(crate) fn array_packing(&self, op: &PreparedInstruction) -> Option<PackedEnum> {
-        let site = op.extension().bits().checked_sub(1)?;
-        self.storage_sites[site as usize].storage.packed()
+    pub(crate) fn array_transfer(&self, op: &PreparedInstruction) -> ArrayStorage {
+        op.extension()
+            .bits()
+            .checked_sub(1)
+            .map_or(ArrayStorage::plain(ArrayKind::Ref), |site| {
+                self.storage_sites[site as usize].storage
+            })
     }
 
     /// Metadata for non-field aggregate operations.

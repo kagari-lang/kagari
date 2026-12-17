@@ -438,8 +438,12 @@ impl JitInstruction {
                 ..
             }
             | Self::Array { transfer, .. } => match transfer {
-                Transfer::ReadRoot(_) | Transfer::ReadScalar(_) => NativeEffect::Local,
-                Transfer::WriteRoot(_) | Transfer::WriteScalar(_) => NativeEffect::Store,
+                Transfer::ReadRoot(_) | Transfer::ReadScalar(_) | Transfer::ReadWide(_) => {
+                    NativeEffect::Local
+                }
+                Transfer::WriteRoot(_) | Transfer::WriteScalar(_) | Transfer::WriteWide(_) => {
+                    NativeEffect::Store
+                }
             },
             Self::Enum {
                 operation:
@@ -490,13 +494,15 @@ pub enum ConstructorKind {
     /// Function index in this product. Only generated closures pin this exact body.
     Closure(FunctionRef),
     RefArray,
+    /// Each pair of scalar arguments initializes one nine-byte element.
+    WideArray,
     ScalarArray,
     Tuple,
 }
 
 /// Runtime-derived allocation plan for fields, captures or a fixed reference
 /// array. The opaque request is valid only in this image. The reserved slot
-/// fits the header and both consecutive eight-byte tails.
+/// fits the header and the physical tail selected by the constructor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Allocation {
     /// Retain the verified kind and evaluated inputs through linking.
@@ -767,6 +773,9 @@ impl FieldLayout {
     /// Physical word after the header. References precede scalars.
     /// Variant receivers still need the active discriminator check.
     pub fn word(self, transfer: Transfer) -> Option<i32> {
+        if matches!(transfer, Transfer::ReadWide(_) | Transfer::WriteWide(_)) {
+            return None;
+        }
         let reference = transfer.is_root();
         let (start, count) = if reference {
             (0, self.refs)
@@ -889,6 +898,9 @@ pub enum TagStorage {
 pub enum Transfer {
     ReadScalar(u32),
     ReadRoot(u32),
+    /// Array-only transfer of an ordinal and a full-width integer.
+    ReadWide([u32; 2]),
+    WriteWide([u32; 2]),
     /// A canonical value of the exact verified member type. Its register
     /// representation alone need not identify the semantic width.
     WriteScalar(u32),
@@ -904,6 +916,10 @@ impl Transfer {
 
     /// The verified element layout fixes the bank and excludes Never.
     pub fn matches_array(self, storage: ArrayStorage) -> bool {
+        let wide = matches!(self, Self::ReadWide(_) | Self::WriteWide(_));
+        if wide || storage.physical() == ArrayKind::Wide {
+            return wide && storage.physical() == ArrayKind::Wide;
+        }
         let kind = storage.logical();
         kind != ArrayKind::Never && (kind == ArrayKind::Ref) == self.is_root()
     }

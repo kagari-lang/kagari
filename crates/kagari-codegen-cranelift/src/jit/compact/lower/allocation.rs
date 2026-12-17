@@ -3,8 +3,8 @@ use super::{BodyLowering, abi};
 use cranelift_codegen::ir::{Block, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    heap,
-    jit::{Allocation, BitmapSlot, JitBanks, JitVmCtx},
+    heap::{self, ArrayKind},
+    jit::{Allocation, BitmapSlot, ConstructorKind, JitBanks, JitVmCtx},
 };
 use std::mem::offset_of;
 
@@ -44,10 +44,24 @@ impl BodyLowering<'_> {
             self.builder.ins().store(flags, word, slot, offset);
             offset += 8;
         }
-        for operand in self.arguments(args.scalars)? {
-            let word = self.argument_bits(operand)?;
-            self.builder.ins().store(flags, word, slot, offset);
-            offset += 8;
+        let words = self.arguments(args.scalars)?;
+        if site.kind == ConstructorKind::WideArray {
+            for tag in words.step_by(2) {
+                let bits = self.argument_bits(tag + 1)?;
+                let ordinal = self.argument_bits(tag)?;
+                let byte = self.occupied_tag(ordinal);
+                self.builder
+                    .ins()
+                    .store(MemFlagsData::new().with_notrap(), bits, slot, offset);
+                self.builder.ins().store(flags, byte, slot, offset + 8);
+                offset += ArrayKind::Wide.width() as i32;
+            }
+        } else {
+            for operand in words {
+                let word = self.argument_bits(operand)?;
+                self.builder.ins().store(flags, word, slot, offset);
+                offset += 8;
+            }
         }
         // The result may alias any argument. Commit after the last read.
         self.store_root(site.dst, slot)?;

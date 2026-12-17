@@ -59,13 +59,20 @@ impl Frame {
             }
             if site.value != EXTERNAL {
                 for slot in slots(&flow.operands.operations[i]) {
-                    if homes[slot].is_none()
-                        && let Some(shape) = self.shapes[slot]
-                    {
-                        homes[slot] = Some((first + plan.locals.len()) as u32);
-                        plan.locals.extend_from_slice(shape.types().as_slice());
+                    if self.shapes[slot].is_some() {
+                        homes[slot].get_or_insert(0);
                     }
                 }
+            }
+        }
+        // Compact local runs are in declaration order. Preserve adjacency
+        // independently of the order in which their definitions appeared.
+        for (slot, home) in homes.iter_mut().enumerate().skip(plan.params.len()) {
+            cancel.check()?;
+            if home.is_some() {
+                *home = Some((first + plan.locals.len()) as u32);
+                let layout = self.shapes[slot].expect("grouped local");
+                plan.locals.extend_from_slice(layout.types().as_slice());
             }
         }
         for (&slot, &node) in &self.watches {
@@ -125,6 +132,37 @@ impl Frame {
             };
             let op = &mut flow.operands.operations[i];
             let action = match code[i].operands {
+                Operands::MakeArray {
+                    base: start, count, ..
+                } => {
+                    let base = base.unwrap_or_else(|| {
+                        let base = home(start);
+                        debug_assert_eq!(home(start + count - 1), base + (count - 1) * 2);
+                        op.outgoing = Outgoing::Clean;
+                        base as u16
+                    });
+                    Action::WideLiteral { base }
+                }
+                Operands::Abc { b, c, .. } => {
+                    let element = match code[i].opcode {
+                        Opcode::ArrayGetRef => {
+                            op.write = None;
+                            c
+                        }
+                        Opcode::ArraySetRef => {
+                            op.reads[2] = None;
+                            c
+                        }
+                        Opcode::ArrayRepeatRef => {
+                            op.reads[0] = None;
+                            b
+                        }
+                        _ => unreachable!("grouped array access"),
+                    };
+                    Action::WideArray {
+                        home: home(element),
+                    }
+                }
                 Operands::CallDirect { result, .. } => {
                     let result = if grouped {
                         let ResultSlot::Ref(slot) = result else {

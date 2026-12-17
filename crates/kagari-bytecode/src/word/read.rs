@@ -347,6 +347,11 @@ pub enum Dispatch {
     GroupMake,
     /// Transfer all C scalar words of one group from B to A.
     GroupCopy,
+    /// Construct or repeat a two-word element in an array.
+    GroupArray,
+    /// Transfer the element at A[B] from or to the scalar pair at C.
+    GroupArrayGet,
+    GroupArraySet,
     /// Read the ordinal at A or compare it with C, writing B.
     GroupTag,
     /// Require ordinal C at A before copying the right-aligned payload into B.
@@ -411,6 +416,9 @@ impl PreparedInstruction {
     pub fn opcode(self) -> Opcode {
         match self.dispatch {
             Dispatch::Word(op) => op,
+            Dispatch::GroupArray => self.original_opcode(),
+            Dispatch::GroupArrayGet => Opcode::ArrayGetRef,
+            Dispatch::GroupArraySet => Opcode::ArraySetRef,
             Dispatch::InlineCall
             | Dispatch::InlineCallAndCopy
             | Dispatch::SplitDirect

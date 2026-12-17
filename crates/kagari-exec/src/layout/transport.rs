@@ -215,6 +215,21 @@ impl WideEnum {
         Ok(EnumTags::derive(layout, wide, cancel)?.map(|(tags, integer)| Self { tags, integer }))
     }
 
+    /// Restore the transient shape from a verified single-payload recipe.
+    pub(super) fn single_payload(count: u32, tag: u16, signed: bool) -> Self {
+        Self {
+            tags: EnumTags {
+                count,
+                fields: Fields::single_payload(count, tag),
+            },
+            integer: if signed {
+                BuiltinType::I64
+            } else {
+                BuiltinType::U64
+            },
+        }
+    }
+
     /// Whether the validated alternative carries an integer, including zero.
     pub fn has_payload(self, tag: u16) -> bool {
         self.tags.active(u64::from(tag)) == Some(true)
@@ -244,6 +259,17 @@ enum Fields {
     WithEmpty(u16),
     WithNever(u16),
     WithInteger(u16),
+}
+
+impl Fields {
+    fn single_payload(count: u32, tag: u16) -> Self {
+        debug_assert!(u32::from(tag) < count);
+        if count == 1 {
+            Self::All
+        } else {
+            Self::WithEmpty(tag)
+        }
+    }
 }
 
 impl EnumTags {
@@ -278,17 +304,17 @@ impl EnumTags {
             return Ok(None);
         };
         let count = layout.variants.len();
-        let fields = if populated == count {
-            Fields::All
-        } else if populated == 1 {
+        let fields = if populated == 1 {
             let Ok(last) = u16::try_from(last) else {
                 return Ok(None);
             };
             match impossible {
-                0 => Fields::WithEmpty(last),
+                0 => Fields::single_payload(count as u32, last),
                 n if n + 1 == count => Fields::WithNever(last),
                 _ => return Ok(None),
             }
+        } else if populated == count {
+            Fields::All
         } else {
             return Ok(None);
         };

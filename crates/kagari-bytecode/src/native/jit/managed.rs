@@ -8,11 +8,12 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         ArrayBounds, CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout,
-        FieldShape, JitInstruction, TagStorage, Transfer,
+        FieldShape, JitInstruction, JitSlot, TagStorage, Transfer,
     },
     layout::{
         StructLayout,
         storage::{ArrayStorage, PackedEnums},
+        transport::ScalarGroup,
     },
 };
 use kagari_types::ty::TyKind;
@@ -134,6 +135,36 @@ impl<'a> Layouts<'a> {
             requires_host_check,
             args,
         }))
+    }
+
+    /// The verifier matched the element layout and retired just its root.
+    pub(super) fn wide_array(&self, op: DecodedInstruction, home: u32) -> JitInstruction {
+        let Operands::Abc { a, b, c } = op.operands else {
+            unreachable!("verified array lanes")
+        };
+        let storage = self.array_storage(a);
+        let pair = [home, home + 1];
+        if op.opcode == Opcode::ArrayRepeatRef {
+            return JitInstruction::ArrayRepeat {
+                pc: op.start_pc,
+                dst: a,
+                storage,
+                value: JitSlot::Group(ScalarGroup::Two(pair), None),
+                count: c,
+            };
+        }
+        JitInstruction::Array {
+            pc: op.start_pc,
+            bounds: ArrayBounds::Dynamic,
+            receiver: a,
+            index: b,
+            storage,
+            transfer: match op.opcode {
+                Opcode::ArrayGetRef => Transfer::ReadWide(pair),
+                Opcode::ArraySetRef => Transfer::WriteWide(pair),
+                _ => unreachable!("verified wide transfer"),
+            },
+        }
     }
 
     pub(super) fn project(
@@ -284,7 +315,7 @@ impl<'a> Layouts<'a> {
                 },
             ) => {
                 let storage = self.array_storage(receiver);
-                if storage.logical() == ArrayKind::Never {
+                if storage.logical() == ArrayKind::Never || storage.physical() == ArrayKind::Wide {
                     return Ok(None);
                 }
                 let transfer = match opcode {

@@ -10,8 +10,9 @@ use kagari_bytecode::{
 use kagari_exec::{declarations::native::BufferMethod, updates::limits::UpdateError};
 use kagari_runtime::{
     compact::{
-        BindError, CompactProviders, LinkError, Program, Runtime, RuntimeLimits, StringRoot,
-        StructBindError, StructFieldBindError,
+        ArrayRoot, BindError, CompactProviders, ConversionLimits, DtoRoot, IndexedRoot, LinkError,
+        Program, ReflectionAccessError, Runtime, RuntimeLimits, StringRoot, StructBindError,
+        StructFieldBindError,
     },
     error::RuntimeErrorKind,
 };
@@ -218,6 +219,79 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
         "C: highest|replacement|Alice from A 🦀|old=replacement|flags=true",
     );
     assert_step(&mut actor, "C: empty");
+}
+
+#[test]
+fn wide_buffer_snapshots_keep_absence_and_detached_readers_distinct() {
+    type Element = DtoRoot<Option<i64>>;
+    type Values = DtoRoot<Vec<Option<i64>>>;
+
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/providers/buffer-snapshot.kgr");
+    let draft = compile_fixture(
+        SourceFile::new("buffer-snapshot.kgr", source),
+        None,
+        &[],
+        &cancel,
+    );
+    let program = CompactProviders::core(&cancel)
+        .unwrap()
+        .into_engine()
+        .link(stripped_product(draft, &cancel), &cancel)
+        .unwrap();
+    let snapshot = program
+        .bind::<(Values, bool), ArrayRoot<Element>>("snapshot")
+        .unwrap();
+    let mut actor = program.runtime(limited_heap());
+    let limits = ConversionLimits::default();
+    let input = vec![Some(i64::MIN), None, Some(0), Some(i64::MAX)];
+    let values = actor.encode_dto(input.clone(), limits, &cancel).unwrap();
+
+    // The prefix starts with an initialized None. Releasing precisely
+    // that slot must fail before the subsequent mutation of the input.
+    let Err(error) = actor.call_with_cancel(snapshot, (&values, true), &cancel) else {
+        panic!("the released slot cannot appear in a fixed array");
+    };
+    assert_eq!(error.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(actor.decode_dto(&values, limits, &cancel).unwrap(), input);
+    let array = actor
+        .call_with_cancel(snapshot, (&values, false), &cancel)
+        .unwrap();
+    assert_eq!(
+        actor.decode_dto(&values, limits, &cancel).unwrap(),
+        [None, input[0], Some(0), Some(0)]
+    );
+    drop(values);
+
+    // The callback returned a separate array. Capture the last slot
+    // before overwriting it through a reflected alias.
+    let array = IndexedRoot::from(array);
+    assert!(matches!(
+        actor.reflect_get_index::<DtoRoot<Option<u64>>>(&array, 0, &cancel),
+        Err(ReflectionAccessError::Type)
+    ));
+    let none = actor
+        .reflect_get_index::<Element>(&array, 0, &cancel)
+        .unwrap();
+    let last = actor
+        .reflect_get_index::<Element>(&array, 3, &cancel)
+        .unwrap();
+    let alias = actor
+        .reflect_set_index::<Element>(&array, 3, &none, &cancel)
+        .unwrap();
+    actor
+        .reflect_set_index::<Element>(&alias, 0, &last, &cancel)
+        .unwrap();
+    for (index, expected) in [input[3], input[0], input[2], None].into_iter().enumerate() {
+        let child = actor
+            .reflect_get_index::<Element>(&array, index as u64, &cancel)
+            .unwrap();
+        assert_eq!(actor.decode_dto(&child, limits, &cancel).unwrap(), expected);
+    }
+    drop(alias);
+    drop(array);
+    collect_under_quota(&mut actor, &cancel);
+    assert_eq!(actor.decode_dto(&last, limits, &cancel).unwrap(), input[3]);
 }
 
 fn collect_under_quota(actor: &mut Runtime, cancel: &CancellationToken) {

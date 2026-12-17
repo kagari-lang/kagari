@@ -6615,8 +6615,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    remove the managed round trip at qualifying joins and combine
    disjoint bit tests. Local nested, fixed and Buffer scans take
    1.124, 1.104 and 1.069× their tightened CLIF controls.
-   Continue with persistent groups, then
-   retained storage accounting. Apply the layout
+   [Full-width integer arrays](value-layout-design.md#vl4-full-width-integers-in-arrays-2026-12-17)
+   retain both words through construction and indexed access. The
+   sensor table saves 62.5% rooted bytes. Continue with sealed Buffer
+   operations, small private arrays missing the time gate and other
+   persistent groups, then retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

@@ -166,6 +166,7 @@ pub(crate) enum NativeTail {
     Variant(u16),
     Closure(BodyIndex, u16),
     RefArray,
+    WideArray,
 }
 
 // The native ABI passes one opaque request. The low byte selects a page
@@ -214,13 +215,23 @@ impl GcHeap {
                 closure = Some(target);
                 fields(ObjectLayout::closure(tag, refs, scalars).ok()?, tag)?
             }
+            NativeTail::WideArray => {
+                if refs != 0 || !scalars.is_multiple_of(2) {
+                    return None;
+                }
+                let len = (scalars / 2).try_into().ok()?;
+                let shape = ArrayLayout::new(ArrayKind::Wide, len).ok()?;
+                (shape.complete, shape.header(false))
+            }
             NativeTail::RefArray => {
                 let len = refs.try_into().ok()?;
                 let shape = ArrayLayout::new(ArrayKind::Ref, len).ok()?;
                 (shape.complete, shape.header(false))
             }
         };
-        if layout.size() != HEADER_SIZE + (refs + scalars) * 8 {
+        if !matches!(tail, NativeTail::WideArray)
+            && layout.size() != HEADER_SIZE + (refs + scalars) * 8
+        {
             return None;
         }
         let bits = u64::from(header.gc_color)

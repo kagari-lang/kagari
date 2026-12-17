@@ -8,14 +8,17 @@ use std::mem::offset_of;
 use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
-    abi::representation::ValueType,
+    abi::representation::{ValueType, builtin_representation},
     heap::{self, ArrayKind},
     jit::{
         ArrayBounds, CallArgs, ClosureInputs, FieldLayout, FieldShape, InstalledOp, Intrinsic,
         JitBanks, JitSlot, JitTrap, JitVmCtx, NativeEffect, ScalarOperand, ScalarSnapshot,
         Transfer, origins::Transition,
     },
-    layout::storage::ArrayStorage,
+    layout::{
+        storage::ArrayStorage,
+        transport::{GroupLayout, ScalarGroup},
+    },
     numeric_exec::payload::operation::FloatType,
 };
 
@@ -70,30 +73,36 @@ impl BodyLowering<'_> {
         output: JitSlot,
     ) -> Result<(), BackendCompileError> {
         self.prepare_outgoing()?;
-        if inputs
-            .iter()
-            .chain([&output])
-            .any(|slot| matches!(slot, JitSlot::Group(..)))
-        {
-            return Err(internal_error("group in single-word frame effect"));
-        }
-        let scalar = |slot| match slot {
-            JitSlot::Scalar(id) => Some(id),
-            _ => None,
+        let words = |slot| match slot {
+            JitSlot::Scalar(id) => Some(ScalarGroup::One([id])),
+            JitSlot::Group(ids, _) => Some(ids),
+            JitSlot::Empty | JitSlot::Root(_) => None,
         };
-        let mut reads = inputs.into_iter().filter_map(scalar);
+        let mut reads = inputs.into_iter().filter_map(words);
         let inputs = [reads.next(), reads.next()];
-        debug_assert!(reads.next().is_none());
-        self.effect(pc, inputs, scalar(output))
+        if reads.next().is_some() {
+            return Err(internal_error("too many frame effect inputs"));
+        }
+        self.effect_words(pc, inputs, words(output))
     }
 
-    /// A helper borrows the existing live frame. Synchronize only the
-    /// scalar slots consumed or defined by this exact verified operation.
     pub(super) fn effect(
         &mut self,
         pc: usize,
         inputs: [Option<u32>; 2],
         output: Option<u32>,
+    ) -> Result<(), BackendCompileError> {
+        let word = |id| ScalarGroup::One([id]);
+        self.effect_words(pc, inputs.map(|src| src.map(word)), output.map(word))
+    }
+
+    /// A helper borrows the existing live frame. Synchronize only the
+    /// scalar slots consumed or defined by this exact verified operation.
+    fn effect_words(
+        &mut self,
+        pc: usize,
+        inputs: [Option<ScalarGroup<u32>>; 2],
+        output: Option<ScalarGroup<u32>>,
     ) -> Result<(), BackendCompileError> {
         debug_assert!(self.region.is_none());
         self.publish_roots(pc)?;
@@ -104,17 +113,20 @@ impl BodyLowering<'_> {
         let callback = self.header_word(self.vmctx, offset_of!(JitVmCtx, effect));
         let status = self.transfer(origin, signature, callback, &[self.runtime, word]);
         self.resume(pc, status)?;
-        if let Some(dst) = output {
+        if let Some(ids) = output {
             // A successful stateful helper has published every pending frame.
-            let home = u32::from(self.flow.scalar_home(dst)?);
+            self.flow.group_types(ids)?;
             let base = self.physical_scalars();
-            let bits = self.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                base,
-                offset(home, 8)?,
-            );
-            self.write_bits(dst, bits)?;
+            for &dst in ids.as_slice() {
+                let home = u32::from(self.flow.scalar_home(dst)?);
+                let bits = self.builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    base,
+                    offset(home, 8)?,
+                );
+                self.write_bits(dst, bits)?;
+            }
         }
         Ok(())
     }
@@ -296,16 +308,14 @@ impl BodyLowering<'_> {
         index: Option<u32>,
         transfer: Transfer,
     ) -> Result<(), BackendCompileError> {
-        let mut inputs = [index, None];
-        let output = match transfer {
-            Transfer::WriteScalar(src) => {
-                inputs[usize::from(index.is_some())] = Some(src);
-                None
-            }
-            Transfer::ReadScalar(dst) => Some(dst),
-            Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => None,
+        let (input, output) = match transfer {
+            Transfer::WriteScalar(src) => (Some(ScalarGroup::One([src])), None),
+            Transfer::ReadScalar(dst) => (None, Some(ScalarGroup::One([dst]))),
+            Transfer::WriteWide(src) => (Some(ScalarGroup::Two(src)), None),
+            Transfer::ReadWide(dst) => (None, Some(ScalarGroup::Two(dst))),
+            Transfer::ReadRoot(_) | Transfer::WriteRoot(_) => (None, None),
         };
-        self.effect(pc, inputs, output)
+        self.effect_words(pc, [index.map(|id| ScalarGroup::One([id])), input], output)
     }
 
     pub(super) fn write_bits(
@@ -395,6 +405,9 @@ impl BodyLowering<'_> {
                 Transfer::WriteRoot(_) => {
                     Err(internal_error("unexpected scalarized reference store"))
                 }
+                Transfer::ReadWide(_) | Transfer::WriteWide(_) => {
+                    Err(internal_error("wide array transfer on a field"))
+                }
             };
         }
         let offset = heap::HEADER + 8 * index;
@@ -420,6 +433,9 @@ impl BodyLowering<'_> {
             Transfer::WriteScalar(src) => {
                 let bits = self.read_bits(src)?;
                 self.payload_store(ptr, offset, bits);
+            }
+            Transfer::ReadWide(_) | Transfer::WriteWide(_) => {
+                return Err(internal_error("wide array transfer on a field"));
             }
         }
         if let Some(miss) = miss {
@@ -507,6 +523,9 @@ impl BodyLowering<'_> {
         if !transfer.matches_array(storage) {
             return Err(internal_error("invalid managed array transfer"));
         }
+        if let Transfer::ReadWide(ids) | Transfer::WriteWide(ids) = transfer {
+            self.check_wide_array(storage, ids)?;
+        }
         if !self.plan.direct_heap {
             self.prepare_outgoing()?;
             return self.access_effect(pc, Some(index), transfer);
@@ -529,6 +548,29 @@ impl BodyLowering<'_> {
         let kind = storage.physical();
         let base = self.element_address(ptr, position, kind);
         match transfer {
+            Transfer::WriteWide([tag, payload]) => {
+                let bits = self.read_bits(payload)?;
+                let tag = self.read_bits(tag)?;
+                let byte = self.occupied_tag(tag);
+                // A nine-byte element preserves every payload bit but only
+                // the tag is naturally aligned. No guard splits this commit.
+                self.store_payload_with_flags(base, 0, bits, MemFlagsData::new().with_notrap());
+                self.payload_store(base, 8, byte);
+            }
+            Transfer::ReadWide([tag, payload]) => {
+                // Fixed arrays are published fully initialized. Forward both
+                // physical lanes before removing the vacancy bias.
+                let raw =
+                    self.builder
+                        .ins()
+                        .load(types::I64, MemFlagsData::new().with_notrap(), base, 0);
+                let bits = self.forward_payload(raw, base, 0);
+                let byte = self.payload_load(types::I8, base, 8);
+                let code = self.builder.ins().uextend(types::I64, byte);
+                let ordinal = self.builder.ins().iadd_imm_s(code, -1);
+                self.write_bits(tag, ordinal)?;
+                self.write_bits(payload, bits)?;
+            }
             Transfer::WriteRoot(src) => {
                 if let Some(layout) = storage.packed() {
                     let code = self.pack_enum(layout, src)?;
@@ -553,6 +595,28 @@ impl BodyLowering<'_> {
                 let value = self.read(src)?;
                 self.store_element(kind, base, value)?;
             }
+        }
+        Ok(())
+    }
+
+    pub(super) fn occupied_tag(&mut self, ordinal: ir::Value) -> ir::Value {
+        let code = self.builder.ins().iadd_imm_u(ordinal, 1);
+        self.builder.ins().ireduce(types::I8, code)
+    }
+
+    pub(super) fn check_wide_array(
+        &self,
+        storage: ArrayStorage,
+        ids: [u32; 2],
+    ) -> Result<(), BackendCompileError> {
+        let layout = storage
+            .wide()
+            .ok_or_else(|| internal_error("expected wide array layout"))?;
+        let expected = GroupLayout::Enum(layout)
+            .types()
+            .map(builtin_representation);
+        if self.flow.group_types(ScalarGroup::Two(ids))? != expected.as_slice() {
+            return Err(internal_error("invalid wide array group"));
         }
         Ok(())
     }
@@ -590,10 +654,13 @@ impl BodyLowering<'_> {
         if width == 0 {
             ptr
         } else {
-            let offset = self
-                .builder
-                .ins()
-                .ishl_imm_u(position, i64::from(width.trailing_zeros()));
+            let offset = if width.is_power_of_two() {
+                self.builder
+                    .ins()
+                    .ishl_imm_u(position, i64::from(width.trailing_zeros()))
+            } else {
+                self.builder.ins().imul_imm_u(position, width as i64)
+            };
             let data = self.builder.ins().iadd_imm_s(ptr, i64::from(heap::HEADER));
             self.builder.ins().iadd(data, offset)
         }
@@ -790,7 +857,10 @@ impl BodyLowering<'_> {
         }
         match kind {
             InstalledOp::ReadScalar(element, dst)
-                if !matches!(element, ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never) =>
+                if !matches!(
+                    element,
+                    ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never | ArrayKind::Wide
+                ) =>
             {
                 let base = self.element_address(ptr, position, element);
                 self.load_element(base, element, dst)
@@ -809,7 +879,7 @@ impl BodyLowering<'_> {
                 let code = self.packed_input(layout, args, 1)?;
                 self.store_element(layout.kind(), base, (ValueType::U64, code))
             }
-            InstalledOp::Write(element) => {
+            InstalledOp::Write(element) if element != ArrayKind::Wide => {
                 let base = self.element_address(ptr, position, element);
                 if element == ArrayKind::Ref {
                     // Runtime checks incoming storage and parking before

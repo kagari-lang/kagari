@@ -237,7 +237,11 @@ impl Execution<'_> {
         }
     }
 
-    fn split_group(&self, shape: GroupLayout, value: GcSlot) -> Result<GroupValue, Fault> {
+    pub(in crate::vm) fn split_group(
+        &self,
+        shape: GroupLayout,
+        value: GcSlot,
+    ) -> Result<GroupValue, Fault> {
         let invalid = Fault::InvalidAggregateLayout;
         let words = match shape {
             GroupLayout::Enum(layout) => GroupValue::Pair(self.split_wide(layout, value)?),

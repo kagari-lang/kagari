@@ -1894,6 +1894,117 @@ the wrong variant on the second call. It also covers plain reference
 aliasing, partial construction across GC and a failed count with live
 arguments. Projection tests check both scalar and reference recipes.
 
+#### VL4. Full-width integers in arrays (2026-12-17)
+
+A sensor table holds the last u64 timestamp for each sensor. Updating
+one occupied slot used to allocate a new leaf and store an edge. No
+u64 bit pattern can encode an absent timestamp. A Buffer needs one
+more state for an unwritten slot. As in [Swift 6.1 single-payload
+layout](https://github.com/swiftlang/swift/blob/swift-6.1-RELEASE/docs/ABI/TypeLayout.rst#single-payload-enums),
+add a discriminator when spare encodings run out. Swift distinguishes
+size and alignment-rounded stride. Kagari owns the tail, copies whole
+elements and exposes no typed address to script. A 16-byte stride
+would save only a third of the former 8-byte edge plus 16-byte leaf.
+
+- Use eight native-order bytes followed by ordinal plus one, with
+  zero reserved for vacancy. The nine-byte element has alignment one
+  and no edges. No second tail or per-element offset table. The same
+  [declaration analysis](../crates/kagari-exec/src/layout/storage.rs)
+  admits one i64 or u64 payload and up to 255 total alternatives.
+  The slot bank remains Ref. Unsupported shapes use existing storage.
+  The 12-byte site recipe includes signedness. Installation freezes
+  the declaration evidence. Drop old executable projections and
+  machine products. No serialized recipe or ABI number change.
+- The verifier checks the local group's independent enum layout before
+  removing the element root. Receiver, count, index and array result
+  survive. Literal inputs must occupy consecutive homes in slot order
+  or a complete outgoing sequence of snapshots. A bank crossing,
+  incompatible use or exhausted frame budget keeps managed conversion.
+  A managed read can allocate and requires a published frame. A grouped
+  read takes the ordinal and bits directly. This also applies to
+  writes and repeat initializers. An early managed-only literal
+  regressed the private storage probe from 30,000 to 40,000 objects
+  and introduced 10,000 call helpers. Preserving those inputs through
+  construction removes both costs.
+- Interpreter dispatch including ARM64 consumes linked homes. NativeSsa
+  names both words independently. Cranelift charges both in deferred
+  stores, uses unaligned payload accesses and retains the original
+  staged operation on reservation failure. LLVM uses byte offsets and
+  alignment one. Tail charging, overlap, release, Buffer snapshots,
+  reflection and DTO conversion follow the same physical layout.
+  Buffer calls with wide operands still use the managed adapter.
+- Ordinary interpreter Buffer transfers slowed by 8.9% in the first
+  build. A wider Rust ArrayValue moved arguments to the stack, but
+  restoring its 16-byte size still left 8.5%. The interpreter handed
+  off and reacquired the entire register window for every linked leaf
+  operation. [OpenJDK 25 ARM64 array templates](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/cpu/aarch64/templateTable_aarch64.cpp#L698-L730)
+  do bounded primitive accesses in the interpreter and distinguish
+  [reference checks](https://github.com/openjdk/jdk/blob/jdk-25%2B36/src/hotspot/cpu/aarch64/templateTable_aarch64.cpp#L1000-L1088).
+  Kagari selects the current provider first. A sealed transfer borrows
+  live registers only for capacity, non-allocating reads and scalar
+  or immediate writes. The same implementation serves published
+  invocations. Preserve cancellation, result publication, outgoing
+  retirement and fault PC. Physical reference writes still check
+  retention and parkability. No new call cache or candidate limit.
+
+**Local evidence.** M1 Max, macOS 26.6.2, Rust 1.100.0, Cranelift
+0.137.1, release `kagari-bench` with `jit-call-controls`, default Cargo
+parallelism. Serialized AB BA BA AB against 71854ae49, warm file cache,
+fresh processes and images, identical stripped KBC, six warmups and
+eleven samples. The intervening repeat fix affects small reservations
+outside these large tails. Compile [jit-readings.kgr](../benchmarks/tests/fixtures/jit-readings.kgr)
+with `jit-calls compile`, run `jit-calls PATH readings 10000 25000000`
+and substitute `intervals` for the sensor application. Use
+`KAGARI_CALL_VM=1` for the interpreter and `KAGARI_CALL_HEAP_BYTES`
+for 192 KiB and 128 KiB respectively. Otherwise use normal GC.
+Ratios are paired process medians with pair range.
+
+| Probe | Normal | Small heap |
+| --- | --- | --- |
+| Readings JIT | .523 (.521–.524) | .839 (.837–.841) |
+| Readings VM | .639 (.623–.641) | .659 (.657–.678) |
+| Intervals JIT | .554 (.553–.555) | .207 (.206–.207) |
+| Intervals VM | .549 (.545–.552) | .486 (.485–.489) |
+
+Reading process medians in µs were 51.71/51.77/51.78/51.93 to
+27.04/27.10/26.99/27.16, median worst sample 53.37→27.40.
+Source compile took 196→193 ms, verification 4.77→4.82 ms, native
+planning 43→45 µs, JIT 2.37→1.47 ms, inclusive setup 3.30→2.42 ms,
+text 2,844→1,956 B and peak RSS 46.06→45.55 MiB. VM setup took
+.866→.887 ms. The grouped JIT screen without summaries and regions
+gave .525 (.523–.529). Plain integer and packed Buffer, packed fixed
+arrays and pair calls gave .776/.925/1.004/1.035 on the final VM.
+JIT controls including seating and nested tags were .982–1.000
+before the interpreter-only transfer change.
+
+The ARM64 scan has one indirect repeat before the loops, unaligned
+word and byte accesses, no loop call and a checked sum at PC 62.
+[Hand CLIF](../benchmarks/examples/raw_cranelift/packed.rs) includes
+the fill, 7,500 writes and 10,000 reads on pre-reserved storage.
+After screening both loop forms and three levels in reverse orders,
+`none --wide-array --latch` took 24.31/24.30/24.84/24.34 µs versus
+27.16/27.18/27.19/26.97 for Kagari, 1.113× (1.094–1.118).
+Address arithmetic and a branch instead of a select remain.
+
+Separate `jit-dump` counters show 5,002→1 objects and 160,024→90,008 B
+for readings. The shared repeated sentinel makes this a sparse
+comparison. Intervals uses 10,001→1 objects, 200,008→45,008 B allocated
+and 120,008→45,008 B rooted after filling, saving 62.5%. At 128 KiB
+the first measured diagnostic dropped from seven collections and
+35,000 scanned slots to zero of each. The small private storage probe
+keeps 10,000 direct calls with expansion off and zero call helpers.
+It uses 20,000 objects and still charges 640,000 B due to size classes.
+Its JIT ratios .864 and .955 without expansion fall short of the
+boxed-path time target. VM gave .734. Review the two surviving arrays
+and constant projections before changing allocation policy.
+
+Local checks passed for the layout boundary, 11 Runtime units including
+the 56/57-element page boundary, two provider tests, two composition
+cases, six JIT integrations, three LLVM 22.1.8 bank cases including
+odd offsets, 135 work probes and repository gates. CI owns remaining
+platform and feature combinations. Next remove element wrappers at
+sealed Buffer operations and measure other persistent owners.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

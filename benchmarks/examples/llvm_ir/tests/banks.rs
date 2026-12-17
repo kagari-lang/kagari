@@ -5,7 +5,7 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_bytecode::{
     artifact::CompactArtifact,
     native::jit::{CallPolicy, project_image},
-    verify::{VerifiedCompactParts, VerifiedCompactProgram},
+    verify::{VerifiedCompactParts, VerifiedCompactProgram, groups::Action},
     word::{Opcode, Operands, ResultSlot},
 };
 use kagari_codegen_llvm::{Unsupported, emit_ir};
@@ -321,6 +321,85 @@ struct Row {
     header: u64,
     samples: *mut Array<i16, 2>,
     count: i64,
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn linked_wide_arrays_publish_repeat_inputs_and_access_odd_positions() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../tests/fixtures/jit-readings.kgr"),
+        &cancel,
+    );
+    let wire = effect_wire(&verified, "readings");
+    let (parts, mut bodies) = linked_groups(verified, &cancel);
+    for (index, body) in bodies.iter_mut().enumerate() {
+        if index != wire {
+            *body = None;
+        }
+    }
+    let body = bodies[wire].as_ref().unwrap();
+    let (ordinal, repeat) = parts.decoded[wire]
+        .iter()
+        .enumerate()
+        .find(|(_, op)| op.opcode == Opcode::ArrayRepeatRef)
+        .unwrap();
+    let Operands::Abc { a, c, .. } = repeat.operands else {
+        panic!("repeat lanes")
+    };
+    let Some(Action::WideArray { home }) = parts.groups[&FunctionRef::new(wire)].action(ordinal)
+    else {
+        panic!("expected a grouped repeat")
+    };
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
+    let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
+    // SAFETY: the checked projection exports the verified bank ABI.
+    let entry = unsafe {
+        library
+            .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+            .unwrap()
+    };
+    let mut initial = [0; 9];
+    initial[..8].copy_from_slice(&i64::MIN.to_le_bytes());
+    initial[8] = 1;
+    let mut data = Array::new(ArrayKind::Wide, [initial; 8]);
+    let mut state = Invocation {
+        banks: JitBanks::default(),
+        current: Storage::new(body),
+        retired: Vec::new(),
+        replies: vec![(
+            repeat.start_pc,
+            Reply::Root(a as usize, ptr::from_mut(&mut data).cast()),
+        )],
+        calls: Vec::new(),
+        fail: false,
+    };
+    state.current.scalars[0] = 8;
+    state.refresh();
+    let mut ctx = JitVmCtx::new(
+        ptr::from_mut(&mut state).cast(),
+        unexpected_effect,
+        unexpected_call,
+        effect,
+    );
+    let mut out = UNTOUCHED;
+    // SAFETY: the replacement banks and initialized tail outlive this call.
+    let status = unsafe { entry(&mut ctx, state.banks.scalars, &mut out) };
+    assert_eq!((status, out), (JIT_STATUS_OK, 16));
+    assert_eq!(state.calls, [repeat.start_pc]);
+    let inputs = &state.retired[0].scalars;
+    assert_eq!(inputs[c as usize], 8);
+    assert_eq!(&inputs[home as usize..][..2], &[0, i64::MIN as u64]);
+    for (index, bytes) in data.elements.iter().enumerate() {
+        let (code, bits) = match index % 4 {
+            1 => (2, 0),
+            3 => (1, i64::MIN),
+            _ => (1, index as i64),
+        };
+        assert_eq!(bytes[8], code);
+        assert_eq!(bytes[..8], bits.to_le_bytes());
+    }
 }
 
 #[test]

@@ -40,8 +40,9 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, GroupResult, JitBlock, JitBody, JitInstruction, JitSlot,
-        JumpKind, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
+        CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, GroupResult, JitBlock,
+        JitBody, JitInstruction, JitSlot, JumpKind, NativeSsa, ScalarCondition, ScalarOperand,
+        ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -346,7 +347,9 @@ impl Projection<'_> {
                     );
                     continue;
                 }
-                let group_result = match self.groups.and_then(|plan| plan.action(index)) {
+                let action = self.groups.and_then(|plan| plan.action(index));
+                let group_result = match action {
+                    Some(Action::WideArray { .. } | Action::WideLiteral { .. }) => None,
                     Some(Action::Call {
                         result, managed, ..
                     }) => {
@@ -401,9 +404,30 @@ impl Projection<'_> {
                         self.definitions.local_refs(range.clone(), self.cancel)?
                     }
                 };
-                let Some(mut projected) =
-                    self.instruction(instruction, operation, args, self_tail, group_result)?
-                else {
+                let projection = match action {
+                    Some(Action::WideArray { home }) => {
+                        Some(self.managed.wide_array(instruction, home))
+                    }
+                    Some(Action::WideLiteral { base }) => {
+                        let Operands::MakeArray { count, dst, .. } = instruction.operands else {
+                            unreachable!("verified wide literal")
+                        };
+                        let args = if matches!(operation.outgoing, Outgoing::Clean) {
+                            self.definitions.local_pairs(base, count, self.cancel)?
+                        } else {
+                            args
+                        };
+                        Some(JitInstruction::Construct(Constructor {
+                            pc: instruction.start_pc as u32,
+                            dst,
+                            kind: ConstructorKind::WideArray,
+                            requires_host_check: false,
+                            args,
+                        }))
+                    }
+                    _ => self.instruction(instruction, operation, args, self_tail, group_result)?,
+                };
+                let Some(mut projected) = projection else {
                     return Ok(None);
                 };
                 if let JitInstruction::Call(call) = projected {

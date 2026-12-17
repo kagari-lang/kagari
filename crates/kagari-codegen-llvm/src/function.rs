@@ -18,7 +18,7 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        BlockParams, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx, JumpKind, PollSite,
+        BlockParams, Home, JitBody, JitInstruction, JitTrap, JitVmCtx, JumpKind, PollSite,
         ScalarCondition, ScalarOperand, ScalarTerminator,
     },
     operations::LoopPredicate,
@@ -186,10 +186,12 @@ impl<'a> Function<'a> {
                 self.local_effect(pc as usize, &inputs, output)?;
             }
             JitInstruction::ArrayRepeat {
-                pc, value, count, ..
-            } => {
-                self.local_effect(pc, &[value, JitSlot::Scalar(count)], JitSlot::Empty)?;
-            }
+                pc,
+                storage,
+                value,
+                count,
+                ..
+            } => self.array_repeat(pc, storage, value, count)?,
             JitInstruction::BindArrayLength { root, length } => {
                 // The binding names the reaching definition. Its count
                 // survives collection even when the physical root moves.
