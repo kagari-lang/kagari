@@ -200,6 +200,8 @@ The [roadmap](implementation-roadmap.md) owns activation and dependencies.
   [NC06](implementation-roadmap.md#native-collections-final-acceptance) records
   the earlier Native implementation. The
   [Std expansion plan](stdlib-expansion-plan.md) owns new APIs and benchmark evidence.
+- [Explicitly typed collection literals](collection-literals-plan.md) are a
+  queued language feature with proposed Core protocols and Std constructors.
 - [Interface type tests and downcast](interface-downcast-plan.md): DC01-DC04 are
   not started; recover concrete values through checked identity and lifetime
   contracts without introducing Any.

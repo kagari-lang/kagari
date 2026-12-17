@@ -2329,6 +2329,7 @@ require a concrete task; implemented foundations are not prerequisites to replay
 
 | Track | Scope and dependencies |
 | --- | --- |
+| [Explicitly typed collection literals](collection-literals-plan.md) | Queued language and Std feature for `Vec::[...]`, keyed entries, empty and repeated construction through user-implementable protocols. Independent of NA, VL, W, Iterator Route B and the resource policy rollout. Measure construction and code size within the feature. |
 | [Interactive debugger](debugger-design.md) | Confirmed synchronous waiting at safe debug points, preserving the executing host thread's Rust call chain. Pause control, inspection lifecycle and SDK/DAP integration are queued and unstarted; no whole-execution continuation migration or automatic process-wide freeze. Lifecycle defaults and CLI spellings remain proposals. |
 
 ## Open review and documentation work
