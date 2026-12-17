@@ -7,6 +7,12 @@ It defines target behavior for the implementation, with current behavior
 identified separately below. No new syntax, public Native API or collector
 is required. [User-declared value structs](#future-value-structs) remain deferred.
 
+**Resume here.** The [target architecture](#target-architecture) defines
+what must generalize. The [consistency review](#layout-consistency-review-2026-12-17)
+identifies the remaining VL2 and VL4 gaps. Demonstrate the
+[layout acceptance criteria](#layout-acceptance-criteria) on existing
+cases before extending grouped execution to more types or call paths.
+
 ## Goal and motivating example
 
 A script can return `Some(id)`, pass it through `identity<T>`, match it and
@@ -120,6 +126,107 @@ facts but cannot grant itself a different ABI. Stripped KBC must suffice
 to verify and prepare every operation. Do not infer an enum from an
 opcode pattern or reverse-engineer a logical value from a pointer.
 Keep Compact as the sole portable executable representation.
+
+### Target architecture
+
+Derive a value's meaning once per verified application. Storage and
+transport make independent choices from those facts. A choice can fail
+without invalidating the other choice or hiding fields from MIR.
+
+```text
+                    Exact applied declarations
+                               │
+                  Logical components and domains
+                     ╱                       ╲
+       Storage for each owner          Transport for each use
+                     ╲                       ╱
+                Checked value operations and conversions
+                       │                     │
+               Prepared VM records       NativeSsa
+                                         ╱       ╲
+                                   Cranelift     LLVM
+```
+
+These are responsibilities within the existing pipeline. The diagram
+does not require an extra pass, persisted IR or per-value descriptor.
+
+1. **Logical layout.** Exec describes the exact type, ordered field
+   paths, inhabited cases, valid leaf domains and the cases in which
+   each field is active. Compose tuples by concatenating their fields.
+   Compose enums by retaining each variant's field mapping and the
+   discriminator needed to select it. Derive candidate scalar and root
+   demands separately. Preserve a field's type even when two cases
+   could share one lane. Keep shared objects as typed edges. Bound
+   expansion and represent recursive edges by checked indirection.
+   The description must support multiple roots and arbitrarily shaped
+   admitted values even when no inline carrier is available.
+2. **Storage.** Each owner selects offsets, alignment, stride, valid
+   codes, occupancy and traceable locations. Distinguish a value's
+   legal states from the codes required by that owner. For example,
+   `Option<Option<u8>>` has 258 logical states. A Buffer
+   needs a further vacant state. The 259 codes fit in a halfword.
+   This establishes feasibility only. Select the encoding using the
+   [storage and lifetime rules](#storage-lifetime-and-updates).
+3. **Transport.** Choose immediate, direct reference, component spans
+   or checked managed transport per use. Account for the receiving
+   entry's capabilities, frame budget and any required result area.
+   The current three-word policy counts the tag and all roots.
+   Keep a known layout distinguishable from an unavailable binding,
+   a carrier the entry cannot accept and an exhausted budget. A
+   managed call must leave projections, storage and unrelated calls
+   eligible for optimization.
+4. **Value operations.** Derive construction, tag tests, projections,
+   copies, storage encoding and decoding, and managed materialization
+   from the same active-field mapping. A copy preserves every live
+   referent. Validate the selected variant and all destination spans
+   before commit. Preserve source order and fault sites. Clear every
+   inactive root before publication. Materialize only at a boundary
+   that requires it, protecting active edges throughout conversion.
+5. **Lowering.** Typed MIR can remove an aggregate before any physical
+   choice when evaluations and effects are preserved. The verifier
+   independently reconstructs facts from stripped Compact. Runtime
+   resolves installation-dependent proofs for the selected lease.
+   The interpreter consumes prepared operations without building
+   NativeSsa. Both native backends consume the same verified mappings
+   and choose their own instructions, registers and spills.
+
+#### Worked example across owners
+
+```text
+enum Event {
+    Idle,
+    Move(i32, i32),
+    Attack(Player, i32),
+    Transfer(Player, Player, u64),
+}
+```
+
+For an explicit tag, one possible component assignment is shown below.
+The score and amount use the same lane under different tag guards.
+Two references remain distinct positions even when they alias.
+
+| Active case | Tag | Scalar A | Scalar B | Root A | Root B |
+| --- | --- | --- | --- | --- | --- |
+| Idle | 0 | 0 | 0 | vacant | vacant |
+| Move | 1 | x | y | vacant | vacant |
+| Attack | 2 | score | 0 | player | vacant |
+| Transfer | 3 | amount | 0 | sender | recipient |
+
+Replacing Transfer with Attack must retire the recipient edge. Replacing
+Attack with Idle must retire the player edge. An empty initialized Idle
+in a Buffer still differs from an unwritten element. A surviving call
+can carry this five-word candidate through the checked managed entry.
+A local match on a known Attack can still project the score directly
+when the [VL3 proof](#vl3-eliminate-temporary-aggregates) permits it.
+The example specifies logical observations and a candidate mapping.
+It commits neither a heap stride nor a new calling convention.
+
+On reload, compare declared type and access, surviving object storage,
+call transport and native entry assumptions independently. A changed
+private return convention can use a checked adapter. A changed live
+object stride requires rejection before publication. A retained caller
+uses its own homes while its ordinary inner call selects the current
+implementation. See [storage, lifetime and updates](#storage-lifetime-and-updates).
 
 ### Selection algorithm
 
@@ -350,6 +457,110 @@ belongs at the [proof owner](native-execution-architecture-design.md#semantic-fa
 VL2 may change checked operand or entry contracts where the value
 cannot cross a real call. It does not require a second executable IR
 or an SSA section. Record each change at the affected owner.
+
+### Layout consistency review (2026-12-17)
+
+**Open in VL2 and VL4.** Before extending the set of grouped types or
+teaching another consumer about a new shape, separate derivation from
+selection for the existing ones. The original [selection algorithm](#selection-algorithm)
+still governs. The recorded speedups establish useful implementations
+of individual cases. They do not establish a general layout model.
+
+**Findings at `9e7103f85`.** [Exec declarations](../crates/kagari-exec/src/layout.rs)
+retain all variant fields and their types. [TailPlan](../crates/kagari-bytecode/src/verify/layout.rs)
+can assign many fields to the two banks of a managed owner. However,
+[group discovery](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+asks for one of the current [transport shapes](../crates/kagari-exec/src/layout/transport.rs)
+before it has a general component description. A failed match loses
+the distinction between a known layout that exceeds a budget and one
+the implementation cannot describe. The second sweep follows only a
+known wide integer enum. The declaration and checked managed fallback
+survive this loss.
+
+Direct probes of `GroupLayout::tuple`, `mixed_enum`, `WideEnum::derive`
+and `GroupLayout::nested` on the same Exec revision give the following
+selections. Use a shared struct for `Player` and positional fields.
+These are carrier decisions. MIR can still eliminate a particular use.
+
+| Logical value | Candidate components before policy | Current group |
+| --- | --- | --- |
+| Three i32 fields | Three scalars | Accepted |
+| Four i32 fields | Four scalars | Outside the initial budget |
+| `(Player, i32)` | One root and one scalar | Accepted |
+| `(Player, i32, i32)` | One root and two scalars | No tuple recipe |
+| `(Player, Player)` | Two roots | No multi-root carrier |
+| `Result<i64, i32>` | Tag and a scalar with case-specific validity | No common integer recipe |
+| `Hit(i32, i32) \| Miss` | Tag and two scalars | No multi-field variant recipe |
+
+For example, adding the second score to a player tuple still fits the
+three-word budget. A surviving identity call loses the group at tuple
+recognition, before register allocation, inlining or frame budgeting.
+A two-root tuple also needs a way to publish and retain both edges.
+Widening the scalar array would solve neither problem.
+
+**VL2 correction.** Derive ordered fields, case activation, valid
+projections, inactive lanes and independent scalar and root requirements
+from the exact substituted types in Exec. Reuse verified declarations
+and the existing work and recursion limits. Preserve a typed reference
+boundary for shared objects, and record a checked indirection for
+recursive expansion. Keep component facts available to VL3 and storage
+when a call stays managed. Apply the three-word budget and concrete
+entry capabilities only when choosing transport. A known layout can
+require a managed entry even below budget.
+
+Keep `ScalarGroup` as a small carrier where measured. Its two width
+bits and one root flag, [VM reply buffer](../crates/kagari-runtime/src/vm/jit.rs),
+[GroupValue](../crates/kagari-runtime/src/vm/group.rs) and
+[JitSlot and GroupResult](../crates/kagari-exec/src/jit.rs) make this a
+real current ABI constraint. [Cranelift](../crates/kagari-codegen-cranelift/src/jit/compact/abi.rs)
+and [LLVM](../crates/kagari-codegen-llvm/src/function/abi.rs) already
+consume shared widths and markers. Keep their independent validation.
+Derive existing compact forms, [assignment](../crates/kagari-bytecode/src/verify/groups/assign.rs)
+and [managed conversions](../crates/kagari-runtime/src/vm/call/transport.rs)
+from the same case and field mappings. Retire repeated shape recognition
+as each consumer switches. Keep physical range checks, lease selection,
+full-result validation and inactive-root clearing at their boundaries.
+Do not add a new fixed variant for each row of the table.
+
+**VL4 correction.** A logical domain, an immediate and a stored element
+need different bounds. [PackedEnums](../crates/kagari-exec/src/layout/storage.rs)
+combines a restricted leaf set with a `u32` rank limit. On arm64,
+applying a generic single-payload enum with one empty case twice selects
+a byte for bool and reference storage for u8, u32 and u64. The u8 case
+already fails at leaf recognition. Its 258 logical states plus vacancy
+fit in a halfword. The u32 case has 2³² + 2 logical states before
+vacancy. A wider rank alone would leave the first failure intact.
+
+Derive validity independently of the codec. Use checked wider arithmetic
+for integer domains, including the count 2⁶⁴, and a bounded result for
+domains too large to rank. Exceeding the rank limit rules out that
+encoding only. Distinguish this from an invalid declaration. Narrow only
+after proving the chosen width, including vacancy for storage. Preserve
+existing compact descriptors, one-word immediates, wide tails and checked
+fallback. Never truncate a rank or widen all owners to fit the largest
+case. Select struct fields independently of the array tag-byte limit.
+
+[Rust 1.90 layout](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_abi/src/layout.rs#L570-L711)
+checks niche availability for physical variants. Its [call convention](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_target/src/callconv/mod.rs#L36-L70)
+selects how to pass an argument separately. Kagari also needs vacancy,
+independently traceable roots and retained entry conventions. Keep these
+decisions on verified and linked records. No new KBC hints or general
+runtime layout interpreter are required by this finding.
+
+The [struct field mapper](../crates/kagari-bytecode/src/verify/layout.rs)
+currently calls `PackedEnums::wide`, which first constructs an array
+recipe. A 256-case enum with one full-width payload misses that recipe
+because a byte cannot hold every tag plus vacancy. A struct field with
+a whole scalar tag word has no such byte limit. Keep that decision with
+the field owner even if measurement favors the existing fallback.
+
+Defer ordinary struct packing and physical reordering pending evidence.
+The [archive](#vl4-full-width-fields-and-managed-returns-2026-12-17)
+used fewer charged bytes but retained more pages. It does not isolate
+small-field padding. Measure live instances by field widths, tail
+padding and page class first. Reordering equal-width bank slots alone
+saves no bytes. Preserve declared order, reflection, GC maps, reload
+compatibility and shared identity in any later experiment.
 
 ### VL1. Direct managed payloads
 
@@ -2801,6 +3012,29 @@ conversion, reflection and Host mapping. VL1–VL4 need no such declaration.
 Keep the official AWFY vectors as ordinary shared structs throughout.
 
 ## Acceptance and evidence
+
+### Layout acceptance criteria
+
+Apply these checks within VL1–VL4. The [consistency review](#layout-consistency-review-2026-12-17)
+remains open until the shared rules drive real consumers. An isolated
+layout calculator or a faster benchmark alone cannot close it.
+
+| Decision under review | Evidence required |
+| --- | --- |
+| Logical derivation | Show field paths, valid projections, scalar and root demands for a multi-field case, a multi-root value and a nested application. Check a recursive boundary and an uninhabited case. Preserve the facts when transport stays managed. |
+| VL2 transport | Follow the same applied value through an eligible group, a forced managed call and separate storage. Compare `(Player, i32, i32)` with the [three-to-four-word boundary](#vl2-scalar-tuple-calls-2026-12-17). Identify the exact reason for fallback. Verify both complete and rejected partial replies. |
+| VL3 elimination | Show which construction or projection disappears before backend selection. Keep a surviving call with expansion disabled and an escaping or observable use as controls. Verify evaluation count, trap order and alias visibility. |
+| VL4 storage | Reuse the [nested controls](#vl4-nested-domain-reuse-2026-12-17). Distinguish unsupported leaf recognition from rank exhaustion and physical width limits. Check vacancy, invalid codes and the 255/256-case field versus array decision independently. |
+| Integration | Check the affected stripped VM, actual JIT and existing LLVM routes. Exercise GC with inactive edges, a retained caller across publication, and rejection of an incompatible live layout. Record executed work, preparation cost and retained bytes under the [measurement gates](#measurement-gates). |
+
+For each proposed fast path, name the shared fact it consumes, the
+physical cost it saves and the existing decision it replaces. If a new
+combination requires repeating variant semantics in the verifier, VM
+and backends, correct the shared mapping first. Preserve independent
+admission and safety checks. Widen the transport policy only after
+measuring the next larger carrier against its current checked path.
+
+### Behavioral and allocation evidence
 
 Start with [stripped enum execution](../crates/kagari/tests/compact_composition/enum_storage.rs),
 [the original workload](../crates/kagari/tests/fixtures/measurements/enum-layout-baseline.kgr)

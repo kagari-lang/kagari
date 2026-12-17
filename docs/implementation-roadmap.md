@@ -3324,6 +3324,13 @@ preparation and execution.
 
 ## General value layout
 
+**Current priority within NA05-C P2.** Follow the
+[target architecture](value-layout-design.md#target-architecture)
+and [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria).
+Address the [VL2 and VL4 findings](value-layout-design.md#layout-consistency-review-2026-12-17)
+before expanding grouped execution. Retain the three-word transport
+budget while separating it from logical derivation and storage.
+
 **Active since 2026-12-16.** The [value layout design](value-layout-design.md)
 replaces the deferred enum proposal and owns VL1–VL4 for existing enums
 (including Option and Result) and tuples. Start with

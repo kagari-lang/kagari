@@ -6587,6 +6587,13 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Adopted ranked expansion at 256 after a fixed-128 comparison.
    Indistinguishable loops still depend on placement under pressure.
 7. **P2 — [VL3 then VL4](value-layout-design.md#delivery-sequence).**
+   **Resume with the [layout consistency review](value-layout-design.md#layout-consistency-review-2026-12-17).**
+   First separate logical derivation from transport policy and owner
+   storage in the existing VL2 and VL4 implementations. Apply the
+   [layout acceptance criteria](value-layout-design.md#layout-acceptance-criteria)
+   before expanding grouped interface returns or adding more shapes.
+   Keep the surviving RangeCursor call as a diagnostic control.
+
    [Private components](value-layout-design.md#vl3-private-components-through-block-arguments-2026-12-17)
    now cross joins in MIR, with zero temporary objects on the three
    measured paths. Retain the 167→221 ns short VM entry discrepancy
@@ -6640,8 +6647,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
    scalar prefix cost on the pressure probe. [Homogeneous wide alternatives](value-layout-design.md#vl4-homogeneous-alternatives-and-rooted-storage-2026-12-17)
    meet the historical 1,024-item collection gates, −54.9% net
    requested bytes after a rooted sweep. Include slack after doubling
-   and warm-page reuse in P2. Resolve the surviving interface path
-   above and apply the layout
+   and warm-page reuse in P2. After the shared layout correction,
+   resolve the surviving interface path above and apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after
