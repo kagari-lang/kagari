@@ -605,8 +605,8 @@ pub enum Intrinsic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClosureInputs {
     pub receiver: u32,
-    pub refs: u8,
-    pub scalars: u8,
+    pub refs: u16,
+    pub scalars: u16,
     /// Zero requires ordinary dynamic lookup. A nonzero tag identifies
     /// this body in its exact lease. Named functions reserve u16::MAX.
     pub dispatch_tag: u16,

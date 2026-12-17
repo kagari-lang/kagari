@@ -35,9 +35,14 @@ pub fn direct(n: i64, first: bool) -> i64 {
 }
 
 fn save(n: i64) -> fn(bool) -> i64 {
-    |first| match select(Some(n), first, Some(0i64)) {
-        Some(x) => x,
-        None => -1i64,
+    val owner = Owner { value: -11i64 };
+    val original = Some(n);
+    |first| {
+        val other = Some(owner.value);
+        match select(original, first, other) {
+            Some(x) => x,
+            None => -1i64,
+        }
     }
 }
 

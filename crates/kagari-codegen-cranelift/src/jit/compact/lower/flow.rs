@@ -1,8 +1,8 @@
 //! One instantiation of a projected body. Inlining the same function twice
 //! needs distinct blocks, definitions and incoming arguments.
-use super::{BodyLowering, abi};
+use super::{BodyLowering, Ingress, abi};
 use crate::{internal_error, jit::compact::check_cancel};
-use cranelift_codegen::ir::{self, InstBuilder, types};
+use cranelift_codegen::ir::{self, InstBuilder, MemFlagsData, types};
 use cranelift_frontend::{FunctionBuilder, Variable};
 use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
@@ -22,6 +22,13 @@ enum Binding {
     Input {
         ty: ValueType,
         value: ir::Value,
+        home: u16,
+    },
+    // Only a core which cannot publish or collect borrows this immutable
+    // prefix. Cold branches pay for their own loads at the point of use.
+    Capture {
+        ty: ValueType,
+        base: ir::Value,
         home: u16,
     },
     Scalar {
@@ -67,15 +74,29 @@ impl<'a> Flow<'a> {
         builder: &mut FunctionBuilder<'_>,
         body: &'a JitBody,
         packed: &BTreeMap<u32, PackedEnum>,
+        ingress: Ingress,
         cancel: &CancellationToken,
     ) -> Result<Self, BackendCompileError> {
-        Self::declare(
-            builder,
-            body,
-            packed,
-            Vec::with_capacity(body.ssa.homes.len()),
-            cancel,
-        )
+        let mut values = Vec::with_capacity(body.ssa.homes.len());
+        if let Ingress::Core {
+            block,
+            environment: Some(env),
+            ..
+        } = ingress
+        {
+            let base = builder.block_params(block)[2];
+            for (index, &ty) in body.slots[..env.scalars].iter().enumerate() {
+                check_cancel(cancel)?;
+                let Some(&Home::Scalar(home)) = body.ssa.homes.get(index) else {
+                    return Err(internal_error("missing scalar capture"));
+                };
+                if usize::from(home) != index {
+                    return Err(internal_error("incorrect scalar capture home"));
+                }
+                values.push(Binding::Capture { ty, base, home });
+            }
+        }
+        Self::declare(builder, body, packed, values, cancel)
     }
 
     pub(super) fn expanded(
@@ -231,6 +252,16 @@ impl<'a> Flow<'a> {
         id: u32,
     ) -> Result<(ValueType, ir::Value), BackendCompileError> {
         match self.binding(id)? {
+            Binding::Capture { ty, base, home } => Ok((
+                ty,
+                abi::load_parameter(
+                    builder,
+                    base,
+                    usize::from(home),
+                    ty,
+                    MemFlagsData::trusted().with_readonly().with_can_move(),
+                )?,
+            )),
             Binding::Input { ty, value, .. } => Ok((ty, value)),
             Binding::Scalar { ty, var, .. } => Ok((ty, builder.use_var(var))),
             _ => Err(internal_error("expected scalar operand")),
@@ -284,7 +315,9 @@ impl<'a> Flow<'a> {
 
     pub(super) fn scalar_home(&self, id: u32) -> Result<u16, BackendCompileError> {
         match self.binding(id)? {
-            Binding::Input { home, .. } | Binding::Scalar { home, .. } => Ok(home),
+            Binding::Input { home, .. }
+            | Binding::Capture { home, .. }
+            | Binding::Scalar { home, .. } => Ok(home),
             Binding::Root { .. } | Binding::RootWindow => {
                 Err(internal_error("missing scalar home"))
             }

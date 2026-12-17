@@ -1,5 +1,6 @@
 //! Direct host JIT controls for matched and micro workloads.
 //! No Kagari compiler or runtime calls. Times include the call and local setup.
+mod captures;
 mod cell;
 mod choice;
 mod dynamic;
@@ -197,6 +198,7 @@ enum Kernels {
     Sites,
     Increment,
     Pressure,
+    Captures,
     Cell,
     Choice,
     Dynamic,
@@ -268,6 +270,7 @@ fn compile<const LATCH: bool>(
             ids.insert(workload.case().0, groups::define(module, workload));
         }
         Kernels::Pressure => pressure::define::<LATCH>(module, &mut ids),
+        Kernels::Captures => captures::define::<LATCH>(module, &mut ids),
         Kernels::Cell => {
             ids.insert(cell::CASE.0, cell::define::<LATCH>(module));
         }
@@ -446,6 +449,7 @@ fn oracle(name: &str, n: i32) -> i32 {
         "increment_direct" | "wide_tuples" | "pressure26" | "pressure27" | "dynamic" => {
             return (1..=n).sum();
         }
+        "many253" | "many254" => return n * n,
         "choice_local" | "choice_relay" => {
             let x = if n & 1 == 0 { 1 } else { -1 };
             return (0..n).map(|i| i + x).sum();
@@ -645,6 +649,7 @@ fn main() {
             "--ranges" => Kernels::Ranges,
             "--increment" => Kernels::Increment,
             "--pressure" => Kernels::Pressure,
+            "--captures" => Kernels::Captures,
             "--cell" => Kernels::Cell,
             "--choice" => Kernels::Choice,
             "--dynamic" => Kernels::Dynamic,
@@ -711,12 +716,14 @@ fn main() {
             );
             vec![mode.case()]
         }
-        Kernels::Cell | Kernels::Choice | Kernels::Dynamic => {
+        Kernels::Captures | Kernels::Cell | Kernels::Choice | Kernels::Dynamic => {
             assert!(
                 overflow_checks && usize::BITS == 64 && cfg!(target_endian = "little"),
                 "checked little-endian 64-bit closure control"
             );
-            if group == Kernels::Cell {
+            if group == Kernels::Captures {
+                captures::CASES.to_vec()
+            } else if group == Kernels::Cell {
                 vec![cell::CASE]
             } else if group == Kernels::Dynamic {
                 vec![dynamic::CASE]
@@ -795,6 +802,7 @@ fn main() {
                     unsafe { mem::transmute(ptr) };
                 cell::run(check, entry);
             }
+            "many253" | "many254" => captures::run(&module, &ids, case, check),
             "choice_local" | "choice_relay" => {
                 let entry: unsafe extern "C" fn(i32, i32, *const *mut Cell) -> i32 =
                     unsafe { mem::transmute(ptr) };

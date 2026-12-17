@@ -679,6 +679,9 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         Pair,
         Extra,
         Division,
+        Snapshot,
+        GuardedLoad,
+        MutableLoad,
         Store,
         Shared,
     }
@@ -689,6 +692,9 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         Arm::Pair,
         Arm::Extra,
         Arm::Division,
+        Arm::Snapshot,
+        Arm::GuardedLoad,
+        Arm::MutableLoad,
         Arm::Store,
         Arm::Shared,
     ] {
@@ -738,6 +744,18 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
                 if block == no && matches!(arm, Arm::Division) {
                     ordinal = c.ins().udiv(ordinal, input);
                 }
+                if block == no {
+                    let flags = MemFlagsData::trusted();
+                    let load = match arm {
+                        Arm::Snapshot => Some(flags.with_readonly().with_can_move()),
+                        Arm::GuardedLoad => Some(flags.with_readonly()),
+                        Arm::MutableLoad => Some(flags.with_can_move()),
+                        _ => None,
+                    };
+                    if let Some(flags) = load {
+                        ordinal = c.ins().load(I64, flags, input, 0);
+                    }
+                }
                 if block == no && matches!(arm, Arm::Store) {
                     c.ins().store(MemFlagsData::new(), ordinal, input, 0);
                 }
@@ -761,7 +779,15 @@ fn a_scalar_choice_preserves_shared_words_and_refuses_conditional_effects() {
         fold_proven_edges(&mut context);
         let f = &context.func;
         verify_function(f, &settings::Flags::new(settings::builder())).unwrap();
-        if matches!(arm, Arm::Shared | Arm::Store | Arm::Division | Arm::Extra) {
+        if matches!(
+            arm,
+            Arm::Shared
+                | Arm::Store
+                | Arm::Division
+                | Arm::Extra
+                | Arm::GuardedLoad
+                | Arm::MutableLoad
+        ) {
             assert_eq!(f.dfg.insts[branch].opcode(), Opcode::Brif);
             continue;
         }

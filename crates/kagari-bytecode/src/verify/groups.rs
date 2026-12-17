@@ -5,7 +5,7 @@
 
 mod analysis;
 mod assign;
-mod cells;
+mod captures;
 mod views;
 
 use super::{
@@ -22,6 +22,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// offset is relative to the outgoing bank. Call bases are absolute.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
+    /// The closure stores the same scalar suffix as its exact entry.
+    Capture {
+        base: u16,
+        keep_refs: bool,
+    },
     /// The cell stays rooted. Its payload is a complete scalar group.
     Cell {
         home: u32,
@@ -111,6 +116,7 @@ pub enum Action {
 pub struct Groups {
     result_roots: Vec<(u16, u16)>,
     params: Vec<GroupLayout>,
+    capture_at: Option<u16>,
     param_words: u16,
     result: Option<GroupLayout>,
     locals: Vec<BuiltinType>,
@@ -131,11 +137,26 @@ impl Groups {
         self.watches.get(&slot).copied()
     }
 
+    /// Groups belonging to direct user arguments. A generated closure
+    /// supplies its own hidden prefix before all user arguments.
     pub fn params(&self) -> &[GroupLayout] {
+        if self.capture_at.is_some() {
+            &[]
+        } else {
+            &self.params
+        }
+    }
+
+    /// Original scalar capture count when this insertion precedes user parameters.
+    pub fn capture_at(&self) -> Option<u16> {
+        self.capture_at
+    }
+
+    pub(crate) fn incoming(&self) -> &[GroupLayout] {
         &self.params
     }
 
-    /// Scalar words appended to the ordinary ingress.
+    /// Scalar words inserted into the incoming bank.
     pub fn param_words(&self) -> u16 {
         self.param_words
     }
@@ -161,6 +182,7 @@ impl Groups {
 struct Signature {
     // Keep ordinary roots in place. All groups form a single suffix.
     prefix: u16,
+    capture_at: Option<u16>,
     managed_entry: bool,
     params: usize,
     result: usize,
@@ -317,7 +339,9 @@ pub(super) fn bind(
         cancel.check()?;
         if let Some(plan) = program.groups.get(&reuse.function) {
             let extra = plan.param_words;
-            let prefix = program.flow[reuse.function.index()].inputs[1] as u16 - extra;
+            let prefix = plan
+                .capture_at
+                .unwrap_or(program.flow[reuse.function.index()].inputs[1] as u16 - extra);
             if reuse.source >= prefix {
                 reuse.source += extra;
             }

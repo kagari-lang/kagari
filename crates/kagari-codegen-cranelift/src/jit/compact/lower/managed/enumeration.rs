@@ -45,10 +45,14 @@ impl BodyLowering<'_> {
                 payload,
                 tag,
             } => {
-                let ordinal = self.read_as(receiver, ValueType::U64)?;
+                let home = self.flow.scalar_home(receiver)?;
+                if self.flow.body.slots[usize::from(home)] != ValueType::U64 {
+                    return Err(internal_error("invalid group tag type"));
+                }
                 let miss =
                     (!self.operation_plan().summary.guards.selected(pc)).then(|| self.miss_block());
                 if let Some(miss) = miss {
+                    let ordinal = self.read_as(receiver, ValueType::U64)?;
                     let valid =
                         self.builder
                             .ins()
@@ -57,8 +61,7 @@ impl BodyLowering<'_> {
                 }
                 if let EnumOp::PairPayload { offset, .. } = op {
                     if !matches!(offset, 1 | 2)
-                        || self.flow.scalar_home(receiver)?.checked_add(offset)
-                            != Some(self.flow.scalar_home(payload)?)
+                        || home.checked_add(offset) != Some(self.flow.scalar_home(payload)?)
                     {
                         return Err(internal_error("invalid group payload home"));
                     }

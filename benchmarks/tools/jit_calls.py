@@ -36,6 +36,9 @@ CASES = {
 
 def probe(worker, artifact, name, summaries, regions, *, n, total, observed, expected, limit=None):
     env = dict(os.environ, KAGARI_JIT_METRICS="1")
+    if name == "many":
+        dump = artifact.with_suffix(".dump")
+        env["KAGARI_JIT_DUMP"] = str(dump)
     if limit is None:
         env.pop("KAGARI_JIT_REGION_LIMIT", None)
     else:
@@ -94,6 +97,19 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         if ("JIT_HEAP,objects=2,bytes=48," not in warm
                 or re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,MakeCellRef,1"]):
             raise SystemExit(f"{label} unexpected cell storage or transfer\n{warm}")
+    if name in ("copied", "quotes"):
+        if (f"JIT_HEAP,objects={n},bytes={32 * n}," not in warm
+                or re.search(r"^JIT_HELPER,(?!Call|MakeClosure,)", warm, re.MULTILINE)):
+            raise SystemExit(f"{label} unexpected immutable capture storage\n{warm}")
+        if name == "quotes" and regions:
+            # Only a failed reservation in the expanded snapshot may
+            # replay the factory. Every retry must construct one closure.
+            slow = re.search(r"^JIT_SITE,1,9,11,MakeClosure,(\d+)$", warm, re.MULTILINE)
+            if slow:
+                replays = int(slow[1])
+                if not 0 < replays <= n or f"JIT_SITE,1,10,6,CallDirect,{replays}" not in warm.splitlines():
+                    raise SystemExit(f"{label} inconsistent factory recovery\n{warm}")
+                expected_helpers = [f"JIT_HELPER,CallDirect,{replays}"]
     if name == "catalog":
         # Each query visits the same ordered keys. Only the two arrays
         # survive as heap objects. Every comparison still enters its leaf.
@@ -134,6 +150,12 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     actual = int(entries[2])
     if actual != expected or f"PHYSICAL,{actual + 1 + replays}" not in result.stdout.splitlines():
         raise SystemExit(f"{label} expected {expected} private calls\n{result.stdout}\n{warm}")
+    if name == "many":
+        width = int(artifact.stem.removeprefix("many")) + 2
+        if (f"JIT_HEAP,objects=1,bytes={8 * (1 + width)}," not in warm
+                or re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,MakeClosure,1"]):
+            raise SystemExit(f"{label} unexpected environment\n{warm}")
+        check_environment(dump, width)
     print(f"{label} private={actual} replays={replays}")
 
 
@@ -145,6 +167,51 @@ def modes(worker, artifact, name, n, total, calls, expanded):
                 expected = 0 if summaries else calls
             probe(worker, artifact, name, summaries, regions, n=n, total=total,
                   observed=calls, expected=expected)
+
+
+def check_environment(dump, width):
+    # Dynamic and known calls both increment the private counter. Check
+    # that the direct edge survives and cold captures stay off the hot path.
+    images = {p: p.read_text() for p in dump.rglob("*.projected")}
+    if not any("Direct(" in body and "ClosureInputs {" in body and "Dispatch(" not in body
+               for body in images.values()):
+        raise SystemExit(f"{width} captures lost the known target")
+    [child] = [p for p, body in images.items() if f"param_count: {width + 1}," in body]
+    entry, branch, _ = child.with_suffix(".after").read_text().partition("brif ")
+    # Context, two borrowed banks, explicit i32. A context load is OK.
+    if (not branch or "(i64, i64, i64, i32)" not in entry.splitlines()[0]
+            or entry.count(" = load.") > 1):
+        raise SystemExit(f"{width} captures copied before the first branch")
+
+
+def capture_source(count):
+    bindings = "\n".join(f"val v{i} = n + {i};" for i in range(count))
+    uses = " ".join(f"r += v{i};" for i in range(count))
+    return f"""use core::option::{{Option, Some, None}};
+
+pub fn many(n: i32) -> i32 {{
+    val option = Some(n as i64);
+    {bindings}
+    val calc = |i: i32| {{
+        if i < 0 {{
+            var r = 0;
+            {uses}
+            r
+        }} else {{
+            match option {{ Some(x) => x as i32, None => 0, }}
+        }}
+    }};
+    var i = 0;
+    var sum = 0;
+    while i < n {{
+        sum += calc(i);
+        i += 1;
+    }}
+    sum
+}}
+
+fn main() -> i32 {{ many(100) }}
+"""
 
 
 def dynamic_source(count, route):
@@ -276,6 +343,18 @@ def main():
             for enabled in (True, False):
                 probe(worker, readings, name, enabled, enabled,
                       n=10_000, total=total, observed=0, expected=0)
+
+        captures = compile_source(worker, SOURCE.with_name("jit-capture.kgr"), base)
+        for enabled in (True, False):
+            for name, calls in (("copied", 10_000), ("quotes", 20_000)):
+                probe(worker, captures, name, enabled, enabled, n=10_000,
+                      total=49_995_000, observed=calls, expected=0 if enabled else calls)
+        for count in (253, 254):
+            path = base / f"many{count}.kgr"
+            path.write_text(capture_source(count))
+            many = compile_source(worker, path, base)
+            probe(worker, many, "many", False, False, n=100, total=10_000,
+                  observed=100, expected=100)
 
         cell = compile_source(worker, SOURCE.with_name("jit-cell.kgr"), base)
         for enabled in (True, False):

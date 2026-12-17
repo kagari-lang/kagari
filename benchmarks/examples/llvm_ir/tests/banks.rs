@@ -323,15 +323,10 @@ struct Row {
     count: i64,
 }
 
-#[test]
-#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
-fn linked_capture_reads_the_old_pair_before_updating_both_words() {
+fn with_capture(source: &'static str, caller: &str, check: impl FnOnce(&JitBody, JitEntryFn)) {
     let cancel = CancellationToken::default();
-    let verified = stripped(
-        include_str!("../../../tests/fixtures/jit-cell.kgr"),
-        &cancel,
-    );
-    let caller = effect_wire(&verified, "running");
+    let verified = stripped(source, &cancel);
+    let caller = effect_wire(&verified, caller);
     let (parts, mut bodies) = linked_groups(verified, &cancel);
     let wire = parts.decoded[caller]
         .iter()
@@ -350,28 +345,67 @@ fn linked_capture_reads_the_old_pair_before_updating_both_words() {
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../target")).unwrap();
     let (library, _, _) = windows::compile(dir.path(), &module, &cancel);
     let body = bodies[wire].as_ref().unwrap();
-    let mut cell = [2u64 << 48, 1, 0];
-    for (arg, expected) in [(-19i32, 0i32), (37, -19)] {
-        let mut storage = Storage::new(body);
-        storage.roots[0] = cell.as_mut_ptr().cast();
-        storage.scalars[0] = arg as u64;
-        // SAFETY: the generated leaf receives a live header followed by
-        // the initialized ordinal and payload of one writable cell.
-        let (status, out, _) = unsafe {
-            let entry = library
-                .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
-                .unwrap();
-            storage.run_leaf(*entry)
-        };
-        assert_eq!(
-            (status, out),
-            (
-                JIT_STATUS_OK,
-                [expected as u64, UNTOUCHED, UNTOUCHED, UNTOUCHED]
-            )
-        );
-        assert_eq!(cell, [2u64 << 48, 0, arg as u64]);
-    }
+    // SAFETY: the verified export has the bank entry ABI. Keep
+    // the library live for the entire test invocation.
+    let entry = unsafe {
+        *library
+            .get::<JitEntryFn>(symbol(wire as u32).as_bytes())
+            .unwrap()
+    };
+    check(body, entry);
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn linked_capture_precedes_the_explicit_scalar() {
+    with_capture(
+        include_str!("../../../tests/fixtures/jit-capture.kgr"),
+        "snapshot",
+        |body, entry| {
+            assert_eq!((body.ref_count, body.param_count), (0, 3));
+            for (tag, rate, expected) in [(0, -23i64, -69i32), (1, 0, 0)] {
+                let mut storage = Storage::new(body);
+                storage.scalars[..3].copy_from_slice(&[tag, rate as u64, 3]);
+                // SAFETY: the ordinal and payload precede the sole user i32.
+                let (status, out, _) = unsafe { storage.run_leaf(entry) };
+                assert_eq!(
+                    (status, out),
+                    (
+                        JIT_STATUS_OK,
+                        [expected as u64, UNTOUCHED, UNTOUCHED, UNTOUCHED]
+                    )
+                );
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
+fn linked_capture_reads_the_old_pair_before_updating_both_words() {
+    with_capture(
+        include_str!("../../../tests/fixtures/jit-cell.kgr"),
+        "running",
+        |body, entry| {
+            let mut cell = [2u64 << 48, 1, 0];
+            for (arg, expected) in [(-19i32, 0i32), (37, -19)] {
+                let mut storage = Storage::new(body);
+                storage.roots[0] = cell.as_mut_ptr().cast();
+                storage.scalars[0] = arg as u64;
+                // SAFETY: the generated leaf receives a live header followed by
+                // the initialized ordinal and payload of one writable cell.
+                let (status, out, _) = unsafe { storage.run_leaf(entry) };
+                assert_eq!(
+                    (status, out),
+                    (
+                        JIT_STATUS_OK,
+                        [expected as u64, UNTOUCHED, UNTOUCHED, UNTOUCHED]
+                    )
+                );
+                assert_eq!(cell, [2u64 << 48, 0, arg as u64]);
+            }
+        },
+    );
 }
 
 #[test]

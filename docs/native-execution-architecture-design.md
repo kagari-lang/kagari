@@ -6625,8 +6625,12 @@ concurrent builds or tracing. Keep historical Windows results separate.
    keep Vec writes unboxed with 50,032 surviving calls on growth and
    50,002 on update. [Shared cells](value-layout-design.md#vl4-shared-mutable-captures-2026-12-17)
    preserve one mutable owner and eliminate 10,000 wrappers on a
-   timestamp stream. Unexpanded calls take 1.155× hand CLIF. Continue
-   with immutable captures, fields, parking and retained accounting. Apply the layout
+   timestamp stream. Unexpanded calls take 1.155× hand CLIF.
+   [Immutable captures](value-layout-design.md#vl4-immutable-captures-and-surviving-calls-2026-12-17)
+   remove the second object in price snapshots. A surviving call
+   with 255 or 256 scalar words takes 1.13× hand CLIF. Resolve the
+   independent 12→13 word allocation cliff, then fields, parking
+   and retained accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

@@ -38,10 +38,13 @@ pub(super) fn slots(
     groups: Option<&Groups>,
     cancel: &CancellationToken,
 ) -> Result<Option<Vec<ValueType>>, ProjectionError> {
-    let params = groups.map_or(&[][..], Groups::params);
+    let params = groups.map_or(&[][..], Groups::incoming);
     let locals = groups.map_or(&[][..], Groups::locals);
     let words = groups.map_or(0, |g| usize::from(g.param_words()));
-    let (inputs, frame) = original.split_at(param_count - words);
+    let before = groups
+        .and_then(Groups::capture_at)
+        .map_or(param_count - words, usize::from);
+    let (inputs, frame) = original.split_at(before);
     let mut slots = Vec::with_capacity(original.len() + words + iteration.len() + locals.len());
     let declared = |slot: &SlotType| match slot {
         SlotType::Value(ty) => scalar_type(ty),
@@ -277,6 +280,7 @@ impl Projection<'_> {
                 }
             }
             Action::Call { .. }
+            | Action::Capture { .. }
             | Action::WideBuffer { .. }
             | Action::Return { .. }
             | Action::WideArray { .. }

@@ -91,6 +91,7 @@ pub(super) struct FrameLayout {
     pub(super) ref_params: usize,
     pub(super) scalar_params: usize,
     inserted: usize,
+    insertion: usize,
     original_base: usize,
     original_outgoing: usize,
     appended: usize,
@@ -105,6 +106,7 @@ impl FrameLayout {
             .map_or(0, |groups| usize::from(groups.param_words()));
         let appended = facts.iteration.map_or(0, |plan| plan.locals().len())
             + facts.groups.map_or(0, |g| g.locals().len());
+        let capture_at = facts.groups.and_then(Groups::capture_at);
         let params = facts.groups.map_or(&[][..], Groups::params);
         let ref_params = if params.first().is_some_and(|shape| !shape.has_root()) {
             refs - params.len()
@@ -113,7 +115,12 @@ impl FrameLayout {
         };
         Self {
             ref_params,
-            scalar_params: scalars + inserted,
+            scalar_params: if capture_at.is_some() {
+                scalars
+            } else {
+                scalars + inserted
+            },
+            insertion: capture_at.map_or(scalars, usize::from),
             inserted,
             original_base: body.scalars.len() + inserted,
             original_outgoing: usize::from(body.max_out_scalars),
@@ -131,9 +138,7 @@ impl FrameLayout {
     }
 
     pub(super) fn relocate_debug(&self, local: &mut DebugLocal) {
-        if local.bank == SlotBank::Scalar
-            && usize::from(local.slot) >= self.scalar_params - self.inserted
-        {
+        if local.bank == SlotBank::Scalar && usize::from(local.slot) >= self.insertion {
             local.slot = u16::try_from(usize::from(local.slot) + self.inserted)
                 .expect("verified debug scalar");
         }
@@ -158,6 +163,10 @@ impl FrameLayout {
             Action::Cell { home, width } => {
                 debug_assert!(matches!(width, 2 | 3));
                 (Dispatch::GroupCell, [record.a(), home, u32::from(width)], 0)
+            }
+            Action::Capture { base, keep_refs } => {
+                record.group_call(Some(base), None, keep_refs);
+                return;
             }
             Action::WideBuffer { base, result } => {
                 record.dispatch = Dispatch::GroupBuffer;

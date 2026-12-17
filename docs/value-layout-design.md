@@ -1812,7 +1812,7 @@ reuses the same single-result transfer rule for exclusive, non-cold
 arms. Allow at most the work of a mask, test, widening, adjustment and
 selection on the path previously skipped. Bound total movement to two
 additional constants per operation plus a constant result. Recount
-every moved instruction at a parent. No loads, divisions, checked
+every moved instruction at a parent. Except for the later [immutable capture proof](#vl4-immutable-captures-and-surviving-calls-2026-12-17), no loads, divisions, checked
 arithmetic, stores, arguments to the arm or secondary differing results.
 If the local budget runs out, keep this branch and all other proofs.
 
@@ -2277,7 +2277,7 @@ already verified. The new decision concerns the cell's contents and
 must survive an old generated body, GC and unrelated publication.
 Use the existing word bound and bank budget. No copy threshold.
 
-- [Cell analysis](../crates/kagari-bytecode/src/verify/groups/cells.rs)
+- [Cell analysis](../crates/kagari-bytecode/src/verify/groups/captures.rs)
   joins payload lifetimes across root copies, reaching stages and
   generated capture inputs. All constructors, reads and writes must
   agree before assigning a scalar group. Keep the Cell root, its
@@ -2345,6 +2345,105 @@ The newly available expansions add native preparation. Off the backend
 took 2.61→2.63 ms. Keep cold compilation under review on larger images.
 All 153 work routes passed, with the four cell routes repeated after
 grouping publication inputs. Local gates passed. CI matrices remain.
+
+#### VL4. Immutable captures and surviving calls (2026-12-17)
+
+In [copied and quotes](../benchmarks/tests/fixtures/jit-capture.kgr)
+a fresh application captures one price and a factory returns a function
+holding a rate. On 9a1d34d84 both created a closure **and** an enum
+object every iteration. The closure definition, unlike an ordinary
+slot, is already selected. Its defining lease owns the physical prefix
+and the incoming body together.
+
+- [Binding](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+  connects every creator's complete argument snapshot to the generated
+  synchronous entry. A shared payload cannot vary across managed views.
+  Preserve ordinary capture roots and insert the scalar group after the
+  original scalar captures, before explicit parameters. Relocate locals,
+  operand facts, field reuse and watches at that insertion. Keep public
+  arguments, source types, external KBC checks and old leases intact.
+  An incomplete snapshot or incompatible use keeps the connected
+  value managed. Explicit root parameters also retain the original
+  layout pending a proof for relocating incoming roots. No per-call
+  conversion or interpreter SSA construction.
+- The first version made adding **one cold variable** beneficial.
+  With 253 cold i32 values and the two words of a price, a known call
+  copied 255 words. At 256 its byte count overflowed, so a signature
+  lookup borrowed the closure instead. Both versions read all words at
+  entry. One screen with 10,000 calls took 1,223 and 441 µs. Use the
+  verified u16 counts throughout target analysis (even 4,096 captures
+  of three scalars and one root fit). Apply the existing
+  [Go context argument comparison](https://github.com/golang/go/blob/go1.27.3/src/cmd/compile/abi-internal.md#closures)
+  to exact calls too. [Resolve exposure](../crates/kagari-codegen-cranelift/src/jit/compact/plan.rs)
+  before choosing the private ABI. All surviving calls of an unframed
+  generated body can borrow its two banks. No cached address, new
+  dispatcher or thunk. A framed or cancellable call still publishes
+  checked arguments. A replaceable root keeps its own local.
+- Demand loads from the immutable scalar prefix brought both to 16 µs,
+  still 1.41× hand CLIF. At PC 518 of the 256-word case the selected
+  payload read the tag again. ARM64 branched again on absence. Keep
+  the type check and use the established variant proof. Only the
+  unframed immutable bank permits a movable, readonly, nontrapping
+  word throughout this invocation. [Cranelift 0.137.1 flags](https://docs.rs/cranelift-codegen/0.137.1/cranelift_codegen/ir/struct.MemFlagsData.html#method.can_move)
+  distinguish that proof from a load safe only under its original
+  guard. Allow one such word and its narrowing per exclusive choice
+  arm. Recount it against the entire scalar budget except one narrowing
+  in a nested fold. The hot path now branches over the cold path,
+  loads +2032/+2040 and uses `csel`. No other capture is loaded.
+
+Same machine, build, cache and measurement protocol as shared cells
+(Apple M1 Max, macOS 26.6.2, rustc 1.100.0, CLIF 0.137.1, release
+`jit-call-controls`, default build parallelism, serial runs, warm
+files, fresh images, AB BA BA AB, six warmups and eleven samples).
+Use `jit-calls compile` and `jit-calls <kbc> copied 10000 49995000`
+or `quotes`. Timed KBC predates whitespace formatting. Source
+compilation of the formatted fixture took 191.3→192.1 ms. Ratios are
+paired medians with ranges. Small uses 4 KiB and off disables both
+summary substitution and regions. VM timings use the same layout
+before the native-only change.
+
+| Path | Default | Small | Off |
+| --- | --- | --- | --- |
+| copied JIT | .792 (.786–.793) | .846 (.845–.849) | .679 (.678–.701) |
+| quotes JIT | .724 (.721–.725) | .771 (.769–.772) | .769 (.745–.773) |
+| copied VM | .746 (.732–.746) | .743 (.725–.751) | — |
+| quotes VM | .825 (.816–.830) | .826 (.824–.827) | — |
+
+Both went from 20,000 objects to 10,000. Copied went from
+480,000→320,000 B. Quotes stayed at 320,000 B due to class rounding.
+Off retains 10,000 and 20,000 private entries. On retains zero.
+Expanded quotes replays only the failed closure reservations (83).
+Running and gaps off took 1.000 and 1.001 of baseline. Copied default
+medians in µs went 97.92/98.16/99.60/98.26→77.63/77.73/78.32/77.79.
+Median worst sample went 99.48→78.24. Verification took 4.83→4.85 ms,
+planning 30.0→29.5 µs, backend 3.51→2.71 ms, inclusive setup 4.45→3.66 ms,
+image text 4,724→3,444 B and RSS 46.34→46.25 MiB.
+
+Use [capture_source](../benchmarks/tools/jit_calls.py) with 253/254,
+`many 10000 100000000`, off. The boxed baseline took 1,242/1,238 µs.
+The [hand control](../benchmarks/examples/raw_cranelift/captures.rs)
+checks cold summation, absence and overflow PCs, includes checked
+initialization and one call per iteration, and excludes allocation
+and publication with host-supplied storage. After a two-order level
+and latch screen, `speed_and_size --captures --latch` took about
+11.34 µs. JIT took 12.81/12.84/13.19/12.80 and 12.81/12.81/12.96/12.82,
+1.131× (1.129–1.163) and 1.130× (1.098–1.141). Text fell
+41,028→38,940 and 41,172→39,084 B. Setup stayed near 18.3 ms.
+Residual work includes allocating one closure, fetching its owner
+from the bank and a longer checked caller. The entire cold arm still
+costs linear compile time. Tenfold width remains within the record
+bound and need not change the private signature.
+
+Retained calls exercise an ordinary owner before a copied price and
+a scalar after it across two publications in VM, JIT and cancellation
+builds. LLVM 22.1.8 verified and emitted Windows objects and ran both
+the copied and mutable leaves retargeted locally. Local structural,
+format, Clippy and diff gates passed. Full matrices remain in CI.
+The same [work checks](../benchmarks/tools/jit_calls.py) distinguish
+actual calls from a dispatch hit and inspect the first branch.
+A separate loop allocating 12→13 input words within the same 128 B
+class increased MakeClosure callbacks from 332 to 10,000. Resolve the
+constructor budget and its coupling to callback facts next.
 
 ### Future value structs
 

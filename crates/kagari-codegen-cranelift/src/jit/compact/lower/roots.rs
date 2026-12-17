@@ -29,6 +29,7 @@ pub(super) enum Root {
     Bank,
     Local(Variable),
     Input(ir::Value),
+    Capture(ir::Value),
     /// Index into this machine function's field variables. No root word exists.
     Fields(usize),
 }
@@ -236,6 +237,15 @@ impl BodyLowering<'_> {
                 } else if let Some(env) = environment {
                     Some(if slot < env.refs {
                         let base = params[1];
+                        if body
+                            .ssa
+                            .local_roots
+                            .as_ref()
+                            .is_some_and(|facts| facts.usage[slot].writes == 0)
+                        {
+                            self.root_bindings.push(Root::Capture(base));
+                            continue;
+                        }
                         bank_word(&mut self.builder, base, slot as u32)?
                     } else {
                         params[3 + slot - env.refs]

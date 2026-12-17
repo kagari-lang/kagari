@@ -228,8 +228,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
                 "val values = [Held { value: b }, Held { value: a }]; values[index(values[0u64].value, first)].value",
             )
             .replace(
-                "Some(n), first, Some(0i64)",
-                "Some(n - 9223372036854775770i64), first, Some(0i64)",
+                "val original = Some(n);",
+                "val original = Some(n - 9223372036854775770i64);",
             ),
     );
     for (engine, jit) in [
@@ -506,7 +506,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             probe.call(direct, (123, true)).unwrap_err().kind(),
             RuntimeErrorKind::ResourceLimitExceeded
         );
-        assert_eq!(old.call(retained, (true,)).unwrap(), 0);
+        assert_eq!(old.call(retained, (true,)).unwrap(), -11);
         assert_eq!(old.call(retained, (false,)).unwrap(), i64::MAX);
         let mut middle = program.runtime(Default::default());
         assert_eq!(middle.call(retained, (false,)).unwrap(), 37);
@@ -540,7 +540,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(old.call(prior, (true,)).unwrap(), 19);
         assert_eq!(middle.call(prior, (true,)).unwrap(), 23);
         assert_eq!(middle.call(retained, (true,)).unwrap(), 37);
-        assert_eq!(middle.call(retained, (false,)).unwrap(), 0);
+        assert_eq!(middle.call(retained, (false,)).unwrap(), -11);
         assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);
         assert_eq!(probe.call(direct, (123, true)).unwrap(), 123);
     }

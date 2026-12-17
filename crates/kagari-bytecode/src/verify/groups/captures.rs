@@ -1,3 +1,5 @@
+//! Closure creation and invocation must agree on one immutable capture
+//! prefix, including when a managed view creates the same closure.
 //! A mutable cell has one physical payload for its lifetime. Its root
 //! still flows through the ordinary capture bank. Join payload uses
 //! across copies and generated entries before selecting any scalar homes.
@@ -12,12 +14,17 @@ use kagari_exec::ids::FunctionRef;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
-pub(super) struct Cells {
+pub(super) struct Captures {
+    payloads: Vec<usize>,
     slots: HashMap<usize, BTreeMap<usize, usize>>,
 }
 
-impl Cells {
-    pub(super) fn track(&mut self, body: usize, slot: usize, graph: &mut Components) {
+impl Captures {
+    pub(super) fn immutable(&mut self, node: usize) {
+        self.payloads.push(node);
+    }
+
+    pub(super) fn cell(&mut self, body: usize, slot: usize, graph: &mut Components) {
         self.slots
             .entry(body)
             .or_default()
@@ -31,10 +38,7 @@ impl Cells {
         graph: &mut Components,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        if self.slots.is_empty() {
-            return Ok(());
-        }
-        let mut payloads = Vec::new();
+        let mut payloads = self.payloads;
         for (&index, slots) in &self.slots {
             cancel.check()?;
             let flow = program.flow(FunctionRef::new(index));
@@ -118,7 +122,10 @@ impl Cells {
         }
 
         // Managed views can change a port's local representation. They
-        // cannot change the cell layout seen by the same generated child.
+        // cannot change the capture layout seen by the same generated child.
+        if payloads.is_empty() {
+            return Ok(());
+        }
         let mut shared = HashSet::new();
         for node in payloads {
             cancel.check()?;

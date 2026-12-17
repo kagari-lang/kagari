@@ -490,7 +490,8 @@ impl BodyLowering<'_> {
         for index in 0..self.calls.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
-            let value = abi::load_parameter(&mut self.builder, args, index, ty)?;
+            let value =
+                abi::load_parameter(&mut self.builder, args, index, ty, MemFlagsData::trusted())?;
             self.builder.def_var(var, value);
         }
         self.entry()?;

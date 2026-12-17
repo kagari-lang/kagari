@@ -162,6 +162,7 @@ impl BodyLowering<'_> {
 
     pub(super) fn load_root_at(&mut self, src: u32) -> Result<ir::Value, BackendCompileError> {
         match self.root_bindings.get(src as usize) {
+            Some(&Root::Capture(base)) => return bank_word(&mut self.builder, base, src),
             Some(&Root::Input(value)) => return Ok(value),
             Some(&Root::Local(var)) => return Ok(self.builder.use_var(var)),
             Some(Root::Fields(_)) => return Err(internal_error("escaped scalarized object")),
@@ -477,16 +478,18 @@ impl BodyLowering<'_> {
         let Some(inputs) = inputs else {
             return Ok(Captures::default());
         };
-        let refs = u16::from(inputs.refs);
-        let scalars = u16::from(inputs.scalars);
-        if refs + scalars == 0 {
+        let refs = inputs.refs;
+        let end = refs
+            .checked_add(inputs.scalars)
+            .ok_or_else(|| internal_error("invalid closure extent"))?;
+        if end == 0 {
             return Ok(Captures::default());
         }
         let ptr = self.load_root(inputs.receiver)?;
         let mut load = |i| self.prefix_word(ptr, i);
         Ok(Captures {
             refs: (0..refs).map(&mut load).collect(),
-            scalars: (refs..refs + scalars).map(load).collect(),
+            scalars: (refs..end).map(load).collect(),
         })
     }
 

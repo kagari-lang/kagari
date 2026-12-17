@@ -29,7 +29,7 @@ use kagari_exec::{
 };
 use std::{collections::BTreeMap, iter, mem::offset_of};
 
-/// An exported closure reads its capture prefixes through two borrowed
+/// An unframed closure reads its capture prefixes through two borrowed
 /// pointers. Only the explicit arguments affect the indirect signature.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Environment {
@@ -43,6 +43,7 @@ pub(super) struct Environment {
 pub(super) enum Entry {
     #[default]
     Ordinary,
+    Closure(Environment),
     Fields(BTreeMap<usize, usize>),
     Guarded {
         successor: usize,
@@ -92,7 +93,7 @@ fn adapt_signature(
     child: &JitBody,
     exposure: FrameExposure,
 ) -> Result<(), BackendCompileError> {
-    if !matches!(entry, Entry::Ordinary)
+    if matches!(entry, Entry::Fields(_) | Entry::Guarded { .. })
         && (child.param_count != 0
             || child.scalar_receiver
             || child.group_result.is_some()
@@ -101,7 +102,7 @@ fn adapt_signature(
         return Err(internal_error("incompatible private entry parameters"));
     }
     match entry {
-        Entry::Ordinary => {}
+        Entry::Ordinary | Entry::Closure(_) => {}
         Entry::Fields(groups) => {
             for (&root, &words) in groups {
                 // An exported leaf must keep the signature used by indirect calls.
@@ -142,7 +143,7 @@ pub(super) fn adapt_inputs(
     supply: Supply,
 ) {
     match entry {
-        Entry::Ordinary => {}
+        Entry::Ordinary | Entry::Closure(_) => {}
         Entry::Fields(groups) => {
             for (&root, &words) in groups {
                 if let Supply::Fields(index, fields) = supply
@@ -223,8 +224,9 @@ pub(super) fn load_parameter(
     args: ir::Value,
     index: usize,
     ty: ValueType,
+    flags: MemFlagsData,
 ) -> Result<ir::Value, BackendCompileError> {
-    let bits = parameter_word(builder, args, index, ty)?;
+    let bits = parameter_word(builder, args, index, ty, flags)?;
     unpack_scalar(builder, ty, bits)
 }
 
@@ -233,15 +235,14 @@ fn parameter_word(
     args: ir::Value,
     index: usize,
     ty: ValueType,
+    flags: MemFlagsData,
 ) -> Result<ir::Value, BackendCompileError> {
     if ty == ValueType::Unit {
         return Ok(builder.ins().iconst(types::I64, 0));
     }
     let slot = u32::try_from(index).map_err(|_| internal_error("invalid scalar argument index"))?;
     let offset = banks::offset(slot, types::I64.bytes())?;
-    Ok(builder
-        .ins()
-        .load(types::I64, MemFlagsData::trusted(), args, offset))
+    Ok(builder.ins().load(types::I64, flags, args, offset))
 }
 
 pub(super) fn core_signature(
@@ -287,17 +288,24 @@ pub(super) fn declare_core(
                 refs: usize::from(refs),
                 scalars: usize::from(scalars),
             };
-            if signature == 0
-                || child.scalar_receiver
-                || env.refs > child.ref_count
-                || env.scalars > child.param_count
-            {
+            if signature == 0 {
                 return Err(internal_error("invalid closure leaf environment"));
             }
             Some(env)
         }
-        _ => None,
+        _ => match entry {
+            Entry::Closure(env) => Some(*env),
+            _ => None,
+        },
     };
+    if let Some(env) = environment
+        && (exposure != FrameExposure::Never
+            || child.scalar_receiver
+            || env.refs > child.ref_count
+            || env.scalars > child.param_count)
+    {
+        return Err(internal_error("invalid closure capture prefix"));
+    }
     let captures = environment.unwrap_or_default();
     let params = child
         .slots
@@ -470,7 +478,13 @@ pub(super) fn adapter(
     }
     let receiver = !core.framed() && body.scalar_receiver;
     if receiver {
-        inputs.push(parameter_word(&mut b, args, 0, body.slots[0])?);
+        inputs.push(parameter_word(
+            &mut b,
+            args,
+            0,
+            body.slots[0],
+            MemFlagsData::trusted(),
+        )?);
     }
     let captures = core.environment.unwrap_or_default();
     if !core.framed() && (body.ref_count != 0 || core.environment.is_some()) {
@@ -493,7 +507,13 @@ pub(super) fn adapter(
         .skip(usize::from(receiver) + captures.scalars)
     {
         check_cancel(cancel)?;
-        inputs.push(load_parameter(&mut b, args, index, ty)?);
+        inputs.push(load_parameter(
+            &mut b,
+            args,
+            index,
+            ty,
+            MemFlagsData::trusted(),
+        )?);
     }
     if body.group_result.is_some() {
         inputs.push(out);

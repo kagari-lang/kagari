@@ -1,0 +1,49 @@
+use core::option::{Option, Some, None};
+
+pub fn copied(n: i32) -> i32 {
+    var i = 0;
+    var total = 0;
+    while i < n {
+        val seed = Some(i as i64);
+        val weight = n - i;
+        val apply = |delta: i32| {
+            val amount = match seed {
+                Some(x) => x as i32,
+                None => -1,
+            };
+            amount + (delta - weight)
+        };
+        total += apply(n - i);
+        i += 1;
+    }
+    total
+}
+
+fn snapshot(n: i32) -> fn(i32) -> i32 {
+    val rate = if n < 0 {
+        None
+    } else {
+        Some(n as i64)
+    };
+    |amount| {
+        match rate {
+            Some(x) => amount * (x as i32),
+            None => 0,
+        }
+    }
+}
+
+pub fn quotes(n: i32) -> i32 {
+    var i = 0;
+    var total = 0;
+    while i < n {
+        val bill = snapshot(i);
+        total += bill(1);
+        i += 1;
+    }
+    total
+}
+
+fn main() -> i32 {
+    copied(10000)
+}

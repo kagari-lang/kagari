@@ -6,7 +6,7 @@ mod selection;
 
 use self::selection::select_sites;
 use super::{
-    abi::{self, Target},
+    abi::{self, Entry, Environment, Target},
     check_cancel,
     column::Tables,
 };
@@ -106,7 +106,7 @@ pub(super) struct Plan {
     pub(super) may_reserve: bool,
     pub(super) expansion: Expansion,
     pub(super) summary: Summary,
-    pub(super) entry: abi::Entry,
+    pub(super) entry: Entry,
     pub(super) placements: BTreeMap<usize, placement::Placement>,
     pub(super) fields: BTreeMap<u16, usize>,
     pub(super) core: Option<Target>,
@@ -428,8 +428,23 @@ fn resolve_exposure(
     }
     // Framed callers may still reserve unframed siblings. Charge them
     // after all unframed peaks, independently of wire order.
-    for &(i, _, _) in pending {
+    for &(i, _, ref calls) in pending {
         check_cancel(cancel)?;
+        // Choose the same borrowed environment for every surviving
+        // edge before declaring any cores, including forward references.
+        for (site, _) in &calls.surviving {
+            check_cancel(cancel)?;
+            if let Some(input) = site.captures
+                && (input.refs != 0 || input.scalars != 0)
+                && unresolved[site.target] == 0
+                && plans[site.target].exposure == FrameExposure::Never
+            {
+                plans[site.target].entry = Entry::Closure(Environment {
+                    refs: usize::from(input.refs),
+                    scalars: usize::from(input.scalars),
+                });
+            }
+        }
         if unresolved[i] != 0 || plans[i].exposure == FrameExposure::DuringCall {
             plans[i].exposure = FrameExposure::DuringCall;
             order.push(i);

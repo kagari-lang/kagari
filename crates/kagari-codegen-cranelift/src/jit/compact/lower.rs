@@ -175,7 +175,13 @@ pub(super) fn define_linked(
         maps: output.maps(),
         plan,
         cancel,
-        flow: Flow::new(&mut builder, body, &plan.summary.packed_joins, cancel)?,
+        flow: Flow::new(
+            &mut builder,
+            body,
+            &plan.summary.packed_joins,
+            ingress,
+            cancel,
+        )?,
         root_base,
         root_bindings: Vec::new(),
         fields: Vec::new(),
@@ -379,7 +385,14 @@ impl<'a> BodyLowering<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         self.enter_roots(body, &ingress)?;
-        for index in 0..body.param_count {
+        let first = match ingress {
+            Ingress::Core {
+                environment: Some(env),
+                ..
+            } => env.scalars,
+            _ => 0,
+        };
+        for index in first..body.param_count {
             check_cancel(cancel)?;
             let (ty, var) = self.flow.value(index as u32)?;
             let value = match ingress {
@@ -391,20 +404,18 @@ impl<'a> BodyLowering<'a> {
                     let bits = self.builder.block_params(block)[1];
                     abi::unpack_scalar(&mut self.builder, ty, bits)?
                 }
-                Ingress::Core {
-                    block,
-                    environment: Some(env),
-                    ..
-                } if index < env.scalars => {
-                    let base = self.builder.block_params(block)[2];
-                    abi::load_parameter(&mut self.builder, base, index, ty)?
-                }
                 Ingress::Core { block, .. } => {
                     let params = self.builder.block_params(block);
                     let end = params.len() - usize::from(self.group_out.is_some());
                     params[end - (body.param_count - index)]
                 }
-                Ingress::Bank(args) => abi::load_parameter(&mut self.builder, args, index, ty)?,
+                Ingress::Bank(args) => abi::load_parameter(
+                    &mut self.builder,
+                    args,
+                    index,
+                    ty,
+                    MemFlagsData::trusted(),
+                )?,
             };
             self.builder.def_var(var, value);
         }

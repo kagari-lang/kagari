@@ -260,8 +260,6 @@ fn local(
             // Named function values keep their ordinary selection semantics.
             if let JitInstruction::Allocate(plan) = op
                 && let ConstructorKind::Closure(wire) = plan.site.kind
-                && let Ok(refs) = plan.site.args.roots.try_into()
-                && let Ok(scalars) = plan.site.args.scalars.count.try_into()
             {
                 let receiver = plan.site.dst;
                 summary.closures.0.insert(
@@ -270,8 +268,8 @@ fn local(
                         target: wire.index(),
                         inputs: ClosureInputs {
                             receiver,
-                            refs,
-                            scalars,
+                            refs: plan.site.args.roots,
+                            scalars: plan.site.args.scalars.count,
                             dispatch_tag: 0,
                         },
                     },

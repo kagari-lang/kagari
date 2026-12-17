@@ -210,7 +210,11 @@ fn transfer(func: &Function, block: Block, mut budget: usize) -> Option<BlockCal
     // Bound movement of constants too. At most two immediate operands
     // per scalar operation and one additional constant result. The
     // earlier, non-cascading pass moves each constant at most once.
+    let mut loaded = false;
     let limit = (budget != 0).then_some(3 * budget + 1);
+    // An immutable snapshot can replace a constant operand even in
+    // the first pass. Permit one word and its bank narrowing. A nested
+    // fold charges the whole snapshot against the scalar budget.
     for (n, inst) in func.layout.block_insts(block).enumerate() {
         if limit.is_some_and(|limit| n > limit) {
             return None;
@@ -221,7 +225,30 @@ fn transfer(func: &Function, block: Block, mut budget: usize) -> Option<BlockCal
                 opcode: Opcode::Iconst,
                 ..
             } => {}
-            _ if budget > 0 && cheap_scalar(&func.dfg, inst) => budget -= 1,
+            InstructionData::Load {
+                flags,
+                opcode: Opcode::Load,
+                ..
+            } if !loaded => {
+                loaded = true;
+                let flags = func.dfg.mem_flags[flags];
+                if !(flags.can_move() && flags.notrap() && flags.readonly())
+                    || func.dfg.ctrl_typevar(inst).bits() != 64
+                {
+                    return None;
+                }
+                budget = if limit.is_some() {
+                    budget.checked_sub(SCALAR_BUDGET - 1)?
+                } else {
+                    1
+                };
+            }
+            _ if budget > 0
+                && (limit.is_some() || func.dfg.insts[inst].opcode() == Opcode::Ireduce)
+                && cheap_scalar(&func.dfg, inst) =>
+            {
+                budget -= 1
+            }
             _ => return None,
         }
     }

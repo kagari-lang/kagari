@@ -1,6 +1,6 @@
 //! Connect parameter, result and operation nodes before assigning banks.
 
-use super::{Components, EXTERNAL, Frame, Signature, Site, cells::Cells};
+use super::{Components, EXTERNAL, Frame, Signature, Site, captures::Captures};
 use crate::{
     program::{CompactProgram, CompactTarget},
     verify::{
@@ -19,7 +19,7 @@ use kagari_base::{
 use kagari_exec::{
     abi::representation::{SlotBank, SlotType},
     declarations::{callable::CallableImplementation, native::BufferMethod},
-    exec_types::{ConcreteFunctionIdentity, named::NamedContract},
+    exec_types::{ClosureKind, ConcreteFunctionIdentity, GeneratedEntry, named::NamedContract},
     ids::FunctionRef,
     layout::transport::{GroupLayout, WideEnum},
 };
@@ -156,7 +156,7 @@ pub(super) fn analyze(
         }
     }
     let mut frames = BTreeMap::new();
-    let mut cells = Cells::default();
+    let mut shared = Captures::default();
     let shape = |ty: &Ty| match ty.kind() {
         TyKind::Tuple(fields) => GroupLayout::tuple(fields),
         _ => layouts.get(&key(ty)?).copied(),
@@ -172,7 +172,7 @@ pub(super) fn analyze(
             cancel.check()?;
             if let SlotType::Cell(payload) = ty {
                 if shape(payload).is_some_and(|shape| !shape.has_root()) {
-                    cells.track(index, slot, graph);
+                    shared.cell(index, slot, graph);
                 }
             } else if !body.is_async
                 && let SlotType::Value(ty) = ty
@@ -196,10 +196,27 @@ pub(super) fn analyze(
             }
             // Earlier handles survive publication. Address-taking in this
             // image additionally opens the signature during discovery.
-            if !named.contains(&id) && ingress.direct(id, &body.identity) {
-                let count = program.flow(id).inputs[0] as usize;
+            let direct = !named.contains(&id) && ingress.direct(id, &body.identity);
+            let count = program.flow(id).inputs[0] as usize;
+            let captures = if matches!(
+                body.identity.generated.as_deref(),
+                Some(GeneratedEntry::Closure {
+                    kind: ClosureKind::Sync,
+                    ..
+                })
+            ) {
+                // Removing capture roots must leave every user root at
+                // its original index. Scalar users relocate as one suffix.
+                program.closure_entry(id).and_then(|entry| {
+                    let (refs, scalars) = entry.capture_counts();
+                    (refs == count && refs != 0).then_some(scalars as u16)
+                })
+            } else {
+                None
+            };
+            if direct || captures.is_some() {
                 let sig = &mut signatures[index];
-                sig.managed_entry = ingress.managed_entry(&body.identity.declaration);
+                sig.managed_entry = direct && ingress.managed_entry(&body.identity.declaration);
                 // A contiguous suffix needs no shuffle of the remaining roots.
                 // Its members either all keep their own root or all drop it.
                 if let Some(params) = shapes.get(..count)
@@ -210,9 +227,13 @@ pub(super) fn analyze(
                         .all(|s| s.is_some_and(|shape| shape.has_root() == first.has_root()))
                 {
                     sig.prefix = prefix as u16;
+                    sig.capture_at = captures;
                     sig.params = graph.node();
+                    if captures.is_some() {
+                        shared.immutable(sig.params);
+                    }
                 }
-                if let Some(layout) = shape(&body.signature.result) {
+                if direct && let Some(layout) = shape(&body.signature.result) {
                     sig.result = graph.node();
                     sig.shape = Some(layout);
                 }
@@ -240,7 +261,7 @@ pub(super) fn analyze(
             frames.insert(index, fallback);
         }
     }
-    cells.constrain(program, &frames, graph, cancel)?;
+    shared.constrain(program, &frames, graph, cancel)?;
     Ok(frames)
 }
 
@@ -381,6 +402,29 @@ fn discover(
                             }
                         }
                         _ => {}
+                    }
+                }
+                Operands::MakeClosure { target, .. }
+                    if signatures[target as usize].capture_at.is_some() =>
+                {
+                    let sig = signatures[target as usize];
+                    // All creators must supply the same physical prefix.
+                    // The generated body cannot select a different view
+                    // when the closure is invoked later.
+                    frame.stage(
+                        flow,
+                        code,
+                        range.start..i,
+                        sig.params,
+                        Snapshot::Suffix(sig.prefix),
+                        cancel,
+                    )?;
+                    if frame
+                        .sites
+                        .get(&i)
+                        .is_none_or(|site| site.arguments != sig.params)
+                    {
+                        graph.join(sig.params, EXTERNAL);
                     }
                 }
                 Operands::MakeClosure { target, .. } | Operands::MakeFuture { target, .. } => {
@@ -631,7 +675,12 @@ impl Frame {
         };
         let (ref_base, scalar_base) = match code[call].operands {
             Operands::MakeArray { base, .. } => (base, 0),
-            Operands::CallDirect {
+            Operands::MakeClosure {
+                ref_base,
+                scalar_base,
+                ..
+            }
+            | Operands::CallDirect {
                 ref_base,
                 scalar_base,
                 ..

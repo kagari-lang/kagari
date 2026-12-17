@@ -32,7 +32,10 @@ impl Frame {
             ..Default::default()
         };
         let mut homes = vec![None; self.shapes.len()];
-        let ordinary = program.flow(id).inputs[1];
+        let ordinary = self
+            .signature
+            .capture_at
+            .map_or(program.flow(id).inputs[1], u32::from);
         let mut incoming = 0;
         if graph.root(self.signature.params) != EXTERNAL {
             let count = program.flow(id).inputs[0] as usize;
@@ -100,7 +103,13 @@ impl Frame {
             if !plan.params[0].has_root() {
                 flow.inputs[0] = u32::from(self.signature.prefix);
             }
-            flow.inputs[1] = ordinary + params;
+            flow.inputs[1] += params;
+            if let Some(at) = self.signature.capture_at {
+                let entry = program.closures[index].as_mut().expect("generated closure");
+                entry.refs = flow.inputs[0] as usize;
+                entry.scalars += params as usize;
+                plan.capture_at = Some(at);
+            }
             flow.operands
                 .insert_params(ordinary as u16, params as u16, cancel)?;
             for inst in &mut *code {
@@ -188,6 +197,10 @@ impl Frame {
                         home: home(element),
                     }
                 }
+                Operands::MakeClosure { .. } => Action::Capture {
+                    base: base.expect("grouped capture window"),
+                    keep_refs: site.retained_roots != 0,
+                },
                 Operands::CallNative { result, .. } => {
                     let result = match result {
                         ResultSlot::Ref(slot) => {
