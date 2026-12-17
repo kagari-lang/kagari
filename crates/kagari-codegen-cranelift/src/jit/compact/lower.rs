@@ -548,8 +548,7 @@ impl<'a> BodyLowering<'a> {
                 if (ty == ValueType::Unit && bits != 0) || (ty == ValueType::Bool && bits > 1) {
                     return Err(internal_error("invalid Compact JIT scalar constant"));
                 }
-                let bits = self.builder.ins().iconst(types::I64, bits as i64);
-                let value = abi::unpack_scalar(&mut self.builder, ty, bits)?;
+                let value = abi::scalar_constant(&mut self.builder, ty, bits)?;
                 self.write(dst, ty, value)?;
             }
             JitInstruction::Copy { dst, src } => self.copy_scalar(dst, src)?,

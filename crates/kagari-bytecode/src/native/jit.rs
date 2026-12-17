@@ -41,8 +41,7 @@ use kagari_exec::{
     ids::FunctionRef,
     jit::{
         CallArgs, CallSite, CallTarget, GroupResult, JitBlock, JitBody, JitInstruction, JitSlot,
-        JumpKind, NativeEffect, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator,
-        Selection,
+        JumpKind, NativeSsa, ScalarCondition, ScalarOperand, ScalarTerminator, Selection,
     },
     protocol_exec::hashing::ScalarHash,
 };
@@ -316,11 +315,6 @@ impl Projection<'_> {
         starts.include(0);
         let mut blocks = Vec::new();
         let mut indexed = false;
-        let mut transfers = if locals == 0 {
-            Vec::new()
-        } else {
-            vec![false; self.code.len()]
-        };
         let mut budget = EXPANSION_LIMIT;
         while let Some(item) = starts.pending.pop_front() {
             check(self.cancel)?;
@@ -380,10 +374,7 @@ impl Projection<'_> {
                         })
                     }
                     Some(action) => {
-                        let effect = self.project_group(index, action, &mut instructions);
-                        if locals != 0 {
-                            transfers[index] = effect != NativeEffect::Local;
-                        }
+                        self.project_group(index, action, &mut instructions);
                         continue;
                     }
                     None => None,
@@ -415,11 +406,6 @@ impl Projection<'_> {
                 else {
                     return Ok(None);
                 };
-                // Count the original call even if substitution removes its
-                // fast-path transfer. The miss can still run that operation.
-                if locals != 0 {
-                    transfers[index] = projected.effect() != NativeEffect::Local;
-                }
                 if let JitInstruction::Call(call) = projected {
                     projected = self.plan_call(index, call, &mut instructions, &mut budget);
                 }
@@ -457,9 +443,8 @@ impl Projection<'_> {
             });
         }
         let mut ssa = self.definitions.finish(&mut blocks, self.cancel)?;
-        ssa.local_roots =
-            roots::derive(self.flow, self.code, locals, Some(&transfers), self.cancel)
-                .map_err(|_| ProjectionError::Cancelled)?;
+        ssa.local_roots = roots::derive(self.flow, self.code, locals, true, self.cancel)
+            .map_err(|_| ProjectionError::Cancelled)?;
         if indexed && self.flow.creates_arrays {
             extent::derive(&mut blocks, &ssa, self.flow.work, self.cancel)?;
         }

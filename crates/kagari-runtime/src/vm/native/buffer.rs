@@ -1,7 +1,10 @@
 //! Sealed Alloc Buffer primitives. The caller supplies a verified live argument
 //! window and must publish the returned carrier before another safepoint.
 
-use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
+use kagari_exec::{
+    declarations::native::BufferMethod as BufferOperation, heap::ArrayKind,
+    layout::storage::PackedEnum,
+};
 
 use crate::{
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
@@ -30,11 +33,13 @@ impl Execution<'_> {
                 if kind == ArrayKind::Never && count != 0 {
                     return Err(Fault::Trap);
                 }
-                return self.allocate_array_storage(kind, count).map(Returned::Ref);
+                return self
+                    .allocate_array_storage(prepared.physical(), count)
+                    .map(Returned::Ref);
             }
             BufferOperation::ToArray => {
                 return self
-                    .buffer_prefix(kind, receiver(), index(0)?)
+                    .buffer_prefix(prepared, receiver(), index(0)?)
                     .map(Returned::Ref);
             }
             BufferOperation::Capacity => {
@@ -44,6 +49,12 @@ impl Execution<'_> {
             }
             BufferOperation::Read => {
                 let at = index(0)?;
+                if let Some(packed) = prepared.packed {
+                    // SAFETY: this rooted Buffer stores its enum in unsigned slots.
+                    let bits =
+                        unsafe { self.heap.array_scalar(receiver(), at) }.map_err(buffer_fault)?;
+                    return unpack(packed, bits).map(Returned::Ref);
+                }
                 // SAFETY: linking fixes the element bank. The receiver retains
                 // the edge until the caller publishes it without a safepoint.
                 return match kind {
@@ -69,11 +80,18 @@ impl Execution<'_> {
                 };
                 let value = if kind == ArrayKind::Ref {
                     let child = self.scratch.refs[refs + 1];
-                    // Transparent Host fields are forbidden, and opaque owners
-                    // may hide scoped capabilities. Inspect only the incoming graph.
-                    self.reject_host_storage(&[child])?;
-                    self.check_parkable(&[child], false)?;
-                    ArrayValue::Ref(child)
+                    // A checked immediate cannot retain Host state or
+                    // a scoped borrow. Inspect graphs only for real edges.
+                    if let Some(packed) = prepared.packed {
+                        let (tag, payload) = child.inline_parts().ok_or(Fault::Trap)?;
+                        ArrayValue::Scalar(packed.encode(tag, payload).ok_or(Fault::Trap)?)
+                    } else {
+                        // Transparent Host fields are forbidden, and opaque owners
+                        // may hide scoped capabilities. Inspect only the incoming graph.
+                        self.reject_host_storage(&[child])?;
+                        self.check_parkable(&[child], false)?;
+                        ArrayValue::Ref(child)
+                    }
                 } else {
                     ArrayValue::Scalar(self.scratch.scalars[scalars + value_offset])
                 };
@@ -100,9 +118,11 @@ impl Execution<'_> {
         Ok(Returned::Unit)
     }
 
+    // Keep the two cancellable bulk passes out of the per-element frame.
+    #[inline(never)]
     fn buffer_prefix(
         &mut self,
-        kind: ArrayKind,
+        prepared: PreparedBuffer,
         source: GcSlot,
         count: usize,
     ) -> Result<GcSlot, Fault> {
@@ -112,13 +132,23 @@ impl Execution<'_> {
             return Err(Fault::ArrayIndexOutOfBounds);
         }
         const CHUNK: usize = 1024;
+        let kind = prepared.kind;
         if kind == ArrayKind::Ref {
             for start in (0..count).step_by(CHUNK) {
                 self.check_cancel()?;
                 for index in start..start.saturating_add(CHUNK).min(count) {
-                    // SAFETY: the receiver owns these edges. Check every slot before
-                    // allocating, since ordinary arrays cannot expose a vacancy.
-                    unsafe { self.heap.array_ref(source, index) }.map_err(buffer_fault)?;
+                    // Check vacancies before allocating. Only sealed writes
+                    // introduce nonzero enum codes, so decode them once below.
+                    // SAFETY: the linked layout fixes the rooted source bank.
+                    if prepared.packed.is_some() {
+                        if unsafe { self.heap.array_scalar(source, index) }.map_err(buffer_fault)?
+                            == 0
+                        {
+                            return Err(Fault::Trap);
+                        }
+                    } else {
+                        unsafe { self.heap.array_ref(source, index) }.map_err(buffer_fault)?;
+                    }
                 }
             }
         }
@@ -128,11 +158,27 @@ impl Execution<'_> {
             for start in (0..count as usize).step_by(CHUNK) {
                 self.check_cancel()?;
                 let len = CHUNK.min(count as usize - start);
-                // SAFETY: this private Buffer has the exact source layout. The
-                // allocation poll cannot mutate the source. There is no further
-                // safepoint before publishing the fully initialized array.
-                unsafe { self.heap.array_copy(source, start, target, start, len) }
-                    .map_err(buffer_fault)?;
+                // SAFETY: allocation cannot mutate the source and cancellation
+                // checks cannot collect. The fresh target remains private until
+                // every slot is initialized, including immediate enum carriers.
+                unsafe {
+                    if let Some(packed) = prepared.packed {
+                        for index in start..start + len {
+                            let bits = self
+                                .heap
+                                .array_scalar(source, index)
+                                .map_err(buffer_fault)?;
+                            let child = unpack(packed, bits)?;
+                            self.heap
+                                .array_set_ref(target, index, child)
+                                .map_err(buffer_fault)?;
+                        }
+                    } else {
+                        self.heap
+                            .array_copy(source, start, target, start, len)
+                            .map_err(buffer_fault)?;
+                    }
+                }
             }
         }
         Ok(target)
@@ -158,14 +204,24 @@ impl PreparedBuffer {
                 BufferOperation::Copy => {
                     heap.array_copy(receiver, first, refs[1], second, tail_index(scalars[2])?)
                 }
-                BufferOperation::Release => heap.array_release(receiver, first, second),
+                BufferOperation::Release => {
+                    heap.array_release(receiver, first, second, self.packed.is_some())
+                }
                 BufferOperation::Swap => heap.array_swap(receiver, first, second),
-                BufferOperation::ShiftLeft => heap.array_shift_left(receiver, first, second),
+                BufferOperation::ShiftLeft => {
+                    heap.array_shift_left(receiver, first, second, self.packed.is_some())
+                }
                 _ => return Err(Fault::InvalidEntry),
             }
         }
         .map_err(buffer_fault)
     }
+}
+
+#[inline(always)]
+fn unpack(packed: PackedEnum, bits: u64) -> Result<GcSlot, Fault> {
+    let (tag, payload) = packed.decode(bits).ok_or(Fault::Trap)?;
+    GcSlot::inline_enum(tag, payload).ok_or(Fault::Trap)
 }
 
 fn buffer_fault(error: GcError) -> Fault {
@@ -180,6 +236,8 @@ fn buffer_fault(error: GcError) -> Fault {
 #[cfg(test)]
 mod tests {
     use kagari_base::cancellation::CancellationToken;
+    #[cfg(target_pointer_width = "64")]
+    use kagari_exec::layout::storage::{Domain, PackedEnum};
 
     use crate::{
         code::{
@@ -198,7 +256,15 @@ mod tests {
         Execution, Fault, PreparedBuffer, Returned,
     };
 
-    fn with_buffer(kind: ArrayKind, capacity: u64, run: impl FnOnce(&mut Execution<'_>)) {
+    fn plain(kind: ArrayKind) -> PreparedBuffer {
+        PreparedBuffer {
+            operation: New,
+            kind,
+            packed: None,
+        }
+    }
+
+    fn with_buffer(buffer: PreparedBuffer, capacity: u64, run: impl FnOnce(&mut Execution<'_>)) {
         let cancel = CancellationToken::default();
         let program = StagedProgram::link(verify(empty_product("buffer")), &cancel).unwrap();
         let mut vm = Vm::dedicated(program.image, RuntimeLimits::default());
@@ -207,31 +273,38 @@ mod tests {
             exec.scratch.scalars.reserve_for_test(1);
             exec.scratch.scalars.expose(1);
             exec.scratch.scalars[0] = u64::MAX;
-            let Returned::Ref(slot) = call(exec, kind, BufferOperation::New, &[capacity]).unwrap() else {
+            let Returned::Ref(slot) = call(exec, buffer, BufferOperation::New, &[capacity]).unwrap() else {
                 panic!("expected a managed Buffer");
             };
             exec.scratch.refs.push(slot);
-            assert!(matches!(call(exec, kind, BufferOperation::Capacity, &[]), Ok(Returned::Scalar(n)) if n == capacity));
+            assert!(matches!(call(exec, buffer, BufferOperation::Capacity, &[]), Ok(Returned::Scalar(n)) if n == capacity));
             run(exec);
         });
     }
 
     fn call(
         exec: &mut Execution<'_>,
-        kind: ArrayKind,
+        buffer: PreparedBuffer,
         operation: BufferOperation,
         args: &[u64],
     ) -> Result<Returned, Fault> {
         exec.scratch.scalars.reserve_for_test(args.len());
         exec.scratch.scalars.expose(1 + args.len());
         exec.scratch.scalars[1..].copy_from_slice(args);
-        exec.buffer_operation(PreparedBuffer { operation, kind }, [1, 1])
+        exec.buffer_operation(
+            PreparedBuffer {
+                operation,
+                ..buffer
+            },
+            [1, 1],
+        )
     }
 
     #[test]
     fn packed_shift_validates_the_entire_edit_before_mutation() {
-        with_buffer(ArrayKind::I8, 3, |exec| {
-            let mut op = |operation, args: &[u64]| call(exec, ArrayKind::I8, operation, args);
+        let buffer = plain(ArrayKind::I8);
+        with_buffer(buffer, 3, |exec| {
+            let mut op = |operation, args: &[u64]| call(exec, buffer, operation, args);
             op(Write, &[0, 7]).unwrap();
             op(Write, &[1, 9]).unwrap();
             assert!(matches!(op(ShiftRight, &[0, 2, 255]), Err(Fault::Trap)));
@@ -268,6 +341,10 @@ mod tests {
                     matches!(op(Read, &[index as u64]), Ok(Returned::Scalar(bits)) if bits == expected)
                 );
             }
+            // A vacated ordinary scalar slot still has its original bits.
+            op(ShiftLeft, &[0, 2]).unwrap();
+            op(Release, &[1, 2]).unwrap();
+            assert!(matches!(op(Read, &[2]), Ok(Returned::Scalar(7))));
             // SAFETY: the intervening scalar edits and reads cannot collect.
             // The copy preserves its own length and packed values.
             unsafe {
@@ -278,32 +355,102 @@ mod tests {
         });
     }
 
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn packed_enum_preserves_holes_across_overlapping_moves_and_unpacks_the_prefix() {
+        let buffer = PreparedBuffer {
+            packed: Some(PackedEnum::new(2, Some((0, Domain::Char))).unwrap()),
+            ..plain(ArrayKind::Ref)
+        };
+        with_buffer(buffer, 1025, |exec| {
+            let none = GcSlot::inline_enum(1, None).unwrap();
+            let some = GcSlot::inline_enum(0, Some(char::MAX as u64)).unwrap();
+            exec.scratch.refs.push(none);
+            call(exec, buffer, Write, &[0]).unwrap();
+            let receiver = exec.scratch.refs[1];
+            exec.scratch.refs[2] = receiver;
+            for shift in 0..10 {
+                let count = 1 << shift;
+                call(exec, buffer, Copy, &[0, count, count]).unwrap();
+            }
+            // The hole in the second chunk must fail before array allocation.
+            let before = exec.heap.live_bytes();
+            assert!(matches!(
+                call(exec, buffer, ToArray, &[1025]),
+                Err(Fault::Trap)
+            ));
+            assert_eq!(exec.heap.live_bytes(), before);
+
+            exec.scratch.refs[2] = some;
+            call(exec, buffer, ShiftRight, &[1021, 3]).unwrap();
+            exec.scratch.refs[2] = GcSlot::inline_enum(0, Some(0xd800)).unwrap();
+            assert!(matches!(
+                call(exec, buffer, ShiftRight, &[1021, 2]),
+                Err(Fault::Trap)
+            ));
+            exec.scratch.refs[2] = receiver;
+            call(exec, buffer, Copy, &[1021, 1022, 3]).unwrap();
+            let Returned::Ref(snapshot) = call(exec, buffer, ToArray, &[1025]).unwrap() else {
+                panic!("expected a managed array");
+            };
+            // SAFETY: both arrays are live. No collection before these reads.
+            unsafe {
+                assert_eq!(exec.heap.array_scalar(receiver, 1021).unwrap(), 0x110000);
+                for (i, slot) in [some, some, none, none].into_iter().enumerate() {
+                    assert_eq!(exec.heap.array_ref(snapshot, 1021 + i).unwrap(), slot);
+                }
+            }
+            call(exec, buffer, ShiftLeft, &[1021, 3]).unwrap();
+            assert!(matches!(
+                call(exec, buffer, Read, &[1024]),
+                Err(Fault::Trap)
+            ));
+            assert!(matches!(call(exec, buffer, Read, &[1021]), Ok(Returned::Ref(v)) if v == some));
+            assert!(matches!(
+                call(exec, buffer, Release, &[1021, 5]),
+                Err(Fault::ArrayIndexOutOfBounds)
+            ));
+            assert!(matches!(call(exec, buffer, Read, &[1021]), Ok(Returned::Ref(v)) if v == some));
+            call(exec, buffer, Release, &[1021, 2]).unwrap();
+            for index in [1021, 1022] {
+                assert!(matches!(
+                    call(exec, buffer, Read, &[index]),
+                    Err(Fault::Trap)
+                ));
+            }
+            assert!(matches!(call(exec, buffer, Read, &[1023]), Ok(Returned::Ref(v)) if v == none));
+        });
+    }
+
     #[test]
     fn managed_shift_and_swap_move_holes_and_retire_only_vacated_edges() {
-        with_buffer(ArrayKind::Ref, 4, |exec| {
-            let kind = ArrayKind::Ref;
+        let buffer = plain(ArrayKind::Ref);
+        with_buffer(buffer, 4, |exec| {
             let first = exec.heap.alloc_leaf(0, &[17]).unwrap();
             let second = exec.heap.alloc_leaf(0, &[23]).unwrap();
             exec.scratch.refs.push(first);
-            call(exec, kind, Write, &[0]).unwrap();
+            call(exec, buffer, Write, &[0]).unwrap();
             exec.scratch.refs[2] = second;
-            call(exec, kind, ShiftRight, &[0, 1]).unwrap();
+            call(exec, buffer, ShiftRight, &[0, 1]).unwrap();
             exec.scratch.refs[2] = exec.scratch.refs[1];
-            call(exec, kind, Copy, &[1, 2, 1]).unwrap();
+            call(exec, buffer, Copy, &[1, 2, 1]).unwrap();
             exec.scratch.refs.truncate(2);
-            call(exec, kind, Swap, &[2, 3]).unwrap();
-            call(exec, kind, Swap, &[3, 3]).unwrap();
-            assert!(matches!(call(exec, kind, Read, &[2]), Err(Fault::Trap)));
-            assert!(matches!(call(exec, kind, ToArray, &[4]), Err(Fault::Trap)));
+            call(exec, buffer, Swap, &[2, 3]).unwrap();
+            call(exec, buffer, Swap, &[3, 3]).unwrap();
+            assert!(matches!(call(exec, buffer, Read, &[2]), Err(Fault::Trap)));
             assert!(matches!(
-                call(exec, kind, ToArray, &[2]),
+                call(exec, buffer, ToArray, &[4]),
+                Err(Fault::Trap)
+            ));
+            assert!(matches!(
+                call(exec, buffer, ToArray, &[2]),
                 Ok(Returned::Ref(_))
             ));
             assert!(
-                matches!(call(exec, kind, Read, &[3]), Ok(Returned::Ref(edge)) if edge == first)
+                matches!(call(exec, buffer, Read, &[3]), Ok(Returned::Ref(edge)) if edge == first)
             );
-            call(exec, kind, Release, &[3, 1]).unwrap();
-            call(exec, kind, ShiftLeft, &[0, 1]).unwrap();
+            call(exec, buffer, Release, &[3, 1]).unwrap();
+            call(exec, buffer, ShiftLeft, &[0, 1]).unwrap();
             // SAFETY: only the receiver remains rooted. Inspect both objects
             // before the collector reclaims the displaced one.
             unsafe {
@@ -315,10 +462,10 @@ mod tests {
                     .unwrap();
             }
             assert!(
-                matches!(call(exec, kind, Read, &[0]), Ok(Returned::Ref(edge)) if edge == first)
+                matches!(call(exec, buffer, Read, &[0]), Ok(Returned::Ref(edge)) if edge == first)
             );
-            assert!(matches!(call(exec, kind, Read, &[1]), Err(Fault::Trap)));
-            call(exec, kind, ShiftLeft, &[0, 0]).unwrap();
+            assert!(matches!(call(exec, buffer, Read, &[1]), Err(Fault::Trap)));
+            call(exec, buffer, ShiftLeft, &[0, 0]).unwrap();
             // SAFETY: the now-empty buffer is still rooted and must retain no edges.
             unsafe {
                 exec.heap
@@ -332,26 +479,16 @@ mod tests {
 
     #[test]
     fn unit_reads_check_bounds_without_returning_a_scalar_register() {
-        with_buffer(ArrayKind::Unit, u32::MAX as u64, |exec| {
+        let buffer = plain(ArrayKind::Unit);
+        with_buffer(buffer, u32::MAX as u64, |exec| {
             let last = u32::MAX as u64 - 1;
-            call(
-                exec,
-                ArrayKind::Unit,
-                BufferOperation::ShiftRight,
-                &[last, 0, 0],
-            )
-            .unwrap();
+            call(exec, buffer, BufferOperation::ShiftRight, &[last, 0, 0]).unwrap();
             assert!(matches!(
-                call(exec, ArrayKind::Unit, BufferOperation::Read, &[last]),
+                call(exec, buffer, BufferOperation::Read, &[last]),
                 Ok(Returned::Unit)
             ));
             assert!(matches!(
-                call(
-                    exec,
-                    ArrayKind::Unit,
-                    BufferOperation::ShiftLeft,
-                    &[last, 1]
-                ),
+                call(exec, buffer, BufferOperation::ShiftLeft, &[last, 1]),
                 Err(Fault::ArrayIndexOutOfBounds)
             ));
         });

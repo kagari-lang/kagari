@@ -1,16 +1,58 @@
 //! Direct access to grouped enums and initialized object tails. The verified operation
 //! owns storage eligibility. No interior address survives a callback.
 use super::{Function, width};
-use crate::{invalid, numeric::cast};
+use crate::{invalid, numeric::cast, plan::Convention};
+use kagari_base::cancellation::CancellationToken;
 use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::{native_call::JIT_STATUS_INVALID_RUNTIME, representation::ValueType},
     heap::{self, ArrayKind},
-    jit::{ArrayBounds, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand, Transfer},
+    jit::{
+        ArrayBounds, CallArgs, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand,
+        ScalarSnapshot, Transfer,
+    },
 };
 use std::fmt::Write;
 
 impl Function<'_> {
+    pub(super) fn scalar_variant(
+        &mut self,
+        pc: usize,
+        dst: u32,
+        tag: u16,
+        args: ScalarSnapshot,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackendCompileError> {
+        let &[id] = self.arguments(args)? else {
+            return Err(invalid("expected one scalar enum payload"));
+        };
+        if self.convention == Convention::Unbound && self.body.outgoing_refs != 0 {
+            // A physical frame may hold earlier staged roots. The original
+            // constructor effect consumes the entire window, not just its input.
+            return self.window_effect(
+                pc,
+                CallArgs {
+                    scalars: args,
+                    ..Default::default()
+                },
+                cancel,
+            );
+        }
+        // The verified constructor restricts the canonical word to the
+        // signed 33-bit payload range. Even zero is a present payload.
+        let value = self.pack(id, &format!("%scalar{dst}"))?;
+        let prefix = heap::INLINE | heap::HAS_PAYLOAD | (usize::from(tag) << heap::TAG_SHIFT);
+        writeln!(
+            self.ir,
+            "  %upper{dst} = shl i64 {value}, {}
+  %variant{dst} = or i64 %upper{dst}, {prefix}
+  %immediate{dst} = inttoptr i64 %variant{dst} to ptr",
+            heap::PAYLOAD_SHIFT
+        )
+        .unwrap();
+        self.define_root(dst, &format!("%immediate{dst}"))
+    }
+
     pub(super) fn pair_tag(
         &mut self,
         dst: u32,

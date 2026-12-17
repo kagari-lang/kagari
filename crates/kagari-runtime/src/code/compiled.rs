@@ -14,8 +14,9 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
-        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
+        Allocation, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp,
+        Intrinsic, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport, NativeSsa,
+        ScalarOperand, ScalarTerminator,
     },
     roots::LocalRoots,
 };
@@ -320,6 +321,8 @@ impl CodePreparation<'_> {
                     0
                 };
                 let mut failure = None;
+                let mut lengths = Vec::new();
+                let end = block.instructions.len();
                 for (offset, op) in block.instructions.iter_mut().rev().enumerate() {
                     poll(cancel)?;
                     match *op {
@@ -367,6 +370,11 @@ impl CodePreparation<'_> {
                             {
                                 failure = Some(ScalarTerminator::NativeFailure { pc, trap_pc });
                             } else if let Some(kind) = linked.primitive(slot, result, &mut leaves) {
+                                if let Some(binding) =
+                                    linked.bind_capacity(kind, args, &body.ssa, body.ref_count)
+                                {
+                                    lengths.push((end - offset, binding));
+                                }
                                 *op = JitInstruction::Primitive { pc, kind, args };
                             }
                         }
@@ -377,6 +385,7 @@ impl CodePreparation<'_> {
                     block.instructions.pop();
                     block.terminator = end;
                 }
+                insert_bindings(&mut block.instructions, lengths, cancel)?;
                 if returns {
                     guaranteed = Some(guaranteed.unwrap_or(leaves).min(leaves));
                 }
@@ -386,7 +395,61 @@ impl CodePreparation<'_> {
     }
 }
 
+// Specialization walks backwards for Guard pairings. Insert all
+// successful capacity bindings in one forward pass through this block.
+fn insert_bindings(
+    ops: &mut Vec<JitInstruction>,
+    bindings: Vec<(usize, JitInstruction)>,
+    cancel: &CancellationToken,
+) -> Result<(), LinkError> {
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    let mut out = Vec::with_capacity(ops.len() + bindings.len());
+    let mut bindings = bindings.into_iter().rev().peekable();
+    for (i, op) in ops.drain(..).enumerate() {
+        poll(cancel)?;
+        out.push(op);
+        if let Some((_, binding)) = bindings.next_if(|(after, _)| *after == i + 1) {
+            out.push(binding);
+        }
+    }
+    debug_assert!(bindings.next().is_none());
+    *ops = out;
+    Ok(())
+}
+
 impl PreparedNativeCall {
+    // Only the sealed allocator guarantees that the evaluated argument
+    // is exactly the successful result's immutable physical capacity.
+    fn bind_capacity(
+        &self,
+        kind: InstalledOp,
+        args: CallArgs,
+        ssa: &NativeSsa,
+        ref_count: usize,
+    ) -> Option<JitInstruction> {
+        let InstalledOp::NativeLeaf {
+            dst: Some(root), ..
+        } = kind
+        else {
+            return None;
+        };
+        let NativeInvoker::Buffer(PreparedBuffer {
+            operation: BufferMethod::New,
+            ..
+        }) = self.invoker
+        else {
+            return None;
+        };
+        ssa.unique_root(ref_count, root)?;
+        let count = ssa.operands[args.scalars.first as usize];
+        Some(JitInstruction::BindArrayLength {
+            root,
+            length: ScalarOperand::Slot(count),
+        })
+    }
+
     fn primitive(&self, slot: u32, result: JitSlot, leaves: &mut usize) -> Option<InstalledOp> {
         Some(match (&self.invoker, result) {
             (
@@ -453,7 +516,10 @@ impl PreparedNativeCall {
                         InstalledOp::Intrinsic(Intrinsic::Length, dst)
                     }
                     (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(dst)) => {
-                        InstalledOp::ReadRoot(dst)
+                        match buffer.packed {
+                            Some(layout) => InstalledOp::ReadPacked(layout, dst),
+                            None => InstalledOp::ReadRoot(dst),
+                        }
                     }
                     (_, ArrayKind::Unit | ArrayKind::Never, _) => return None,
                     (BufferMethod::Read, element, JitSlot::Scalar(dst))
@@ -461,7 +527,10 @@ impl PreparedNativeCall {
                     {
                         InstalledOp::ReadScalar(element, dst)
                     }
-                    (BufferMethod::Write, element, JitSlot::Empty) => InstalledOp::Write(element),
+                    (BufferMethod::Write, element, JitSlot::Empty) => match buffer.packed {
+                        Some(layout) => InstalledOp::WritePacked(layout),
+                        None => InstalledOp::Write(element),
+                    },
                     _ => return None,
                 }
             }

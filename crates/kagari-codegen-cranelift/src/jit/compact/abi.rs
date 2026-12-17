@@ -4,7 +4,12 @@ use super::{banks, check_cancel, origins::Output};
 use crate::internal_error;
 use cranelift_codegen::{
     Context, RelocTarget,
-    ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, condcodes::IntCC, types},
+    ir::{
+        self, AbiParam, InstBuilder, MemFlagsData, Signature,
+        condcodes::IntCC,
+        immediates::{Ieee32, Ieee64},
+        types,
+    },
     settings::Flags,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -179,6 +184,22 @@ pub(super) fn scalar_type(ty: ValueType) -> Result<ir::Type, BackendCompileError
             "unsupported Compact JIT slot: {ty:?}"
         ))),
     }
+}
+
+// Constants have no intermediate bank word. Emit their actual width
+// before range analysis and branch simplification inspect the graph.
+pub(super) fn scalar_constant(
+    builder: &mut FunctionBuilder<'_>,
+    ty: ValueType,
+    bits: u64,
+) -> Result<ir::Value, BackendCompileError> {
+    Ok(match scalar_type(ty)? {
+        types::F32 => builder.ins().f32const(Ieee32::with_bits(bits as u32)),
+        types::F64 => builder.ins().f64const(Ieee64::with_bits(bits)),
+        int => builder
+            .ins()
+            .iconst(int, (bits & (u64::MAX >> (64 - int.bits()))) as i64),
+    })
 }
 
 pub(super) fn unpack_scalar(

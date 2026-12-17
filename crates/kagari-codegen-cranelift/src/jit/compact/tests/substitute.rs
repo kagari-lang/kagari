@@ -8,6 +8,7 @@ use kagari_exec::{
         JitInstruction::{Direct, Enum, Inline, Literal, Primitive},
         TagStorage,
     },
+    layout::storage::PackedEnum,
 };
 
 #[test]
@@ -526,6 +527,111 @@ fn installed_read_uses_no_frame_and_only_retires_roots_after_success() {
         assert_eq!(roots[33], if current { ptr::null_mut() } else { ptr });
         assert_eq!(roots[34..65], [ptr::null_mut(); 31]);
         assert_eq!(roots[65], if success { ptr::null_mut() } else { ptr });
+    }
+}
+
+#[test]
+fn installed_packed_buffer_preserves_a_committed_write_on_later_read_fault() {
+    // Reserving the vacancy code pushes the final empty variant into a
+    // second byte. Its root immediate and physical code differ.
+    let layout = PackedEnum::new(256, None).unwrap();
+    let element = Ty::enumeration(NominalTy {
+        declaration: DefinitionId::root(ModuleIdentity::new("test", ["packed"]).unwrap())
+            .and_then(|module| module.child(DefinitionKind::Enum, "Code", 0))
+            .unwrap(),
+        arguments: Vec::new(),
+        associated_types: Default::default(),
+    });
+    let access = |pc, kind, first, roots| Primitive {
+        pc,
+        kind,
+        args: CallArgs {
+            deferred: true,
+            ref_base: 3,
+            roots,
+            scalars: ScalarSnapshot {
+                base: 2,
+                first,
+                count: 1,
+            },
+        },
+    };
+    let body = JitBody {
+        group_result: None,
+        scalar_receiver: false,
+        export_leaf: None,
+        ssa: NativeSsa {
+            homes: Box::new([Scalar(0), Scalar(1), Root(0), Root(1), Root(2)]),
+            operands: Box::new([0, 2, 3, 1, 2]),
+            ..NativeSsa::default()
+        },
+        overflow: Default::default(),
+        slots: vec![U64, U64],
+        param_count: 2,
+        ref_count: 2,
+        refs: Box::new([
+            SlotType::Value(buffer(element.clone())),
+            SlotType::Value(element.clone()),
+            SlotType::Value(element),
+        ]),
+        outgoing_refs: 2,
+        outgoing_scalars: 1,
+        blocks: vec![JitBlock {
+            parameters: Default::default(),
+            staged_entry: 0,
+            instructions: vec![
+                access(3, InstalledOp::WritePacked(layout), 0, 2),
+                access(5, InstalledOp::ReadPacked(layout, 4), 3, 1),
+            ],
+            terminator: Return {
+                pc: 7,
+                value: JitSlot::Root(4),
+            },
+        }],
+    };
+    let image = CraneliftBackend::for_host()
+        .unwrap()
+        .compile_jit(&[Some(body)], &CancellationToken::default())
+        .unwrap();
+    let entry = image.entry(0).unwrap().select(true);
+    let header = (4u64 << 32) | ((ArrayKind::U16 as u64) << 16) | (u64::from(heap::ARRAY) << 8);
+    let last = ptr::without_provenance_mut((255 << heap::TAG_SHIFT) | heap::INLINE);
+    let wide = (1u64 << 32) + 1;
+    for (write, read, status) in [
+        (1, 1, JIT_STATUS_OK),
+        (1, 0, JitTrap::Trap.status(5).unwrap()),
+        (1, wide, JitTrap::ArrayIndexOutOfBounds.status(5).unwrap()),
+        (wide, 1, JitTrap::ArrayIndexOutOfBounds.status(3).unwrap()),
+    ] {
+        let mut object = [header, 1 << 32];
+        let mut roots = [ptr::null_mut(); 5];
+        roots[0] = object.as_mut_ptr().cast();
+        roots[1] = last;
+        let mut scalars = [write, read, UNWRITTEN];
+        let mut banks = JitBanks {
+            roots: roots.as_mut_ptr(),
+            scalars: scalars.as_mut_ptr(),
+            ..JitBanks::default()
+        };
+        let mut ctx = JitVmCtx::new(
+            ptr::from_mut(&mut banks).cast(),
+            unexpected_poll,
+            unexpected_call,
+            unexpected_effect,
+        );
+        ctx.capacity = JitCapacity::available(0, 0, [0, 0]);
+        let mut out = UNWRITTEN;
+        // SAFETY: the Buffer, two input roots and complete banks remain live.
+        // The return PC identifies the root destination on success.
+        let actual = unsafe { entry.invoke(&mut ctx, [write, read].as_ptr(), &mut out) };
+        assert_eq!((actual, out), (status, UNWRITTEN));
+        let success = actual == JIT_STATUS_OK;
+        assert_eq!(ctx.return_pc, if success { 7 } else { usize::MAX });
+        assert_eq!(roots[2], if success { last } else { ptr::null_mut() });
+        assert_eq!(
+            object[1],
+            (1 << 32) | if write == 1 { 256 << 16 } else { 0 }
+        );
     }
 }
 

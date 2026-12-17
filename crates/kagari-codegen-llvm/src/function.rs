@@ -17,8 +17,8 @@ use kagari_exec::{
         representation::ValueType,
     },
     jit::{
-        BlockParams, EnumOp, Home, JitBody, JitInstruction, JitSlot, JitTrap, JitVmCtx, JumpKind,
-        PollSite, ScalarCondition, ScalarOperand, ScalarTerminator,
+        BlockParams, EnumOp, EnumPayload, Home, JitBody, JitInstruction, JitSlot, JitTrap,
+        JitVmCtx, JumpKind, PollSite, ScalarCondition, ScalarOperand, ScalarTerminator,
     },
     operations::LoopPredicate,
 };
@@ -161,6 +161,15 @@ impl<'a> Function<'a> {
                 let ty = width(self.carrier(dst)?)?;
                 writeln!(self.ir, "  %v{dst} = add i{ty} 0, %v{src}").unwrap();
             }
+            JitInstruction::Enum {
+                pc,
+                dst,
+                operation:
+                    EnumOp::Construct {
+                        tag,
+                        payload: EnumPayload::Scalar(args),
+                    },
+            } => self.scalar_variant(pc, dst, tag, args, cancel)?,
             JitInstruction::Enum {
                 dst,
                 operation:

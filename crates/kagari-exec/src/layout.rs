@@ -18,6 +18,7 @@ use std::{
     slice,
 };
 mod applications;
+pub mod storage;
 pub mod transport;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -259,7 +259,8 @@ impl GcHeap {
         unsafe { slot.array()?.insert(start, count, value) }
     }
 
-    /// Remove `start`, shifting `count` successors left and retiring the last edge.
+    /// Remove `start`, shifting `count` successors left and vacating the last
+    /// slot for managed or packed enum elements.
     /// # Safety
     /// `slot` must be a live, writable Buffer in this actor.
     pub(crate) unsafe fn array_shift_left(
@@ -267,11 +268,12 @@ impl GcHeap {
         slot: GcSlot,
         start: usize,
         count: usize,
+        packed_enum: bool,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.remove(start, count) }
+        unsafe { slot.array()?.remove(start, count, packed_enum) }
     }
 
-    /// Sever managed edges; scalar bits are not erased.
+    /// Vacate managed slots and packed enums. Ordinary scalars retain their bits.
     /// # Safety
     /// `slot` must be a live, writable Buffer in this actor, not a fixed array.
     pub(crate) unsafe fn array_release(
@@ -279,7 +281,8 @@ impl GcHeap {
         slot: GcSlot,
         start: usize,
         count: usize,
+        packed_enum: bool,
     ) -> Result<(), GcError> {
-        unsafe { slot.array()?.release(start, count) }
+        unsafe { slot.array()?.release(start, count, packed_enum) }
     }
 }

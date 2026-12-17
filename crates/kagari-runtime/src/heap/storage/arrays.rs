@@ -255,7 +255,12 @@ impl Array {
         Ok(())
     }
 
-    pub(in crate::heap) unsafe fn remove(self, start: usize, count: usize) -> Result<(), GcError> {
+    pub(in crate::heap) unsafe fn remove(
+        self,
+        start: usize,
+        count: usize,
+        packed_enum: bool,
+    ) -> Result<(), GcError> {
         self.shift_range(start, count)?;
         // SAFETY: the inclusive end is in bounds. Retire the duplicate edge
         // before any other execution can observe the shifted range.
@@ -263,12 +268,7 @@ impl Array {
             if count != 0 {
                 self.move_slots(start + 1, &self, start, count);
             }
-            if self.kind == ArrayKind::Ref {
-                self.data
-                    .cast::<GcSlot>()
-                    .add(start + count)
-                    .write(GcSlot::NULL);
-            }
+            self.retire(start + count, 1, packed_enum);
         }
         Ok(())
     }
@@ -323,8 +323,22 @@ impl Array {
         };
     }
 
-    pub(in crate::heap) unsafe fn release(self, start: usize, count: usize) -> Result<(), GcError> {
+    pub(in crate::heap) unsafe fn release(
+        self,
+        start: usize,
+        count: usize,
+        packed_enum: bool,
+    ) -> Result<(), GcError> {
         self.range(start, count)?;
+        // SAFETY: the caller owns this entire checked span.
+        unsafe { self.retire(start, count, packed_enum) };
+        Ok(())
+    }
+
+    // The complete range is already admitted. A packed enum uses the
+    // same physical kind as an integer, but only the enum has holes.
+    #[inline]
+    unsafe fn retire(&self, start: usize, count: usize, packed_enum: bool) {
         if self.kind == ArrayKind::Ref {
             // SAFETY: the caller owns the complete checked managed range.
             unsafe {
@@ -334,7 +348,11 @@ impl Array {
                     GcSlot::NULL,
                 )
             };
+        } else if packed_enum {
+            let width = self.kind.width();
+            // SAFETY: the checked layout fits both byte products. Zero
+            // denotes a vacancy at every packed enum width.
+            unsafe { self.data.add(start * width).write_bytes(0, count * width) };
         }
-        Ok(())
     }
 }

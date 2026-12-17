@@ -49,3 +49,96 @@ pub fn fresh() -> bool {
         Slot::Vacant => false,
     }
 }
+
+pub struct Flags {
+    val slots: Buffer<Option<bool>>,
+}
+
+pub fn flags(capacity: u64) -> Flags {
+    val slots: Buffer<Option<bool>> = Buffer::new(capacity);
+    slots.write(0u64, None);
+    slots.write(1u64, Some(false));
+    slots.write(2u64, Some(true));
+    Flags { slots }
+}
+
+fn flag_code(value: Option<bool>) -> i32 {
+    match value {
+        None => -1,
+        Some(bit) => if bit {
+            1
+        } else {
+            0
+        },
+    }
+}
+
+fn stage(first: Buffer<Option<bool>>, alias: Buffer<Option<bool>>, bit: bool, pick: u64) -> Option<
+    bool
+> {
+    first.write(1u64, Some(bit));
+    alias.read(pick)
+}
+
+impl Flags {
+    pub fn fill(self, bit: bool, pick: u64) -> bool {
+        match stage(self.slots, self.slots, bit, pick) {
+            Some(value) => value,
+            None => false,
+        }
+    }
+
+    pub fn flag(self, index: u64) -> i32 {
+        flag_code(self.slots.read(index))
+    }
+
+    pub fn duplicate(self, count: u64) {
+        self.slots.copy(0u64, self.slots, 1u64, count);
+    }
+
+    pub fn compact(self) {
+        self.slots.shift_left(1u64, 2u64);
+    }
+
+    pub fn snapshot(self, count: u64) -> bool {
+        val saved = self.slots.to_array(count);
+        self.slots.release(1u64, 1u64);
+        flag_code(saved[0u64]) == -1 && flag_code(saved[1u64]) == 0 && flag_code(saved[2u64]) == 1
+    }
+}
+
+enum Glyph {
+    Open,
+    Scalar(char),
+    Close,
+}
+
+pub fn glyph(index: u64) -> char {
+    val slots: Buffer<Glyph> = Buffer::new(6u64);
+    slots.write(0u64, Glyph::Open);
+    slots.write(1u64, Glyph::Scalar('\0'));
+    slots.write(2u64, Glyph::Scalar('\u{10ffff}'));
+    slots.shift_right(1u64, 2u64, Glyph::Close);
+    slots.swap(3u64, 5u64);
+    match slots.read(index) {
+        Glyph::Open => '[',
+        Glyph::Scalar(ch) => ch,
+        Glyph::Close => ']',
+    }
+}
+
+pub fn shrink(index: u64) -> i32 {
+    var prior: Buffer<i32> = Buffer::new(4u64);
+    prior.write(3u64, 9);
+    var n = 3u64;
+    var total = 0;
+    while n > 0u64 {
+        val current: Buffer<i32> = Buffer::new(n);
+        current.write(index, 0);
+        current.write(n - 1u64, n as i32);
+        total += prior.read(n);
+        prior = current;
+        n -= 1u64;
+    }
+    total
+}

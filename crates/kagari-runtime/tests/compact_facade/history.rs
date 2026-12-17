@@ -1,11 +1,13 @@
 //! An external Script collection using only Core and Alloc, without a Rust provider.
 
+use std::slice;
+
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{CompactProgram, ConstantOperand},
     verify::VerifiedCompactProgram,
 };
-use kagari_exec::updates::limits::UpdateError;
+use kagari_exec::{declarations::native::BufferMethod, updates::limits::UpdateError};
 use kagari_runtime::{
     compact::{
         BindError, CompactProviders, LinkError, Program, Runtime, RuntimeLimits, StringRoot,
@@ -14,7 +16,7 @@ use kagari_runtime::{
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
-use kagari_types::{scalar::BuiltinType, ty::Ty};
+use kagari_types::{language::binding::option, scalar::BuiltinType, ty::Ty};
 
 use crate::compact_fixture::{compile_fixture, compile_fixture_with_demands, stripped_product};
 
@@ -149,7 +151,11 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     let cancel = CancellationToken::default();
     let file = |text: &str| SourceFile::new("saved-buffer.kgr", text);
     let first = compile_fixture(file(SAVE), None, &[], &cancel);
+    let string = Ty::builtin(BuiltinType::String);
+    let flag = option(Ty::builtin(BuiltinType::Bool));
     assert!(contains_old_literal(&first));
+    assert!(buffer_methods(&first, &flag).any(|op| op == BufferMethod::Write));
+    assert!(!buffer_methods(&first, &flag).any(|op| op == BufferMethod::Read));
     let engine = CompactProviders::core(&cancel).unwrap().into_engine();
     let shared = engine
         .link(stripped_product(first, &cancel), &cancel)
@@ -164,14 +170,15 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     assert_step(&mut actor, "A: staged");
 
     let interim = compile_fixture(file(INTERIM), None, &[], &cancel);
-    assert!(!has_string_buffer_import(&interim));
+    assert!(buffer_methods(&interim, &string).next().is_none());
+    assert!(buffer_methods(&interim, &flag).next().is_none());
     let Err(error) = shared.prepare_update(interim, &cancel) else {
         panic!("the static type alone cannot satisfy a retained Buffer<String> call");
     };
     assert!(
         matches!(&error, LinkError::RetainedDemand(UpdateError::MissingNative(instance))
         if instance.declaration.module().path_eq(&["buffer"])
-            && instance.arguments == [Ty::builtin(BuiltinType::String)]),
+            && instance.arguments == slice::from_ref(&string)),
         "{error:?}"
     );
 
@@ -185,7 +192,14 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
                 &cancel,
             );
             assert!(!contains_old_literal(&draft));
-            assert!(has_string_buffer_import(&draft));
+            // The old provider witnesses remain installed even in B.
+            // C introduces the first reader for the flags saved in A.
+            assert!(buffer_methods(&draft, &string).any(|op| op == BufferMethod::Read));
+            assert!(buffer_methods(&draft, &flag).any(|op| op == BufferMethod::Write));
+            assert_eq!(
+                buffer_methods(&draft, &flag).any(|op| op == BufferMethod::Read),
+                text == RESTORE
+            );
             Ok(stripped_product(draft, &cancel))
         })
     };
@@ -201,7 +215,7 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     shared.publish(prepare(RESTORE).unwrap()).unwrap();
     assert_step(
         &mut actor,
-        "C: highest|replacement|Alice from A 🦀|old=replacement",
+        "C: highest|replacement|Alice from A 🦀|old=replacement|flags=true",
     );
     assert_step(&mut actor, "C: empty");
 }
@@ -226,14 +240,13 @@ fn contains_old_literal(draft: &CompactProgram) -> bool {
     })
 }
 
-fn has_string_buffer_import(draft: &CompactProgram) -> bool {
+fn buffer_methods<'a>(
+    draft: &'a CompactProgram,
+    item: &'a Ty,
+) -> impl Iterator<Item = BufferMethod> + 'a {
     draft.modules[draft.root.index()]
         .native_imports
         .iter()
-        .any(|import| {
-            let owner = import.instance.declaration.module();
-            owner.package().as_str() == "kagari-alloc"
-                && owner.path_eq(&["buffer"])
-                && import.instance.arguments == [Ty::builtin(BuiltinType::String)]
-        })
+        .filter(move |import| import.instance.arguments == slice::from_ref(item))
+        .filter_map(|import| BufferMethod::for_id(&import.instance.declaration))
 }

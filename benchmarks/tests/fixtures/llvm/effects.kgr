@@ -1,3 +1,5 @@
+use core::option::Option;
+
 static var OFFSET: i32 = 7;
 
 pub struct Record {
@@ -8,4 +10,26 @@ pub struct Record {
 pub fn make(seed: i32, count: u64, index: u64) -> Record {
     val values = [seed + 1; count];
     Record { values, bias: OFFSET + values[index] }
+}
+
+pub fn wrap(x: char) -> Option<char> {
+    Option::Some(x)
+}
+
+pub enum Token {
+    Glyph(char),
+    Code(i32),
+}
+
+pub fn code(x: i32) -> Token {
+    Token::Code(x)
+}
+
+pub struct Saved {
+    pub val previous: Option<char>,
+    pub val current: Option<char>,
+}
+
+pub fn retain(previous: Option<char>, x: char) -> Saved {
+    Saved { previous, current: Option::Some(x) }
 }

@@ -206,10 +206,12 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
         }
         JitInstruction::Primitive { kind, .. } => match kind {
             InstalledOp::Intrinsic(_, dst) | InstalledOp::ReadScalar(_, dst) => names.write(dst),
-            InstalledOp::ReadRoot(dst) | InstalledOp::NativeLeaf { dst: Some(dst), .. } => {
-                names.write_root(dst)
-            }
-            InstalledOp::Write(_) | InstalledOp::NativeLeaf { dst: None, .. } => {}
+            InstalledOp::ReadRoot(dst)
+            | InstalledOp::ReadPacked(_, dst)
+            | InstalledOp::NativeLeaf { dst: Some(dst), .. } => names.write_root(dst),
+            InstalledOp::Write(_)
+            | InstalledOp::WritePacked(_)
+            | InstalledOp::NativeLeaf { dst: None, .. } => {}
         },
         JitInstruction::ArrayRepeat {
             value, count, dst, ..

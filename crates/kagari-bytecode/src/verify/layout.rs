@@ -60,6 +60,7 @@ impl EnumStorage {
                         TyKind::Builtin(
                             BuiltinType::Unit
                                 | BuiltinType::Bool
+                                | BuiltinType::Char
                                 | BuiltinType::I8
                                 | BuiltinType::I16
                                 | BuiltinType::I32

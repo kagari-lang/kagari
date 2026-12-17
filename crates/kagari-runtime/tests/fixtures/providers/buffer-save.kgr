@@ -4,6 +4,8 @@ use alloc::string::String;
 
 use core::option::{None, Option, Some};
 
+static var FLAGS: Option<Buffer<Option<bool>>> = None;
+
 static var SAVED: Option<Buffer<String>> = None;
 
 static var READ: Option<fn(Option<Buffer<String>>) -> String> = None;
@@ -14,6 +16,11 @@ pub fn step() -> String {
     items.write(1u64, "superseded");
     items.write(2u64, "highest");
     items.write(1u64, "replacement");
+    val flags: Buffer<Option<bool>> = Buffer::new(3u64);
+    flags.write(0u64, Some(false));
+    flags.write(1u64, None);
+    flags.write(2u64, Some(true));
+    FLAGS = Some(flags);
     SAVED = Some(items);
     READ = Some(
         |input| {

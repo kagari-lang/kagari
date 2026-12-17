@@ -751,7 +751,8 @@ unsafe extern "C" fn native_leaf(
         match &linked.invoker {
             NativeInvoker::Buffer(buffer) if buffer.operation == BufferMethod::New => {
                 // SAFETY: the constructor takes a single staged u64.
-                e.heap.try_new_buffer(buffer.kind, unsafe { args.read() })
+                e.heap
+                    .try_new_buffer(buffer.physical(), unsafe { args.read() })
             }
             NativeInvoker::StringCompare => {
                 let layout = linked.result.ordering_leaf()?;

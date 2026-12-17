@@ -664,13 +664,18 @@ impl BodyLowering<'_> {
             self.native_leaf(slot, dst, args, miss.expect("leaf can miss"))?;
         } else {
             let exit = miss.map_or_else(|| self.guard_exit(pc), Exit::Miss);
-            self.installed_element(kind, args, exit)?;
+            self.installed_element(pc, kind, args, exit)?;
         }
         self.retire_staged()?;
         if let Some(miss) = miss {
             self.recover(miss, |this| {
                 this.replay(pc, args, JitSlot::Empty, false, this.cancel)
             })?;
+        }
+        if let InstalledOp::NativeLeaf { dst: Some(dst), .. } = kind {
+            // Both the installed leaf and a successful replay have
+            // returned a complete value of the declared type.
+            self.flow.set_admission(dst, self.builder.current_block());
         }
         Ok(())
     }
@@ -750,14 +755,26 @@ impl BodyLowering<'_> {
 
     fn installed_element(
         &mut self,
+        pc: usize,
         kind: InstalledOp,
         args: CallArgs,
         exit: Exit,
     ) -> Result<(), BackendCompileError> {
-        let ptr = self.root_input(args, 0)?;
-        let length = self.physical_length(ptr, None);
+        let home = self.root_input_home(args, 0)?;
+        let ptr = self.load_root_at(home)?;
         let position = self.argument_bits(self.scalar_input(args.scalars, 0)?)?;
-        self.check_index(position, length, exit)?;
+        if !self.operation_plan().summary.guards.in_range(pc) {
+            let length = if let Some(&count) = self.array_lengths.get(&home) {
+                self.builder.use_var(count)
+            } else {
+                let admitted = args
+                    .deferred_roots(&self.flow.body.ssa.operands)
+                    .first()
+                    .and_then(|&id| self.flow.admission(id));
+                self.physical_length(ptr, admitted)
+            };
+            self.check_index(position, length, exit)?;
+        }
         match kind {
             InstalledOp::ReadScalar(element, dst)
                 if !matches!(element, ArrayKind::Ref | ArrayKind::Unit | ArrayKind::Never) =>
@@ -766,12 +783,19 @@ impl BodyLowering<'_> {
                 self.load_element(base, element, dst)
             }
             InstalledOp::ReadRoot(dst) => {
-                let base = self.element_address(ptr, position, ArrayKind::Ref);
-                let edge = self.payload_load(self.pointer, base, 0);
-                // A vacant slot traps only after its full index passed.
-                let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, edge, 0);
-                self.guard(JitTrap::Trap, exit, Guard::Require(valid))?;
+                let edge = self.occupied_element(ptr, position, ArrayKind::Ref, exit)?;
                 self.store_root(dst, edge)
+            }
+            InstalledOp::ReadPacked(layout, dst) => {
+                let raw = self.occupied_element(ptr, position, layout.kind(), exit)?;
+                let word = self.unpack_enum(dst, layout, raw);
+                self.store_root(dst, word)
+            }
+            InstalledOp::WritePacked(layout) => {
+                let base = self.element_address(ptr, position, layout.kind());
+                let word = self.root_input(args, 1)?;
+                let code = self.pack_enum(layout, word);
+                self.store_element(layout.kind(), base, (ValueType::U64, code))
             }
             InstalledOp::Write(element) => {
                 let base = self.element_address(ptr, position, element);
@@ -792,6 +816,22 @@ impl BodyLowering<'_> {
             }
             _ => Err(internal_error("invalid installed element operation")),
         }
+    }
+
+    // The full index passed. Forward writes at the physical width before
+    // distinguishing a vacant Buffer slot from an initialized empty variant.
+    fn occupied_element(
+        &mut self,
+        ptr: ir::Value,
+        position: ir::Value,
+        kind: ArrayKind,
+        exit: Exit,
+    ) -> Result<ir::Value, BackendCompileError> {
+        let base = self.element_address(ptr, position, kind);
+        let raw = self.payload_load(element_type(kind)?, base, 0);
+        let valid = self.builder.ins().icmp_imm_u(IntCC::NotEqual, raw, 0);
+        self.guard(JitTrap::Trap, exit, Guard::Require(valid))?;
+        Ok(raw)
     }
 
     fn extend_element(&mut self, kind: ArrayKind, raw: ir::Value, ty: ir::Type) -> ir::Value {

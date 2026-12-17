@@ -18,8 +18,6 @@ pub struct Usage {
     /// Includes temporary definitions. Zero proves that an input home
     /// is never reassigned, even on a backedge. GC can still refresh it.
     pub writes: u32,
-    /// Live before and after a potentially stateful operation count independently.
-    pub exposures: u32,
 }
 
 /// Order local uses, suspended calls and successful continuations at

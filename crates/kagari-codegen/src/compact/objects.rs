@@ -9,8 +9,8 @@ use super::effects::Summary;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     jit::{
-        ConstructorKind, DirectCall, FieldLayout, FieldShape, Home, JitBody, JitInstruction,
-        JitSlot, NativeEffect, ScalarTerminator, Transfer,
+        ConstructorKind, DirectCall, FieldLayout, FieldShape, JitBody, JitInstruction, JitSlot,
+        NativeEffect, ScalarTerminator, Transfer,
     },
     roots::{LocalRoots, Point},
 };
@@ -50,7 +50,7 @@ pub fn promote<'a>(
     for (producer, call) in factories {
         cancel.check()?;
         if let JitSlot::Root(id) = call.result
-            && let Some(home) = unique_home(body, id)
+            && let Some(home) = body.ssa.unique_root(body.ref_count, id)
             && let Some(count) = returned_fields(call, bodies, &summary)
         {
             candidates.insert(
@@ -92,9 +92,7 @@ pub fn promote<'a>(
                         consume(&mut candidates, id);
                     }
                 }
-            } else if guards.effect(op) == NativeEffect::Runtime
-                && let Some(pc) = transfer_pc(op)
-            {
+            } else if let Some(pc) = guards.transfer_pc(op) {
                 transfers.insert(Point::before(pc));
             }
         }
@@ -123,15 +121,6 @@ fn consume(candidates: &mut BTreeMap<u32, Candidate>, id: u32) {
     }
 }
 
-fn unique_home(body: &JitBody, id: u32) -> Option<u16> {
-    let Home::Root(home) = body.ssa.homes[id as usize] else {
-        return None;
-    };
-    let slot = usize::from(home);
-    let usage = body.ssa.local_roots.as_ref()?.usage[slot];
-    (slot >= body.ref_count && usage.writes == 1 && usage.reads != 0).then_some(home)
-}
-
 // Each forwarding layer returns its last operation directly. Complete
 // expansion bounds this walk and includes every possible failing prefix.
 fn returned_fields<'a, 'b>(
@@ -154,7 +143,7 @@ fn returned_fields<'a, 'b>(
         else {
             return None;
         };
-        unique_home(body, id)?;
+        body.ssa.unique_root(body.ref_count, id)?;
         let (last, prefix) = block.instructions.split_last()?;
         for op in prefix {
             let effect = match op {
@@ -262,33 +251,4 @@ fn exposed_homes(
         masks.push(live);
     }
     Ok(masks)
-}
-
-fn transfer_pc(op: &JitInstruction) -> Option<u32> {
-    Some(match op {
-        JitInstruction::Direct(site) => site.pc as u32,
-        JitInstruction::Dispatch(group) => group.call.pc,
-        JitInstruction::Call(site) => site.pc,
-        JitInstruction::Inline(site) => site.pc,
-        JitInstruction::Allocate(plan) => plan.site.pc,
-        JitInstruction::Construct(site) => site.pc,
-        JitInstruction::Effect { pc, .. } => *pc,
-        JitInstruction::Field { pc, .. }
-        | JitInstruction::Array { pc, .. }
-        | JitInstruction::Enum { pc, .. }
-        | JitInstruction::Equal { pc, .. }
-        | JitInstruction::Literal { pc, .. }
-        | JitInstruction::StaticRoot { pc, .. }
-        | JitInstruction::Primitive { pc, .. }
-        | JitInstruction::ArrayRepeat { pc, .. }
-        | JitInstruction::Concat { pc, .. }
-        | JitInstruction::Numeric { pc, .. } => *pc as u32,
-        JitInstruction::StageRoot { .. }
-        | JitInstruction::BindArrayLength { .. }
-        | JitInstruction::Copy { .. }
-        | JitInstruction::CopyRoot { .. }
-        | JitInstruction::ClearRoot { .. }
-        | JitInstruction::Constant { .. }
-        | JitInstruction::Hash { .. } => return None,
-    })
 }

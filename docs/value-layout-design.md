@@ -1220,6 +1220,169 @@ platform runs and W5 placement remain open.
   Require the complete VL1–VL4 contract on the interpreter and JIT at
   NA09. Preserve NA05-A dispatch coverage.
 
+#### VL4. Sealed Buffer elements and placement after binding (2026-12-17)
+
+An initialized `Buffer<Option<bool>>` used an entire reference word per
+value. A vacancy, `Some(false)`, `Some(true)` and `None` need four states.
+The collector also visited every slot of a retained tail. These are
+storage costs even with perfect inlining. Keep the register and root
+carrier independent of storage. [Swift 6.0.3](https://github.com/swiftlang/swift/blob/swift-6.0.3-RELEASE/docs/ABI/TypeLayout.rst#L155-L188)
+assigns empty cases to extra inhabitants of a single payload and can pass
+remaining inhabitants to enclosing types. [Rust 1.90](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_abi/src/layout.rs#L601-L625)
+reserves a niche interval subject to field validity and layout. A Kagari
+Buffer also has holes, an independent admission boundary, retained owners
+and no usable pointer niche for a movable edge.
+
+[Exec](../crates/kagari-exec/src/layout/storage.rs) assigns zero to vacancy.
+Empty cases take one code each in declaration order. A single scalar case
+occupies its own interval, including zero as a valid payload. Unicode
+surrogates remain invalid. Take the smallest unsigned byte, halfword or
+word covering the last code. Only immediate all-empty, bool and char
+applications qualify on 64-bit installations. The [linker](../crates/kagari-runtime/src/code/native/storage.rs)
+examines the verified declaration once during storage admission, even
+without constructor sites. It resolves a direct parameter by identity and
+position per application. A second field or payload variant disqualifies
+packing without ending the Host containment check. Recursive fields need
+no expansion. Normalized application keys compare overlapping layouts at
+publication. Frozen definitions and retained demands protect owners across
+intervening versions. No object points into an image table.
+
+Only sealed operations can write these bytes. VM admission checks
+immediates before a destructive move. The JIT consumes verified canonical
+words. A vacant load faults after bounds and pending-write forwarding.
+The collector sees a scalar tail. Release and shrinking clear retired
+codes. Prefix conversion checks occupancy before allocation, then decodes
+into the existing rooted fixed-array representation. Char now fits the
+existing 33-bit signed payload. LLVM consumes this scalar constructor
+directly or retains the window callback where staged roots need retirement.
+See the [Runtime contract](architecture/runtime.md) and
+[LLVM selection tests](../benchmarks/examples/llvm_ir/tests/banks.rs).
+
+**What the first attempt missed.** The [two scans](../benchmarks/tests/fixtures/jit-flags.kgr)
+of 10,000 elements initially regressed 9.5% in JIT and 15.3% in VM.
+The VM called out of line for each encoding. Inline the checked codec
+and keep two-pass prefix conversion out of that frame. Immediate inputs
+cannot carry Host or scoped edges. Keep those graph checks on reference
+inputs. The first CLIF path decoded, rebuilt a root, then extracted the
+same test and bits. Reuse those values at their exact SSA definition in
+each expansion and retain the canonical root for material uses. For a
+binary domain whose payload comes first, the tag already identifies the
+later case. The encoder can use a scaled ordinal without a comparison.
+
+The remaining ARM64 loads came from two different decisions.
+
+- The pre-link count gave the owner seven potential bank exchanges
+  against two reads and one write. The installed accesses were local but
+  each iteration still loaded the owner from the root bank. Keep access
+  counts and the compressed live map at verification. Estimate
+  [synchronization](../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots/placement.rs)
+  in framed lowering from actual installed effects and proved guards.
+  Count general-entry replay. Field replacement uses the same operation
+  PCs, with its own stronger escape rules. Sorted transfer points and
+  a binary search per run replace transfer flags per decoded instruction
+  and the verifier's per-root interval counters. Cost depends on changed
+  live bits, runs and sites. Never enumerate all live slots at every
+  site. Placement changes no GC, miss or retirement map.
+- A successful sealed allocation already has the immutable capacity
+  in its evaluated argument. Reuse the fixed-array binding for a unique
+  local after installation, including successful replay. The original
+  root remains authoritative across collection. Read the physical header
+  for other receivers. [Go 1.24 loopbce](https://github.com/golang/go/blob/go1.24.0/src/cmd/compile/internal/ssa/loopbce.go#L103-L221)
+  recognizes the induction phi, checks dominance and excludes overflow.
+  Kagari uses the existing all-input edge solver on rotated loops. Both
+  a counted latch and an explicit positive increment preserve the lower
+  bound only when returned to the exact stepped column with the same
+  limit. A checked overflow cannot reach the latch. Wrapping requires
+  a unit step and strict comparison. Only deferred exact operands can
+  share this proof. A staged window, different extent or unknown edge
+  retains its check. The reverse scan keeps its checks.
+
+The JIT now emits constants directly at their scalar width. A constant
+`1` or `3` no longer appears as a runtime truncation during branch
+simplification. No speculation of arithmetic, loads or conditional
+effects was needed. Intermediate medians on this machine were 26.76 µs
+after local encoding changes, 25.21 after placement, 23.68 after
+width and admission changes, 22.12 after capacity binding and 20.54
+after using the forward proof. These comparisons identify mechanisms.
+Use the matched runs below for acceptance.
+
+**Matched release screen.** Compare 4df91c185 and this change on the
+M1 Max, macOS 26.6.2, rustc 1.100.0, Cranelift 0.137.1, default build
+parallelism and warm build and file caches. Use release kagari-bench
+with jit-call-controls, checked, one worker at a time, AB BA BA AB,
+11 warmed samples per process. Compile the fixture once via
+`jit-calls compile`, then `jit-calls flags.kbc flags 10000 10000`
+or `votes` with the same arguments. Use 49995000 for the `plain`
+checksum. Set KAGARI_CALL_VM for stripped interpretation or both
+KAGARI_JIT_NO_SUMMARY and KAGARI_JIT_NO_REGIONS for the off control.
+Heaps below give KAGARI_CALL_HEAP_BYTES overrides to the default policy.
+
+| Path | Before process medians (µs) | After process medians (µs) | Paired median (range) |
+| --- | --- | --- | --- |
+| Option JIT | 25.76/25.73/25.74/25.86 | 20.54/20.61/20.54/20.60 | .798 (.797–.801) |
+| Option off | 25.78/25.75/25.89/25.75 | 20.51/20.52/20.57/20.50 | .796 (.795–.797) |
+| Option 98304 B | 26.10/26.14/26.15/26.22 | 20.50/20.53/20.51/20.52 | .785 (.783–.785) |
+| Option VM | 818/814/806/818 | 854/857/855/841 | 1.048 (1.028–1.060) |
+| Plain i32 JIT | 12.37/12.38/12.18/12.18 | 10.58/10.57/10.54/10.60 | .861 (.853–.870) |
+| Plain i32 VM | 421/418/420/423 | 394/392/393/395 | .936 (.932–.937) |
+| Vec of user Vote JIT | 47.08/46.27/46.30/46.10 | 39.35/38.66/38.69/38.63 | .836 (.836–.838) |
+| Vec 220000 B | 49.80/49.01/49.15/49.25 | 39.44/39.77/38.87/38.64 | .791 (.785–.811) |
+| Vec VM | 2580/2598/2608/2552 | 2601/2590/2592/2554 | .999 (.994–1.008) |
+
+The VM Option margin is narrow. One process pair exceeded 5%. The
+median of worst batches went from 825 to 861 µs and JIT from 25.83 to
+20.76 µs. Keep the VM control when extending storage. Cold source
+compile (seven fresh compiler processes per group) took .994 of
+baseline (.993–1.002). For Option, stripped verification took 16.39→16.44
+ms, VM link 2.86→2.86 ms, JIT link including preparation 39.57→38.84
+ms, JIT itself 36.35→35.67 ms and plan time 104→111 µs. Whole image
+code was 74,040→73,192 B and peak process RSS 48.56→48.92 MiB.
+
+[Hand CLIF](../benchmarks/examples/raw_cranelift/packed.rs) uses the
+same captured capacity, proven forward store, reverse decrement,
+index, vacancy and sum checks, eight-byte header and byte clearing.
+It reserves host backing outside timing and excludes allocator, GC and
+OOM handling. Two opposite orders across none, speed, speed_and_size
+with both loop forms selected speed_and_size without --latch. Four
+fresh pairs gave 18.87/18.76/18.75/18.77 vs 20.55/20.51/20.54/20.56
+µs, 1.094× (1.089–1.096). This is one array control.
+
+**Separate work counters.** The jit-dump build at 1,000/10,000 elements
+charged one owner at 8,008/80,008→1,008/10,008 B. Only allocation
+crossed the Native boundary. Wire 111 retained the reverse check at PC
+46 and eliminated the forward bounds branch at PC 32. ARM64 uses
+`strb` and `ldrb`. The two scans lost 20,000 root-table and 20,000
+capacity loads at 10,000 elements, plus the per-write Host check.
+Neither loop spills. The independently growing Vec kept 14/18 objects
+and 34/46 private calls. Charges fell 16,984/262,776→2,672/33,424 B.
+At 10,000, collections fell 1→0 and scanned edge slots 2,050→0. These
+are requested allocation totals, not retained-live-byte measurements.
+
+**Checks and limits.** Strengthened the signed loop proof with a split
+latch, staged operands, an unrelated step and a wrong count. Stripped
+VM and actual JIT checks cover shorter successive owners and old aliases,
+simultaneous roots, overlap, failed moves, forwarding before vacancy,
+replay, quota precedence and shifted tails. The halfword control checks
+code 256. A retained owner crosses a publication with no new reader,
+then a later reader observes the original elements. SDK and Native schema
+char checks and LLVM 22.1.8 projection and executable checks passed.
+The collecting-repeat regression had a stale first-use expectation also
+reproduced by earlier binaries. The measured cold path has two Runtime
+entries and one private leaf, warm one plus two. Retain three physical
+entries, the live argument through collection and all mutation assertions.
+The 122 call-control routes including charged tail bytes passed, as did
+the structure, formatting, workspace and diagnostic Clippy and diff checks.
+The initial diagnostic lint concerned fixed groups of four test codes,
+now checked with an exact array slice.
+
+Keep the split between a declaration proof and physical storage. The
+binding is available without expansion and for either payload position.
+The 10× case scales with capacity and keeps one owner. Next share
+declaration evidence with fixed arrays independent of provider imports,
+including DTO, reflection and offline projections. Other aggregate
+locations, nested spare codes, wide carriers, retained-live accounting,
+non-host targets and CI remain open. No KBC or ABI identifier changed.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

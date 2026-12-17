@@ -13,7 +13,7 @@ use crate::{
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
     abi::representation::{SlotType, ValueType, builtin_representation},
-    jit::{EnumOp, JitInstruction, JitSlot, NativeEffect},
+    jit::{EnumOp, JitInstruction, JitSlot},
     layout::transport::GroupLayout,
 };
 use kagari_types::scalar::BuiltinType;
@@ -81,7 +81,7 @@ impl Projection<'_> {
         index: usize,
         action: Action,
         block: &mut Vec<JitInstruction>,
-    ) -> NativeEffect {
+    ) {
         let pc = self.code[index].start_pc;
         let original = &self.flow.operands.operations[index];
         let root_dst = || {
@@ -211,9 +211,7 @@ impl Projection<'_> {
                         tag,
                     },
                 };
-                let effect = op.effect();
                 emit(op);
-                return effect;
             }
             Action::Payload {
                 src,
@@ -232,7 +230,6 @@ impl Projection<'_> {
                         tag,
                     },
                 };
-                let effect = op.effect();
                 emit(op);
                 // The guard dominates every additional field. A mismatch
                 // traps at the original PC before defining any of them.
@@ -242,13 +239,11 @@ impl Projection<'_> {
                         src: src + u32::from(offset) + lane,
                     });
                 }
-                return effect;
             }
             Action::Call { .. } | Action::Return { .. } => {
                 unreachable!("handled by call and return projection")
             }
         }
-        NativeEffect::Local
     }
 
     fn project_fields(

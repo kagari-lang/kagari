@@ -4,6 +4,8 @@ use alloc::string::String;
 
 use core::option::{None, Option, Some};
 
+static var FLAGS: Option<Buffer<Option<bool>>> = None;
+
 static var SAVED: Option<Buffer<String>> = None;
 
 static var READ: Option<fn(Option<Buffer<String>>) -> String> = None;

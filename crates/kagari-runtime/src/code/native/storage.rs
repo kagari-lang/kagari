@@ -10,6 +10,7 @@ use kagari_exec::{
         native::{BufferMethod, is_buffer_declaration},
     },
     exec_types::{PublicItem, verify::private_types::struct_matches},
+    layout::storage::PackedEnumTemplate,
     native_import::NativeImport,
 };
 use kagari_types::{
@@ -19,7 +20,7 @@ use kagari_types::{
 };
 
 use crate::{
-    code::{LinkError, ProgramImage, poll},
+    code::{LinkError, ProgramImage, poll, reload::ReloadPlan},
     native::binding::{
         NativeLinkFault,
         storage::{ManagedStorage, NativeStorageFault},
@@ -67,10 +68,67 @@ pub(super) fn link(
             }
             if linked.has_buffer() && BufferMethod::for_id(&import.instance.declaration).is_some() {
                 elements.check_application(import, cancel)?;
+                let item = &import.instance.arguments[0];
+                if let TyKind::Enum(application) = item.kind()
+                    && !linked.buffer_enums.contains_key(item)
+                {
+                    // Storage depends on the admitted declaration even when
+                    // this module only constructs an empty Buffer. Never infer
+                    // the stride from reachable MakeEnum operations.
+                    let layout = if cfg!(target_pointer_width = "64") {
+                        elements.definitions[&application.declaration]
+                            .template
+                            .as_ref()
+                            .and_then(|template| template.for_application(application))
+                    } else {
+                        None
+                    };
+                    linked.buffer_enums.insert(item.clone(), layout);
+                }
             }
         }
     }
     Ok(linked)
+}
+
+// A declaration freezes variant order and payload types through gaps
+// in usage. Compare live applications across different methods, owners
+// and import positions using the same relocation as aggregate contracts.
+pub(super) fn check_reload(
+    previous: &ManagedStorage,
+    current: &ManagedStorage,
+    plan: &ReloadPlan,
+    cancel: &CancellationToken,
+) -> Result<(), LinkError> {
+    if previous.buffer_enums.is_empty() || current.buffer_enums.is_empty() {
+        return Ok(());
+    }
+    let mut next = HashMap::new();
+    for (ty, &layout) in &current.buffer_enums {
+        poll(cancel)?;
+        let key = plan.candidate.normalize(ty, cancel)?;
+        if next.insert(key, layout).is_some() {
+            let TyKind::Enum(app) = ty.kind() else {
+                unreachable!()
+            };
+            return Err(LinkError::IncompatibleAggregateLayout(
+                app.declaration.clone(),
+            ));
+        }
+    }
+    for (ty, old) in &previous.buffer_enums {
+        poll(cancel)?;
+        let key = plan.previous.normalize(ty, cancel)?;
+        if next.get(&key).is_some_and(|new| new != old) {
+            let TyKind::Enum(app) = ty.kind() else {
+                unreachable!()
+            };
+            return Err(LinkError::IncompatibleAggregateLayout(
+                app.declaration.clone(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn link_declarations<'a>(
@@ -91,6 +149,7 @@ fn link_declarations<'a>(
                     Aggregate {
                         definition,
                         visited: false,
+                        template: None,
                     },
                 );
             }
@@ -184,6 +243,7 @@ struct BufferElements<'a> {
 struct Aggregate<'a> {
     definition: &'a TypeDef,
     visited: bool,
+    template: Option<PackedEnumTemplate<'a>>,
 }
 
 #[derive(Default)]
@@ -269,10 +329,10 @@ impl<'a> BufferElements<'a> {
                 poll(cancel)?;
                 self.pending.push(&field.ty);
             }
-            for variant in &definition.variants {
-                poll(cancel)?;
-                self.pending.extend(&variant.payload);
-            }
+            aggregate.template = PackedEnumTemplate::inspect(definition, cancel, |payload| {
+                self.pending.extend(payload);
+            })
+            .map_err(|_| LinkError::Cancelled)?;
         }
         Ok(())
     }
@@ -552,16 +612,18 @@ mod tests {
         };
         let item = parameter.as_type();
         recursive.definition.generic_params.push(parameter);
+        // The second payload rules out packing. Admission must still
+        // check the stored parameter for Host values.
         recursive.definition.variants = vec![
             VariantDef {
                 shape: Default::default(),
-                name: "Leaf".into(),
-                payload: vec![item.clone()],
+                name: "Next".into(),
+                payload: vec![Ty::enumeration(nominal(&choice, vec![item.clone()]))],
             },
             VariantDef {
                 shape: Default::default(),
-                name: "Next".into(),
-                payload: vec![Ty::enumeration(nominal(&choice, vec![item]))],
+                name: "Leaf".into(),
+                payload: vec![item],
             },
         ];
         module.contract.private_types.push(recursive);
@@ -593,6 +655,30 @@ mod tests {
                 }) if declaration == id
             ));
             program.modules[0].native_imports.pop();
+        }
+
+        // No concrete enum layouts or constructors are present. After
+        // replacing the recursive case by an empty one, the same generic
+        // declaration has both managed and packed applications.
+        #[cfg(target_pointer_width = "64")]
+        {
+            let module = &mut program.modules[0];
+            let template = module
+                .contract
+                .private_types
+                .iter_mut()
+                .find(|ty| ty.declaration == choice)
+                .unwrap();
+            template.definition.variants[0].payload.clear();
+            let [string, flag, rune] = [BuiltinType::String, BuiltinType::Bool, BuiltinType::Char]
+                .map(|ty| Ty::enumeration(nominal(&choice, vec![Ty::builtin(ty)])));
+            for item in [&string, &flag, &rune] {
+                module.native_imports.push(new_buffer(item.clone()));
+            }
+            let storage = link(&program, installed, &cancel).unwrap();
+            assert!(storage.buffer_enums[&string].is_none());
+            assert_eq!(storage.buffer_enums[&flag].unwrap().kind().width(), 1);
+            assert_eq!(storage.buffer_enums[&rune].unwrap().kind().width(), 4);
         }
     }
 }

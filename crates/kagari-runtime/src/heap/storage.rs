@@ -473,7 +473,7 @@ impl GcSlot {
         cfg!(target_pointer_width = "64") && self.0.raw.addr() & INLINE != 0
     }
 
-    pub(super) fn inline_parts(self) -> Option<(u16, Option<u64>)> {
+    pub(crate) fn inline_parts(self) -> Option<(u16, Option<u64>)> {
         if !self.is_inline() {
             return None;
         }

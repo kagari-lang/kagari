@@ -13,7 +13,10 @@ use kagari_exec::{
     abi::native_call::{JIT_STATUS_ENGINE_FAULT, JIT_STATUS_OK},
     heap::{self, ArrayKind},
     ids::FunctionRef,
-    jit::{JitBanks, JitBody, JitEntryFn, JitInstruction, JitSlot, JitTrap, JitVmCtx},
+    jit::{
+        EnumOp, EnumPayload, JitBanks, JitBody, JitEntryFn, JitInstruction, JitSlot, JitTrap,
+        JitVmCtx,
+    },
     native_bundle::symbol,
 };
 use kagari_source::source::SourceFile;
@@ -426,20 +429,67 @@ unsafe extern "C" fn unexpected_call(_: *mut c_void, _: usize, _: *const u64, _:
     JIT_STATUS_ENGINE_FAULT
 }
 
+const EFFECTS: &str = include_str!("../../../tests/fixtures/llvm/effects.kgr");
+
+fn effect_wire(verified: &VerifiedCompactProgram, name: &str) -> usize {
+    verified
+        .program()
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some(name))
+        .unwrap()
+}
+
+#[test]
+fn offline_scalar_enum_constructors_remain_selected() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(EFFECTS, &cancel);
+    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let module = emit_ir(&bodies, Unsupported::Interpret, &cancel).unwrap();
+    for name in ["wrap", "code", "retain"] {
+        let wire = effect_wire(&verified, name);
+        let body = bodies[wire].as_ref().unwrap();
+        let pc = body
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .find_map(|op| match op {
+                JitInstruction::Enum {
+                    pc,
+                    operation:
+                        EnumOp::Construct {
+                            payload: EnumPayload::Scalar(_),
+                            ..
+                        },
+                    ..
+                } => Some(*pc),
+                _ => None,
+            })
+            .unwrap();
+        assert!(module.selected[wire], "{name}");
+        // The framed constructor must still retire the outgoing root
+        // window. The two standalone entries need no Runtime transfer.
+        let (_, rest) = module
+            .ir
+            .split_once(&format!("define i32 @{}(", symbol(wire as u32)))
+            .unwrap();
+        let (entry, _) = rest.split_once("\n}").unwrap();
+        assert_eq!(body.outgoing_refs != 0, name == "retain");
+        assert_eq!(
+            entry.contains(&format!(
+                "call i32 %callbackeffect{pc}(ptr %runtime, i64 {pc})"
+            )),
+            name == "retain"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
 fn effects_renew_local_results_and_constructor_arguments() {
     let cancel = CancellationToken::default();
-    let verified = stripped(
-        include_str!("../../../tests/fixtures/llvm/effects.kgr"),
-        &cancel,
-    );
-    let wire = verified
-        .program()
-        .functions
-        .iter()
-        .position(|f| f.identity.declaration.name() == Some("make"))
-        .unwrap();
+    let verified = stripped(EFFECTS, &cancel);
+    let wire = effect_wire(&verified, "make");
     let ops = verified.instructions(FunctionRef::new(wire)).unwrap();
     let op = |opcode| ops.iter().find(|op| op.opcode == opcode).unwrap();
     let repeat = op(Opcode::ArrayRepeatScalar);
@@ -524,6 +574,37 @@ fn effects_renew_local_results_and_constructor_arguments() {
             assert_eq!((status, ctx.return_pc), (JIT_STATUS_OK, ret.start_pc));
             assert_eq!(state.current.roots[result as usize], record);
         }
+    }
+    for (name, input, tag) in [
+        ("wrap", 0, 0),
+        ("wrap", char::MAX as u64, 0),
+        ("code", i32::MIN as u64, 1),
+    ] {
+        let id = effect_wire(&verified, name);
+        let ops = verified.instructions(FunctionRef::new(id)).unwrap();
+        let ret = ops
+            .iter()
+            .find(|op| op.opcode == Opcode::ReturnRef)
+            .unwrap();
+        let Operands::A { a: result } = ret.operands else {
+            panic!("reference result")
+        };
+        let mut storage = Storage::new(bodies[id].as_ref().unwrap());
+        storage.scalars[0] = input;
+        // SAFETY: each verified constructor takes one scalar and returns
+        // an immediate root without invoking a Runtime effect.
+        let reply = unsafe {
+            let entry = library
+                .get::<JitEntryFn>(symbol(id as u32).as_bytes())
+                .unwrap();
+            storage.run_leaf(*entry)
+        };
+        assert_eq!(reply, (JIT_STATUS_OK, [UNTOUCHED; 4], ret.start_pc));
+        let word = storage.roots[result as usize].addr();
+        assert_ne!(word & heap::INLINE, 0);
+        assert_ne!(word & heap::HAS_PAYLOAD, 0);
+        assert_eq!((word >> heap::TAG_SHIFT) as u16, tag);
+        assert_eq!((word as i64) >> heap::PAYLOAD_SHIFT, input as i64);
     }
 }
 

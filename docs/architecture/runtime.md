@@ -355,7 +355,7 @@ retains its exact ordinal, including zero.
 
 On 64-bit targets [linking](../../crates/kagari-runtime/src/code/aggregate.rs)
 always permits an immediate for a verified empty variant. A scalar payload
-also fits when every variant is empty or carries one Unit, bool or integer
+also fits when every variant is empty or carries one Unit, bool, char or integer
 field up to 32 bits. For example, neither `Some(-1_i32)` nor `None` needs a
 wrapper, allocation poll or GC charge. In `Option<String>` only `Some` needs
 a box with a traced edge. In `Some(None)` the outer box holds the inner
@@ -551,6 +551,21 @@ with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
 
+On 64-bit targets a Buffer of an enum with empty cases and at most
+one single bool or char payload can store a
+[compact code](../../crates/kagari-exec/src/layout/storage.rs).
+Its argument and result remain ordinary managed immediates. Choose
+the smallest unsigned 1, 2 or 4 byte stride that holds the complete
+domain and a vacancy. Zero is vacant. In declaration order each empty
+case takes one code starting at 1. The payload case takes the interval
+for its scalar bits, preserving invalid Unicode values as holes.
+For example, with `Some(bool)` before `None`, codes 1, 2 and 3 mean
+`Some(false)`, `Some(true)` and `None`. These tails have no GC edges.
+The linker derives the same encoding from frozen declarations and
+actual type arguments even when no constructor was emitted. It compares
+overlapping applications by declaration correspondence at publication.
+There are no per-value descriptor references to retain or reclaim.
+
 The [Core adapter](../../crates/kagari-runtime/src/vm/native/array_access.rs)
 allocates one private, traceable array for `from_fn`. The Native argument window
 roots the closure and a separate root retains the array across each synchronous
@@ -585,7 +600,11 @@ width and scalar admission rules; reference writes still check Host retention.
 Scalar slots use their physical width and start at zero in a fresh buffer.
 Managed slots start vacant. A vacant slot is not a valid element, including
 an inline enum: reading it fails. GC follows object edges, skipping vacancies
-and immediates. Releasing a range clears managed edges, not scalar bytes.
+and immediates. Releasing a range or retiring a shifted tail clears managed edges
+and compact enum codes. Ordinary scalar storage keeps its bytes.
+Converting a compact Buffer prefix to an array checks for vacancies
+before allocation and decodes into a private rooted-element array.
+The caller publishes it before any collecting operation.
 Copy checks both ranges and physical kinds before an overlap-safe move that
 also preserves vacancies. Only a buffer may receive vacancies or release slots.
 Fixed arrays accept copies from complete arrays of the same type after both

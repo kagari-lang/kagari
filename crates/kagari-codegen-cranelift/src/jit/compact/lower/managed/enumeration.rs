@@ -5,6 +5,7 @@ use kagari_exec::{
     abi::representation::ValueType,
     heap,
     jit::{EnumOp, EnumPayload, TagStorage},
+    layout::storage::PackedEnum,
 };
 
 use super::BodyLowering;
@@ -123,6 +124,12 @@ impl BodyLowering<'_> {
                     let yes = self.builder.ins().iconst(types::I8, 1);
                     return self.write(dst, ValueType::Bool, yes);
                 }
+                if let Some(expected) = expected
+                    && let Some(&(tag, selected)) = self.flow.payload_tests.get(&receiver)
+                    && tag == expected
+                {
+                    return self.write(dst, ValueType::Bool, selected);
+                }
                 let word = self.load_root(receiver)?;
                 if let Some(tag) = expected {
                     let matches = self.has_tag(word, storage, tag);
@@ -171,6 +178,103 @@ impl BodyLowering<'_> {
             self.recover(miss, |this| this.effect(pc, inputs, output))?;
         }
         Ok(())
+    }
+
+    // Only admitted 64-bit immediates reach packed storage. Empty variants
+    // have zero high bits, and Bool and Char payloads are unsigned.
+    pub(super) fn pack_enum(&mut self, layout: PackedEnum, word: ir::Value) -> ir::Value {
+        let tag = self.enum_tag(word, TagStorage::Immediate);
+        let Some((index, domain)) = layout.payload() else {
+            return self.builder.ins().iadd_imm_s(tag, 1);
+        };
+        let mut extra = self
+            .builder
+            .ins()
+            .ushr_imm_u(word, i64::from(heap::PAYLOAD_SHIFT));
+        let binary = index == 0 && layout.variants() == 2;
+        let base = if binary {
+            // Here the tag itself is the predicate for the later variant.
+            // Its payload is zero, so the two contributions are disjoint.
+            self.builder
+                .ins()
+                .imul_imm_u(tag, i64::from(domain.max_bits()) + 1)
+        } else {
+            tag
+        };
+        let code = self.builder.ins().iadd_imm_s(base, 1);
+        if !binary && u32::from(index) + 1 < layout.variants() {
+            let after =
+                self.builder
+                    .ins()
+                    .icmp_imm_u(IntCC::UnsignedGreaterThan, tag, i64::from(index));
+            let span = self
+                .builder
+                .ins()
+                .iconst(types::I64, i64::from(domain.max_bits()));
+            extra = self.builder.ins().select(after, span, extra);
+        }
+        self.builder.ins().iadd(code, extra)
+    }
+
+    // Consume the physical code only after the vacancy guard. The payload
+    // occupies one contiguous interval, including the zero payload itself.
+    pub(super) fn unpack_enum(
+        &mut self,
+        dst: u32,
+        layout: PackedEnum,
+        raw: ir::Value,
+    ) -> ir::Value {
+        let code = self.builder.ins().uextend(types::I64, raw);
+        let ordinal = self.builder.ins().iadd_imm_s(code, -1);
+        let Some((index, domain)) = layout.payload() else {
+            return self.inline_empty(ordinal);
+        };
+        let span = i64::from(domain.max_bits());
+        let bits = self.builder.ins().iadd_imm_s(ordinal, -i64::from(index));
+        let present = self
+            .builder
+            .ins()
+            .icmp_imm_u(IntCC::UnsignedLessThan, bits, span + 1);
+        // Keep the components across the caller's branch. Only the
+        // matching arm can consume bits. A material use still receives
+        // the complete immediate and needs no reconstruction at a poll.
+        let value = self.builder.declare_var(types::I64);
+        self.builder.def_var(value, bits);
+        self.flow.bind_payload(dst, value);
+        self.flow.payload_tests.insert(dst, (index, present));
+        let high = self
+            .builder
+            .ins()
+            .ishl_imm_u(bits, i64::from(heap::PAYLOAD_SHIFT));
+        let payload = self
+            .builder
+            .ins()
+            .bor_imm_u(high, empty_variant(index) | heap::HAS_PAYLOAD as i64);
+        let tag = if u32::from(index) + 1 == layout.variants() {
+            ordinal
+        } else {
+            let shifted = self.builder.ins().iadd_imm_s(ordinal, -span);
+            if index == 0 {
+                shifted
+            } else {
+                let before = self.builder.ins().icmp_imm_u(
+                    IntCC::UnsignedLessThan,
+                    ordinal,
+                    i64::from(index),
+                );
+                self.builder.ins().select(before, ordinal, shifted)
+            }
+        };
+        let empty = self.inline_empty(tag);
+        self.builder.ins().select(present, payload, empty)
+    }
+
+    fn inline_empty(&mut self, tag: ir::Value) -> ir::Value {
+        let field = self
+            .builder
+            .ins()
+            .ishl_imm_u(tag, i64::from(heap::TAG_SHIFT));
+        self.builder.ins().bor_imm_u(field, heap::INLINE as i64)
     }
 
     fn is_direct(&mut self, word: ir::Value) -> ir::Value {

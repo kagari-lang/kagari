@@ -139,6 +139,15 @@ impl<'a> NativeProviders<'a> {
         Ok(Self { bindings, storage })
     }
 
+    pub(super) fn check_reload(
+        &self,
+        previous: &ManagedStorage,
+        plan: &ReloadPlan,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        storage::check_reload(previous, &self.storage, plan, cancel)
+    }
+
     pub(super) fn has_buffer(&self) -> bool {
         self.storage.has_buffer()
     }

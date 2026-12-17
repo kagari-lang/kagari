@@ -18,7 +18,7 @@ use crate::{
     heap::ArrayKind,
     ids::FunctionRef,
     inline::ScalarExpr,
-    layout::transport::ScalarGroup,
+    layout::{storage::PackedEnum, transport::ScalarGroup},
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
     protocol_exec::hashing::ScalarHash,
@@ -127,6 +127,19 @@ pub struct NativeSsa {
     pub operands: Box<[u32]>,
     /// Only destinations with nontrivial parameters need an entry.
     pub joins: Box<[Join]>,
+}
+
+impl NativeSsa {
+    /// A used local with one defining operation and no incoming parameter.
+    /// A loop may execute that operation more than once.
+    pub fn unique_root(&self, ref_count: usize, id: u32) -> Option<u16> {
+        let Home::Root(home) = self.homes[id as usize] else {
+            return None;
+        };
+        let slot = usize::from(home);
+        let usage = self.local_roots.as_ref()?.usage[slot];
+        (slot >= ref_count && usage.writes == 1 && usage.reads != 0).then_some(home)
+    }
 }
 
 /// A body-local index into `NativeSsa::joins`. The default is empty.
@@ -289,7 +302,7 @@ pub enum JitInstruction {
         slot: Option<u32>,
         dst: u32,
     },
-    /// A single-writer fixed array has its verified element layout.
+    /// A single-writer fixed array or Buffer has immutable capacity.
     /// Snapshot its immutable count on each execution of the constructor.
     /// The current root always supplies the live base.
     BindArrayLength {
@@ -518,7 +531,12 @@ pub enum InstalledOp {
     Intrinsic(Intrinsic, u32),
     ReadScalar(ArrayKind, u32),
     ReadRoot(u32),
+    /// The destination is an immediate in the root bank. Zero in storage
+    /// denotes vacancy and must fault before publishing the destination.
+    ReadPacked(PackedEnum, u32),
     Write(ArrayKind),
+    /// A canonical immediate from the root bank creates no managed edge.
+    WritePacked(PackedEnum),
     /// Installed Native slot completing without a safepoint on a hit.
     /// A Unit operation has no destination and commits exactly once.
     NativeLeaf {
@@ -528,13 +546,28 @@ pub enum InstalledOp {
 }
 
 impl InstalledOp {
+    /// The first evaluated root and scalar supply the owner and index.
+    pub fn indexed(self) -> bool {
+        match self {
+            Self::ReadScalar(..)
+            | Self::ReadRoot(_)
+            | Self::ReadPacked(..)
+            | Self::Write(_)
+            | Self::WritePacked(_) => true,
+            Self::Intrinsic(..) | Self::NativeLeaf { .. } => false,
+        }
+    }
+
     /// A sealed element access has exact terminal faults. A new reference
     /// edge can also require Runtime storage and parking checks.
     pub fn effect(self) -> NativeEffect {
         match self {
-            Self::Intrinsic(..) | Self::ReadScalar(..) | Self::ReadRoot(_) => NativeEffect::Local,
+            Self::Intrinsic(..)
+            | Self::ReadScalar(..)
+            | Self::ReadRoot(_)
+            | Self::ReadPacked(..) => NativeEffect::Local,
             Self::Write(ArrayKind::Ref) | Self::NativeLeaf { .. } => NativeEffect::Runtime,
-            Self::Write(_) => NativeEffect::Store,
+            Self::Write(_) | Self::WritePacked(_) => NativeEffect::Store,
         }
     }
 }

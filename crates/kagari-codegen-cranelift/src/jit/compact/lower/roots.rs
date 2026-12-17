@@ -4,6 +4,8 @@
 //! on standalone public paths. A core may leave stale words there
 //! until publication. Uninitialized words require a pending private frame.
 //! No machine state is needed to track this boundary.
+mod placement;
+
 use super::{BodyLowering, Ingress, check_cancel};
 use crate::{
     internal_error,
@@ -197,6 +199,11 @@ impl BodyLowering<'_> {
         ingress: &Ingress,
     ) -> Result<(), BackendCompileError> {
         self.root_bindings.reserve(body.refs.len());
+        let costs = if self.root_base.is_some() {
+            placement::costs(self, body)?
+        } else {
+            Vec::new()
+        };
         if self.root_base.is_some() {
             self.sync_masks.resize(body.refs.len().div_ceil(64), 0);
         }
@@ -240,7 +247,10 @@ impl BodyLowering<'_> {
             } else if body.ssa.local_roots.as_ref().is_some_and(|facts| {
                 // Estimate synchronization versus storage in bank words.
                 let usage = facts.usage[slot];
-                usage.exposures <= usage.reads + usage.writes + u32::from(slot < body.ref_count)
+                costs[slot]
+                    <= usage.reads as usize
+                        + usage.writes as usize
+                        + usize::from(slot < body.ref_count)
             }) {
                 self.sync_masks[slot / 64] |= 1 << (slot % 64);
                 Root::Local(self.builder.declare_var(self.pointer))

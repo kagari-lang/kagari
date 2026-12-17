@@ -4,6 +4,8 @@ use alloc::string::String;
 
 use core::option::{None, Option, Some};
 
+static var FLAGS: Option<Buffer<Option<bool>>> = None;
+
 static var SAVED: Option<Buffer<String>> = None;
 
 static var READ: Option<fn(Option<Buffer<String>>) -> String> = None;
@@ -19,8 +21,27 @@ pub fn step() -> String {
             val middle = items.read(1u64);
             val low = items.read(0u64);
             items.release(0u64, 3u64);
+            val marker = match FLAGS {
+                Some(flags) => {
+                    val first = match flags.read(0u64) {
+                        Some(value) => !value,
+                        None => false
+                    };
+                    val absent = match flags.read(1u64) {
+                        None => true,
+                        Some(_) => false
+                    };
+                    val last = match flags.read(2u64) {
+                        Some(value) => value,
+                        None => false
+                    };
+                    first && absent && last
+                },
+                None => false,
+            };
+            FLAGS = None;
             SAVED = None;
-            "C: {high}|{middle}|{low}|old={old}"
+            "C: {high}|{middle}|{low}|old={old}|flags={marker}"
         },
         None => "C: {old}",
     }

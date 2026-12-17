@@ -3,6 +3,7 @@
 use kagari_exec::{
     declarations::native::{BufferMethod, is_buffer_declaration},
     heap::ArrayKind,
+    layout::storage::PackedEnum,
     native_import::{NativeImport, callables::NativeCallableApplication},
 };
 use kagari_types::{
@@ -12,7 +13,7 @@ use kagari_types::{
 
 use std::slice;
 
-use super::binding::ResultEncoding;
+use super::binding::{ResultEncoding, storage::ManagedStorage};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ArrayOperation {
@@ -84,13 +85,23 @@ impl ArrayOperation {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreparedBuffer {
     pub(crate) operation: BufferMethod,
+    pub(crate) packed: Option<PackedEnum>,
+    // Logical carrier at the sealed Native boundary.
     pub(crate) kind: ArrayKind,
 }
 
 impl PreparedBuffer {
+    pub(crate) fn physical(self) -> ArrayKind {
+        self.packed.map_or(self.kind, PackedEnum::kind)
+    }
+
     /// The verified declaration fixes all operand positions and equalities.
     /// Read the instantiated element type once at link time.
-    pub(crate) fn new(operation: BufferMethod, import: &NativeImport) -> Option<Self> {
+    pub(crate) fn new(
+        operation: BufferMethod,
+        import: &NativeImport,
+        storage: &ManagedStorage,
+    ) -> Option<Self> {
         if BufferMethod::for_id(&import.instance.declaration)? != operation {
             return None;
         }
@@ -105,9 +116,15 @@ impl PreparedBuffer {
         if !is_buffer_declaration(&buffer.declaration) || !buffer.associated_types.is_empty() {
             return None;
         }
+        let item = buffer.single_argument()?;
+        let packed = match item.kind() {
+            TyKind::Enum(_) => *storage.buffer_enums.get(item)?,
+            _ => None,
+        };
         Some(Self {
             operation,
-            kind: ArrayKind::for_element(buffer.single_argument()?),
+            kind: ArrayKind::for_element(item),
+            packed,
         })
     }
 }

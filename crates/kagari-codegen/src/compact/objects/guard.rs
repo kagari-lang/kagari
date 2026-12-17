@@ -4,7 +4,6 @@
 //! restrict the predicate to a non-publishing private entry. No transfer,
 //! write or reentry can intervene between testing and consuming the proof.
 //! On a miss, restore the original factory before any consumer effects.
-use super::unique_home;
 use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::{SlotType, ValueType},
@@ -128,7 +127,10 @@ pub fn producer(body: &JitBody, cancel: &CancellationToken) -> Result<Option<Pro
         || site.requires_host_check
         || site.args.roots != 0
         || !matches!(block.terminator, End::Return {value: JitSlot::Root(id), ..} if id == site.dst)
-        || unique_home(body, site.dst).is_none_or(|home| !structure(body, usize::from(home)))
+        || body
+            .ssa
+            .unique_root(body.ref_count, site.dst)
+            .is_none_or(|home| !structure(body, usize::from(home)))
     {
         return Ok(None);
     }

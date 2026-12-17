@@ -14,7 +14,7 @@ use kagari_bytecode::{
 use kagari_codegen::compact::effects;
 use kagari_exec::abi::native_call::EXECUTION_CANCELLATION;
 use kagari_runtime::{
-    compact::{ArrayRoot, RuntimeLimits},
+    compact::{ArrayRoot, Program, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_source::source::SourceFile;
@@ -46,6 +46,7 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
         } else {
             engine
         };
+        let prefix_pc = opcode_pc(&product, "snapshot", Opcode::CallNative);
         let program = engine.link(product, &cancel).unwrap();
         let update = program.bind::<(bool, i32), i32>("update").unwrap();
         let nested = program.bind::<(), bool>("nested").unwrap();
@@ -69,7 +70,125 @@ fn linked_buffer_variants_share_the_original_allocation_across_calls() {
         assert!(actor.call(nested, ()).unwrap());
         let mut actor = program.runtime(Default::default());
         assert!(actor.call(fresh, ()).unwrap());
+        check_buffer_elements(&program, prefix_pc, jit, &cancel);
     }
+}
+
+fn check_buffer_elements(
+    program: &Program,
+    prefix_pc: usize,
+    jit: bool,
+    cancel: &CancellationToken,
+) {
+    let make = program
+        .bind_struct::<(u64,)>("flags", "Flags", &[])
+        .unwrap();
+    let flag = program
+        .bind_method::<(u64,), i32>("Flags", &[], "flag", &[])
+        .unwrap();
+    let duplicate = program
+        .bind_method::<(u64,), ()>("Flags", &[], "duplicate", &[])
+        .unwrap();
+    let compact = program
+        .bind_method::<(), ()>("Flags", &[], "compact", &[])
+        .unwrap();
+    let snapshot = program
+        .bind_method::<(u64,), bool>("Flags", &[], "snapshot", &[])
+        .unwrap();
+    let glyph = program.bind::<(u64,), char>("glyph").unwrap();
+    if usize::BITS == 64 {
+        // Two 16-byte slots hold Flags and its eight one-byte elements.
+        // The ninth crosses the Buffer's size class. No array fits while
+        // both slots are live, so a hole must fail before allocation.
+        let mut tight = program.runtime(RuntimeLimits {
+            max_heap_bytes: 32,
+            ..Default::default()
+        });
+        let Err(error) = tight.call_struct(&make, (9,), cancel) else {
+            panic!("nine flags and their owner fit in the two-slot budget");
+        };
+        assert_eq!(error.kind(), RuntimeErrorKind::ResourceLimitExceeded);
+        let flags = tight.call_struct(&make, (8,), cancel).unwrap();
+        for (count, kind) in [
+            (4, RuntimeErrorKind::ScriptTrap),
+            (3, RuntimeErrorKind::ResourceLimitExceeded),
+        ] {
+            let error = tight.call_method(&flags, &snapshot, (count,)).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.location().unwrap().word_pc(), prefix_pc);
+            assert_eq!(tight.call_method(&flags, &flag, (1,)).unwrap(), 0);
+        }
+    }
+
+    let mut actor = program.runtime(Default::default());
+    let flags = actor.call_struct(&make, (8,), cancel).unwrap();
+    assert_eq!(actor.jit_entries(), u64::from(jit));
+    let error = actor.call_method(&flags, &duplicate, (8,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    // The source fits, the destination does not. No prefix may have moved.
+    for (index, expected) in [(0, -1), (1, 0), (2, 1)] {
+        assert_eq!(
+            actor.call_method(&flags, &flag, (index,)).unwrap(),
+            expected
+        );
+    }
+    actor.call_method(&flags, &duplicate, (3,)).unwrap();
+    for (index, expected) in [(1, -1), (2, 0), (3, 1)] {
+        assert_eq!(
+            actor.call_method(&flags, &flag, (index,)).unwrap(),
+            expected
+        );
+    }
+    actor.call_method(&flags, &compact, ()).unwrap();
+    let tail = actor.call_method(&flags, &flag, (3,)).unwrap_err();
+    assert_eq!(tail.kind(), RuntimeErrorKind::ScriptTrap);
+    assert!(actor.call_method(&flags, &snapshot, (3,)).unwrap());
+    let released = actor.call_method(&flags, &flag, (1,)).unwrap_err();
+    assert_eq!(released.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(actor.call_method(&flags, &flag, (2,)).unwrap(), 1);
+
+    // Forward the physical byte before testing the vacancy through
+    // another argument. A miss at a different hole commits the write.
+    let fill = program
+        .bind_method::<(bool, u64), bool>("Flags", &[], "fill", &[])
+        .unwrap();
+    let before = actor.jit_entries();
+    assert!(actor.call_method(&flags, &fill, (true, 1)).unwrap());
+    if jit {
+        assert_eq!(
+            actor.jit_entries() - before,
+            if EXECUTION_CANCELLATION { 2 } else { 1 }
+        );
+    }
+    let miss = actor.call_method(&flags, &fill, (false, 3)).unwrap_err();
+    assert_eq!(miss.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(
+        miss.location().unwrap().function().declaration.name(),
+        Some("stage")
+    );
+    assert_eq!(actor.call_method(&flags, &flag, (1,)).unwrap(), 0);
+
+    // The same allocating site produces a shorter Buffer each time.
+    // The previous owner must keep its own bound through the last read.
+    let shrink = program.bind::<(u64,), i32>("shrink").unwrap();
+    assert_eq!(actor.call(shrink, (0,)).unwrap(), 14);
+    assert_eq!(
+        actor.call(shrink, (1,)).unwrap_err().kind(),
+        RuntimeErrorKind::IndexOutOfBounds
+    );
+
+    // Six four-byte codes and the header fit one 32-byte slot. The
+    // payload interval sits between two distinct empty variants.
+    let mut actor = program.runtime(RuntimeLimits {
+        max_heap_bytes: if usize::BITS == 64 { 32 } else { 256 },
+        ..Default::default()
+    });
+    for (index, expected) in [(0, '['), (1, ']'), (2, '\0'), (5, char::MAX)] {
+        assert_eq!(actor.call(glyph, (index,)).unwrap(), expected);
+    }
+    let hole = actor.call(glyph, (3,)).unwrap_err();
+    assert_eq!(hole.kind(), RuntimeErrorKind::ScriptTrap);
+    assert_eq!(actor.jit_entries(), if jit { 5 } else { 0 });
 }
 
 #[test]

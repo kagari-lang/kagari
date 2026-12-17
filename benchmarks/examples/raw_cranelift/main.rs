@@ -6,6 +6,7 @@ mod groups;
 mod joined;
 mod kernels;
 mod keys;
+mod packed;
 mod pressure;
 mod terrain;
 
@@ -200,6 +201,7 @@ enum Kernels {
     Terrain(TerrainMode),
     Joined,
     Keys,
+    Packed,
     Ranges,
     Fields,
     Groups(Workload),
@@ -271,6 +273,9 @@ fn compile<const LATCH: bool>(
         }
         Kernels::Keys => {
             ids.insert(keys::CASE.0, keys::define::<LATCH>(module));
+        }
+        Kernels::Packed => {
+            ids.insert(packed::CASE.0, packed::define::<LATCH>(module));
         }
         Kernels::Joined => {
             ids.insert(joined::CASE.0, joined::define::<LATCH>(module));
@@ -423,6 +428,7 @@ fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "terrain" | "inline_terrain" => return terrain::oracle(n),
         "keys_rejected" => return 0,
+        "packed" => return (0..n).step_by(2).map(|i| 1 + (i & 2)).sum(),
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
@@ -634,6 +640,7 @@ fn main() {
             "--terrain" => Kernels::Terrain(TerrainMode::Called),
             "--inline-terrain" => Kernels::Terrain(TerrainMode::Inline),
             "--keys" => Kernels::Keys,
+            "--packed" => Kernels::Packed,
             "--joined" => Kernels::Joined,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
@@ -662,6 +669,13 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
+        Kernels::Packed => {
+            assert!(
+                overflow_checks && usize::BITS == 64 && cfg!(target_endian = "little"),
+                "checked little-endian 64-bit Buffer control"
+            );
+            vec![packed::CASE]
+        }
         Kernels::Joined | Kernels::Keys => {
             assert!(
                 overflow_checks && usize::BITS == 64,
@@ -739,6 +753,11 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
+            "packed" => {
+                let entry: unsafe extern "C" fn(i32, *mut packed::Buffer) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                packed::run(check, entry);
+            }
             "keys_rejected" => {
                 let entry: unsafe extern "C" fn(i32, *const Pair) -> i32 =
                     unsafe { mem::transmute(ptr) };

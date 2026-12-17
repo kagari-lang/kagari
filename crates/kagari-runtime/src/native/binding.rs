@@ -671,8 +671,8 @@ impl Adapter {
                     && import.callables.is_empty()
                     && import.result_adapter.is_none() =>
             {
-                let prepared =
-                    PreparedBuffer::new(*operation, import).ok_or(NativeLinkFault::Mismatch)?;
+                let prepared = PreparedBuffer::new(*operation, import, storage)
+                    .ok_or(NativeLinkFault::Mismatch)?;
                 let encoding = if provider_result.is_never() {
                     ResultEncoding::Never
                 } else {

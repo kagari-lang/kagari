@@ -699,6 +699,7 @@ impl StagedProgram {
         )?;
         if let Some(base) = previous {
             aggregates.check_reload(&base.image.code.aggregates, &plan, cancel)?;
+            providers.check_reload(base.image.native_storage(), &plan, cancel)?;
         }
         let mut natives = AdmittedNatives::link(
             &program,

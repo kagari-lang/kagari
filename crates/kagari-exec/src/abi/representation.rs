@@ -55,6 +55,7 @@ pub fn builtin_representation(ty: BuiltinType) -> ValueType {
 /// Is this a canonical scalar bank word for the exact builtin domain?
 /// Signed integers extend their sign, f32 occupies only the low word and
 /// every IEEE encoding is preserved, including signed zeros and NaNs.
+#[inline]
 pub fn valid_scalar_bits(ty: BuiltinType, bits: u64) -> bool {
     match ty {
         BuiltinType::Unit => bits == 0,

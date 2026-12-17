@@ -45,6 +45,9 @@ pub(super) struct Flow<'a> {
     pub(super) blocks: Vec<ir::Block>,
     pub(super) body: &'a JitBody,
     values: Vec<Binding>,
+    // A decoded payload case has already produced its own test. These
+    // booleans belong to exact root definitions in this instantiation.
+    pub(super) payload_tests: BTreeMap<u32, (u16, ir::Value)>,
     // The current continuation handles the matched arm. Consume the
     // other edge at the immediate terminator, even if the test lives on.
     pub(super) pending_branch: Option<(u32, ir::Block)>,
@@ -127,6 +130,7 @@ impl<'a> Flow<'a> {
             blocks: Vec::with_capacity(body.blocks.len()),
             body,
             values,
+            payload_tests: BTreeMap::new(),
             pending_branch: None,
         };
         for index in 0..body.blocks.len() {

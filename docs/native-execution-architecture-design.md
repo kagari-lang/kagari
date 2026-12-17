@@ -6593,8 +6593,11 @@ concurrent builds or tracing. Keep historical Windows results separate.
    for NA07. It follows the executable, with no matching increase on
    sustained calls. [W5](native-runtime-workloads-plan.md#w5-guarded-direct-arguments-2026-12-17)
    now eliminates all 50,003 rejected keys and preserves one identity
-   on acceptance. Full CD took .870 of baseline. Next measure persistent
-   element bytes, root scans and allocation slopes. Apply the layout
+   on acceptance. Full CD took .870 of baseline. [VL4 Buffer storage](value-layout-design.md#vl4-sealed-buffer-elements-and-placement-after-binding-2026-12-17)
+   now shares the fixed-array capacity proof and uses one byte for
+   Option of bool. At 10,000 items the JIT scans took .798 of baseline
+   and 1.094× matched CLIF, VM 1.048 of baseline. Continue with fixed
+   arrays and retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

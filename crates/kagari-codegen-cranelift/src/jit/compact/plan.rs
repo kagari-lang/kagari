@@ -929,7 +929,7 @@ impl Qualification<'_, '_> {
                         ..
                     }
                     | JitInstruction::Primitive {
-                        kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_),
+                        kind: InstalledOp::ReadScalar(..) | InstalledOp::ReadRoot(_) | InstalledOp::ReadPacked(..),
                         ..
                     } => {
                         // Charge every pending write, even when its width differs.
@@ -945,7 +945,7 @@ impl Qualification<'_, '_> {
                         ..
                     }
                     | JitInstruction::Primitive {
-                        kind: InstalledOp::Write(_),
+                        kind: InstalledOp::Write(_) | InstalledOp::WritePacked(_),
                         ..
                     } if commit == Commit::OnReturn => {
                         if order.is_none() && !returning {

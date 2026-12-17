@@ -102,7 +102,7 @@ fn checked_scalar_stores_and_physical_moves_preserve_canonical_bits() {
         let read = |heap: &GcHeap| [0, 1, 2, 3].map(|i| heap.array_scalar(dst, i).unwrap() as i64);
         assert_eq!(read(&heap), [1, 1, -2, 3]);
         heap.array_copy(dst, 1, dst, 0, 3).unwrap();
-        heap.array_release(dst, 3, 1).unwrap();
+        heap.array_release(dst, 3, 1, false).unwrap();
         assert_eq!(read(&heap), [1, -2, 3, 3]);
         heap.array_copy(dst, 4, dst, 4, 0).unwrap();
         assert_eq!(
@@ -114,7 +114,7 @@ fn checked_scalar_stores_and_physical_moves_preserve_canonical_bits() {
             Err(GcError::InvalidIndex)
         );
         assert_eq!(
-            heap.array_release(dst, 1, usize::MAX),
+            heap.array_release(dst, 1, usize::MAX, false),
             Err(GcError::InvalidIndex)
         );
         let unsigned = heap.alloc_array(ArrayKind::U16, 1, admit).unwrap();
@@ -205,7 +205,7 @@ fn repeated_edges_and_scoped_buffer_holes_survive_only_until_release() {
         let retained = heap.array_ref(buffer, 1023).unwrap();
         assert_eq!(heap.scalars(retained).unwrap(), &[37]);
         let before = heap.live_bytes();
-        heap.array_release(buffer, 1023, 1).unwrap();
+        heap.array_release(buffer, 1023, 1, false).unwrap();
         heap.collect(&[]).unwrap();
         assert_eq!(heap.live_bytes(), before - baseline);
         assert_eq!(heap.array_ref(buffer, 1023), Err(GcError::InvalidSlot));

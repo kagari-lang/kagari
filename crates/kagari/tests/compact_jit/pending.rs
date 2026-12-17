@@ -254,11 +254,12 @@ fn pending_root_and_scalar_arguments_survive_a_collecting_effect() {
         let result = actor
             .call_with_cancel(call, (&spare, bump, 2048), &cancel)
             .unwrap();
-        // The first call grows the two widened banks. Later invocations
-        // can enter both children directly from the caller.
+        // Only repeat_then_call needs Runtime to grow the widened banks
+        // on first use. Its terminal leaf already has private admission.
+        // Warm calls enter both children directly.
         assert_eq!(
             actor.jit_entries() - before,
-            counted_entries(if i == 0 { 3 } else { 1 }, 3),
+            counted_entries(if i == 0 { 2 } else { 1 }, 3),
             "iteration {i}"
         );
         assert_eq!(

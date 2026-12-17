@@ -1,0 +1,80 @@
+use alloc::buffer::Buffer;
+
+use core::ops::Index;
+
+use core::option::{Option, Some, None};
+
+use std::collections::Vec;
+
+pub fn flags(n: i32) -> i32 {
+    val buf: Buffer<Option<bool>> = Buffer::new(n as u64);
+    var i = 0;
+    while i < n {
+        val v = if (i & 1) == 0 {
+            Some((i & 2) != 0)
+        } else {
+            None
+        };
+        buf.write(i as u64, v);
+        i += 1;
+    }
+    var count = 0;
+    while i > 0 {
+        i -= 1;
+        count += match buf.read(i as u64) {
+            Some(v) => if v {
+                3
+            } else {
+                1
+            },
+            None => 0,
+        };
+    }
+    count
+}
+
+enum Vote {
+    Empty,
+    Recorded(bool),
+}
+
+pub fn votes(n: i32) -> i32 {
+    val records: Vec<Vote> = Vec::new();
+    var i = 0;
+    while i < n {
+        if (i & 1) == 0 {
+            records.push(Vote::Recorded((i & 2) != 0));
+        } else {
+            records.push(Vote::Empty);
+        }
+        i += 1;
+    }
+    var score = 0;
+    while i > 0 {
+        i -= 1;
+        score += match records[i as u64] {
+            Vote::Recorded(v) => if v {
+                3
+            } else {
+                1
+            },
+            Vote::Empty => 0,
+        };
+    }
+    score
+}
+
+pub fn plain(n: i32) -> i32 {
+    val buf: Buffer<i32> = Buffer::new(n as u64);
+    var i = 0;
+    while i < n {
+        buf.write(i as u64, i);
+        i += 1;
+    }
+    var count = 0;
+    while i > 0 {
+        i -= 1;
+        count += buf.read(i as u64);
+    }
+    count
+}

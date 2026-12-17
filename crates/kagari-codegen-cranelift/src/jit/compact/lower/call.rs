@@ -351,8 +351,7 @@ impl BodyLowering<'_> {
         for (i, &step) in steps.iter().enumerate() {
             let value = match step {
                 Step::Constant { ty, bits } => {
-                    let bits = self.builder.ins().iconst(types::I64, bits as i64);
-                    (ty, abi::unpack_scalar(&mut self.builder, ty, bits)?)
+                    (ty, abi::scalar_constant(&mut self.builder, ty, bits)?)
                 }
                 Step::Numeric { op, lhs, rhs } => {
                     let lhs = Operand::Value(resolve(self, &values, lhs)?);

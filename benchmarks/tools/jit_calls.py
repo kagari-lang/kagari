@@ -58,6 +58,13 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
     replays = 0
+    if name in ("flags", "plain"):
+        # Only allocation crosses the Native boundary. At these aligned
+        # capacities the entire owner charge is the header plus the tail.
+        stride = 1 if name == "flags" else 4
+        if f"JIT_HEAP,objects=1,bytes={8 + n * stride}," not in warm:
+            raise SystemExit(f"{label} unexpected Buffer storage\n{warm}")
+        expected_helpers = ["JIT_HELPER,CallNative,1"]
     if name == "keys" and n > 0 and regions:
         # A failed reservation may replay only keys -> offset (wire 3,
         # PC 38). Every replay must reach offset's original MakeStruct.
@@ -213,6 +220,13 @@ def main():
         modes(worker, terrain, "run", N, 5_096_623, calls, 0)
         probe(worker, terrain, "run", True, True, n=N, total=5_096_623,
               observed=calls, expected=3, limit=128)
+
+        elements = compile_source(worker, SOURCE.with_name("jit-flags.kgr"), base)
+        for n in (1_000, 10_000):
+            probe(worker, elements, "flags", True, True, n=n, total=n, observed=0, expected=0)
+        probe(worker, elements, "flags", False, False, n=n, total=n, observed=0, expected=0)
+        probe(worker, elements, "plain", True, True, n=n, total=n * (n - 1) // 2,
+              observed=0, expected=0)
 
         # Every sample evaluates the predicate. The framed consumer only
         # needs to run on success when its factory can defer materialization.

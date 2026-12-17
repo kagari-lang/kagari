@@ -1000,17 +1000,14 @@ fn compact_jit_banked_calls_signal_runtime_staging_and_do_not_restart() {
             Usage {
                 reads: 2,
                 writes: 0,
-                exposures: 7,
             },
             Usage {
                 reads: 4,
                 writes: 2,
-                exposures: 4,
             },
             Usage {
                 reads: 4,
                 writes: 2,
-                exposures: 5,
             },
             Usage {
                 writes: 1,
