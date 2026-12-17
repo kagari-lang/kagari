@@ -133,7 +133,7 @@ fn forward(
     let cfg = BlockDominance::compute(function.entry, &function.blocks, |n| work.charge(n))?;
     work.charge(function.blocks.len())?;
     let mut outgoing = vec![Snapshot::new(); function.blocks.len()];
-    let mut branches = Vec::new();
+    let mut branches = HashMap::<_, (MirValue, bool)>::new();
     for &id in cfg.rpo() {
         let mut available = Available::new();
         // An unprocessed predecessor (including any backedge) contributes no
@@ -163,21 +163,35 @@ fn forward(
             work,
         )?;
         outgoing[id.index()] = snapshot(available, work)?;
-        if id != function.entry
-            && let [(parent, arm)] = cfg.predecessors(id)
-            && let Some((dst, value)) = implied_test(
-                &function.blocks[parent.index()],
-                *arm,
-                &function.blocks[id.index()],
-                layouts,
+        let block = &function.blocks[id.index()];
+        if id == function.entry
+            || !matches!(
+                block.instructions.as_slice(),
+                [Instruction::TestEnumVariant { .. }]
             )
         {
-            work.charge(1)?;
-            branches.push((id, dst, value));
+            continue;
+        }
+        // A proved inner mismatch can remove the last competing edge
+        // into an enclosing match. Skip only edges already selected out.
+        // Unprocessed backedges still count. This proof substitutes a
+        // constant and cannot introduce a non-dominating SSA use.
+        let predecessors = cfg.predecessors(id);
+        work.charge(predecessors.len())?;
+        let mut possible = predecessors.iter().filter(|(parent, arm)| {
+            branches
+                .get(parent)
+                .is_none_or(|(_, value)| *arm == usize::from(!value))
+        });
+        if let Some(&(parent, arm)) = possible.next()
+            && possible.next().is_none()
+            && let Some(proof) = implied_test(&function.blocks[parent.index()], arm, block, layouts)
+        {
+            branches.insert(id, proof);
         }
     }
     // Changing a successor invalidates the CFG. Apply edits after its last use.
-    for (id, dst, value) in branches {
+    for (id, (dst, value)) in branches {
         work.charge(1)?;
         let block = &mut function.blocks[id.index()];
         block.instructions[0] = Instruction::LoadConst {

@@ -109,3 +109,34 @@ pub fn conversion_case(fail: bool) -> i32 {
     };
     100 * conversions + code
 }
+
+fn classify(state: Option<Option<bool>>) -> i32 {
+    match state {
+        Some(Some(false)) => 1,
+        Some(Some(true)) => 2,
+        Some(None) => 3,
+        None => 4,
+    }
+}
+
+fn advance(alias: Player) -> bool {
+    alias.hp += 1;
+    false
+}
+
+fn read_after_guard(input: Option<Player>, alias: Player) -> i32 {
+    match input {
+        Some(Player { hp: 0 }) if advance(alias) => -1,
+        Some(Player { hp: 0 }) => -2,
+        Some(player) => player.hp,
+        None => -3,
+    }
+}
+
+pub fn ordered() -> i32 {
+    val alias = Player { hp: 0 };
+    val changed = read_after_guard(Some(alias), alias);
+    changed * 10000 + classify(Some(Some(false))) * 1000 + classify(Some(Some(true))) * 100 +
+        classify(Some(None)) * 10 +
+        classify(None)
+}

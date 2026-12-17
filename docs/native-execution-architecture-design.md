@@ -6606,7 +6606,9 @@ concurrent builds or tracing. Keep historical Windows results separate.
    removes all 7,500 nested wrappers and 28,750 optional comparison
    results in the two source-free probes. Sharing the ARM64 storage
    codec corrected the initial VM regression. VM took .741 and .912
-   of baseline. Resolve repeated match decisions next.
+   of baseline. [Shared pattern decisions](value-layout-design.md#vl4-shared-pattern-decisions-2026-12-17)
+   removed repeated checks before Compact. The nested scan is still
+   1.326× matched CLIF. Resolve the immediate round trip at its join.
    Continue with persistent groups, then
    retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).

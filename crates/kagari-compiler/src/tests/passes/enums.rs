@@ -58,6 +58,18 @@ fn enum_reconstruction_requires_the_same_projected_value_and_application() {
         assert_eq!(mir, emitted, "{name}");
         mir
     };
+    let (_, decisions) = compiled_body(&module, &verified, "classify");
+    for (opcode, count) in [
+        (Opcode::GetEnumPayloadRef, 1),
+        (Opcode::GetEnumPayloadScalar, 1),
+        (Opcode::TestEnumVariant, 2),
+    ] {
+        assert_eq!(
+            decisions.iter().filter(|op| op.opcode == opcode).count(),
+            count,
+            "{opcode:?}"
+        );
+    }
     let keep = constructors("keep");
     assert_eq!(constructors("replace"), 1);
     assert_eq!(constructors("across_call"), 1);
@@ -98,6 +110,8 @@ fn enum_reconstruction_requires_the_same_projected_value_and_application() {
         "player.hp += 1;"
     );
 
+    let ordered = linked.bind::<(), i32>("ordered").unwrap();
+    assert_eq!(actor.call_with_cancel(ordered, (), &cancel).unwrap(), 11234);
     let nested = linked.bind::<(bool,), i32>("nested_case").unwrap();
     assert_eq!(
         actor.call_with_cancel(nested, (false,), &cancel).unwrap(),

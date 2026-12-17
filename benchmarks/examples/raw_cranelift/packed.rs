@@ -76,7 +76,7 @@ pub(super) fn define<const LATCH: bool>(module: &mut impl Module, storage: Stora
     let (decrement, read, sum) = match storage {
         Storage::Vacant => (41, 46, 59),
         Storage::Initialized => (37, 40, 52),
-        Storage::Nested => (50, 53, 100),
+        Storage::Nested => (50, 53, 72),
     };
     define_control(
         module,

@@ -16,7 +16,7 @@ use kagari_mir::{
     ids::BlockId,
     instruction::{Constant, Instruction, MirValue, Terminator},
 };
-use kagari_sema::types::TyExt;
+use kagari_sema::{typeck::scalar::ScalarValue, types::TyExt};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -29,78 +29,215 @@ pub(in crate::source::lower) struct PatternBinding {
     value: MirValue,
 }
 
+enum Step {
+    Single,
+    Bool(bool),
+    Variant {
+        count: usize,
+        declaration: DefinitionId,
+        index: usize,
+    },
+}
+
+impl Step {
+    fn len(&self) -> usize {
+        match self {
+            Self::Single => 1,
+            Self::Bool(_) => 2,
+            Self::Variant { count, .. } => *count,
+        }
+    }
+}
+
 impl FunctionLowerer<'_, '_> {
     pub(super) fn lower_match(
         &mut self,
         scrutinee: ExprId,
-        arms: Vec<CheckedMatchArm>,
+        mut arms: Vec<CheckedMatchArm>,
         demand: &mut Demand<'_>,
     ) -> Lowered<Option<MirValue>> {
         let Normal(scrutinee_temp) = self.lower_expr(scrutinee)? else {
             return Ok(Diverged);
         };
         let mut join = Join::Unreached;
-        let fail_block = self.new_block();
-        let mut decision_block = self.current_block;
-        let scrutinee_ty = self
+        let fail = self.new_block();
+        let ty = self
             .expression_type(scrutinee)
             .ok_or(MirLoweringError::MissingExprType(scrutinee))?;
-
-        for arm in arms {
-            let outer_scope = self.current_scope;
-            let next_decision = self.new_block();
-
-            self.switch_to_block(decision_block);
-            let mut bindings = Vec::new();
-            let Normal(()) = self.lower_pattern_decision(
-                arm.pattern,
-                scrutinee_temp,
-                &scrutinee_ty,
-                Some(next_decision),
-                &mut bindings,
-            )?
-            else {
-                decision_block = next_decision;
-                continue;
-            };
-            let arm_block = self.new_block();
-            self.set_terminator(Terminator::Jump(arm_block));
-            self.switch_to_block(arm_block);
-            self.publish_pattern_bindings(bindings)?;
-            if let Some(guard) = arm.guard {
-                let mut success = None;
-                let _ = self.lower_into(
-                    guard,
-                    &mut Demand::Condition {
-                        on_true: &mut success,
-                        on_false: &mut Some(next_decision),
-                    },
-                )?;
-                let Some(body_block) = success else {
-                    self.current_scope = outer_scope;
-                    decision_block = next_decision;
-                    continue;
-                };
-                self.switch_to_block(body_block);
-            }
-            let expr = arm.value.ok_or(MirLoweringError::MissingBinding(
-                "reachable match arm value",
-            ))?;
-            let output = self.lower_into(expr, demand)?;
-            self.join_arm(&mut join, demand, output)?;
-
-            self.current_scope = outer_scope;
-
-            decision_block = next_decision;
-        }
-
-        self.switch_to_block(decision_block);
-        self.set_terminator(Terminator::Jump(fail_block));
-
-        self.switch_to_block(fail_block);
+        self.match_rows(&mut arms, scrutinee_temp, &ty, fail, &mut join, demand)?;
+        self.switch_to_block(fail);
         self.set_terminator(Terminator::Unreachable);
-
         Ok(self.finish_join(join))
+    }
+
+    // A failed tag skips every adjacent candidate requiring that tag.
+    // Keep the successful edge separate so a failed child or guard can
+    // continue inside the group without testing the same prefix again.
+    fn match_rows(
+        &mut self,
+        mut rows: &mut [CheckedMatchArm],
+        value: MirValue,
+        ty: &Ty,
+        fail: BlockId,
+        join: &mut Join,
+        demand: &mut Demand<'_>,
+    ) -> Result<(), MirLoweringError> {
+        if rows.is_empty() {
+            self.set_terminator(Terminator::Jump(fail));
+            return Ok(());
+        }
+        loop {
+            self.planner.check()?;
+            let step = self.match_step(rows)?;
+            let (group, rest) = rows.split_at_mut(step.len());
+            let next = if rest.is_empty() {
+                fail
+            } else {
+                self.new_block()
+            };
+            match step {
+                Step::Variant {
+                    declaration, index, ..
+                } => {
+                    if let Normal((slot, payload)) =
+                        self.enter_variant(&declaration, value, ty, next)?
+                        && let Normal(field) = self.read_enum_field(ty, value, slot, index)?
+                    {
+                        let field_ty = payload.get(index).ok_or(
+                            MirLoweringError::MissingBinding("checked variant pattern slot"),
+                        )?;
+                        for arm in group.iter_mut() {
+                            let CheckedPatternKind::Variant { fields, .. } =
+                                &self.source_body().patterns[&arm.pattern].kind
+                            else {
+                                unreachable!("grouped checked variant");
+                            };
+                            arm.pattern = fields[0].1;
+                        }
+                        self.match_rows(group, field, field_ty, next, join, demand)?;
+                    }
+                }
+                Step::Bool(positive) => {
+                    let yes = self.new_block();
+                    let no = self.new_block();
+                    self.set_terminator(Terminator::Branch {
+                        cond: value,
+                        then_block: yes,
+                        else_block: no,
+                    });
+                    let blocks = if positive { [yes, no] } else { [no, yes] };
+                    for (arm, block) in group.iter().zip(blocks) {
+                        self.switch_to_block(block);
+                        self.match_arm(arm, Vec::new(), next, join, demand)?;
+                    }
+                }
+                Step::Single => {
+                    let arm = &group[0];
+                    let mut bindings = Vec::new();
+                    if let Normal(()) = self.lower_pattern_decision(
+                        arm.pattern,
+                        value,
+                        ty,
+                        Some(next),
+                        &mut bindings,
+                    )? {
+                        let arm_block = self.new_block();
+                        self.set_terminator(Terminator::Jump(arm_block));
+                        self.switch_to_block(arm_block);
+                        self.match_arm(arm, bindings, next, join, demand)?;
+                    }
+                }
+            }
+            if rest.is_empty() {
+                return Ok(());
+            }
+            self.switch_to_block(next);
+            rows = rest;
+        }
+    }
+
+    // Consume a contiguous prefix only. A variant's own payload is immutable,
+    // but a failed guard can change a struct reached through that payload.
+    // Keep such reads and every binding in the original candidate.
+    fn match_step(&self, rows: &[CheckedMatchArm]) -> Result<Step, MirLoweringError> {
+        let [first, second, ..] = rows else {
+            return Ok(Step::Single);
+        };
+        let patterns = &self.source_body().patterns;
+        match &patterns[&first.pattern].kind {
+            CheckedPatternKind::Constant(ScalarValue::Bool(a))
+                if first.guard.is_none()
+                    && matches!(patterns[&second.pattern].kind,
+                    CheckedPatternKind::Constant(ScalarValue::Bool(b)) if b != *a) =>
+            {
+                Ok(Step::Bool(*a))
+            }
+            CheckedPatternKind::Variant {
+                declaration,
+                fields,
+            } => {
+                let [(index, child)] = fields.as_slice() else {
+                    return Ok(Step::Single);
+                };
+                if !self.pattern_requires_value(*child) {
+                    return Ok(Step::Single);
+                }
+                let mut count = 1;
+                for row in &rows[1..] {
+                    self.planner.check()?;
+                    if !matches!(&patterns[&row.pattern].kind,
+                        CheckedPatternKind::Variant { declaration: other, fields }
+                        if declaration == other && matches!(fields.as_slice(), [(i, _)] if i == index))
+                    {
+                        break;
+                    }
+                    count += 1;
+                }
+                if count == 1 {
+                    return Ok(Step::Single);
+                }
+                Ok(Step::Variant {
+                    count,
+                    declaration: declaration.clone(),
+                    index: *index,
+                })
+            }
+            _ => Ok(Step::Single),
+        }
+    }
+
+    fn match_arm(
+        &mut self,
+        arm: &CheckedMatchArm,
+        bindings: Vec<PatternBinding>,
+        next: BlockId,
+        join: &mut Join,
+        demand: &mut Demand<'_>,
+    ) -> Result<(), MirLoweringError> {
+        let outer_scope = self.current_scope;
+        self.publish_pattern_bindings(bindings)?;
+        if let Some(guard) = arm.guard {
+            let mut success = None;
+            let _ = self.lower_into(
+                guard,
+                &mut Demand::Condition {
+                    on_true: &mut success,
+                    on_false: &mut Some(next),
+                },
+            )?;
+            let Some(body_block) = success else {
+                self.current_scope = outer_scope;
+                return Ok(());
+            };
+            self.switch_to_block(body_block);
+        }
+        let expr = arm.value.ok_or(MirLoweringError::MissingBinding(
+            "reachable match arm value",
+        ))?;
+        let output = self.lower_into(expr, demand)?;
+        self.join_arm(join, demand, output)?;
+        self.current_scope = outer_scope;
+        Ok(())
     }
 
     pub(in crate::source::lower) fn lower_pattern_decision(
@@ -490,10 +627,40 @@ impl FunctionLowerer<'_, '_> {
         fail: BlockId,
         bindings: &mut Vec<PatternBinding>,
     ) -> Lowered<()> {
+        let Normal((slot, payload)) = self.enter_variant(&declaration, value, expected, fail)?
+        else {
+            return Ok(Diverged);
+        };
+        for (index, field) in fields {
+            let ty = payload.get(index).ok_or(MirLoweringError::MissingBinding(
+                "checked variant pattern slot",
+            ))?;
+            if !self.pattern_requires_value(field) {
+                continue;
+            }
+            let Normal(member) = self.read_enum_field(expected, value, slot, index)? else {
+                return Ok(Diverged);
+            };
+            let Normal(()) =
+                self.lower_pattern_decision(field, member, ty, Some(fail), bindings)?
+            else {
+                return Ok(Diverged);
+            };
+        }
+        Ok(Normal(()))
+    }
+
+    fn enter_variant(
+        &mut self,
+        declaration: &DefinitionId,
+        value: MirValue,
+        expected: &Ty,
+        fail: BlockId,
+    ) -> Lowered<(usize, Vec<Ty>)> {
         let signature = self
             .planner
             .catalog
-            .variant(&declaration)
+            .variant(declaration)
             .ok_or(MirLoweringError::MissingBinding("enum variant signature"))?;
         let enumeration = self
             .planner
@@ -540,22 +707,6 @@ impl FunctionLowerer<'_, '_> {
                 return Ok(self.diverge());
             }
         }
-        for (index, field) in fields {
-            let ty = payload.get(index).ok_or(MirLoweringError::MissingBinding(
-                "checked variant pattern slot",
-            ))?;
-            if !self.pattern_requires_value(field) {
-                continue;
-            }
-            let Normal(member) = self.read_enum_field(expected, value, slot, index)? else {
-                return Ok(Diverged);
-            };
-            let Normal(()) =
-                self.lower_pattern_decision(field, member, ty, Some(fail), bindings)?
-            else {
-                return Ok(Diverged);
-            };
-        }
-        Ok(Normal(()))
+        Ok(Normal((slot, payload)))
     }
 }

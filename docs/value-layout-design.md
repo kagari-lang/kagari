@@ -1636,6 +1636,64 @@ existing history checks for the unchanged lease boundary. The 32-bit
 fallback, full CI matrix and wide persistent groups remain outside
 this evidence.
 
+#### VL4. Shared pattern decisions (2026-12-17)
+
+**First loss.** In `Some(Some(false))`, a false outer test rules
+out all remaining Some patterns. A false inner bool test only rules
+out this arm. The former lowering routed both to the next arm,
+so even optimized Compact read the outer payload three times.
+No backend can reliably infer which fact held before that join.
+
+[Rust 1.93 match lowering](https://github.com/rust-lang/rust/blob/1.93.0/compiler/rustc_mir_build/src/builder/matches/mod.rs#L2050-L2265)
+partitions candidates by a common test, stopping before a candidate
+would need duplication and continuing with a shared remainder.
+[Checked lowering](../crates/kagari-compiler/src/source/lower/expr/patterns.rs)
+uses this rule for adjacent rows selecting the same variant and
+single observed field. An already evaluated enum and its immediate
+field are stable. A mutable field behind a reference can change
+across a failed guard. Keep those reads, binding publication, guard
+effects and arm scopes separate. Preserve checked declaration and
+layout registration, including uninhabited fields. Two complementary
+bool literals need just one branch when the first is unguarded.
+Other decisions keep their ordinary order. No arm is duplicated or
+reordered. Scan each group at its own pattern depth and recurse only
+when removing a common constructor.
+
+[MIR forwarding](../crates/kagari-mir/src/passes/memory.rs) now
+uses already proved branch outcomes when counting predecessors of
+a later isolated variant test. In particular eliminating the inner
+None mismatch can expose the outer complement in the same traversal.
+Keep unknown and back edges. Only substitute a constant this way.
+Dominance and memory intersections still include all original edges.
+Proofs live only through that pass and edits still wait for CFG use
+to finish. No persistent metadata or extra interpreter preparation.
+
+**Evidence.** Same serial protocol and source as the nested screen,
+fresh stripped bytes for each compiler against 59aa09aff. The
+[compiler oracle](../crates/kagari-compiler/src/tests/passes/enums.rs)
+first failed on three reference projections. After grouping it still
+failed on three tags. Release Compact now has two tag tests and one
+projection per level, and the guard's one mutation remains visible
+to the next arm. All six focused compiler tests and fourteen memory
+tests passed. Bundled image check found no stale product. All 131
+call probes and four selected LLVM routes passed. No old KBC rewrite
+or LLVM expansion is required.
+
+| Workload | JIT relative | Summaries and regions off | VM relative | ARM64 text |
+| --- | --- | --- | --- | --- |
+| Nested flags | .706 | .691 | .791 | 568→496 B |
+| Catalog | .978 | .977 | .921 | 1,364→1,332 B |
+
+KBC 15,385→15,310 B, cold preparation .981, verification 13.30→13.41
+ms, VM link 2.40→2.37 ms, JIT compile 30.52→29.81 ms, peak RSS
+48.39→48.53 MiB. All search calls and heap counts were preserved.
+The remaining gap is measurable even with no expansion. Using
+`speed --niche --latch` with updated sum PC 72, fresh pairs took
+23.90 vs 18.02 µs (1.326×). The store joins three tagged immediates,
+then shifts twice and multiplies to recover a byte. The handwritten
+control uses the state directly. Investigate representation at the
+existing SSA join independently of any branch folding.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value
