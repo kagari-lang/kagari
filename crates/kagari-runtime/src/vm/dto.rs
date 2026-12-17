@@ -3,8 +3,11 @@
 use std::{fmt, sync::Arc};
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::verify::layout::{EnumStorage, field_position};
-use kagari_exec::abi::representation::SlotBank;
+use kagari_bytecode::verify::layout::{EnumStorage, StoredField, field_position, stored_field};
+use kagari_exec::{
+    abi::representation::SlotBank,
+    layout::{storage::PackedEnums, transport::GroupLayout},
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -128,8 +131,7 @@ pub(crate) struct DtoLayout {
 
 struct DtoField {
     ty: Ty,
-    bank: SlotBank,
-    offset: usize,
+    storage: StoredField,
 }
 
 /// Named DTOs may have an admitted closed schema without a linked application.
@@ -171,6 +173,7 @@ impl DtoLayout {
         ty: Ty,
         tag: FieldTag,
         fields: impl ExactSizeIterator<Item = Ty>,
+        packed: &PackedEnums,
         cancel: &CancellationToken,
     ) -> Result<Self, Fault> {
         let mut counts = [0; 2];
@@ -180,8 +183,15 @@ impl DtoLayout {
             .map_err(|_| Fault::AllocationFailure)?;
         for ty in fields {
             check_execution_cancel(cancel)?;
-            let (bank, offset) = field_position(&mut counts, &ty);
-            layout.push(DtoField { ty, bank, offset });
+            // A DTO-only declaration uses the same physical positions even
+            // before a linked body first projects one of its fields.
+            let storage = if matches!(tag, FieldTag::Struct) {
+                stored_field(&mut counts, &ty, packed)
+            } else {
+                let (bank, offset) = field_position(&mut counts, &ty);
+                StoredField::Bank(bank, offset)
+            };
+            layout.push(DtoField { ty, storage });
         }
         Ok(Self {
             ty,
@@ -231,7 +241,7 @@ impl Execution<'_> {
         if receiver.ty() != &layout.ty {
             return Err(Fault::InvalidAggregateLayout);
         }
-        let slot = self.heap.root_slot(receiver.root())?;
+        let mut slot = self.heap.root_slot(receiver.root())?;
         self.check_parkable(&[slot], false)?;
         // SAFETY: the receiver owns an actor root. These lengths are read
         // without keeping any borrow across a root operation or a visitor.
@@ -278,12 +288,23 @@ impl Execution<'_> {
             .map_err(|_| Fault::AllocationFailure)?;
         for field in &layout.fields {
             self.check_cancel()?;
-            // SAFETY: the exact rooted nominal or tuple and count checks above,
-            // plus the verified layout, establish every field coordinate.
-            let value = unsafe { read_tail_element(self.heap, slot, field.bank, field.offset) }?
-                .ok_or(Fault::InvalidAggregateLayout)?;
-            // SAFETY: the receiver still roots any reference just read.
-            children.push(unsafe { self.dto_child(&field.ty, value) }?);
+            match field.storage {
+                StoredField::Bank(bank, offset) => {
+                    // SAFETY: the rooted type and count checks above establish
+                    // this coordinate and retain the child until registration.
+                    let value = unsafe { read_tail_element(self.heap, slot, bank, offset) }?
+                        .ok_or(Fault::InvalidAggregateLayout)?;
+                    children.push(unsafe { self.dto_child(&field.ty, value) }?);
+                }
+                StoredField::Wide { offset, layout } => {
+                    // SAFETY: the parent stays externally rooted and all earlier
+                    // children own independent roots across materialization.
+                    let child = unsafe { self.box_wide_field(slot, offset, layout) }?;
+                    // SAFETY: register this scalar leaf before any safepoint.
+                    children.push(unsafe { self.dto_child(&field.ty, Returned::Ref(child)) }?);
+                    slot = self.heap.root_slot(receiver.root())?;
+                }
+            }
         }
         Ok(children)
     }
@@ -340,9 +361,21 @@ impl Execution<'_> {
         for (field, value) in layout.fields.iter().zip(values) {
             self.check_cancel()?;
             value.check(&field.ty)?;
-            match value {
-                DtoValue::Ref(value, _) => refs.push(self.heap.root_slot(value.root())?),
-                DtoValue::Scalar { bits, .. } => scalars.push(*bits),
+            match (field.storage, value) {
+                (StoredField::Bank(SlotBank::Ref, _), DtoValue::Ref(value, _)) => {
+                    refs.push(self.heap.root_slot(value.root())?);
+                }
+                (StoredField::Bank(SlotBank::Scalar, _), DtoValue::Scalar { bits, .. }) => {
+                    scalars.push(*bits);
+                }
+                (StoredField::Wide { layout, .. }, DtoValue::Ref(value, _)) => {
+                    let slot = self.heap.root_slot(value.root())?;
+                    self.check_parkable(&[slot], false)?;
+                    self.reject_host_storage(&[slot])?;
+                    let words = self.split_group(GroupLayout::Enum(layout), slot)?;
+                    scalars.extend_from_slice(words.as_slice());
+                }
+                _ => return Err(Fault::InvalidAggregateLayout),
             }
         }
         let storage = layout.storage(lease)?;

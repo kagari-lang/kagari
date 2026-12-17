@@ -43,6 +43,7 @@ fn fixture(cancel: &CancellationToken) -> (Vm, DtoLayout) {
         [BuiltinType::Char, BuiltinType::String, BuiltinType::U64]
             .map(Ty::builtin)
             .into_iter(),
+        &image.image.code.packed_enums,
         cancel,
     )
     .unwrap();
@@ -221,16 +222,24 @@ fn recursive_dto_rejects_back_edges_without_rejecting_shared_children() {
     let image = link_core_fixture(product, &cancel).image;
     let mut vm = Vm::dedicated(image, RuntimeLimits::default());
     let option = binding::option(ty.clone());
+    let packed = &vm.active.code.packed_enums;
     let node = DtoLayout::new(
         ty.clone(),
         FieldTag::Struct,
         [option.clone(), option.clone()].into_iter(),
+        packed,
         &cancel,
     )
     .unwrap();
-    let some =
-        DtoLayout::new(option.clone(), FieldTag::Enum(0), [ty].into_iter(), &cancel).unwrap();
-    let none = DtoLayout::new(option, FieldTag::Enum(1), [].into_iter(), &cancel).unwrap();
+    let some = DtoLayout::new(
+        option.clone(),
+        FieldTag::Enum(0),
+        [ty].into_iter(),
+        packed,
+        &cancel,
+    )
+    .unwrap();
+    let none = DtoLayout::new(option, FieldTag::Enum(1), [].into_iter(), packed, &cancel).unwrap();
     for back_edge in [false, true] {
         let Value::Ref(root) = vm
             .run(make, &[Argument::Scalar(u64::from(back_edge))], &cancel)

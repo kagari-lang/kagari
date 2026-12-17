@@ -239,6 +239,7 @@ impl<'call> NativeCtx<'call, '_> {
             ty,
             FieldTag::Enum(ordinal),
             variant.payload.iter().cloned(),
+            &self.execution.native_lease().packed_enums,
             self.execution.cancel,
         )
     }

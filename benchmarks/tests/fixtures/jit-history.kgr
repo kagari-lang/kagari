@@ -1,0 +1,83 @@
+use core::option::{Option, Some, None};
+
+struct Sample {
+    var previous: Option<i64>,
+    val sensor: Sensor,
+    var next: Option<i64>,
+    val value: i32,
+}
+
+struct Sensor {
+    val bias: i32,
+}
+
+fn record(item: Sample, alias: Sample, i: i32) -> i32 {
+    item.previous = alias.next;
+    alias.next = Some((i + item.sensor.bias) as i64);
+    match item.previous {
+        Some(x) => x as i32,
+        None => -item.value,
+    }
+}
+
+pub fn history(n: i32) -> i32 {
+    val item = Sample { previous: None, sensor: Sensor { bias: 1 }, next: Some(0i64), value: 1 };
+    val alias = item;
+    var i = 0;
+    var sum = 0;
+    while i < n {
+        sum += record(item, alias, i);
+        i += 1;
+    }
+    sum
+}
+
+pub fn archive(n: i32) -> i32 {
+    val gauge = Sensor { bias: 1 };
+    val seed = Sample { previous: None, sensor: gauge, next: None, value: -1 };
+    val recent = [seed; 4];
+    var sum = 0;
+    var i = 0;
+    while i < n {
+        val slot = (i & 3) as u64;
+        recent[slot] = Sample {
+            previous: Some(i as i64), sensor: gauge, next: Some((i + 1) as i64), value: i,
+        };
+        val item = recent[slot];
+        val x = match item.previous {
+            Some(x) => x as i32,
+            None => -1,
+        };
+        val y = match item.next {
+            Some(y) => y as i32,
+            None => -1,
+        };
+        sum += item.value + (x + item.sensor.bias - y);
+        i += 1;
+    }
+    sum
+}
+
+pub fn cursor(n: i32) -> i32 {
+    val start = 18446744073709551615u64 - n as u64;
+    val steps = (start..=18446744073709551615u64).iter();
+    var sum = 0;
+    while true {
+        match steps.next() {
+            Some(tick) => {
+                sum += (tick - start) as i32;
+            },
+            None => {
+                break;
+            },
+        }
+    }
+    match steps.next() {
+        Some(_) => -1,
+        None => sum,
+    }
+}
+
+fn main() -> i32 {
+    history(10000)
+}

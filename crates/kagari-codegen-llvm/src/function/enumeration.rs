@@ -21,6 +21,7 @@ impl Function<'_> {
         cancel: &CancellationToken,
     ) -> Result<(), BackendCompileError> {
         match op {
+            EnumOp::Immediate { tag } => self.empty_variant(dst, tag),
             EnumOp::Construct { tag, payload } => {
                 self.construct_variant(pc, dst, tag, payload, cancel)
             }
@@ -83,6 +84,11 @@ impl Function<'_> {
         }
     }
 
+    fn empty_variant(&mut self, dst: u32, tag: u16) -> Result<(), BackendCompileError> {
+        let prefix = heap::INLINE | (usize::from(tag) << heap::TAG_SHIFT);
+        self.define_root(dst, &format!("inttoptr (i64 {prefix} to ptr)"))
+    }
+
     fn construct_variant(
         &mut self,
         pc: usize,
@@ -99,9 +105,7 @@ impl Function<'_> {
             EnumPayload::Empty if window => {
                 return self.window_effect(pc, CallArgs::default(), cancel);
             }
-            EnumPayload::Empty => {
-                return self.define_root(dst, &format!("inttoptr (i64 {prefix} to ptr)"));
-            }
+            EnumPayload::Empty => return self.empty_variant(dst, tag),
             EnumPayload::Scalar(scalars) => {
                 let &[id] = self.arguments(scalars)? else {
                     return Err(invalid("expected one scalar enum payload"));

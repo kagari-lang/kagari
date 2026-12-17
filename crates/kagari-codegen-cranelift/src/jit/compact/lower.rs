@@ -1061,8 +1061,10 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn return_value(&mut self, pc: usize, slot: JitSlot) -> Result<(), BackendCompileError> {
-        self.publish_roots(pc)?;
         self.flow.check_group(slot, self.flow.body.group_result)?;
+        if let JitSlot::Root(id) | JitSlot::Group(_, Some(id)) = slot {
+            self.publish_result(self.flow.root(id)?)?;
+        }
         if let JitSlot::Group(ids, _) = slot {
             let out = self
                 .group_out

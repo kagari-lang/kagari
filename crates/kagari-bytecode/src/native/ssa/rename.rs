@@ -170,7 +170,7 @@ pub(super) fn instruction(op: &mut JitInstruction, names: &mut impl Rename) {
                 names.read(payload);
                 names.write(dst);
             }
-            EnumOp::Construct { .. } => names.write_root(dst),
+            EnumOp::Immediate { .. } | EnumOp::Construct { .. } => names.write_root(dst),
             EnumOp::Direct { receiver } | EnumOp::Nested { receiver, .. } => {
                 names.root(receiver);
                 names.write_root(dst);

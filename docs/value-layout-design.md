@@ -2507,6 +2507,124 @@ The 162 work routes plus the separate saturated forwarding probe passed,
 as did projection, six heap and lifetime cases, nine JIT cases, three
 LLVM bank cases and local gates. CI matrices remain outstanding.
 
+#### VL4. Full-width fields and managed returns (2026-12-17)
+
+In [history](../benchmarks/tests/fixtures/jit-history.kgr), two parameters
+can alias one Sample. Assigning `item.previous = alias.next` must snapshot
+both words before the following write. The old tail kept references to
+immutable boxes. Every new timestamp allocated another object even when
+its enclosing Sample lived for the entire loop. A first local-only probe
+lost the object in MIR, so the control passes both aliases to a real call.
+
+**Ownership.** Go 1.25.0 [calcStructOffset and CalcStructSize](https://github.com/golang/go/blob/go1.25.0/src/cmd/compile/internal/types/size.go#L151-L180)
+derive locations from the aligned size of each declared field and compute
+the pointer-bearing extent. Go's ordinary byte offsets and target ABI
+cannot describe Kagari's split GC banks. Here the existing verified
+single-integer array recipe establishes that a field is a tag and one
+i64/u64, even when the consumer has no enum operations of its own.
+[StoredField](../crates/kagari-bytecode/src/verify/layout.rs) advances
+two scalar words, including the inactive zero, or one ordinary bank slot.
+The receiver keeps identity and an epoch. Its compressed root prefix
+alone contributes edges. Reflection and DTOs count hidden fields too.
+The layout contract compares application and physical positions across
+publication. Existing 32-bit fallback, declared access, active-tag and
+ownership checks remain. No persisted hints or version changes.
+
+- [Snapshot assignment](../crates/kagari-bytecode/src/verify/groups/windows.rs)
+  verifies a complete adjacent permutation, then moves the destinations
+  of retained references and ordinary scalar stages around the new
+  pairs. Evaluation order is unchanged. Missing evidence, budget
+  exhaustion or a managed lifetime keeps the logical inputs. Runtime
+  then converts a rooted snapshot into two temporary tails on construction.
+  Those costs remain for managed construction. Direct construction uses
+  the existing allocation route. A mapped logical window cannot supply
+  the physical fast constructor or a forwarded getter.
+- Field operations reuse complete group transfers in the interpreter,
+  CLIF and LLVM. A failed second expression cannot undo the first store.
+  Mixed fields are bounded by the existing 4,096 member admission limit.
+  Expanding two absent fields increases a Sample from 48 to 64 bytes.
+  Two distinct present values previously needed 80 bytes including
+  wrappers. Sharing the same old box can erase that byte advantage.
+  No density prediction or per-object representation choice.
+- The first field implementation still made 10,003 Runtime reads in
+  Core RangeCursor. The `?` failure returned the original value, which
+  tied the *successful* field read to a managed result. On a unique
+  edge from an exact variant test into a bare return of that same home,
+  [group discovery](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+  can return the proved empty immediate. The complement requires exactly
+  two variants. Other returns and all conversions retain their ABI.
+  An initial run failed at Core next PC 84. The result was newly defined
+  there, so pre-instruction liveness omitted its destination. As in LLVM,
+  CLIF now publishes the [result home](../crates/kagari-codegen-cranelift/src/jit/compact/lower/roots.rs)
+  explicitly. Runtime validates both PC and empty tag. Safepoints keep
+  the original root protocol. Neither spelling nor Core identity is a
+  condition of the proof.
+
+**Evidence.** Compare 7fad009c2 with this change on identical stripped
+KBC via `jit-calls compile` and `jit-calls PATH NAME 10000 TOTAL`.
+M1 Max, macOS 26.6.2 arm64, rustc 1.100.0, CLIF 0.137.1, release
+jit-call-controls, default parallelism, warm files, serial AB BA BA AB,
+six warmups and eleven samples per process. Off disables summaries
+and regions together. Separate jit-dump workers count actual operations.
+The table gives paired process median ratios and their range.
+
+| Work at 10,000 | Objects before → after | JIT | Off | Interpreter |
+| --- | --- | --- | --- | --- |
+| Aliased history, 49,995,000 | 10,003 → 2 | .135 (.133–.143) | .180 (.176–.189) | .831 (.828–.837) |
+| Four-slot archive, 49,995,000 | 30,003 → 10,003 | .616 (.602–.618) | same constructor work | .655 (.652–.659) |
+| Core cursor through u64::MAX, 50,005,000 | 20,007 → 10,006 | .971 (.962–.991) | .972 (.970–.985) | .916 (.895–1.027) |
+
+The [hand CLIF](../benchmarks/examples/raw_cranelift/history.rs)
+keeps two possible aliases, checked addition, negative fallback,
+accumulation and committed writes. Stack storage excludes GC and
+Runtime fault reporting. Across three levels and both loop forms,
+`speed --history --latch` was fastest. Its four medians were
+13.22/13.21/13.21/13.25 µs against 13.13/12.68/13.13/12.78 µs with
+10,000 surviving private calls (.979, .960–.994). Normal expansion
+removed every transfer and took 9.49–9.67 µs. At 4 KiB the JIT ratios
+were .124/.713/.973 and archive/cursor VM .656/.917. Default archive
+pays 640,128 bytes instead of 800,112, including every actual Sample.
+The same KBC's JIT text fell from 16,416 to 14,780 bytes. History
+planning rose from 52 to 61 µs, backend time fell 8.76→8.14 ms,
+verification 6.89→6.92 ms, total link 10.44→9.84 ms, RSS 46.44→47.20
+MiB, median process maximum 71.58→9.75 µs. VM link 1.56→1.56 ms.
+Separate fresh compilation .9966–1.0664, median ratio 1.006.
+The independent jit-fields run and mixed unexpanded return controls
+took 1.001 each in JIT, .946 and .890 in VM. Timings precede splitting
+the immediate from the consuming opcode and reusing verified window
+bases. Final counters rechecked both modes.
+
+At 1,000 and 10,000 under 4 KiB the history objects stay at two,
+the archive adds 9,000 physical samples and the cursor adds 9,000
+external results. Over 10,000 archive writes, collections fell 217→169,
+VM roots visited 1,953→1,521, traced slots 3,472→1,352 and post-GC
+requested bytes 416→320. **Retained pages grew** from 8 to 12 KiB
+(16 KiB peak). The seed, array and larger objects occupy different
+page classes. Include this pressure case in the P2 allocation review.
+Cursor collections fell 80→40, roots 640→320 and retained 12→8 KiB.
+
+**Validation.** Host DTO round trips, reflection across mutations,
+retained managed and grouped callers, cancellation builds, exact
+return homes, four LLVM field/capture routes, the wide array and offline
+constructor checks passed locally. A synthetic empty result must never
+replay a consuming constructor at a Return PC. The linked
+[timer](../benchmarks/tests/fixtures/llvm/timer.kgr) checks it with
+a nonempty window on the other edge. Projecting the timer without
+binding also exposed the existing unsupported boxed tag in LLVM.
+Keep it separate from the offline effects fixture, which still uses
+strict rejection and passes. The actual-JIT controls passed 168 routes
+and the changed projections were resampled after that distinction.
+Structure, format, workspace Clippy and diff checks passed. Full matrix
+and 32-bit runs remain CI work.
+
+The cursor **misses** the boxed-path time gate. It still crosses
+Runtime 10,003 times at CallInterface and boxes 10,001 successful
+returns. Making field reads faster cannot cure that cost. Keep this
+control for the surviving interface and result transport review.
+At tenfold scale only the true owner count, physical field bytes and
+remaining boundary conversions should grow. Keep one declared storage
+rule and one complete-window proof, independent of the number of targets.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

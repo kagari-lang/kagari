@@ -558,6 +558,7 @@ fn allocation(
             NativeTail::Closure(BodyIndex::from_wire(wire), target.closure_tag)
         }
         ConstructorKind::Closure(_)
+        | ConstructorKind::MappedStruct
         | ConstructorKind::Named
         | ConstructorKind::ScalarArray
         | ConstructorKind::Tuple => {

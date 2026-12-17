@@ -418,7 +418,11 @@ impl JitInstruction {
             // Boxed construction has a separate allocation operation.
             // Only payload extraction can miss on the actual variant.
             Self::Enum {
-                operation: EnumOp::Construct { .. } | EnumOp::Tag { .. } | EnumOp::PairTag { .. },
+                operation:
+                    EnumOp::Immediate { .. }
+                    | EnumOp::Construct { .. }
+                    | EnumOp::Tag { .. }
+                    | EnumOp::PairTag { .. },
                 ..
             }
             | Self::CopyRoot { .. }
@@ -490,6 +494,8 @@ pub struct Constructor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConstructorKind {
     Struct,
+    /// Runtime must convert the logical window to physical field storage.
+    MappedStruct,
     Variant(u16),
     /// Named values select the active implementation when invoked.
     Named,
@@ -778,12 +784,24 @@ impl FieldLayout {
     /// Variant receivers still need the active discriminator check.
     pub fn word(self, transfer: Transfer) -> Option<i32> {
         if let Transfer::ReadGroup(words) | Transfer::WriteGroup(words) = transfer {
-            return (self.shape == FieldShape::Cell
-                && self.refs == 0
-                && self.ordinal == 0
-                && words.width() >= 2
-                && words.width() == usize::from(self.scalars))
-            .then_some(0);
+            return match self.shape {
+                FieldShape::Cell
+                    if self.refs == 0
+                        && self.ordinal == 0
+                        && words.width() >= 2
+                        && words.width() == usize::from(self.scalars) =>
+                {
+                    Some(0)
+                }
+                FieldShape::Struct { mutable }
+                    if (mutable || matches!(transfer, Transfer::ReadGroup(_)))
+                        && words.width() == 2
+                        && usize::from(self.ordinal) + 2 <= usize::from(self.scalars) =>
+                {
+                    Some(i32::from(self.refs) + i32::from(self.ordinal))
+                }
+                _ => None,
+            };
         }
         let reference = transfer.is_root();
         let (start, count) = if reference {
@@ -842,6 +860,11 @@ pub enum EnumPayload {
 /// outgoing root bank. Projections leave the receiver live until commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnumOp {
+    /// A proved fieldless value. No construction or outgoing
+    /// window exists at this instruction, including on replay.
+    Immediate {
+        tag: u16,
+    },
     /// Inspect a scalar ordinal without loading managed storage.
     PairTag {
         /// Verification limits this ordinal to zero and one.

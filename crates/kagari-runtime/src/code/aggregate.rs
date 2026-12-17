@@ -2,6 +2,7 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, hash_map::Entry},
     slice,
+    sync::Arc,
 };
 
 use kagari_base::{
@@ -14,7 +15,7 @@ use kagari_base::{
 };
 use kagari_bytecode::{
     program::CompactModule,
-    verify::layout::{EnumPlan, EnumStorage, ModuleLayout, TailPlan},
+    verify::layout::{EnumPlan, EnumStorage, ModuleLayout, StoredField, StructStorage, TailPlan},
     word::{AggregateMember, CompactOp, Opcode, Operands, read::PreparedInstruction},
 };
 use kagari_exec::{
@@ -22,7 +23,7 @@ use kagari_exec::{
     exec_types::named::correspondence::normalization::{
         DefinitionNormalization, NormalizeDefinitions,
     },
-    layout::{EnumVariantLayout, StructFieldLayout, storage::PackedEnum},
+    layout::{EnumVariantLayout, StructFieldLayout, storage::PackedEnum, transport::WideEnum},
 };
 use kagari_types::{
     language::binding,
@@ -34,8 +35,13 @@ use crate::native::binding::NativeLinkFault;
 
 use super::{LinkError, poll, reload::ReloadPlan};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum AggregateSite {
+    Mapped(Arc<StructStorage>),
+    WideField {
+        offset: usize,
+        layout: WideEnum,
+    },
     RangeBound {
         kind: RangeKind,
         inline: bool,
@@ -92,7 +98,7 @@ pub(crate) fn field_operand(instruction: &PreparedInstruction) -> (u16, usize) {
 impl AggregateSite {
     pub(super) fn prepare(self, sites: &mut Vec<Self>) -> CompactOp {
         if let Self::Field { tag, offset, .. } = self {
-            // Bank-local offsets cannot exceed the verified u16 field ordinal.
+            // Even two words per declared struct field fit the u16 lane.
             // The opcode already distinguishes the bank and nominal/tuple kind.
             let offset = u16::try_from(offset).expect("verified field position");
             let expected = match tag {
@@ -195,7 +201,7 @@ struct LayoutKey {
 
 #[derive(Debug, PartialEq, Eq)]
 enum LayoutContract {
-    Struct(Vec<StructFieldLayout>),
+    Struct(Vec<StructFieldLayout>, Option<Arc<StructStorage>>),
     Enum(EnumContract),
 }
 
@@ -223,7 +229,7 @@ impl DefinitionReferences for AggregateContracts {
             visit(&key.declaration)?;
             key.arguments.visit_definition_ids(visit, cancel)?;
             match layout {
-                LayoutContract::Struct(fields) => fields.visit_definition_ids(visit, cancel)?,
+                LayoutContract::Struct(fields, _) => fields.visit_definition_ids(visit, cancel)?,
                 LayoutContract::Enum(layout) => {
                     layout.variants.visit_definition_ids(visit, cancel)?
                 }
@@ -251,7 +257,9 @@ impl NormalizeDefinitions for LayoutContract {
         mapper: &mut DefinitionNormalization<'_>,
     ) -> Result<Self, DefinitionReferenceError> {
         Ok(match self {
-            Self::Struct(fields) => Self::Struct(fields.normalize_definitions(mapper)?),
+            Self::Struct(fields, storage) => {
+                Self::Struct(fields.normalize_definitions(mapper)?, storage.clone())
+            }
             Self::Enum(layout) => Self::Enum(EnumContract {
                 variants: layout.variants.normalize_definitions(mapper)?,
                 storage: layout.storage,
@@ -268,10 +276,10 @@ impl AggregateContracts {
         cancel: &CancellationToken,
     ) -> Result<ModuleAggregates, LinkError> {
         let ModuleLayout { structures, enums } = plans;
-        for layout in &module.structures {
+        for (layout, plan) in module.structures.iter().zip(&structures) {
             poll(cancel)?;
             self.insert(&layout.declaration, &layout.arguments, || {
-                LayoutContract::Struct(layout.fields.clone())
+                LayoutContract::Struct(layout.fields.clone(), plan.storage.clone())
             });
         }
         for (layout, plan) in module.enumerations.iter().zip(&enums) {
@@ -308,7 +316,7 @@ impl AggregateContracts {
             declaration: application.declaration.clone(),
             arguments: application.arguments.clone(),
         })? {
-            LayoutContract::Struct(fields) => Some(fields),
+            LayoutContract::Struct(fields, _) => Some(fields),
             LayoutContract::Enum(_) => None,
         }
     }
@@ -546,13 +554,16 @@ impl ModuleAggregates {
         }
     }
 
-    pub(super) fn site(&self, operands: Operands) -> Option<AggregateSite> {
+    pub(super) fn site(&self, operands: Operands, physical: bool) -> Option<AggregateSite> {
         let site = match operands {
             Operands::Construct {
                 layout, variant, ..
             } => {
                 let index = layout as usize;
                 match variant {
+                    None if !physical && let Some(storage) = &self.structures[index].storage => {
+                        AggregateSite::Mapped(Arc::clone(storage))
+                    }
                     None => AggregateSite::Construct {
                         tag: 0,
                         counts: self.structures[index].counts,
@@ -656,6 +667,11 @@ impl TupleSites {
 }
 
 fn field_site(tail: &TailPlan, field: u32, tag: FieldTag) -> AggregateSite {
+    if let Some(storage) = &tail.storage
+        && let StoredField::Wide { offset, layout } = storage.fields[field as usize]
+    {
+        return AggregateSite::WideField { offset, layout };
+    }
     let (bank, offset) = tail.field(field).expect("verified field");
     AggregateSite::Field { tag, bank, offset }
 }

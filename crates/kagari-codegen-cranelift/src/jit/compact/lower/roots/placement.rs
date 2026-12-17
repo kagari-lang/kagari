@@ -1,5 +1,5 @@
 //! Estimate shadow-bank traffic after installation. This only chooses
-//! homes. All exits still publish and refresh using the original live map.
+//! homes. Calls still synchronize live roots and returns publish the result home.
 
 use super::{BodyLowering, check_cancel};
 use crate::jit::compact::lower::Expansion;

@@ -160,11 +160,21 @@ impl FrameLayout {
         // indices, including nonzero bases in the outgoing root window.
         let roots = |dst: u32, src: u32| dst | (src << 16);
         let (dispatch, lanes, payload) = match action {
+            Action::WideField { home, offset } => (
+                Dispatch::GroupField,
+                [record.a(), home, u32::from(offset)],
+                0,
+            ),
             Action::Cell { home, width } => {
                 debug_assert!(matches!(width, 2 | 3));
                 (Dispatch::GroupCell, [record.a(), home, u32::from(width)], 0)
             }
-            Action::Capture { base, keep_refs } => {
+            Action::RelocateStage { dst } => (
+                Dispatch::Word(record.opcode()),
+                [u32::from(dst), record.b(), 0],
+                0,
+            ),
+            Action::Window { base, keep_refs } => {
                 record.group_call(Some(base), None, keep_refs);
                 return;
             }
@@ -325,6 +335,9 @@ impl FrameLayout {
                     keep_refs,
                 );
                 return;
+            }
+            Action::ReturnEmpty { tag } => {
+                (Dispatch::ReturnEmpty, [record.a(), u32::from(tag), 0], 0)
             }
             Action::Return { src, root } => {
                 (Dispatch::ReturnGroup, [src, root.unwrap_or_default(), 0], 0)

@@ -342,6 +342,8 @@ pub enum Dispatch {
     /// Commit the complete scalar result starting at A and, when the
     /// signature has a reference component, its original home B.
     ReturnGroup,
+    /// Return the fieldless alternative B at the managed return slot A.
+    ReturnEmpty,
     /// Construct C in A, taking its active field from B when present.
     /// No path to this operation has a staged reference to retire.
     GroupMake,
@@ -373,6 +375,10 @@ pub enum Dispatch {
     GroupBuffer,
     /// Cell A owns C scalar words transferred from or to the window at B.
     GroupCell,
+    /// The linked site converts between a managed root and a physical pair.
+    WideField,
+    /// Struct A owns a scalar pair at offset C. B is its scalar home.
+    GroupField,
 }
 
 const _: () = assert!(size_of::<Dispatch>() == 1);
@@ -421,7 +427,10 @@ impl PreparedInstruction {
         match self.dispatch {
             Dispatch::Word(op) => op,
             Dispatch::GroupBuffer => Opcode::CallNative,
-            Dispatch::GroupArray | Dispatch::GroupCell => self.original_opcode(),
+            Dispatch::GroupArray
+            | Dispatch::GroupCell
+            | Dispatch::GroupField
+            | Dispatch::WideField => self.original_opcode(),
             Dispatch::GroupArrayGet => Opcode::ArrayGetRef,
             Dispatch::GroupArraySet => Opcode::ArraySetRef,
             Dispatch::InlineCall
@@ -429,6 +438,7 @@ impl PreparedInstruction {
             | Dispatch::SplitDirect
             | Dispatch::ManagedDirect => Opcode::CallDirect,
             Dispatch::ReuseScalarField => Opcode::GetStructFieldScalar,
+            Dispatch::ReturnEmpty => Opcode::ReturnRef,
             Dispatch::ReturnGroup => Opcode::ReturnScalar,
             Dispatch::GroupCopy | Dispatch::MixedCopy => Opcode::MoveScalar,
             Dispatch::GroupMake | Dispatch::MixedMake => Opcode::MakeEnum,

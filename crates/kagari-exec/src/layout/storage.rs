@@ -202,6 +202,11 @@ impl PackedEnums {
             .unwrap_or_else(|| ArrayStorage::plain(ArrayKind::for_element(element)))
     }
 
+    /// A single full-width integer payload with a declaration-stable tag.
+    pub fn wide(&self, ty: &Ty) -> Option<WideEnum> {
+        self.storage(ty)?.wide()
+    }
+
     /// Only immediate applications have a scalar interval usable by a parent.
     pub fn layout(&self, ty: &Ty) -> Option<PackedEnum> {
         self.storage(ty)?.packed()

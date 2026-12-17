@@ -286,6 +286,7 @@ impl Shape {
             ty.clone(),
             self.tag,
             self.fields.iter().cloned(),
+            &scope.lease.packed_enums,
             scope.execution.cancel,
         )?)
     }

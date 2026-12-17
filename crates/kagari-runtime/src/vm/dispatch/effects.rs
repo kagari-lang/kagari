@@ -216,6 +216,12 @@ impl Execution<'_> {
             }
             Opcode::MakeStruct | Opcode::MakeEnum | Opcode::MakeTuple => {
                 let slot = match body.aggregate_site(ext.bits()) {
+                    AggregateSite::Mapped(storage) => self.construct_mapped(
+                        frame,
+                        [instruction.a(), instruction.b()],
+                        body.epoch(),
+                        &storage,
+                    )?,
                     AggregateSite::DirectRef => {
                         let edge = self.scratch.refs[r(instruction.a())];
                         self.reject_host_storage(&[edge])?;
@@ -251,6 +257,26 @@ impl Execution<'_> {
                     _ => unreachable!("linked construction site"),
                 };
                 self.publish_tail(frame, instruction.c(), slot);
+            }
+            Opcode::GetStructFieldRef | Opcode::SetStructFieldRef
+                if instruction.dispatch == Dispatch::WideField =>
+            {
+                let AggregateSite::WideField { offset, layout } = body.aggregate_site(ext.bits())
+                else {
+                    return Err(Fault::InvalidAggregateLayout);
+                };
+                let receiver = self.scratch.refs[r(instruction.a())];
+                let field = r(instruction.b());
+                // SAFETY: verification proved the live owner and complete
+                // field type, and mutability on writes. This frame's input
+                // roots remain published if the reader needs a wrapper.
+                unsafe {
+                    if op == Opcode::GetStructFieldRef {
+                        self.scratch.refs[field] = self.box_wide_field(receiver, offset, layout)?;
+                    } else {
+                        self.store_wide_field(receiver, offset, layout, self.scratch.refs[field])?;
+                    }
+                }
             }
             Opcode::GetEnumPayloadRef if instruction.flags_c() != 0 => {
                 self.scratch

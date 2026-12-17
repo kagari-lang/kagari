@@ -40,9 +40,9 @@ use kagari_exec::{
     exec_types::GeneratedEntry,
     ids::FunctionRef,
     jit::{
-        CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, GroupResult, JitBlock,
-        JitBody, JitInstruction, JitSlot, JumpKind, NativeSsa, ScalarCondition, ScalarOperand,
-        ScalarTerminator, Selection,
+        CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp, GroupResult,
+        JitBlock, JitBody, JitInstruction, JitSlot, JumpKind, NativeSsa, ScalarCondition,
+        ScalarOperand, ScalarTerminator, Selection,
     },
     layout::transport::ScalarGroup,
     protocol_exec::hashing::ScalarHash,
@@ -351,7 +351,8 @@ impl Projection<'_> {
                 let action = self.groups.and_then(|plan| plan.action(index));
                 let group_result = match action {
                     Some(
-                        Action::Capture { .. }
+                        Action::RelocateStage { .. }
+                        | Action::Window { .. }
                         | Action::WideArray { .. }
                         | Action::WideLiteral { .. },
                     ) => None,
@@ -414,6 +415,9 @@ impl Projection<'_> {
                     }
                 };
                 let projection = match action {
+                    Some(Action::Window { .. }) => {
+                        self.managed.constructor(instruction, args, true)
+                    }
                     Some(Action::WideArray { home }) => {
                         Some(self.managed.wide_array(instruction, home))
                     }
@@ -452,6 +456,19 @@ impl Projection<'_> {
                 if let Some(binding) = binding {
                     instructions.push(binding);
                 }
+            }
+            if let Some(Action::ReturnEmpty { tag }) = self.groups.and_then(|plan| plan.action(end))
+            {
+                let Operands::A { a: dst } = self.code[end].operands else {
+                    unreachable!("verified return")
+                };
+                let mut empty = JitInstruction::Enum {
+                    pc: self.code[end].start_pc,
+                    dst,
+                    operation: EnumOp::Immediate { tag },
+                };
+                self.definitions.instruction(&mut empty);
+                instructions.push(empty);
             }
             let mut terminator = explicit.unwrap_or_else(|| ScalarTerminator::Jump {
                 target: starts.include(edges[0] as usize),
@@ -858,7 +875,8 @@ impl Projection<'_> {
             _ => {
                 if let Some(access) = self.managed.project(instruction, self.cancel)? {
                     access
-                } else if let Some(constructor) = self.managed.constructor(instruction, args) {
+                } else if let Some(constructor) = self.managed.constructor(instruction, args, false)
+                {
                     constructor
                 } else if frame_effect(instruction.opcode) {
                     effect(pc, operation)

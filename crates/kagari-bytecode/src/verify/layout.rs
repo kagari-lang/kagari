@@ -5,12 +5,17 @@ use kagari_base::cancellation::{CancellationToken, Cancelled};
 use kagari_exec::{
     abi::representation::{SlotBank, opaque_storage_reference},
     declarations::native::is_buffer_declaration,
-    layout::storage::{PackedEnum, PackedEnums},
+    layout::{
+        storage::{PackedEnum, PackedEnums},
+        transport::WideEnum,
+    },
 };
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
+
+use std::sync::Arc;
 
 use crate::program::CompactModule;
 
@@ -140,6 +145,35 @@ pub fn field_position(counts: &mut [usize; 2], ty: &Ty) -> (SlotBank, usize) {
     (bank, offset)
 }
 
+/// Physical coordinates of one struct field. A wide field has a tag
+/// and one full-width integer in adjacent scalar words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoredField {
+    Bank(SlotBank, usize),
+    Wide { offset: usize, layout: WideEnum },
+}
+
+/// Advance the physical cursors even for hidden or uninitialized fields.
+/// Only declaration evidence can select a persistent representation.
+pub fn stored_field(counts: &mut [usize; 2], ty: &Ty, packed: &PackedEnums) -> StoredField {
+    if let Some(layout) = packed.wide(ty) {
+        let offset = counts[1];
+        counts[1] += 2;
+        StoredField::Wide { offset, layout }
+    } else {
+        let (bank, offset) = field_position(counts, ty);
+        StoredField::Bank(bank, offset)
+    }
+}
+
+/// Shared by constructor sites and retained for reload comparison.
+/// Present only when a logical argument needs a different carrier.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StructStorage {
+    pub counts: [usize; 2],
+    pub fields: Box<[StoredField]>,
+}
+
 /// Dense bank ordinals in declaration order. Counts include both banks.
 #[derive(Debug)]
 pub struct TailPlan {
@@ -148,6 +182,7 @@ pub struct TailPlan {
     /// edge without inspecting Host handles. This says nothing about
     /// transitive edges, parking or closure capture.
     pub(crate) opaque_inputs: bool,
+    pub storage: Option<Arc<StructStorage>>,
     fields: Vec<(SlotBank, u32)>,
 }
 
@@ -171,10 +206,56 @@ impl TailPlan {
             counts,
             fields,
             opaque_inputs,
+            storage: None,
+        })
+    }
+
+    fn structure<'a>(
+        types: impl ExactSizeIterator<Item = &'a Ty> + Clone,
+        packed: &PackedEnums,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let mut mapped = false;
+        for ty in types.clone() {
+            cancel.check()?;
+            if packed.wide(ty).is_some() {
+                mapped = true;
+                break;
+            }
+        }
+        if !mapped {
+            return Self::new(types, cancel);
+        }
+        let mut counts = [0; 2];
+        let mut fields = Vec::with_capacity(types.len());
+        let mut opaque_inputs = true;
+        for ty in types {
+            cancel.check()?;
+            let field = stored_field(&mut counts, ty, packed);
+            if matches!(field, StoredField::Bank(SlotBank::Ref, _)) {
+                opaque_inputs &= opaque_storage_reference(ty);
+            }
+            fields.push(field);
+        }
+        let storage = Arc::new(StructStorage {
+            counts,
+            fields: fields.into_boxed_slice(),
+        });
+        Ok(Self {
+            counts,
+            opaque_inputs,
+            fields: Vec::new(),
+            storage: Some(storage),
         })
     }
 
     pub fn field(&self, ordinal: u32) -> Option<(SlotBank, usize)> {
+        if let Some(storage) = &self.storage {
+            return match storage.fields.get(ordinal as usize)? {
+                StoredField::Bank(bank, offset) => Some((*bank, *offset)),
+                StoredField::Wide { .. } => None,
+            };
+        }
         self.fields
             .get(ordinal as usize)
             .map(|&(bank, index)| (bank, index as usize))
@@ -223,8 +304,9 @@ impl ModuleLayout {
         let mut structures = Vec::with_capacity(module.structures.len());
         for layout in &module.structures {
             cancel.check()?;
-            structures.push(TailPlan::new(
+            structures.push(TailPlan::structure(
                 layout.fields.iter().map(|field| &field.ty),
+                packed,
                 cancel,
             )?);
         }

@@ -58,6 +58,11 @@ impl StorageSites {
         site: AggregateSite,
         sites: &mut Vec<AggregateSite>,
     ) -> CompactOp {
+        // Ordinary struct field operands are u16 offsets. Use the free
+        // high bit only until the prepared dispatch has been selected.
+        if matches!(site, AggregateSite::WideField { .. }) {
+            return CompactOp(site.prepare(sites).0 | NESTED);
+        }
         let AggregateSite::NestedEnum { tag, child } = site else {
             return site.prepare(sites);
         };
@@ -118,7 +123,7 @@ fn aggregate_site(
     index: u32,
 ) -> AggregateSite {
     if index & NESTED == 0 {
-        return aggregates[index as usize];
+        return aggregates[index as usize].clone();
     }
     let site = &storage[((index & !NESTED) - 1) as usize];
     AggregateSite::NestedEnum {
@@ -345,6 +350,17 @@ impl Projection {
                 frame.project_group(&mut record, action);
                 records.push(record);
                 continue;
+            }
+            if matches!(
+                op.opcode,
+                Opcode::GetStructFieldRef | Opcode::SetStructFieldRef
+            ) && record.extension().bits() & NESTED != 0
+            {
+                record.replace_action(
+                    Dispatch::WideField,
+                    [record.a(), record.b(), 0],
+                    record.extension().bits() & !NESTED,
+                );
             }
             StorageSite::bind(storage_sites, &mut record);
             if op.opcode == Opcode::MakeEnum {

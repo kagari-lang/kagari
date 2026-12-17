@@ -61,7 +61,7 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         label += f" limit={limit}"
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
-    replays = 0
+    outer_calls = 0
     wide_array = name in ("readings", "intervals")
     wide_buffer = name in ("buffered", "latency")
     if wide_array or wide_buffer or name in ("flags", "fixed", "niche", "plain", "seating"):
@@ -101,6 +101,21 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
                 or (name == "snapshots" and f",reserve={n}," not in warm)
                 or any(kind != op or int(count) >= n for kind, count in helpers)):
             raise SystemExit(f"{label} unexpected construction work\n{warm}")
+    if name == "history":
+        if "JIT_HEAP,objects=2,bytes=80," not in warm or "JIT_HELPER," in warm:
+            raise SystemExit(f"{label} expected the sample and its sensor only\n{warm}")
+    if name == "archive":
+        if (f"JIT_HEAP,objects={n + 3},bytes={64 * n + 128}," not in warm
+                or re.search(r"^JIT_HELPER,(?!MakeStruct,)", warm, re.MULTILINE)):
+            raise SystemExit(f"{label} unexpected per-sample carrier or transfer\n{warm}")
+    if name == "cursor":
+        # Includes MAX, exhausts the cursor and checks a second empty result.
+        # Each successful interface return still needs a managed carrier.
+        if (f"JIT_HEAP,objects={n + 6}," not in warm
+                or re.search(r"^JIT_HELPER,(Get|Set)StructField", warm, re.MULTILINE)):
+            raise SystemExit(f"{label} rematerialized the cursor field\n{warm}")
+        outer_calls = n + 3
+        expected_helpers = [f"JIT_HELPER,CallInterface,{outer_calls}"]
     if name in ("running", "gaps"):
         # One shared cell and one closure survive the entire loop.
         if ("JIT_HEAP,objects=2,bytes=48," not in warm
@@ -115,10 +130,10 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
             # replay the factory. Every retry must construct one closure.
             slow = re.search(r"^JIT_SITE,1,9,11,MakeClosure,(\d+)$", warm, re.MULTILINE)
             if slow:
-                replays = int(slow[1])
-                if not 0 < replays <= n or f"JIT_SITE,1,10,6,CallDirect,{replays}" not in warm.splitlines():
+                outer_calls = int(slow[1])
+                if not 0 < outer_calls <= n or f"JIT_SITE,1,10,6,CallDirect,{outer_calls}" not in warm.splitlines():
                     raise SystemExit(f"{label} inconsistent factory recovery\n{warm}")
-                expected_helpers = [f"JIT_HELPER,CallDirect,{replays}"]
+                expected_helpers = [f"JIT_HELPER,CallDirect,{outer_calls}"]
     if name == "catalog":
         # Each query visits the same ordered keys. Only the two arrays
         # survive as heap objects. Every comparison still enters its leaf.
@@ -129,13 +144,13 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         # PC 38). Every replay must reach offset's original MakeStruct.
         slow = re.search(r"^JIT_SITE,1,0,16,MakeStruct,(\d+)$", warm, re.MULTILINE)
         if slow:
-            replays = int(slow[1])
-            site = f"JIT_SITE,1,3,38,CallDirect,{replays}"
-            if not 0 < replays <= n // 4 or site not in warm.splitlines():
+            outer_calls = int(slow[1])
+            site = f"JIT_SITE,1,3,38,CallDirect,{outer_calls}"
+            if not 0 < outer_calls <= n // 4 or site not in warm.splitlines():
                 raise SystemExit(f"{label} inconsistent factory recovery\n{warm}")
-            expected_helpers = [f"JIT_HELPER,CallDirect,{replays}"]
+            expected_helpers = [f"JIT_HELPER,CallDirect,{outer_calls}"]
     if (result.returncode or not entries or call_helpers != expected_helpers
-            or int(entries[1]) != 1 + replays
+            or int(entries[1]) != 1 + outer_calls
             or f"OBSERVED,{1 + observed}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
     if name in ("pairs", "tuples", "nested", "flow", "storage") and "JIT_HEAP,objects=0,bytes=0," not in warm:
@@ -157,7 +172,7 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
         if f"JIT_HEAP,objects={objects}," not in warm:
             raise SystemExit(f"{label} expected {keys} keys and {objects} total objects\n{warm}")
     actual = int(entries[2])
-    if actual != expected or f"PHYSICAL,{actual + 1 + replays}" not in result.stdout.splitlines():
+    if actual != expected or f"PHYSICAL,{actual + 1 + outer_calls}" not in result.stdout.splitlines():
         raise SystemExit(f"{label} expected {expected} private calls\n{result.stdout}\n{warm}")
     if name == "many":
         width = int(artifact.stem.removeprefix("many")) + 2
@@ -165,7 +180,7 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
                 or re.findall(r"^JIT_HELPER,.*$", warm, re.MULTILINE) != ["JIT_HELPER,MakeClosure,1"]):
             raise SystemExit(f"{label} unexpected environment\n{warm}")
         check_environment(dump, width)
-    print(f"{label} private={actual} replays={replays}")
+    print(f"{label} private={actual} outer_calls={outer_calls}")
 
 
 def modes(worker, artifact, name, n, total, calls, expanded):
@@ -386,6 +401,14 @@ def main():
         forwarded = compile_source(worker, path, base)
         probe(worker, forwarded, "forward", True, True, n=100, total=10_000,
               observed=101, expected=0)
+        history = compile_source(worker, SOURCE.with_name("jit-history.kgr"), base)
+        probe(worker, history, "archive", True, True, n=10_000,
+              total=49_995_000, observed=0, expected=0)
+        for enabled in (True, False):
+            probe(worker, history, "history", enabled, enabled, n=10_000,
+                  total=49_995_000, observed=10_000, expected=0 if enabled else 10_000)
+            probe(worker, history, "cursor", enabled, enabled, n=10_000,
+                  total=50_005_000, observed=20_007, expected=4 if enabled else 10_004)
         captures = compile_source(worker, SOURCE.with_name("jit-capture.kgr"), base)
         for enabled in (True, False):
             for name, calls in (("copied", 10_000), ("quotes", 20_000)):

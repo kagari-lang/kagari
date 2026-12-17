@@ -35,6 +35,17 @@ pub(super) struct Layouts<'a> {
 }
 
 impl<'a> Layouts<'a> {
+    pub(super) fn struct_field(&self, index: u32, field: u32, ordinal: u16) -> FieldLayout {
+        let tail = &self.module.structures[index as usize];
+        let mutable = self.structures[index as usize].fields[field as usize].mutable;
+        FieldLayout {
+            refs: tail.counts[0].try_into().expect("verified struct extent"),
+            scalars: tail.counts[1].try_into().expect("verified struct extent"),
+            ordinal,
+            shape: FieldShape::Struct { mutable },
+        }
+    }
+
     pub(super) fn array_storage(&self, receiver: u32) -> ArrayStorage {
         let element = self.function.refs[receiver as usize]
             .array_element()
@@ -63,13 +74,17 @@ impl<'a> Layouts<'a> {
         &self,
         op: DecodedInstruction,
         args: CallArgs,
+        physical: bool,
     ) -> Option<JitInstruction> {
         let (dst, kind, requires_host_check) = match (op.opcode, op.operands) {
-            (Opcode::MakeStruct, Operands::Construct { dst, layout, .. }) => (
-                dst,
-                ConstructorKind::Struct,
-                !self.module.structures[layout as usize].opaque_inputs,
-            ),
+            (Opcode::MakeStruct, Operands::Construct { dst, layout, .. }) => {
+                let tail = &self.module.structures[layout as usize];
+                if !physical && tail.storage.is_some() {
+                    (dst, ConstructorKind::MappedStruct, true)
+                } else {
+                    (dst, ConstructorKind::Struct, !tail.opaque_inputs)
+                }
+            }
             (
                 Opcode::MakeEnum,
                 Operands::Construct {

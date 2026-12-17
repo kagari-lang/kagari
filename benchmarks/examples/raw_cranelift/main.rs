@@ -5,6 +5,7 @@ mod cell;
 mod choice;
 mod dynamic;
 mod groups;
+mod history;
 mod joined;
 mod kernels;
 mod keys;
@@ -203,6 +204,7 @@ enum Kernels {
     Choice,
     Dynamic,
     Terrain(TerrainMode),
+    History,
     Joined,
     Keys,
     Packed(Storage),
@@ -287,6 +289,9 @@ fn compile<const LATCH: bool>(
         }
         Kernels::Joined => {
             ids.insert(joined::CASE.0, joined::define::<LATCH>(module));
+        }
+        Kernels::History => {
+            ids.insert(history::CASE.0, history::define::<LATCH>(module));
         }
         _ => {}
     }
@@ -442,7 +447,7 @@ fn oracle(name: &str, n: i32) -> i32 {
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "filtered" | "pair_identity" | "wide_pairs" | "wide_buffer"
-        | "mixed" | "running" => {
+        | "mixed" | "running" | "history" => {
             return (0..n).sum();
         }
         "nested_option" | "flow" => return (0..n as u64).sum::<u64>() as i32,
@@ -662,6 +667,7 @@ fn main() {
             "--wide-array" => Kernels::Packed(Storage::WideArray),
             "--wide-buffer" => Kernels::Packed(Storage::WideBuffer),
             "--joined" => Kernels::Joined,
+            "--history" => Kernels::History,
             "--filtered" => Kernels::Groups(Workload::Filter),
             "--pair-identity" => Kernels::Groups(Workload::PairIdentity),
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
@@ -698,15 +704,16 @@ fn main() {
             );
             vec![storage.case()]
         }
-        Kernels::Joined | Kernels::Keys => {
+        Kernels::Joined | Kernels::Keys | Kernels::History => {
             assert!(
                 overflow_checks && usize::BITS == 64,
                 "checked i32 aggregate control on a 64-bit host"
             );
-            vec![if group == Kernels::Keys {
-                keys::CASE
-            } else {
-                joined::CASE
+            vec![match group {
+                Kernels::Keys => keys::CASE,
+                Kernels::Joined => joined::CASE,
+                Kernels::History => history::CASE,
+                _ => unreachable!(),
             }]
         }
         Kernels::Terrain(mode) => {
@@ -801,6 +808,11 @@ fn main() {
                 let entry: unsafe extern "C" fn(i32, *const *mut Wrapper) -> i32 =
                     unsafe { mem::transmute(ptr) };
                 cell::run(check, entry);
+            }
+            "history" => {
+                let entry: unsafe extern "C" fn(i32, *mut history::Sample) -> i32 =
+                    unsafe { mem::transmute(ptr) };
+                history::run(check, entry);
             }
             "many253" | "many254" => captures::run(&module, &ids, case, check),
             "choice_local" | "choice_relay" => {

@@ -37,7 +37,7 @@ use super::{
     interfaces::{InterfaceDispatch, InterfaceMode},
     roots::RootSite,
 };
-use crate::code::ExecPc;
+use crate::{code::ExecPc, heap::GcSlot};
 
 pub(super) enum FrameEffect {
     Continue,
@@ -273,6 +273,12 @@ impl Execution<'_> {
                     }
                     Word(MoveScalar | MoveToOutScalar) => {
                         scalars!(instruction.a()) = scalars!(instruction.b());
+                    }
+                    Dispatch::GroupField => {
+                        if let Err(fault) = registers.wide_field(self.heap, instruction) {
+                            self.publish_pc(pc);
+                            return Err(fault);
+                        }
                     }
                     Dispatch::GroupArrayGet | Dispatch::GroupArraySet => {
                         if let Err(fault) = registers.wide_access(self.heap, instruction) {
@@ -601,13 +607,19 @@ impl Execution<'_> {
                         }
                         break 'dispatch;
                     }
-                    Dispatch::ReturnGroup | Word(ReturnUnit | ReturnScalar | ReturnRef) => {
+                    Dispatch::ReturnEmpty
+                    | Dispatch::ReturnGroup
+                    | Word(ReturnUnit | ReturnScalar | ReturnRef) => {
                         let returned = match instruction.dispatch {
                             Word(ReturnUnit) => Returned::Unit,
                             Word(ReturnScalar) => Returned::Scalar(scalars!(instruction.a())),
                             Word(ReturnRef) => {
                                 Returned::Ref(registers.refs[instruction.a() as usize])
                             }
+                            Dispatch::ReturnEmpty => Returned::Ref(
+                                GcSlot::inline_enum(instruction.b() as u16, None)
+                                    .expect("verified empty alternative"),
+                            ),
                             Dispatch::ReturnGroup => {
                                 let first = instruction.a() as usize;
                                 if let Some(shape) = body.group_result()
@@ -772,6 +784,7 @@ impl Execution<'_> {
                     Word(_)
                     | Dispatch::GroupArray
                     | Dispatch::GroupCell
+                    | Dispatch::WideField
                     | Dispatch::ReuseScalarField
                     | Dispatch::EnumPortable
                     | Dispatch::EnumTagOnly

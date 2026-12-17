@@ -4,6 +4,7 @@ use super::{
     origins::{WatchWord, Watches},
     require,
 };
+use kagari_base::cancellation::{CancellationToken, Cancelled};
 use std::{collections::VecDeque, mem::size_of, ops::Range};
 
 // Cap snapshots per function; the shared work budget also bounds repeated joins.
@@ -436,6 +437,19 @@ impl Cfg {
 impl VerifiedFlow {
     pub(crate) fn len(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// Count each edge, including function entry and parallel edges.
+    pub(super) fn incoming(&self, cancel: &CancellationToken) -> Result<Vec<usize>, Cancelled> {
+        let mut incoming = vec![0; self.len()];
+        incoming[0] = 1;
+        for block in 0..self.len() {
+            for &succ in self.successors(block) {
+                cancel.check()?;
+                incoming[succ as usize] += 1;
+            }
+        }
+        Ok(incoming)
     }
 
     pub(crate) fn jumps_to_entry(&self) -> bool {

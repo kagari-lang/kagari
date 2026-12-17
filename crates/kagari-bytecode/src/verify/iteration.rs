@@ -230,14 +230,7 @@ fn recognize(
     method: u32,
     cancel: &CancellationToken,
 ) -> Result<BTreeMap<usize, Site>, Cancelled> {
-    let mut incoming = vec![0; flow.len()];
-    incoming[0] = 1;
-    for block in 0..flow.len() {
-        for &succ in flow.successors(block) {
-            cancel.check()?;
-            incoming[succ as usize] += 1;
-        }
-    }
+    let incoming = flow.incoming(cancel)?;
     let mut sites = BTreeMap::new();
     for block in 0..flow.len() {
         cancel.check()?;

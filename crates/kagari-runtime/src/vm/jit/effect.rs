@@ -39,6 +39,12 @@ impl Execution<'_> {
             Dispatch::GroupPayload | Dispatch::GroupRoot => {
                 return self.scratch.registers(frame).group_payload(&instruction);
             }
+            Dispatch::GroupField => {
+                return self
+                    .scratch
+                    .registers(frame)
+                    .wide_field(self.heap, &instruction);
+            }
             Dispatch::GroupArrayGet | Dispatch::GroupArraySet => {
                 return self
                     .scratch

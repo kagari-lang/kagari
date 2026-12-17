@@ -482,7 +482,9 @@ impl Execution<'_> {
         } else {
             Opcode::ReturnScalar
         };
-        if instruction.dispatch != Dispatch::Word(expected) {
+        if instruction.dispatch != Dispatch::Word(expected)
+            && !(expected == Opcode::ReturnRef && instruction.dispatch == Dispatch::ReturnEmpty)
+        {
             return Err(Fault::InvalidEntry);
         }
         // Verification requires an origin at every Return. An exact start
@@ -492,6 +494,11 @@ impl Execution<'_> {
         frame.pc = site;
         if expected == Opcode::ReturnRef {
             let slot = self.scratch.refs[frame.ref_base as usize + instruction.a() as usize];
+            if instruction.dispatch == Dispatch::ReturnEmpty
+                && Some(slot) != GcSlot::inline_enum(instruction.b() as u16, None)
+            {
+                return Err(Fault::InvalidEntry);
+            }
             return Ok(Returned::Ref(slot));
         }
         if !valid_scalar(ty, result) {

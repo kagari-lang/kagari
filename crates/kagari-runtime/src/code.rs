@@ -1175,7 +1175,10 @@ impl PreparedFunc {
                         )?);
                     }
                 }
-                Operands::Construct { .. }
+                Operands::Construct {
+                    variant: Some(_), ..
+                }
+                | Operands::StructFieldWrite { .. }
                 | Operands::AggregateRead { .. }
                 | Operands::MakeTuple { .. }
                 | Operands::TupleField { .. }
@@ -1192,7 +1195,10 @@ impl PreparedFunc {
                         Operands::MakeTuple { .. } | Operands::TupleField { .. } => {
                             tuple_sites.site(&body.refs, operands, cancel)?
                         }
-                        _ => link.linked.aggregates.site(operands),
+                        _ => link.linked.aggregates.site(
+                            operands,
+                            facts.groups.is_some_and(|g| g.action(ordinal).is_some()),
+                        ),
                     };
                     if let Some(site) = site {
                         *last = storage.aggregate(operands, site, &mut aggregate_sites);

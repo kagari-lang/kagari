@@ -293,6 +293,7 @@ impl Members {
             self.owner.clone(),
             self.tag,
             self.types.iter().cloned(),
+            &scope.lease.packed_enums,
             scope.execution.cancel,
         )
     }

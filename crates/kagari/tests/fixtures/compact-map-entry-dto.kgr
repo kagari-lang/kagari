@@ -6,33 +6,48 @@ use std::collections::{HashMap, Map, MutableMap};
 
 pub struct MapEntry {
     pub var key: i32,
+    pub var revision: Option<u64>,
     pub var value: String
 }
 
 pub struct Slot {
-    pub var current: Option<MapEntry>
+    pub var deadline: Option<i64>,
+    pub var current: Option<MapEntry>,
+    pub var generation: i32,
 }
 
 pub fn empty_slot() -> Slot {
-    Slot { current: None }
+    Slot { deadline: None, current: None, generation: 41 }
 }
 
-static val ENTRIES: HashMap<i32, String> = HashMap::new();
+impl Slot {
+    pub fn take_deadline(self) -> i64 {
+        val saved = self.deadline;
+        self.deadline = None;
+        self.generation += 1;
+        match saved {
+            Some(tick) => tick,
+            None => 0i64,
+        }
+    }
+}
+
+static val ENTRIES: HashMap<i32, (String, Option<u64>)> = HashMap::new();
 
 pub fn write_entry(entry: MapEntry) {
-    val entries: MutableMap<i32, String> = ENTRIES;
-    entries.insert(entry.key, entry.value);
+    val entries: MutableMap<i32, (String, Option<u64>)> = ENTRIES;
+    entries.insert(entry.key, (entry.value, entry.revision));
 }
 
 pub fn read_entry(key: i32) -> Option<MapEntry> {
-    val entries: Map<i32, String> = ENTRIES;
+    val entries: Map<i32, (String, Option<u64>)> = ENTRIES;
     match entries.get(key) {
-        Some(value) => Some(MapEntry { key, value }),
+        Some(record) => Some(MapEntry { key, revision: record[1], value: record[0] }),
         None => None
     }
 }
 
 pub fn entry_count() -> u64 {
-    val entries: Map<i32, String> = ENTRIES;
+    val entries: Map<i32, (String, Option<u64>)> = ENTRIES;
     entries.len()
 }

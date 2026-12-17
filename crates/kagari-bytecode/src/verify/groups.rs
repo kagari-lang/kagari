@@ -7,6 +7,7 @@ mod analysis;
 mod assign;
 mod captures;
 mod views;
+mod windows;
 
 use super::{
     VerifiedCompactProgram,
@@ -22,8 +23,18 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// offset is relative to the outgoing bank. Call bases are absolute.
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
-    /// The closure stores the same scalar suffix as its exact entry.
-    Capture {
+    /// A scalar pair in a physical struct tail. Keep the receiver rooted.
+    WideField {
+        home: u32,
+        offset: u16,
+    },
+    /// A physical constructor can compact the root window and
+    /// interleave ordinary scalar inputs with expanded fields.
+    RelocateStage {
+        dst: u16,
+    },
+    /// The staging banks already match the physical tail.
+    Window {
         base: u16,
         keep_refs: bool,
     },
@@ -103,6 +114,11 @@ pub enum Action {
         managed: Option<FunctionRef>,
         base: Option<u16>,
         result: Option<u32>,
+    },
+    /// A managed return of a proved fieldless variant. The caller still
+    /// receives its normal reference, with no backing object.
+    ReturnEmpty {
+        tag: u16,
     },
     Return {
         root: Option<u32>,

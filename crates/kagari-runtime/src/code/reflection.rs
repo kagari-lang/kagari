@@ -5,9 +5,8 @@ mod inherent;
 use std::collections::HashSet;
 
 use kagari_base::identity::{DefinitionKind, definition::DefinitionId};
-use kagari_bytecode::verify::layout::field_position;
+use kagari_bytecode::verify::layout::{StoredField, stored_field};
 use kagari_exec::{
-    abi::representation::SlotBank,
     declarations::TypeDefKind,
     exec_types::{PublicItem, named::NamedContract},
     exports::{
@@ -73,8 +72,7 @@ pub(crate) struct ReflectedField {
     name: String,
     pub(crate) ty: Ty,
     pub(crate) mutable: bool,
-    pub(crate) bank: SlotBank,
-    pub(crate) offset: usize,
+    pub(crate) storage: StoredField,
 }
 
 /// A public field selected by name or a position checked by a binding.
@@ -191,13 +189,12 @@ impl StagedProgram {
             .iter()
             .filter_map(|field| {
                 // Hidden fields still occupy storage in the exact layout.
-                let (bank, offset) = field_position(&mut counts, &field.ty);
+                let storage = stored_field(&mut counts, &field.ty, &self.image.code.packed_enums);
                 (field.visibility == Visibility::Public).then(|| ReflectedField {
                     name: field.name.clone(),
                     ty: field.ty.clone(),
                     mutable: field.mutable,
-                    bank,
-                    offset,
+                    storage,
                 })
             })
             .collect();

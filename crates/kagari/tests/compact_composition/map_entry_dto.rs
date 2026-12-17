@@ -23,6 +23,7 @@ const URI: &str = "memory://compact-map-entry-dto.kgr";
 #[derive(Debug, PartialEq, Serialize, Deserialize, KagariSchema)]
 struct MapEntry {
     key: i32,
+    revision: Option<u64>,
     value: String,
 }
 
@@ -42,6 +43,7 @@ impl DtoSchema for EntrySchema {
 #[derive(Serialize)]
 struct MalformedEntry {
     key: i32,
+    revision: Option<u64>,
     #[serde(rename = "unexpected")]
     value: &'static str,
 }
@@ -53,10 +55,11 @@ struct CancelledEntry {
 
 impl Serialize for CancelledEntry {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut entry = serializer.serialize_struct("MapEntry", 2)?;
+        let mut entry = serializer.serialize_struct("MapEntry", 3)?;
         entry.serialize_field("key", &self.key)?;
         // Cancel after the first valid member, without relying on thread timing.
         self.cancel.cancel();
+        entry.serialize_field("revision", &None::<u64>)?;
         entry.serialize_field("value", "cancelled update")?;
         entry.end()
     }
@@ -108,6 +111,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
     const KEY: i32 = 7;
     let expected = || MapEntry {
         key: KEY,
+        revision: Some(u64::MAX),
         value: "original".into(),
     };
     let assert_contents = |actor: &mut Runtime| {
@@ -133,6 +137,48 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         .reflect_set_field::<OptionalEntry>(&slot, "current", &entry, &cancel)
         .unwrap();
     drop(entry);
+    // A wide field precedes both a root and a scalar. The script consumes
+    // the reflected write, leaving the previously read DTO unchanged.
+    let deadline = actor
+        .encode_dto(Some(i64::MIN), Default::default(), &cancel)
+        .unwrap();
+    actor
+        .reflect_set_field::<DtoRoot<Option<i64>>>(&slot, "deadline", &deadline, &cancel)
+        .unwrap();
+    drop(deadline);
+    let prior = actor
+        .reflect_get_field::<DtoRoot<Option<i64>>>(&slot, "deadline", &cancel)
+        .unwrap();
+    let take = program
+        .bind_method::<(), i64>("Slot", &[], "take_deadline", &[])
+        .unwrap();
+    assert_eq!(
+        actor
+            .call_method_with_cancel(&slot, &take, (), &cancel)
+            .unwrap(),
+        i64::MIN
+    );
+    let cleared = actor
+        .reflect_get_field::<DtoRoot<Option<i64>>>(&slot, "deadline", &cancel)
+        .unwrap();
+    assert_eq!(
+        actor
+            .decode_dto(&cleared, Default::default(), &cancel)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        actor
+            .decode_dto(&prior, Default::default(), &cancel)
+            .unwrap(),
+        Some(i64::MIN)
+    );
+    assert_eq!(
+        actor
+            .reflect_get_field::<i32>(&slot, "generation", &cancel)
+            .unwrap(),
+        42
+    );
     assert!(matches!(
         actor.reflect_get_field::<DtoRoot<SerdeDto<EntrySchema, MapEntry>>>(
             &slot, "current", &cancel
@@ -153,6 +199,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
         &mut actor,
         MalformedEntry {
             key: KEY,
+            revision: None,
             value: "malformed update",
         },
         &cancel,
@@ -197,6 +244,7 @@ fn single_map_entry_roundtrips_as_a_checked_dto_without_source() {
             entry.map(|entry| entry.0),
             Some(MapEntry {
                 key: KEY,
+                revision: None,
                 value: "cancelled update".into()
             })
         );

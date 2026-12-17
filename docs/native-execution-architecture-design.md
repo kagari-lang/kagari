@@ -6630,7 +6630,12 @@ concurrent builds or tracing. Keep historical Windows results separate.
    remove the second object in price snapshots. A surviving call
    with 255 or 256 scalar words takes 1.13× hand CLIF. [Page-backed construction](value-layout-design.md#vl4-page-backed-construction-and-target-facts-2026-12-17)
    removes the independent 12→13 word cliff and preserves forwarded
-   targets. Continue with fields, parking and retained accounting. Apply the layout
+   targets. [Full-width fields](value-layout-design.md#vl4-full-width-fields-and-managed-returns-2026-12-17)
+   now remove 10,000 wrappers from an aliased update and 20,000
+   from a rolling archive. The surviving call takes .979× hand CLIF.
+   Core RangeCursor still misses the time gate with 10,003 Runtime
+   interface dispatches and 10,001 managed results. Keep this separate
+   from field costs. Continue with parking and retained accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

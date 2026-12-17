@@ -6,8 +6,8 @@ use core::ops::{Try, ControlFlow};
 
 use core::result::{Result, Err, Ok};
 
-struct Held {
-    val value: Option<i64>
+pub fn hold(value: Option<i64>) -> Option<i64> {
+    value
 }
 
 fn identity<T>(value: T) -> T {

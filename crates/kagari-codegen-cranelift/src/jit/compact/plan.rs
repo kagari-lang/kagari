@@ -1072,7 +1072,7 @@ fn infallible_suffix<'a>(
                     | JitInstruction::StageRoot { .. }
                     | JitInstruction::Equal { text: false, .. }
                     | JitInstruction::Enum {
-                        operation: EnumOp::Construct { .. },
+                        operation: EnumOp::Immediate { .. } | EnumOp::Construct { .. },
                         ..
                     } => {}
                     // Projected field stores commit without a miss.

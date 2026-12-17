@@ -302,6 +302,27 @@ impl BodyLowering<'_> {
         Ok(())
     }
 
+    // Only the result escapes a return. Its definition may be at the
+    // return PC itself, after the last pre-instruction GC snapshot.
+    pub(super) fn publish_result(&mut self, home: u32) -> Result<(), BackendCompileError> {
+        let slot = home as usize;
+        if self.root_base.is_some()
+            && let Root::Local(var) = self.root_bindings[slot]
+            && self
+                .flow
+                .body
+                .ssa
+                .local_roots
+                .as_ref()
+                .is_none_or(|facts| facts.usage[slot].writes != 0)
+        {
+            let base = self.roots();
+            let value = self.builder.use_var(var);
+            self.store_word(base, home, value)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn publish_roots(&mut self, pc: usize) -> Result<(), BackendCompileError> {
         if self.root_base.is_none() || self.root_bindings.is_empty() {
             return Ok(());

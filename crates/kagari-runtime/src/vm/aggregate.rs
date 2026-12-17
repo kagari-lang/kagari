@@ -1,9 +1,14 @@
+mod wide;
+
 use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
-use kagari_bytecode::word::{
-    Opcode,
-    read::{Dispatch, PreparedInstruction},
+use kagari_bytecode::{
+    verify::layout::StoredField,
+    word::{
+        Opcode,
+        read::{Dispatch, PreparedInstruction},
+    },
 };
 use kagari_exec::abi::representation::SlotBank;
 use kagari_types::{
@@ -139,17 +144,29 @@ impl Vm {
             .ok_or(ReflectionAccessError::Missing)?;
         check(&field.ty)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
-        // SAFETY: the typed receiver is live in this heap and the public field
-        // coordinates come from the verifier's exact layout for this application.
-        unsafe {
-            let value = read_field(
-                &self.heap,
-                receiver,
-                FieldTag::Struct,
-                field.bank,
-                field.offset,
-            )?;
-            self.reflect_value(&field.ty, value, cancel)
+        match field.storage {
+            StoredField::Bank(bank, offset) => {
+                // SAFETY: the typed receiver roots this exact public field.
+                unsafe {
+                    let value = read_field(&self.heap, receiver, FieldTag::Struct, bank, offset)?;
+                    self.reflect_value(&field.ty, value, cancel)
+                }
+            }
+            StoredField::Wide { offset, layout } => {
+                self.with_execution([0, 0], cancel, |execution| {
+                    // SAFETY: the receiver is externally rooted and this exact
+                    // public field occupies a complete scalar pair.
+                    let slot = unsafe { execution.box_wide_field(receiver, offset, layout) }?;
+                    execution.check_cancel()?;
+                    // SAFETY: the scalar leaf has no edges. Register it before
+                    // any collection can intervene.
+                    let root = unsafe { execution.heap.root(slot) }.map_err(Fault::from)?;
+                    Ok(Value::Ref(TypedRoot {
+                        ty: field.ty.clone(),
+                        root,
+                    }))
+                })
+            }
         }
     }
 
@@ -173,9 +190,22 @@ impl Vm {
         let value = self.reflect_argument(ty, value)?;
         self.with_execution([0, 0], cancel, |execution| {
             execution.check_reflected_store(value)?;
-            // SAFETY: both operands remain rooted; the exact public var and its
-            // bank/offset were checked above. The store applies ordinary Host storage rules.
-            Ok(unsafe { execution.store_struct_field(receiver, field.offset, value) }?)
+            // SAFETY: both operands remain rooted and the field proof checks
+            // the exact public var. Every store validates before committing.
+            unsafe {
+                match field.storage {
+                    StoredField::Bank(_, offset) => {
+                        execution.store_struct_field(receiver, offset, value)?
+                    }
+                    StoredField::Wide { offset, layout } => {
+                        let Returned::Ref(slot) = value else {
+                            return Err(ReflectionAccessError::Type);
+                        };
+                        execution.store_wide_field(receiver, offset, layout, slot)?
+                    }
+                }
+            }
+            Ok(())
         })
     }
 
@@ -358,7 +388,9 @@ impl Execution<'_> {
                 self.scratch.scalars[scalar_base + dst] =
                     unsafe { enum_tag_bits(self.heap, receiver, site, direct) }?;
             }
-            AggregateSite::Construct { .. }
+            AggregateSite::Mapped(_)
+            | AggregateSite::WideField { .. }
+            | AggregateSite::Construct { .. }
             | AggregateSite::InlineEnum { .. }
             | AggregateSite::NestedEnum { .. }
             | AggregateSite::DirectRef

@@ -1,0 +1,15 @@
+use core::option::Option;
+
+pub struct Timer {
+    pub var remaining: Option<i64>,
+}
+
+fn clear(timer: Timer) {
+    timer.remaining = Option::None;
+}
+
+pub fn finish(timer: Timer) -> Option<i64> {
+    val ticks = timer.remaining?;
+    clear(timer);
+    Option::Some(ticks)
+}

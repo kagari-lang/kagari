@@ -8,7 +8,7 @@ use crate::{
         groups::{Action, Groups},
         operands::{Outgoing, Slot},
     },
-    word::{Opcode, Operands},
+    word::{AggregateMember, Opcode, Operands},
 };
 use kagari_base::cancellation::CancellationToken;
 use kagari_exec::{
@@ -114,6 +114,33 @@ impl Projection<'_> {
             block.push(op);
         };
         match action {
+            Action::WideField { home, offset } => {
+                let inst = self.code[index];
+                let words = ScalarGroup::Two([home, home + 1]);
+                let (receiver, index, field, transfer) = match inst.operands {
+                    Operands::AggregateRead {
+                        receiver,
+                        layout,
+                        member: AggregateMember::Field(field),
+                        ..
+                    } => (receiver, layout, field, Transfer::ReadGroup(words)),
+                    Operands::StructFieldWrite {
+                        receiver,
+                        layout,
+                        field,
+                        ..
+                    } => (receiver, layout, field, Transfer::WriteGroup(words)),
+                    _ => unreachable!("verified struct transfer"),
+                };
+                let layout = self.managed.struct_field(index, field, offset);
+                emit(JitInstruction::Field {
+                    pc,
+                    receiver,
+                    layout,
+                    transfer,
+                    prior: None,
+                });
+            }
             Action::Cell { home, width } => {
                 let inst = self.code[index];
                 let Operands::Ab { a: receiver, .. } = inst.operands else {
@@ -280,8 +307,10 @@ impl Projection<'_> {
                 }
             }
             Action::Call { .. }
-            | Action::Capture { .. }
+            | Action::RelocateStage { .. }
+            | Action::Window { .. }
             | Action::WideBuffer { .. }
+            | Action::ReturnEmpty { .. }
             | Action::Return { .. }
             | Action::WideArray { .. }
             | Action::WideLiteral { .. } => {

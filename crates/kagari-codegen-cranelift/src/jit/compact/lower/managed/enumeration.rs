@@ -79,6 +79,10 @@ impl BodyLowering<'_> {
                     (miss, [Some(receiver), None], None)
                 }
             }
+            EnumOp::Immediate { tag } => {
+                let value = self.builder.ins().iconst(self.pointer, empty_variant(tag));
+                return self.store_root(dst, value);
+            }
             EnumOp::Construct { payload, .. } if !self.plan.direct_heap => {
                 self.prepare_outgoing()?;
                 match payload {

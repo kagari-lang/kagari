@@ -208,15 +208,16 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         "select(saved[0u64], first, saved[1u64])",
         "if first { saved[1u64] } else { saved[0u64] }",
     ));
-    // Escaping fields consume both inputs and supply the result through
-    // the managed ABI. Reverse the choice to observe current-body selection.
+    // The exported hold takes and returns managed values even when arrays
+    // and Tracker store both words directly. Force both select ports and
+    // the method input through it. Reverse the choice to observe publication.
     let boxed = compile(
         &SOURCE
             .replace("val entry = pair;", "val data = [pair]; val entry = data[0];")
             .replace("    answer\n", "    val results = [answer]; results[0]\n")
             .replace("Ok(entry[0])", "Ok(entry[0] + 5i64)")
             .replace("val snapshot = point;", "val history = [point, point]; val snapshot = history[index];")
-            .replace("self.total += delta;", "self.saved = reading; self.total += delta + 100i64;")
+            .replace("self.total += delta;", "self.saved = hold(reading); self.total += delta + 100i64;")
             .replace("match reading {", "match self.saved {")
             .replace("tracker(10i64)", "tracker(20i64)")
             .replace("read_report(saved, delta)", "val values = [saved]; read_report(values[0], delta + 5i64)")
@@ -225,7 +226,7 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             .replace("(a[0], b[0])", "val inputs = [a]; val other = [b]; val pairs = [(other[0][0], inputs[0][0])]; pairs[0]")
             .replace(
                 "if first {\n        a\n    } else {\n        b\n    }",
-                "val values = [Held { value: b }, Held { value: a }]; values[index(values[0u64].value, first)].value",
+                "val values = [hold(b), hold(a)]; hold(values[index(hold(values[0u64]), first)])",
             )
             .replace(
                 "val original = Some(n);",

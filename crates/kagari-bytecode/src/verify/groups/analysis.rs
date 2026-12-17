@@ -1,16 +1,17 @@
 //! Connect parameter, result and operation nodes before assigning banks.
 
-use super::{Components, EXTERNAL, Frame, Signature, Site, captures::Captures};
+use super::{Components, EXTERNAL, Frame, Signature, Site, captures::Captures, windows::Snapshot};
 use crate::{
     program::{CompactProgram, CompactTarget},
     verify::{
         VerifiedCompactProgram,
         flow::VerifiedFlow,
+        layout::{ModuleLayout, StoredField},
         lifetimes,
         operands::{Outgoing, Slot},
         roots,
     },
-    word::{DecodedInstruction, Opcode, Operands, ResultSlot},
+    word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
 };
 use kagari_base::{
     cancellation::{CancellationToken, Cancelled},
@@ -24,10 +25,7 @@ use kagari_exec::{
     layout::transport::{GroupLayout, WideEnum},
 };
 use kagari_types::ty::{Ty, TyKind};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    ops::Range,
-};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn key(ty: &Ty) -> Option<(&DefinitionId, &[Ty])> {
     let TyKind::Enum(nominal) = ty.kind() else {
@@ -265,14 +263,6 @@ pub(super) fn analyze(
     Ok(frames)
 }
 
-// The same adjacent snapshot serves direct calls, constructors and
-// installed Buffer operations. Only the latter have a physical element
-// layout that must also agree with the staged shape.
-enum Snapshot {
-    Suffix(u16),
-    Buffer(WideEnum),
-}
-
 // A caller without any group locals can still need a managed-to-group
 // adapter. Address-taking affects the function's own ingress contract.
 fn discover(
@@ -287,6 +277,8 @@ fn discover(
     let flow = program.flow(id);
     let code = &program.decoded[id.index()];
     let body = &program.program.functions[id.index()];
+    let module = program.layout(program.owners[id.index()]);
+    let mut managed_return = false;
     let array = |receiver: u32| {
         let ty = body.refs[receiver as usize]
             .array_element()
@@ -303,6 +295,16 @@ fn discover(
             cancel.check()?;
             let op = &flow.operands.operations[i];
             match code[i].operands {
+                Operands::A { a }
+                    if code[i].opcode == Opcode::ReturnRef
+                        && frame.signature.result == EXTERNAL
+                        && matches!(
+                            frame.shapes.get(a as usize),
+                            Some(Some(GroupLayout::Enum(_)))
+                        ) =>
+                {
+                    managed_return = true;
+                }
                 Operands::Ab { b, .. }
                     if matches!(
                         code[i].opcode,
@@ -311,6 +313,58 @@ fn discover(
                         && !frame.mixed(b as usize) =>
                 {
                     frame.sites.entry(i).or_default().value = graph.node();
+                }
+                Operands::Construct {
+                    layout,
+                    variant: None,
+                    ..
+                } if !frame.shapes.is_empty() => {
+                    let tail = &module.structures[layout as usize];
+                    if let Some(storage) = &tail.storage
+                        && let Outgoing::Consume { id, .. } = op.outgoing
+                        && staged == Some(usize::from(flow.operands.window(id).0.counts[0]))
+                    {
+                        frame.stage(
+                            flow,
+                            code,
+                            range.start..i,
+                            graph.node(),
+                            Snapshot::Struct(storage),
+                            cancel,
+                        )?;
+                    }
+                }
+                Operands::AggregateRead {
+                    layout,
+                    member: AggregateMember::Field(field),
+                    dst: local,
+                    ..
+                }
+                | Operands::StructFieldWrite {
+                    layout,
+                    field,
+                    src: local,
+                    ..
+                } if frame.eligible(local)
+                    && matches!(
+                        code[i].opcode,
+                        Opcode::GetStructFieldRef | Opcode::SetStructFieldRef
+                    ) =>
+                {
+                    let tail = &module.structures[layout as usize];
+                    if let Some(storage) = &tail.storage
+                        && let StoredField::Wide { offset, layout } = storage.fields[field as usize]
+                        && frame.shapes[local as usize] == Some(GroupLayout::Enum(layout))
+                    {
+                        frame.sites.insert(
+                            i,
+                            Site {
+                                value: graph.node(),
+                                offset,
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
                 Operands::MakeArray { dst, count, .. }
                     if code[i].opcode == Opcode::MakeArrayRef
@@ -497,6 +551,9 @@ fn discover(
         }
     }
 
+    if managed_return && usize::BITS == 64 {
+        frame.empty_returns(module, flow, code, graph, cancel)?;
+    }
     if !frame.shapes.is_empty() && (!frame.sites.is_empty() || frame.signature.params != EXTERNAL) {
         frame.connect(flow, graph, cancel)?;
     }
@@ -504,6 +561,77 @@ fn discover(
 }
 
 impl Frame {
+    // A managed consumer can return a tested empty alternative without
+    // forcing the producer to allocate on the other edge. Keep this proof
+    // local to the test, its branch and a single-entry return. Neither the
+    // condition nor the tested home can be overwritten in between.
+    fn empty_returns(
+        &mut self,
+        module: &ModuleLayout,
+        flow: &VerifiedFlow,
+        code: &[DecodedInstruction],
+        graph: &mut Components,
+        cancel: &CancellationToken,
+    ) -> Result<(), Cancelled> {
+        let incoming = flow.incoming(cancel)?;
+        for block in 0..flow.len() {
+            cancel.check()?;
+            let [.., test, branch] = &code[flow.operations(block)] else {
+                continue;
+            };
+            let taken = match branch.opcode {
+                Opcode::JumpIfTrue | Opcode::JumpIfTrueLong => true,
+                Opcode::JumpIfFalse | Opcode::JumpIfFalseLong => false,
+                _ => continue,
+            };
+            let Operands::AggregateRead {
+                receiver,
+                layout,
+                dst,
+                member: AggregateMember::Variant(tested),
+            } = test.operands
+            else {
+                continue;
+            };
+            if test.opcode != Opcode::TestEnumVariant
+                || !matches!(branch.operands, Operands::Branch { condition, .. } if condition == dst)
+                || !matches!(
+                    self.shapes.get(receiver as usize),
+                    Some(Some(GroupLayout::Enum(_)))
+                )
+            {
+                continue;
+            }
+            let variants = &module.enums[layout as usize].variants;
+            for (edge, &target) in flow.successors(block).iter().enumerate() {
+                let range = flow.operations(target as usize);
+                let tag = if (edge == 1) == taken {
+                    tested
+                } else if variants.len() == 2 {
+                    1 - tested
+                } else {
+                    continue;
+                };
+                if incoming[target as usize] == 1
+                    && range.len() == 1
+                    && variants[tag as usize].counts == [0, 0]
+                    && code[range.start].opcode == Opcode::ReturnRef
+                    && matches!(code[range.start].operands, Operands::A {a} if a == receiver)
+                {
+                    self.sites.insert(
+                        range.start,
+                        Site {
+                            value: graph.node(),
+                            offset: tag as usize,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn connect(
         &self,
         flow: &VerifiedFlow,
@@ -648,126 +776,5 @@ impl Frame {
             graph.node()
         };
         self.sites.entry(i).or_default().value = value;
-    }
-
-    // Each grouped argument consumes exactly one reaching stage in this
-    // block. A split snapshot or intervening operation keeps the old ABI.
-    fn stage(
-        &mut self,
-        flow: &VerifiedFlow,
-        code: &[DecodedInstruction],
-        block: Range<usize>,
-        params: usize,
-        snapshot: Snapshot,
-        cancel: &CancellationToken,
-    ) -> Result<(), Cancelled> {
-        let call = block.end;
-        let Outgoing::Consume { id, .. } = flow.operands.operations[call].outgoing else {
-            return Ok(());
-        };
-        let (window, _) = flow.operands.window(id);
-        let [refs, scalars] = window.counts.map(usize::from);
-        let Some(start) = call
-            .checked_sub(refs + scalars)
-            .filter(|&s| s >= block.start)
-        else {
-            return Ok(());
-        };
-        let (ref_base, scalar_base) = match code[call].operands {
-            Operands::MakeArray { base, .. } => (base, 0),
-            Operands::MakeClosure {
-                ref_base,
-                scalar_base,
-                ..
-            }
-            | Operands::CallDirect {
-                ref_base,
-                scalar_base,
-                ..
-            }
-            | Operands::CallNative {
-                ref_base,
-                scalar_base,
-                ..
-            }
-            | Operands::Construct {
-                ref_base,
-                scalar_base,
-                ..
-            } => (ref_base, scalar_base),
-            _ => unreachable!(),
-        };
-        let mut seen = vec![false; refs + scalars];
-        // Stages may appear in a different order from the declared inputs.
-        // Compute the physical prefix in reference-bank order only after
-        // checking that the snapshot is a permutation of the whole window.
-        let prefix = match snapshot {
-            Snapshot::Suffix(prefix) => usize::from(prefix),
-            Snapshot::Buffer(_) => 1,
-        };
-        debug_assert!(prefix <= refs);
-        let mut retained_roots = prefix as u16;
-        let mut moves = vec![(0, 0); refs];
-        let mut offset = 0;
-        for (ordinal, inst) in code[start..call].iter().enumerate() {
-            cancel.check()?;
-            let Operands::Ab { a, b } = inst.operands else {
-                return Ok(());
-            };
-            let index = match inst.opcode {
-                Opcode::MoveToOutRef if (a.wrapping_sub(ref_base) as usize) < refs => {
-                    let relative = (a - ref_base) as usize;
-                    if relative >= prefix {
-                        let Some(Some(shape)) = self.shapes.get(b as usize).copied() else {
-                            return Ok(());
-                        };
-                        if let Snapshot::Buffer(layout) = snapshot
-                            && shape != GroupLayout::Enum(layout)
-                        {
-                            return Ok(());
-                        }
-                        if shape.has_root() {
-                            retained_roots = refs as u16;
-                        }
-                        moves[relative] = (ordinal + start, shape.width());
-                    }
-                    relative
-                }
-                Opcode::MoveToOutScalar if (a.wrapping_sub(scalar_base) as usize) < scalars => {
-                    let Outgoing::Move(Slot::Scalar(slot)) =
-                        flow.operands.operations[ordinal + start].outgoing
-                    else {
-                        return Ok(());
-                    };
-                    let relative = (a - scalar_base) as usize;
-                    offset = usize::from(slot) - relative;
-                    refs + relative
-                }
-                _ => return Ok(()),
-            };
-            if seen[index] {
-                return Ok(());
-            }
-            seen[index] = true;
-        }
-        let mut next = offset + scalars;
-        for &(ordinal, width) in &moves[prefix..] {
-            cancel.check()?;
-            self.sites.insert(
-                ordinal,
-                Site {
-                    value: params,
-                    offset: next,
-                    ..Default::default()
-                },
-            );
-            next += width;
-        }
-        let site = self.sites.entry(call).or_default();
-        site.retained_roots = retained_roots;
-        site.arguments = params;
-        site.window_start = offset;
-        site.offset = next;
-        Ok(())
     }
 }

@@ -4,7 +4,7 @@ use super::{Action, Components, EXTERNAL, Frame, Groups};
 use crate::{
     verify::{
         VerifiedCompactProgram,
-        operands::{Operation, Outgoing},
+        operands::{Operation, Outgoing, Slot},
         roots,
     },
     word::{AggregateMember, DecodedInstruction, Opcode, Operands, ResultSlot},
@@ -27,6 +27,7 @@ impl Frame {
         let index = id.index();
         let body = program.function(id).expect("verified body");
         let scalars = body.scalars.len();
+        let roots = body.refs.len();
         let mut plan = Groups {
             outgoing: body.max_out_scalars,
             ..Default::default()
@@ -131,6 +132,23 @@ impl Frame {
             if !grouped && site.arguments == EXTERNAL && !split_inputs && site.managed.is_none() {
                 continue;
             }
+            if site.arguments != EXTERNAL
+                && let Outgoing::Move(slot) = &mut flow.operands.operations[i].outgoing
+            {
+                let target = site.window_start as u16;
+                let dst = match slot {
+                    Slot::Root(r) => {
+                        *r = target;
+                        roots as u16 + target
+                    }
+                    Slot::Scalar(s) => {
+                        *s = target;
+                        locals + target
+                    }
+                };
+                plan.actions.insert(i, Action::RelocateStage { dst });
+                continue;
+            }
             let base = if site.arguments != EXTERNAL {
                 let Outgoing::Consume { id, .. } = flow.operands.operations[i].outgoing else {
                     unreachable!()
@@ -166,6 +184,22 @@ impl Frame {
                             .width() as u16,
                     }
                 }
+                Operands::AggregateRead {
+                    member: AggregateMember::Field(_),
+                    dst: local,
+                    ..
+                }
+                | Operands::StructFieldWrite { src: local, .. } => {
+                    if code[i].opcode == Opcode::SetStructFieldRef {
+                        op.reads[1] = None;
+                    } else {
+                        op.write = None;
+                    }
+                    Action::WideField {
+                        home: home(local),
+                        offset: site.offset as u16,
+                    }
+                }
                 Operands::MakeArray {
                     base: start, count, ..
                 } => {
@@ -197,10 +231,12 @@ impl Frame {
                         home: home(element),
                     }
                 }
-                Operands::MakeClosure { .. } => Action::Capture {
-                    base: base.expect("grouped capture window"),
-                    keep_refs: site.retained_roots != 0,
-                },
+                Operands::MakeClosure { .. } | Operands::Construct { variant: None, .. } => {
+                    Action::Window {
+                        base: base.expect("physical constructor window"),
+                        keep_refs: site.retained_roots != 0,
+                    }
+                }
                 Operands::CallNative { result, .. } => {
                     let result = match result {
                         ResultSlot::Ref(slot) => {
@@ -232,6 +268,15 @@ impl Frame {
                         split_inputs,
                         base,
                         result,
+                    }
+                }
+                Operands::A { a } if self.signature.result == EXTERNAL => {
+                    // The managed result is defined at this PC, even when
+                    // its source slot previously held an unrelated value.
+                    op.reads[0] = None;
+                    op.write = Some(Slot::Root(a as u16));
+                    Action::ReturnEmpty {
+                        tag: site.offset as u16,
                     }
                 }
                 _ => {
