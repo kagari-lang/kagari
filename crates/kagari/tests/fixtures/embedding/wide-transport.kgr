@@ -1,3 +1,5 @@
+use core::future::Future;
+
 use core::option::{Option, None, Some};
 
 use core::ops::{Try, ControlFlow};
@@ -222,6 +224,16 @@ static val BRANCH: fn(i64) -> i64 = save_branch();
 
 pub fn retained_branch(n: i64) -> i64 {
     BRANCH(n)
+}
+
+fn resume_report(saved: Result<i64, Owner>, delta: i64) -> i64 {
+    read_report(saved, delta)
+}
+
+pub async fn waiting(gate: Future<i64>, n: i64) -> i64 {
+    val saved: Result<i64, Owner> = Err(Owner { value: n });
+    val delta = gate.await;
+    resume_report(saved, delta) + 100i64
 }
 
 fn index(x: Option<i64>, first: bool) -> u64 {

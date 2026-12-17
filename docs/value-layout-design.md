@@ -990,7 +990,7 @@ VM controls for pairs, nested options, mixed, scalar and powers were
 storage and the number of body views are unchanged. Ingress indexing
 grows with declaration and installed target counts, outside execution.
 
-**Open P0 gap.** Against [called CLIF](../benchmarks/examples/raw_cranelift/groups.rs)
+**Initial P0 gap.** Against [called CLIF](../benchmarks/examples/raw_cranelift/groups.rs)
 (`raw_cranelift none --flow`) the paired ratio was 1.336 (1.334–1.337),
 above 1.25. The control preserves the checked sum, cast, three calls
 per iteration, conditional residual call, stack replies and status tests.
@@ -998,7 +998,9 @@ It computes parity directly, forwards the ordinal and proves the step.
 The emitted arm64 loop branches to produce zero or one, passes the
 same payload down both edges, checks the step and repeats the bound
 extension. The branch method also branches just to reproduce the input
-tag. Investigate both joins and the induction proof before tuning budgets.
+tag. [Branch selection and the unsigned step](native-execution-architecture-design.md#unsigned-steps-through-copies)
+subsequently brought the ratio below 1.25. Other matched shapes
+remain independent gates.
 
 All 48 call controls passed. With expansion off the combined control
 keeps 175,010 private calls with no wrappers. VM and actual JIT exercised
@@ -1013,6 +1015,28 @@ GC, reentry, Cranelift and six LLVM bank cases including execution of
 the original branch and residual methods. Structure, Rust and fixture
 formatting, workspace Clippy and diff checks passed. Windows execution,
 CI and the broader P0 and lifecycle gates remain open.
+
+#### VL2 resumed callers, 2026-12-17
+
+The existing [retained caller](../crates/kagari/tests/compact_composition/enum_storage.rs)
+tested old closures and both transport changes with ordinary calls.
+A parked frame also has to keep its original managed slots live through
+collection. In the [same stripped fixture](../crates/kagari/tests/fixtures/embedding/wide-transport.kgr)
+park waiting with an Err holding the only Owner reference, allocate
+more than twice the 4 KiB heap in disposable strings, then publish.
+An independent installation trace confirmed resume_report changed
+from two additional scalar words to zero and back to two.
+
+On resumption the task keeps its original +100 or +200. The ordinary
+inner call picks the new helper, adding 5 in the stored generation
+and zero in the grouped generation. The restored Owner supplies 17,
+the awaited value 7 and read_report adds one. VM and actual JIT
+returned 130 and 225 with the expected Waiting and Idle transitions
+and synchronous native entry deltas, also with cancellation enabled.
+This exercises an existing conversion boundary. The parked value stays
+managed and does not count as wrapper elimination. No execution,
+layout or compilation policy changed. Native async bodies belong to
+NA08. CI and integrated resource gates remain open.
 
 ### VL3. Eliminate temporary aggregates
 

@@ -13,7 +13,7 @@ use kagari_bytecode::{
 };
 use kagari_exec::ids::FunctionRef;
 use kagari_runtime::{
-    compact::{DriveStatus, Program, RuntimeLimits},
+    compact::{DriveStatus, FutureRoot, Program, RuntimeLimits},
     error::RuntimeErrorKind,
 };
 use kagari_stdlib::portable;
@@ -214,6 +214,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             .replace("val entry = pair;", "val data = [pair]; val entry = data[0];")
             .replace("    answer\n", "    val results = [answer]; results[0]\n")
             .replace("Ok(entry[0])", "Ok(entry[0] + 5i64)")
+            .replace("read_report(saved, delta)", "val values = [saved]; read_report(values[0], delta + 5i64)")
+            .replace("resume_report(saved, delta) + 100i64", "resume_report(saved, delta) + 200i64")
             .replace("identity(packet)", "val held = [packet]; val copy = [identity(held[0])]; copy[0]")
             .replace("(a[0], b[0])", "val inputs = [a]; val other = [b]; val pairs = [(other[0][0], inputs[0][0])]; pairs[0]")
             .replace(
@@ -368,9 +370,33 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
             Some(&binding::option(Ty::builtin(BuiltinType::I64)))
         );
         assert_eq!(watched.scalar::<i64>(), None);
-        let publish = |bytes: &[u8]| {
+        // Only the parked Future owns the Err and its Owner. Restore the
+        // managed value into the original frame, then call the currently
+        // selected synchronous helper with its own physical signature.
+        let waiting = program
+            .bind_async::<(FutureRoot<i64>, i64), i64>("waiting")
+            .unwrap();
+        let mut paused = program.runtime(RuntimeLimits {
+            max_heap_bytes: 4096,
+            ..Default::default()
+        });
+        let mut publish = |bytes: &[u8], expected: i64| {
+            let (gate, done) = paused.pending::<i64>().unwrap();
+            let task = paused.submit(waiting, (&gate, 17)).unwrap();
+            assert_eq!(paused.drive_ready().unwrap(), DriveStatus::Waiting);
+            assert!(task.outcome().is_none());
+            let garbage = "parked-result".repeat(32);
+            for _ in 0..24 {
+                drop(paused.root_string(&garbage, &cancel).unwrap());
+            }
             let update = update(&program, bytes, &cancel).unwrap();
             program.publish(update).unwrap();
+            assert!(done.complete(7).unwrap());
+            assert!(task.outcome().is_none());
+            let before = paused.jit_entries();
+            assert_eq!(paused.drive_ready().unwrap(), DriveStatus::Idle);
+            assert_eq!(task.outcome().unwrap().result().unwrap(), expected);
+            assert_eq!(paused.jit_entries() > before, jit);
         };
         let mut old = program.runtime(Default::default());
         assert_eq!(old.call(retained, (true,)).unwrap(), i64::MAX);
@@ -390,7 +416,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(events.call(report, (3,)).unwrap(), 3);
         let branch = program.bind::<(i64,), i64>("retained_branch").unwrap();
         assert_eq!(events.call(branch, (-7,)).unwrap(), -6);
-        publish(&boxed);
+        // The first resume keeps +100, but the new managed helper adds 5.
+        publish(&boxed, 100 + 17 + 7 + 5 + 1);
         for i in 1..20 {
             assert_eq!(events.call(report, (-i,)).unwrap(), 1 - i);
             assert_eq!(events.call(report, (i,)).unwrap(), i + 5);
@@ -417,7 +444,8 @@ fn retained_calls_adapt_the_current_group_transport_in_both_directions() {
         assert_eq!(middle.call(receive, (103,)).unwrap(), 103);
         assert_eq!(middle.call(report, (2,)).unwrap(), 7);
         assert_eq!(middle.call(branch, (i64::MAX,)).unwrap(), i64::MAX);
-        publish(&single);
+        // The second keeps +200 and now enters the grouped helper.
+        publish(&single, 200 + 17 + 7 + 1);
         assert_eq!(middle.call(branch, (i64::MIN,)).unwrap(), i64::MIN + 1);
         assert_eq!(middle.call(branch, (0,)).unwrap(), 0);
         for i in 1..5 {
