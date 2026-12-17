@@ -147,7 +147,7 @@ fn source_free_checked_add_follows_the_guarded_value() {
         &cancel,
     );
     let image = jit::project_image(&product, CallPolicy::Inline, &cancel).unwrap();
-    let names = ["bare", "cold", "nested", "changed"];
+    let names = ["bare", "cold", "nested", "changed", "remember"];
     #[cfg(all(feature = "aot-build", target_pointer_width = "64"))]
     {
         let checked = names.map(|name| {
@@ -162,7 +162,7 @@ fn source_free_checked_add_follows_the_guarded_value() {
             assert_eq!(module.selected, [true]);
             module.ir.contains("@llvm.uadd.with.overflow.i64")
         });
-        assert_eq!(checked, [false, false, false, true]);
+        assert_eq!(checked, [false, false, false, true, false]);
     }
     let additions = names.map(|name| {
         let body = image[function_ref(&product, name).index()]
@@ -191,6 +191,9 @@ fn source_free_checked_add_follows_the_guarded_value() {
     let mut backends = Backends::link(product, cancel);
     backends.returns("bare", (3u64,), 4u64);
     backends.returns("bare", (u64::MAX,), 0u64);
+    // Passing i to a separate join does not consume the proof for i + 1.
+    backends.returns("remember", (19i32, true), 18u64);
+    backends.returns("remember", (19i32, false), 0u64);
     for ((program, actor), jit) in [
         (&mut backends.native, true),
         (&mut backends.interpreter, false),
@@ -217,7 +220,10 @@ fn source_free_checked_add_follows_the_guarded_value() {
         assert_eq!(actor.call(cold, (4, &items)).unwrap(), 3);
         assert_eq!(actor.jit_entries() - before, if jit { 6 } else { 0 });
     }
-    assert_eq!(additions.map(|(_, fits)| fits), [true, true, true, false]);
+    assert_eq!(
+        additions.map(|(_, fits)| fits),
+        [true, true, true, false, true]
+    );
 }
 
 #[test]

@@ -6579,7 +6579,8 @@ concurrent builds or tracing. Keep historical Windows results separate.
    [Propagation through real methods](value-layout-design.md#vl2-propagation-through-real-methods-2026-12-17)
    removes all 35,000 wrappers while retaining 35,000 direct calls off.
    Removing redundant tag branches brought the called-CLIF ratio
-   from 1.336 to .963. Check the unsigned step independently.
+   from 1.336 to .963. The [unsigned step](#unsigned-steps-through-copies)
+   now loses its carry branch independently of expansion.
    VL2 retains lifecycle and boundary checks.
 6. **P1 — [expansion policy](#na05-c-jit-inline-budget-allocation).**
    Measure the work saved over the surviving route. Compare ordering at
@@ -7962,6 +7963,45 @@ the interval budget, a shared target and a conditional store. The 48
 call controls, focused range, ABI, JIT alias, reentry and fault checks
 and local gates passed. This closes the measured flow gap. The separate
 unsigned step, other call shapes, memory gates and CI remain open.
+
+#### Unsigned steps through copies
+
+**2026-12-17.** For the same flow input at 556790f6f the loop tests
+`i < n as u64` at entry and again at the latch. A negative n can
+give MAX, so the strict edge proves a unit step fits even when nothing
+else is known about n. It proves neither a step of two nor an array
+extent. The [shared guard solver](../crates/kagari-codegen/src/compact/guards.rs)
+previously needed a recognized length or literal and moved a fact to
+one copy. Two columns start at zero. Only the index is checked again.
+Later an enum payload takes a copy while the index remains live.
+
+Extend the [existing branch model](#na05-guarded-unsigned-operations).
+Normalize the strict arm and signed-to-unsigned bound at the comparison,
+never the step. Flatten scalar SSA copies to their dominating definition,
+stopping at parameters. Keep the original fact until overwritten. Require
+independent agreement on each renamed column from every predecessor.
+This reuses the eight-fact bound per block. Extra scratch is linear in
+copies plus the widest join and expires at projection. Additional
+operands need no persistent data, guard variants or interpreter work.
+Both native backends consume Fits from stripped Compact. Source
+compilation, KBC and VM checks are unchanged.
+
+Four serial release pairs under the preceding protocol measured
+31.38 to 31.16 µs off (.993–.994) and 9.43 to 9.43 on. ARM64 word
+36 now adds one directly. Word 34 keeps the checked sum and its
+original trap. Text was 3,608 to 3,584 bytes off, 2,816 to 2,780 on.
+Verification and eager binding ratios off were 1.011 and 1.012.
+Game off kept 14,900 bytes and measured 1.017 (.993–1.029).
+Full NBody and Bounce retained their overflow counts. NBody measured
+20.17 to 20.16 ms with peak RSS 48.3–48.8 to 48.3–48.6 MiB.
+In advance the outer addition at word 127 crosses the inner loop.
+Its cyclic incoming edge cannot establish its own proof. Keep the
+check for NA07's review of repeated operations on that path.
+
+The stripped remember control fails if a second join consumes the
+original proof. The VM, JIT, LLVM IR, signed and unsigned counterexamples,
+fixture formatting and local gates passed. No application speedup claimed.
+CI and integrated measurements remain open.
 
 **Surviving callbacks and writers, 2026-12-17.** The
 [diagnostic worker](../benchmarks/README.md#surviving-jit-calls) now

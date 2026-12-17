@@ -45,3 +45,17 @@ pub fn changed(i: u64, a: [u64], enabled: bool) -> u64 {
 pub fn make(value: u64) -> [u64] {
     [value]
 }
+
+pub fn remember(n: i32, first: bool) -> u64 {
+    var i = 0u64;
+    var last = 0u64;
+    while i < n as u64 {
+        last = if first {
+            i
+        } else {
+            last
+        };
+        i += 1u64;
+    }
+    last
+}
