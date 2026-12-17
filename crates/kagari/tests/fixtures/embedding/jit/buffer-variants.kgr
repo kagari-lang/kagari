@@ -1,0 +1,51 @@
+use alloc::buffer::Buffer;
+
+use core::option::{None, Option, Some};
+
+enum Slot<T> {
+    Ready(T),
+    Vacant,
+}
+
+fn forward<T>(value: T) -> T {
+    value
+}
+
+fn wrap(buffer: Buffer<i32>, filled: bool) -> Slot<Buffer<i32>> {
+    val input = if filled {
+        Some(buffer)
+    } else {
+        None
+    };
+    match forward(input) {
+        Some(value) => Slot::Ready(value),
+        None => Slot::Vacant,
+    }
+}
+
+pub fn update(filled: bool, value: i32) -> i32 {
+    val buffer: Buffer<i32> = Buffer::new(1u64);
+    buffer.write(0u64, 7);
+    match wrap(buffer, filled) {
+        Slot::Ready(alias) => alias.write(0u64, value),
+        Slot::Vacant => (),
+    };
+    buffer.read(0u64)
+}
+
+pub fn nested() -> bool {
+    val empty: Option<Buffer<i32>> = None;
+    match forward(Some(empty)) {
+        Some(None) => true,
+        _ => false,
+    }
+}
+
+pub fn fresh() -> bool {
+    val left: Buffer<i32> = Buffer::new(0u64);
+    val right: Buffer<i32> = Buffer::new(0u64);
+    match wrap(left, true) {
+        Slot::Ready(alias) => alias === left && alias !== right,
+        Slot::Vacant => false,
+    }
+}

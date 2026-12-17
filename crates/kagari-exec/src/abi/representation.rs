@@ -65,11 +65,11 @@ pub fn semantic_representation(ty: &Ty) -> ValueType {
 }
 
 /// True for verified reference values whose ordinary field-storage
-/// check cannot encounter a Host proxy or transparent tuple. An enum
-/// may reuse a direct edge only for a struct or array. Native objects
-/// (including array-backed Buffers) never use a Host proxy or tuple as
-/// their outer carrier. Like other opaque owners they can still retain
-/// capabilities. Parking still checks transitive ownership edges.
+/// check cannot encounter a Host proxy or transparent tuple. A direct
+/// enum payload must independently prove a non-null object carrier.
+/// In particular, Buffer needs its installed array storage. Like other
+/// opaque owners it can still retain capabilities. Parking still checks
+/// transitive ownership edges.
 pub fn opaque_storage_reference(ty: &Ty) -> bool {
     matches!(
         ty.kind(),

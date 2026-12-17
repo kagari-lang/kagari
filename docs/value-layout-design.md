@@ -38,7 +38,7 @@ classifies the complete applied enum. [Linking](../crates/kagari-runtime/src/cod
 selects the actual variant operation for the root width. On 64-bit targets,
 empty variants are immediate. Unit, bool and integers through 32 bits can
 share one word with a tag when every payload qualifies. A sole one-field
-script struct or array variant with ordinal below 255 can use its existing
+script struct, array or linked Buffer variant with ordinal below 255 can use its existing
 reference. The other variants must be empty. Smaller targets currently box.
 See [values and roots](architecture/runtime.md#values-and-roots) and
 [Cranelift construction](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/enumeration.rs).
@@ -367,6 +367,82 @@ or an SSA section. Record each change at the affected owner.
   unsupported widths, stale handles and a retained caller after reload.
   Preserve boxed fallback where proof is absent. Recheck the private
   Havlak control without editing the scored workload.
+
+**VL1 linked Buffer checkpoint, 2026-12-17.** In `identity(Some(b))`
+the object already exists. Verification used to reject every Native
+payload for direct storage. It now identifies a conditional ordinal on
+the existing application plan. The [linker](../crates/kagari-runtime/src/code/native.rs)
+matches storage once before aggregate relocation and passes the same
+provider set to Native call admission. Each installed Buffer comes from
+[array creation](../crates/kagari-runtime/src/heap/arrays.rs) or a checked
+transfer of that reference. Zero capacity still allocates a fresh object.
+Vacancies trap on read. Import and typed Native projection retain owner,
+application and active-variant checks. A closed DTO schema cannot supply
+generic Buffer storage on its own. The [linked contract](architecture/runtime.md#values-and-roots)
+persists with its image and is checked over publication.
+
+This uses the invalid-encoding argument behind
+[Rust 1.100.1 Option representation](https://doc.rust-lang.org/std/option/index.html#representation)
+for non-null references. Kagari reserves zero for vacancy and uses existing
+odd immediates for empty cases. The proof applies equally to a user enum.
+It is independent of call expansion, module size and the Buffer's capacity.
+No per-object metadata, backend-specific type classifier, new cache,
+KBC change or call ABI change is required. The temporary plan carries a
+conditional ordinal. Offline projection uses original constructor and read
+effects for unresolved applications. [JIT preparation](../crates/kagari-runtime/src/code/compiled.rs)
+uses the relocated constructor and tag marker with the existing SSA names.
+One image's private code cannot authorize a representation for another.
+
+**Reproduction.** Compare `33c6cd88d` and this change on Apple M1 Max
+arm64, macOS 26.6.2, rustc 1.100.0, Cranelift 0.137.1, default parallelism,
+Release, checked arithmetic, ordinary GC, cancellation off. Use
+`kagari-bench` with source, stdlib, jit and `jit-call-controls`, warm file
+caches and fresh serial workers. Compile once with `jit-calls compile`.
+Use the identity loop above with one setup object per case, `run(n: i32)`
+returning the sum of capacities or ids as i32, and a main checking the sum.
+Include `Lookup<T> { Missing, Found(T) }`. Measure `jit-calls FILE run 10000 10000`,
+four pairs AB BA BA AB with six warmups and eleven samples batched to
+at least 20 ms. Off sets both `KAGARI_JIT_NO_SUMMARY=1` and
+`KAGARI_JIT_NO_REGIONS=1`. Diagnostic workers use `jit-dump` separately.
+
+| Case | Before and after process medians, ns per iteration | Median paired ratio (range) | Total code bytes |
+| --- | --- | --- | --- |
+| Some(Buffer) | 3.344 / 3.357 / 3.394 / 3.376 → 0.662 / 0.659 / 0.662 / 0.660 | 0.196 (0.195–0.198) | 3,004 → 2,568 |
+| Some(Buffer), off | 3.447 / 3.462 / 3.463 / 3.470 → 1.309 / 1.319 / 1.318 / 1.306 | 0.380 (0.376–0.381) | 3,208 → 2,748 |
+| Found(Buffer), off | 3.477 / 3.456 / 3.470 / 3.471 → 1.313 / 1.301 / 1.305 / 1.297 | 0.376 (0.374–0.378) | 2,772 → 2,292 |
+| Some(Player), off | 1.297 / 1.304 / 1.300 / 1.302 → 1.312 / 1.303 / 1.317 / 1.301 | 1.005 (0.999–1.013) | 2,148 → 2,148 |
+
+At 1,000 and 10,000 trips in both modes each Buffer case fell from
+1,001 and 10,001 objects to one 16-byte allocation. Player stayed at one.
+At 10,000 with both substitutions off the identity still takes 10,000
+private transfers, zero interpreted entries. The 201 reservations and
+40 MakeEnum helper misses disappear. In the diagnostic Option loop,
+SSA now forwards the staged root, tests its tag and checks the projection.
+The arm64 body shrinks from 824 to 496 bytes with the same 16-byte
+stack adjustment and no per-trip wrapper reservation. No GC occurred in
+these small runs. Across the four cases median paired verification ratios
+were 0.978–1.057, combined link and eager preparation 0.833–1.002.
+Median peak RSS stayed within 0.3 MiB. Source compilation was shared.
+These data do not isolate cold source preparation, stressed GC or the
+later VL2–4 gates. See the independent [Havlak replay](native-runtime-workloads-plan.md#w3-reduce-allocation-and-page-churn).
+
+**Local checks.** The [stripped quota test](../crates/kagari/tests/compact_jit/variants.rs)
+admits one 16-byte Buffer and crosses both enum ordinals, a generic
+forwarder and a returned alias. Observed VM and JIT each entered three
+bodies. Normal and cancellation builds passed, including a subsequent
+empty case, mutation through the alias, fresh empty identities and
+`Some(None)`. The [publication control](../crates/kagari-runtime/tests/compact_facade/history.rs)
+passed with a retained reader from A consuming C's argument after forced
+GC, then reading the cleared state. Keep the missing-import and stale
+publication negatives. Passed the classifier's 254/255, 32-bit fallback,
+absent provider, impostor and second-payload checks, three storage owner
+tests, the historical enum quota and reference Buffer and variant JIT
+regressions. The three standalone `--native-enums-only` tests checked
+typed operations including inactive payload access. The [LLVM producer
+test](../benchmarks/examples/llvm_ir/tests/banks.rs) verified original-PC
+effects in emitted IR. Native LLVM execution on the supported deployment
+target and an actual 32-bit load remain platform checks. Fixture formatting,
+structure, workspace format, Clippy and diff checks passed locally.
 
 ### VL2. Small groups through real calls
 

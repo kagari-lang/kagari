@@ -136,6 +136,45 @@ fn stripped(text: &'static str, cancel: &CancellationToken) -> VerifiedCompactPr
 }
 
 #[test]
+fn offline_buffer_reads_use_the_installed_layout_at_the_original_pc() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(
+        include_str!("../../../../crates/kagari/tests/fixtures/embedding/jit/buffer-variants.kgr"),
+        &cancel,
+    );
+    let wire = verified
+        .program()
+        .functions
+        .iter()
+        .position(|f| f.identity.declaration.name() == Some("update"))
+        .unwrap();
+    let mut bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    for (id, body) in bodies.iter_mut().enumerate() {
+        if id != wire {
+            *body = None;
+        }
+    }
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    assert!(module.selected[wire]);
+    // Reading a boxed header would misinterpret the backing array. Require
+    // both callbacks even though a linked JIT can specialize both reads.
+    let ops = verified.instructions(FunctionRef::new(wire)).unwrap();
+    for opcodes in [
+        &[Opcode::EnumTag, Opcode::TestEnumVariant][..],
+        &[Opcode::GetEnumPayloadRef],
+    ] {
+        let pc = ops
+            .iter()
+            .find(|op| opcodes.contains(&op.opcode))
+            .unwrap()
+            .start_pc;
+        assert!(module.ir.contains(&format!(
+            "call i32 %callbackeffect{pc}(ptr %runtime, i64 {pc})"
+        )));
+    }
+}
+
+#[test]
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
 fn rooted_calls_refresh_both_banks() {
     let cancel = CancellationToken::default();

@@ -6,6 +6,8 @@ use core::option::{None, Option, Some};
 
 static var SAVED: Option<Buffer<String>> = None;
 
+static var READ: Option<fn(Option<Buffer<String>>) -> String> = None;
+
 pub fn step() -> String {
     match SAVED {
         Some(_) => {

@@ -755,7 +755,7 @@ pub enum TagStorage {
     /// A non-immediate carries its own ordinal. A forwarded Result
     /// error can carry a scalar immediate even in this representation.
     Header,
-    /// This ordinal alone carries a non-null struct or array. Every
+    /// This ordinal alone carries a proven non-null object. Every
     /// other variant of the exact application is an empty immediate.
     Direct(u16),
 }

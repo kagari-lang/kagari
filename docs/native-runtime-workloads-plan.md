@@ -489,6 +489,30 @@ paired B/A 1.117 (0.989–1.216). This measures the whole optional-storage
 rewrite, including its new calls and wrappers. It does not establish the
 cost of eliminating an unobservable allocation in the compiler.
 
+**VL1 replay, 2026-12-17.** Reconstructed the private control above
+on `33c6cd88d`. Use helpers to get capacity (zero on None) and require
+backing for access. Copy only existing storage on growth, replace the
+Buffer on clear only when present, and preserve explicit capacity. Keep
+the official helper order, full `run(1500)` and checksum for both inputs.
+Both VM and JIT passed the alias, growth, remove, clear and reuse smoke
+control. Build each stripped input once under the same filename. Use the
+[VL1 setup](value-layout-design.md#vl1-direct-managed-payloads) with
+`awfy jit full 3 7 0 false havlak 0 FILE`, full native, and one separate
+unbatched sample for counters. Compare the compiler change at fixed input.
+
+| Input | Four process medians before → after, ms | Paired median (range) | Objects before → after |
+| --- | --- | --- | --- |
+| Private backing | 174.33 / 173.55 / 167.44 / 174.14 → 147.99 / 150.88 / 145.53 / 144.21 | 0.859 (0.828–0.869) | 5,975,657 → 5,243,618 |
+| Unchanged eager | 153.24 / 151.47 / 150.49 / 152.34 → 157.19 / 150.62 / 149.73 / 151.69 | 0.995 (0.994–1.026) | 6,515,947 → 6,515,947 |
+
+Private backing saved exactly 732,039 16-byte wrappers, taking charges
+from 256,276,008 to 244,563,384 bytes. Median process peak RSS fell from
+64.85 to 63.61 MiB. Traced objects fell from 5,345,059 to 4,343,189,
+but sweeps rose from 64 to 65 and VM roots visited from 3,945 to 5,104.
+Direct transfers also fell from 11,596,989 to 11,174,904 with ordinary
+expansion, still above eager's 8,928,529. The timing includes that change.
+Keep the official program and production storage policy unchanged.
+
 **Decision.** Retain the existing floor, pool, actor credit and eager
 storage. Pool helped Havlak but did not reduce transfers between actors
 and the pool. Credit improved concurrent short ticks but regressed all

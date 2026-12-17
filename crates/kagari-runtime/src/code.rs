@@ -59,7 +59,10 @@ use self::{
         InterfaceCall, InterfaceLink, InterfaceSlots, InterfaceTables, InterfaceTarget, ViewId,
         methods::MethodTable,
     },
-    native::{AdmittedNatives, NativeAdmission, NativeDispatch, NativeSlots, NativeTargets},
+    native::{
+        AdmittedNatives, NativeAdmission, NativeDispatch, NativeProviders, NativeSlots,
+        NativeTargets,
+    },
     reload::{ReloadFacts, ReloadPlan},
     retained::{Retained, Template},
     statics::{StaticReloadEvidence, StaticSlots},
@@ -642,11 +645,13 @@ impl StagedProgram {
         let mut literals = previous
             .map(|base| base.image.literals.clone())
             .unwrap_or_default();
+        let providers = NativeProviders::link(&program, native_bindings.as_deref(), cancel)?;
         let mut modules = link_modules(
             &program.modules,
             layouts,
             &mut aggregates,
             &mut literals,
+            &providers,
             &host,
             cancel,
         )?;
@@ -655,7 +660,7 @@ impl StagedProgram {
         }
         let mut natives = AdmittedNatives::link(
             &program,
-            native_bindings.as_deref(),
+            providers,
             previous.map(|base| &base.reload.native_slots),
             &plan,
             &NativeTargets::new(&program, &slots, &interface_link, &aggregates, cancel)?,
@@ -1332,6 +1337,7 @@ fn link_modules<'a>(
     layouts: Vec<ModuleLayout>,
     aggregates: &mut AggregateContracts,
     literals: &mut StringLiteralPool,
+    providers: &NativeProviders<'_>,
     host: &'a HostInstallation,
     cancel: &CancellationToken,
 ) -> Result<Vec<LinkModule<'a>>, LinkError> {
@@ -1341,7 +1347,7 @@ fn link_modules<'a>(
 
         modules.push(LinkModule {
             constants: Constants::link(modules.len() as u32, module, literals, cancel)?,
-            aggregates: aggregates.module(module, layout, cancel)?,
+            aggregates: aggregates.module(module, layout, providers.has_buffer(), cancel)?,
             host: ModuleHostFields::new(module, host.bindings(), cancel)?,
         });
     }

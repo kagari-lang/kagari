@@ -199,7 +199,10 @@ fn buffer_edges_survive_a_publication_without_current_string_operations() {
     assert_step(&mut actor, "B: 90");
     collect_under_quota(&mut actor, &cancel);
     shared.publish(prepare(RESTORE).unwrap()).unwrap();
-    assert_step(&mut actor, "C: highest|replacement|Alice from A 🦀");
+    assert_step(
+        &mut actor,
+        "C: highest|replacement|Alice from A 🦀|old=replacement",
+    );
     assert_step(&mut actor, "C: empty");
 }
 

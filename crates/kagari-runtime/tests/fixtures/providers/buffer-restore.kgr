@@ -6,7 +6,13 @@ use core::option::{None, Option, Some};
 
 static var SAVED: Option<Buffer<String>> = None;
 
+static var READ: Option<fn(Option<Buffer<String>>) -> String> = None;
+
 pub fn step() -> String {
+    val old = match READ {
+        Some(read) => read(SAVED),
+        None => "missing",
+    };
     match SAVED {
         Some(items) => {
             val high = items.read(2u64);
@@ -14,8 +20,8 @@ pub fn step() -> String {
             val low = items.read(0u64);
             items.release(0u64, 3u64);
             SAVED = None;
-            "C: {high}|{middle}|{low}"
+            "C: {high}|{middle}|{low}|old={old}"
         },
-        None => "C: empty",
+        None => "C: {old}",
     }
 }

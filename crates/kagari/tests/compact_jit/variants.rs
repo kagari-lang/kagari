@@ -1,8 +1,13 @@
 //! Immediate, direct and propagated variants across native call boundaries.
 use super::{MIXED, MIXED_URI, compile, counted_entries, function_ref, link_jit, opcode_pc};
-use kagari::engine::{core_engine, with_jit};
+use kagari::engine::{
+    core_engine,
+    source::{SourceSession, export},
+    with_jit,
+};
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
+    artifact::CompactArtifact,
     native::jit::{self, CallPolicy},
     word::Opcode,
 };
@@ -12,10 +17,60 @@ use kagari_runtime::{
     compact::{ArrayRoot, RuntimeLimits},
     error::RuntimeErrorKind,
 };
+use kagari_source::source::SourceFile;
 
 const RESULT_ORIGIN: &str = include_str!("../fixtures/embedding/jit/reference-result-origin.kgr");
 const RESULT_PROTOCOL: &str =
     include_str!("../fixtures/embedding/jit/reference-result-protocol.kgr");
+
+#[test]
+fn linked_buffer_variants_share_the_original_allocation_across_calls() {
+    let cancel = CancellationToken::default();
+    let source = include_str!("../fixtures/embedding/jit/buffer-variants.kgr");
+    let checked = SourceSession::core(None, &cancel)
+        .unwrap()
+        .compile_source(SourceFile::new("memory:///buffer-variants.kgr", source))
+        .unwrap();
+    let bytes = export(&checked, Default::default())
+        .unwrap()
+        .to_bytes(&cancel)
+        .unwrap();
+    for jit in [false, true] {
+        let (product, sources) = CompactArtifact::from_bytes(&bytes, &cancel)
+            .unwrap()
+            .into_parts();
+        assert!(sources.is_none());
+        let engine = core_engine(&cancel).unwrap();
+        let engine = if jit {
+            with_jit(engine).unwrap()
+        } else {
+            engine
+        };
+        let program = engine.link(product, &cancel).unwrap();
+        let update = program.bind::<(bool, i32), i32>("update").unwrap();
+        let nested = program.bind::<(), bool>("nested").unwrap();
+        let fresh = program.bind::<(), bool>("fresh").unwrap();
+        // Only the one-element Buffer fits on a direct target. A wrapper
+        // for either Some or Ready would exceed the quota while it is live.
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes: if usize::BITS == 64 { 16 } else { 256 },
+            ..Default::default()
+        });
+        actor.start_backend_observation();
+        assert_eq!(actor.call(update, (true, 41)).unwrap(), 41);
+        let counts = actor.take_backend_observation().unwrap();
+        // Observed execution must enter update, wrap and forward.
+        assert_eq!(
+            (counts.interpreted, counts.jit),
+            if jit { (0, 3) } else { (3, 0) }
+        );
+        assert_eq!(actor.call(update, (false, 55)).unwrap(), 7);
+        assert_eq!(actor.call(update, (true, -3)).unwrap(), -3);
+        assert!(actor.call(nested, ()).unwrap());
+        let mut actor = program.runtime(Default::default());
+        assert!(actor.call(fresh, ()).unwrap());
+    }
+}
 
 #[test]
 fn native_result_propagation_and_explicit_protocol_preserve_the_payload() {

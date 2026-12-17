@@ -6520,6 +6520,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    Establish one linked decision for direct managed payloads. Reproduce
    and eliminate per-value wrappers for eligible Buffer and user enum
    cases. Retain the one-word ABI and verify the fallback and GC controls.
+   The 2026-12-17 linked Buffer checkpoint removed all 10,000 wrappers
+   with 10,000 surviving calls for both shapes. The private
+   [Havlak replay](native-runtime-workloads-plan.md#w3-reduce-allocation-and-page-churn)
+   removed 732,039 wrappers. See VL1 for the offline and platform limits.
 4. **P1 — [W2 iteration](native-runtime-workloads-plan.md#w2-remove-integer-iteration-overhead-at-the-source).**
    Reproduce DeltaBlue and an independent game loop. Eliminate cursor,
    tuple and interface work on eligible integer ranges. Keep endpoint

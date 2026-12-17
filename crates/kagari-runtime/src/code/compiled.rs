@@ -4,6 +4,7 @@ use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     native::jit::{CallPolicy, project_image},
     verify::VerifiedCompactProgram,
+    word::Opcode,
 };
 use kagari_exec::{
     abi::native_call::EXECUTION_CANCELLATION,
@@ -11,8 +12,9 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
-        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, ScalarTerminator,
+        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, EnumOp, EnumPayload,
+        InstalledOp, Intrinsic, JitBody, JitEntry, JitImage, JitInstruction, JitSlot,
+        ScalarTerminator, TagStorage,
     },
     roots::LocalRoots,
 };
@@ -33,7 +35,11 @@ use crate::{
 };
 
 use super::{
-    BodyIndex, LinkError, PreparedFunc, SlotPlan, aot::AotMount, native::NativeDispatch, poll,
+    BodyIndex, LinkError, PreparedFunc, SlotPlan,
+    aggregate::{AggregateSite, direct_ordinal},
+    aot::AotMount,
+    native::NativeDispatch,
+    poll,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -252,8 +258,35 @@ impl CodePreparation<'_> {
                             *slot = Some(prepared.instruction(pc).index());
                         }
                         JitInstruction::Construct(site) => {
-                            if let Some(plan) = allocation(bodies, prepared, site) {
+                            if let ConstructorKind::Variant(tag) = site.kind
+                                && matches!(
+                                    prepared.aggregate_site(
+                                        prepared.instruction(site.pc as usize).extension().bits()
+                                    ),
+                                    AggregateSite::DirectRef
+                                )
+                            {
+                                debug_assert!(!site.requires_host_check);
+                                *op = JitInstruction::Enum {
+                                    pc: site.pc as usize,
+                                    dst: site.dst,
+                                    operation: EnumOp::Construct {
+                                        tag,
+                                        payload: EnumPayload::Root(site.args),
+                                    },
+                                };
+                            } else if let Some(plan) = allocation(bodies, prepared, site) {
                                 *op = JitInstruction::Allocate(Box::new(plan));
+                            }
+                        }
+                        JitInstruction::Effect {
+                            pc,
+                            inputs: [JitSlot::Root(receiver), JitSlot::Empty, JitSlot::Empty],
+                            output,
+                        } => {
+                            if let Some(read) = direct_read(prepared, pc as usize, receiver, output)
+                            {
+                                *op = read;
                             }
                         }
                         // Only ordinary direct calls select the adopted slot.
@@ -304,6 +337,41 @@ impl CodePreparation<'_> {
         }
         Ok(())
     }
+}
+
+// Only the original enum opcodes have a relocated ordinal in the C byte.
+// Keep the projected SSA names, including for a guarded payload miss.
+fn direct_read(
+    body: &PreparedFunc,
+    pc: usize,
+    receiver: u32,
+    output: JitSlot,
+) -> Option<JitInstruction> {
+    let instruction = body.instruction(pc);
+    let (dst, operation) = match (instruction.opcode(), output) {
+        (Opcode::GetEnumPayloadRef, JitSlot::Root(dst))
+            if direct_ordinal(&instruction).is_some() =>
+        {
+            (dst, EnumOp::Direct { receiver })
+        }
+        (Opcode::EnumTag | Opcode::TestEnumVariant, JitSlot::Scalar(dst)) => {
+            let storage = TagStorage::Direct(direct_ordinal(&instruction)?);
+            let expected = match AggregateSite::tag(&instruction) {
+                AggregateSite::TestVariant { expected, .. } => Some(expected),
+                _ => None,
+            };
+            (
+                dst,
+                EnumOp::Tag {
+                    receiver,
+                    storage,
+                    expected,
+                },
+            )
+        }
+        _ => return None,
+    };
+    Some(JitInstruction::Enum { pc, dst, operation })
 }
 
 impl PreparedNativeCall {

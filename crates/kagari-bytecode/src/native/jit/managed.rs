@@ -207,6 +207,12 @@ impl<'a> Layouts<'a> {
                 },
             ) => {
                 let plan = &self.module.enums[layout as usize];
+                // Offline code has no installed storage. The original effect
+                // consumes the linked layout. JIT preparation can specialize
+                // it once the same decision has been made for the VM.
+                if plan.depends_on_storage() {
+                    return Ok(None);
+                }
                 let operation = match member {
                     AggregateMember::Field(_) => return Ok(None),
                     AggregateMember::Payload { variant, field } => {

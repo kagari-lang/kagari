@@ -2,14 +2,16 @@
 //! by native projection and relocation. Neither offsets nor storage choices
 //! cross the wire.
 use kagari_base::cancellation::{CancellationToken, Cancelled};
-use kagari_exec::abi::representation::opaque_storage_reference;
+use kagari_exec::{
+    abi::representation::{SlotBank, opaque_storage_reference},
+    declarations::native::is_buffer_declaration,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
 };
 
 use crate::program::CompactModule;
-use kagari_exec::abi::representation::SlotBank;
 
 /// Storage for nonempty variants of one exact nominal application. Empty
 /// variants always use the existing immediate on 64-bit targets. The sole
@@ -24,7 +26,14 @@ pub enum EnumStorage {
 impl EnumStorage {
     /// Classify the payloads independently of the machine running verification.
     pub fn classify<'a>(variants: impl Iterator<Item = &'a [Ty]>) -> Self {
+        Self::candidate(variants).0
+    }
+
+    // A conditional payload must remain boxed until the linker proves
+    // that the installation owns the exact non-null storage carrier.
+    fn candidate<'a>(variants: impl Iterator<Item = &'a [Ty]>) -> (Self, Option<u8>) {
         let mut storage = None;
+        let mut buffer = None;
         for (index, payload) in variants.enumerate() {
             match payload {
                 [] => {}
@@ -36,7 +45,16 @@ impl EnumStorage {
                 {
                     storage = Some(Self::Direct(index as u8))
                 }
-                [ty] if !matches!(storage, Some(Self::Direct(_)))
+                [ty] if storage.is_none()
+                    && index < usize::from(u8::MAX)
+                    && matches!(ty.kind(), TyKind::NativeObject(item)
+                        if is_buffer_declaration(&item.declaration)
+                            && item.arguments.len() == 1 && item.associated_types.is_empty()) =>
+                {
+                    storage = Some(Self::Boxed);
+                    buffer = Some(index as u8);
+                }
+                [ty] if matches!(storage, None | Some(Self::Scalar))
                     && matches!(
                         ty.kind(),
                         TyKind::Builtin(
@@ -53,10 +71,10 @@ impl EnumStorage {
                 {
                     storage = Some(Self::Scalar)
                 }
-                _ => return Self::Boxed,
+                _ => return (Self::Boxed, None),
             }
         }
-        storage.unwrap_or(Self::Scalar)
+        (storage.unwrap_or(Self::Scalar), buffer)
     }
 
     /// Carrier for a single variant of this application. Empty variants
@@ -142,6 +160,26 @@ impl TailPlan {
 pub struct EnumPlan {
     pub variants: Vec<TailPlan>,
     pub storage: EnumStorage,
+    buffer: Option<u8>,
+}
+
+impl EnumPlan {
+    /// An offline consumer must use the Runtime adapter for reads of this
+    /// application. A boxed payload and a forwarded Buffer have different tags.
+    pub(crate) fn depends_on_storage(&self) -> bool {
+        self.buffer.is_some()
+    }
+
+    /// Resolve once during relocation, after the Buffer provider and
+    /// declaration have been matched. New applications use the same proof.
+    pub fn bind(&mut self, root_bits: u32, has_buffer: bool) {
+        if let Some(tag) = self.buffer.take()
+            && has_buffer
+        {
+            self.storage = EnumStorage::Direct(tag);
+        }
+        self.storage = self.storage.for_root_bits(root_bits);
+    }
 }
 
 #[derive(Debug)]
@@ -172,10 +210,65 @@ impl ModuleLayout {
                 cancel.check()?;
                 variants.push(TailPlan::new(variant.payload.iter(), cancel)?);
             }
-            let storage =
-                EnumStorage::classify(layout.variants.iter().map(|v| v.payload.as_slice()));
-            enums.push(EnumPlan { variants, storage });
+            let (storage, buffer) =
+                EnumStorage::candidate(layout.variants.iter().map(|v| v.payload.as_slice()));
+            enums.push(EnumPlan {
+                variants,
+                storage,
+                buffer,
+            });
         }
         Ok(Self { structures, enums })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BuiltinType, EnumPlan, EnumStorage, Ty};
+    use kagari_base::identity::{DefinitionKind, ModuleIdentity, definition::DefinitionId};
+    use kagari_types::ty::NominalTy;
+    use std::iter;
+
+    #[test]
+    fn direct_buffer_needs_a_unique_encodable_variant_and_linked_storage() {
+        let native = |package| {
+            let module = ModuleIdentity::new(package, ["buffer"]).unwrap();
+            let declaration = DefinitionId::root(module)
+                .unwrap()
+                .child(DefinitionKind::NativeType, "Buffer", 0)
+                .unwrap();
+            Ty::native_object(NominalTy {
+                declaration,
+                arguments: vec![Ty::builtin(BuiltinType::Bool)],
+                associated_types: Default::default(),
+            })
+        };
+        let buffer = [native("kagari-alloc")];
+        let impostor = [native("other")];
+        let resolve = |ordinal, payload: &[Ty], other: &[Ty], bits, installed| {
+            let payloads = iter::repeat_n(&[][..], ordinal).chain([payload, other]);
+            let (storage, buffer) = EnumStorage::candidate(payloads);
+            assert_eq!(storage, EnumStorage::Boxed);
+            let mut plan = EnumPlan {
+                variants: vec![],
+                storage,
+                buffer,
+            };
+            plan.bind(bits, installed);
+            plan.storage
+        };
+        assert_eq!(
+            resolve(254, &buffer, &[], 64, true),
+            EnumStorage::Direct(254)
+        );
+        for fallback in [
+            resolve(255, &buffer, &[], 64, true),
+            resolve(0, &buffer, &[], 32, true),
+            resolve(0, &buffer, &[], 64, false),
+            resolve(0, &impostor, &[], 64, true),
+            resolve(0, &buffer, &[Ty::builtin(BuiltinType::Bool)], 64, true),
+        ] {
+            assert_eq!(fallback, EnumStorage::Boxed);
+        }
     }
 }

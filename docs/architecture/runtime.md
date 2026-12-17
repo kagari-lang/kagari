@@ -361,9 +361,9 @@ wrapper, allocation poll or GC charge. In `Option<String>` only `Some` needs
 a box with a traced edge. In `Some(None)` the outer box holds the inner
 immediate in its reference tail. Null never means `None`.
 
-If exactly one variant has a payload, that payload is one script
-struct or array and its ordinal is below 255, the same 64-bit slot can
-carry the object directly. For example, `Missing | Found(Node) | Expired`
+If exactly one variant has a payload and its ordinal is below 255,
+the same 64-bit slot can carry a single script struct, array or
+installed array-backed Buffer directly. For example, `Missing | Found(Node) | Expired`
 uses two distinct immediates and the original Node pointer. The
 [linked layout](../../crates/kagari-runtime/src/code/aggregate.rs)
 selects this per concrete application and checks it across publication.
@@ -375,6 +375,16 @@ Unwrapping preserves the same object and all its aliases. GC reaches
 the child directly. Host retention checks still traverse it. Other
 one-edge variants use a traced allocation, including the outer Some
 in `Some(Some(node))`. On smaller targets variants remain boxed.
+
+For `Option<Buffer<T>>`, verification recognizes only the exact applied
+declaration. The [storage linker](../../crates/kagari-runtime/src/code/native/storage.rs)
+must also match the sealed provider, even if the current image never
+calls a Buffer method. Buffer construction produces a fresh array object
+even at capacity zero. A vacant element cannot be read as a value.
+The linked constructor and read marker authorize the same operation in
+the interpreter and JIT. Offline code issues the original effects with
+their word PCs so the executing image supplies this decision. A missing
+proof keeps the payload boxed. Native import checks still apply.
 
 In an immediate, a presence bit distinguishes no field
 from zero, a 16-bit ordinal selects the variant, and a signed 33-bit field

@@ -122,6 +122,28 @@ pub(super) struct AdmittedNatives {
     pub(super) dispatch: NativeDispatch,
 }
 
+/// Match storage before laying out script values. Preparing call adapters
+/// later consumes the same storage, including for types with no current call.
+pub(super) struct NativeProviders<'a> {
+    bindings: Option<&'a NativeBindings>,
+    storage: ManagedStorage,
+}
+
+impl<'a> NativeProviders<'a> {
+    pub(super) fn link(
+        program: &CompactProgram,
+        bindings: Option<&'a NativeBindings>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, LinkError> {
+        let storage = storage::link(program, bindings.map(NativeBindings::storage), cancel)?;
+        Ok(Self { bindings, storage })
+    }
+
+    pub(super) fn has_buffer(&self) -> bool {
+        self.storage.has_buffer()
+    }
+}
+
 impl AdmittedNatives {
     /// A verified module may carry metadata-only applications. Only linked
     /// ones contribute coverage, and every executable site must resolve before
@@ -166,13 +188,13 @@ impl AdmittedNatives {
 
     pub(super) fn link(
         program: &CompactProgram,
-        bindings: Option<&NativeBindings>,
+        providers: NativeProviders<'_>,
         previous: Option<&NativeSlots>,
         plan: &ReloadPlan,
         targets: &NativeTargets<'_>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
-        let storage = storage::link(program, bindings.map(NativeBindings::storage), cancel)?;
+        let NativeProviders { bindings, storage } = providers;
         let mut pending = Vec::new();
         for (_, import) in imports(program) {
             poll(cancel)?;
