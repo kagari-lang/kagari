@@ -2625,6 +2625,82 @@ At tenfold scale only the true owner count, physical field bytes and
 remaining boundary conversions should grow. Keep one declared storage
 rule and one complete-window proof, independent of the number of targets.
 
+#### VL4. Values across suspension (2026-12-17)
+
+A loop updating `Some(total + i)` before a single await allocated a
+wrapper for every step. Discovery rejected all async locals together
+with the async ABI. The scheduler already saves the entire scalar
+prefix and a sparse set of eligible roots under the old lease. Only
+factory, await and result interfaces require external representation.
+
+- [Group analysis](../crates/kagari-bytecode/src/verify/groups/analysis.rs)
+  now admits local components. Join shared cells through both closure
+  and Future creation, including factories whose children resume after
+  their parent parks. An unsupported alias keeps the component managed.
+- [Park masks](../crates/kagari-bytecode/src/verify/groups/parking.rs)
+  refer to logical slots. A program-live scalar-only candidate or a
+  debugger local needs a consistent assignment across all lifetimes,
+  including ingress. Only after assignment can both masks lose a bit.
+  A mixed group retains its existing root coordinate, null on a scalar
+  alternative. Two linear mask passes need at most one temporary word
+  vector per body at a time. No new per-yield descriptor or wire data.
+- [Parked watches](../crates/kagari-runtime/src/vm/parking.rs) look up
+  the retained shape, including a possible watch-only edge rejected by
+  the Host retention check. Only a requested snapshot materializes a
+  wrapper. A parked chain protects the original payload during GC.
+  The [reload witness](../crates/kagari-runtime/tests/fixtures/compact-kernel-async-reload.kgr)
+  failed a weak-mark assertion before the change. After adopting v3,
+  both v1 debugger wrappers die, the original Ticket remains live, the
+  resumed frame calls v3 and the cold and abandoned tasks release their
+  leases. The tuple cell across nested async factories also passes at
+  both optimization levels.
+- [Rust 1.90 coroutine layout](https://github.com/rust-lang/rust/blob/1.90.0/compiler/rustc_mir_transform/src/coroutine.rs#L720-L805)
+  uses per-suspension liveness and storage conflicts for overlay.
+  Kagari already has a contiguous resume ABI, separate program and
+  watch roots, and pinned code. Retain this prefix until NA08 can weigh
+  copying dead scalars against another map and gather on each resume.
+  Work scales with local homes and pending tasks, independently of how
+  many calls inline, how often a value changes, or how many modules load.
+
+**Evidence.** Compare the preceding field build (before the immediate
+opcode split, unused here) with this change before helper extraction.
+M1 Max arm64, macOS 26.6.2, rustc 1.100.0, release, default parallelism,
+`jit-call-controls` libraries, checked VM, cancellation off. Compile one
+stripped KBC. Bind an async function accepting a pending i32 and n.
+Keep an invoice with amount n inside `Err` of `Result<i64, Invoice>`,
+accumulate 0..n in a local Option of i64, await and return the sum,
+amount and completion index. Submit the entire batch and drive to
+Waiting. Complete in reverse order, driving and checking each result.
+Control adds n to the awaited value. Serial fresh processes AB BA BA AB,
+warm files, six warmups and eleven samples each. Times are µs to park.
+Retirement is separate. Default heap 32 MiB.
+
+| Steps × tasks | Before | After | Paired median (range) | Retire |
+| --- | --- | --- | --- | --- |
+| 1 × 256 | 415/421/429/410 | 390/404/401/405 | .951 (.935–.987) | 187→185 |
+| 10,000 × 1 | 550/551/552/557 | 186/183/185/182 | .333 (.328–.338) | .792→.750 |
+| Same at 4 KiB | 557/554/555/554 | 182/182/182/183 | .329 (.328–.330) | .792→.750 |
+| 1,000 × 32 | 1839/1808/1822/1810 | 627/627/628/629 | .346 (.341–.348) | 24.0→23.3 |
+| Control × 256 | 365/355/361/364 | 357/369/366/370 | 1.015 (.978–1.038) | 174→174 |
+
+At 10,000 the median process maximum fell 561→187 µs, verification
+5.306→5.293 ms, link .972→.972 ms, peak RSS 43.06→42.75 MiB. No source
+compiler or native async code change. In a separate Release-Compact VM
+probe with automatic sweep disabled, measure heap live bytes from task
+start to Waiting. Disabling local grouping yielded 96/16,080/160,080 at
+1/1,000/10,000 steps versus 32 throughout. The short batch paid
+361,472→353,280 requested host bytes, the 32-task run 418,632→41,600
+(net 35,840→34,688), and the control 297,984 both times. Measure the last
+warmed admission separately with the benchmark allocation counter.
+These numbers include page turnover and scheduler state. At 4 KiB
+requests fell 59→19 and bytes 2,548→1,300 but net grew 1,052→1,084,
+consistent with four retained scalar words. Keep this cost in NA08.
+
+The mask verifier, 13 focused VM cases, retained VM and native inner
+calls with cancellation off and on, both fixture formats, structure,
+Rust formatting, workspace Clippy and diff checks passed locally.
+Full matrices and non-host execution remain CI work.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

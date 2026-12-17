@@ -1,6 +1,6 @@
 //! Allocate homes and publish one instruction plan to both engines.
 
-use super::{Action, Components, EXTERNAL, Frame, Groups};
+use super::{Action, Components, EXTERNAL, Frame, Groups, parking};
 use crate::{
     verify::{
         VerifiedCompactProgram,
@@ -85,17 +85,18 @@ impl Frame {
                 plan.locals.extend_from_slice(layout.types().as_slice());
             }
         }
-        for (&slot, &node) in &self.watches {
+        for (&slot, &node) in &self.uniform {
             cancel.check()?;
             if graph.root(node) != EXTERNAL
                 && let Some(home) = homes[slot]
             {
-                plan.watches.insert(
+                plan.uniform.insert(
                     slot as u16,
-                    (home as u16, self.shapes[slot].expect("watched group")),
+                    (home as u16, self.shapes[slot].expect("uniform group")),
                 );
             }
         }
+        parking::apply(&mut program.park_liveness[index], &plan, cancel)?;
         if params != 0 || plan.result.is_some() {
             program.inline_targets[index] = None;
         }

@@ -36,7 +36,7 @@ use super::{
     CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, PendingAwait, RunOutcome,
     TypedRoot, Value, Vm,
     debug::{DebugDispatch, Observer, WatchValue},
-    parking::ParkedChain,
+    parking::{ParkedChain, ParkedWatch},
     scratch::Loan,
     statics::initializer_failure,
     watchdog::{ExecutionCancel, Watch},
@@ -538,9 +538,17 @@ impl Vm {
         depth: usize,
         name: &str,
     ) -> Result<WatchValue, Fault> {
-        match parked_chain(self.tasks.as_deref(), handle) {
-            Some(chain) => chain.watch(&mut self.heap, depth, name),
-            None => Ok(WatchValue::UNAVAILABLE),
+        let Some(chain) = parked_chain(self.tasks.as_deref(), handle) else {
+            return Ok(WatchValue::UNAVAILABLE);
+        };
+        match chain.watch(&mut self.heap, depth, name)? {
+            ParkedWatch::Ready(value) => Ok(value),
+            // The task remains parked, including during any collection.
+            ParkedWatch::Group(ty, shape, words) => {
+                self.with_execution([0, 0], &CancellationToken::default(), |execution| {
+                    execution.watch_group(ty, shape, words)
+                })
+            }
         }
     }
 

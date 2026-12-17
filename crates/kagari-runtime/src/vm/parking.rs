@@ -8,7 +8,8 @@
 use std::{slice, sync::Arc};
 
 use kagari_bytecode::verify::ParkLiveness;
-use kagari_exec::abi::representation::SlotBank;
+use kagari_exec::{abi::representation::SlotBank, layout::transport::GroupLayout};
+use kagari_types::ty::Ty;
 
 use crate::{
     code::CodeLease,
@@ -18,6 +19,7 @@ use crate::{
 use super::{
     CallFrame, Execution, Fault, Location, ReturnTo,
     debug::{WatchValue, binding},
+    group::GroupValue,
 };
 
 pub(super) struct ParkedChain {
@@ -29,6 +31,13 @@ pub(super) struct ParkedChain {
     // These registrations cover every collection path, not only scheduler polls.
     _refs: Option<Root>,
     _awaited: Root,
+}
+
+/// A group borrows the parked chain's rooted edges until the observer
+/// takes an independent snapshot. Reading ordinary slots does not allocate.
+pub(super) enum ParkedWatch {
+    Ready(WatchValue),
+    Group(Ty, GroupLayout, GroupValue),
 }
 
 struct ParkedFrame {
@@ -139,36 +148,58 @@ impl ParkedChain {
         heap: &mut GcHeap,
         depth: usize,
         name: &str,
-    ) -> Result<WatchValue, Fault> {
+    ) -> Result<ParkedWatch, Fault> {
+        let unavailable = ParkedWatch::Ready(WatchValue::UNAVAILABLE);
         let Some(saved) = self.frames.iter().rev().nth(depth) else {
-            return Ok(WatchValue::UNAVAILABLE);
+            return Ok(unavailable);
         };
         let frame = saved.frame;
         let body = saved.lease.body(frame.body).expect("retained parked body");
         let Some((local, binding)) = binding(body, frame, name) else {
-            return Ok(WatchValue::UNAVAILABLE);
+            return Ok(unavailable);
         };
-        debug_assert!(binding.group.is_none(), "parked frames use the async ABI");
-        let ty = &binding.ty;
         let slot = usize::from(local.slot);
-        match local.bank {
-            SlotBank::Scalar => {
-                let index = frame.scalar_base as usize + slot;
-                Ok(WatchValue::scalar_value(ty.clone(), self.scalars[index]))
-            }
-            SlotBank::Ref => {
-                let index = frame.ref_base as usize + slot;
-                let Ok(found) = self.refs.binary_search_by_key(&index, |value| value.index) else {
-                    // Includes watch-only values filtered by the retention check.
-                    return Ok(WatchValue::UNAVAILABLE);
-                };
-                // SAFETY: the snapshot's aggregate root protects this saved
-                // edge in the same actor heap until registration succeeds.
-                Ok(WatchValue::reference(ty.clone(), unsafe {
-                    heap.root(self.refs[found].slot)
-                }?))
-            }
+        let ty = &binding.ty;
+        let scalars = &self.scalars[frame.scalar_base as usize..];
+        if local.bank == SlotBank::Scalar {
+            return Ok(ParkedWatch::Ready(WatchValue::scalar_value(
+                ty.clone(),
+                scalars[slot],
+            )));
         }
+        let index = frame.ref_base as usize + slot;
+        let edge = || {
+            self.refs
+                .binary_search_by_key(&index, |value| value.index)
+                .ok()
+                .map(|found| self.refs[found].slot)
+        };
+        if let Some((home, shape)) = binding.group {
+            // A scalar alternative has a vacant root. A missing *active*
+            // edge can instead be a watch excluded by the retention check.
+            let mut missing = false;
+            let words = GroupValue::read(shape, &scalars[usize::from(home)..], || {
+                edge().unwrap_or_else(|| {
+                    missing = true;
+                    GcSlot::NULL
+                })
+            });
+            let words = match words {
+                Some(words) => words,
+                None if missing => return Ok(unavailable),
+                None => return Err(Fault::InvalidAggregateLayout),
+            };
+            return Ok(ParkedWatch::Group(ty.clone(), shape, words));
+        }
+        let Some(value) = edge() else {
+            return Ok(unavailable);
+        };
+        // SAFETY: this chain's aggregate root protects the saved edge
+        // in the same actor heap until registration succeeds.
+        Ok(ParkedWatch::Ready(WatchValue::reference(
+            ty.clone(),
+            unsafe { heap.root(value) }?,
+        )))
     }
 
     pub(super) fn location(&self, depth: usize) -> Option<Location> {

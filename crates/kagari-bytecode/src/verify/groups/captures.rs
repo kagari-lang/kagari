@@ -79,6 +79,9 @@ impl Captures {
                         }
                         Operands::MakeClosure {
                             target, ref_base, ..
+                        }
+                        | Operands::MakeFuture {
+                            target, ref_base, ..
                         } => {
                             // Only a unique reaching stage in this block
                             // can connect to the child's exact capture.
@@ -87,7 +90,7 @@ impl Captures {
                                 let Outgoing::Consume { id, .. } =
                                     flow.operands.operations[i].outgoing
                                 else {
-                                    unreachable!("verified closure window")
+                                    unreachable!("verified capture window")
                                 };
                                 let (window, _) = flow.operands.window(id);
                                 for (&slot, &entry) in child.range(..usize::from(window.counts[0]))

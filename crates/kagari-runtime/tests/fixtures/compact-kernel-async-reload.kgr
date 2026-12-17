@@ -2,8 +2,14 @@ use core::future::Future;
 
 use core::option::{None, Some};
 
+use core::result::{Result, Ok, Err};
+
 struct ResumeState {
     val checked: bool
+}
+
+struct Ticket {
+    val count: i32
 }
 
 pub fn helper(value: i32) -> i32 {
@@ -12,6 +18,8 @@ pub fn helper(value: i32) -> i32 {
 
 pub async fn delayed(pending: Future<i32>, checked: bool) -> i32 {
     val state = Some(ResumeState { checked: checked });
+    val stamp = Some(-9223372036854775808i64);
+    val ticket: Result<i64, Ticket> = Err(Ticket { count: 17 });
     val value = pending.await;
     val selected = helper(value) + 100;
     val guard = match state {
@@ -21,5 +29,16 @@ pub async fn delayed(pending: Future<i32>, checked: bool) -> i32 {
     if guard {
         return selected + 2147483513;
     }
-    selected
+    val count = match ticket {
+        Err(item) => item.count,
+        Ok(_) => 0,
+    };
+    match stamp {
+        Some(x) => if x == -9223372036854775808i64 && count == 17 {
+            selected
+        } else {
+            -1
+        },
+        None => -2,
+    }
 }

@@ -68,20 +68,24 @@ pub async fn string_after_wait(pending: Future<String>, effects: [i32]) -> Strin
 }
 
 pub fn generated_future(pending: Future<i32>, kept: [i32], seed: i32, bias: i32) -> Future<i32> {
-    var shared = seed;
+    var shared = (seed, seed);
     val factory = async |delta: i32, values: [i32]| {
         val ready = pending.await;
-        shared += delta;
-        kept[0] + ready + shared + values[0] + bias
+        shared = (shared[0] + delta, shared[0]);
+        kept[0] + ready + shared[0] + values[0] + bias
     };
     val child = factory(7, [19]);
     val parent = async {
-        shared += 2;
+        shared = (shared[0] + 2, shared[1]);
         kept[0] = kept[0] + 1;
-        val before = shared;
+        val before = shared[0];
         val result = child.await;
-        result * 100 + shared * 10 + before + bias
+        if shared[1] == before {
+            result * 100 + shared[0] * 10 + before + bias
+        } else {
+            -1
+        }
     };
-    shared += 3;
+    shared = (shared[0] + 3, shared[1]);
     parent
 }

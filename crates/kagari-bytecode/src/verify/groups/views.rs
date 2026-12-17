@@ -59,7 +59,7 @@ impl Frame {
             clear(&mut site.arguments);
             clear(&mut site.value);
         }
-        for watch in self.watches.values_mut() {
+        for watch in self.uniform.values_mut() {
             cancel.check()?;
             clear(watch);
         }

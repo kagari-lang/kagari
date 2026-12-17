@@ -6635,7 +6635,10 @@ concurrent builds or tracing. Keep historical Windows results separate.
    from a rolling archive. The surviving call takes .979× hand CLIF.
    Core RangeCursor still misses the time gate with 10,003 Runtime
    interface dispatches and 10,001 managed results. Keep this separate
-   from field costs. Continue with parking and retained accounting. Apply the layout
+   from field costs. [Parked groups](value-layout-design.md#vl4-values-across-suspension-2026-12-17)
+   hold one 32-byte object across 1–10,000 updates, with a 32-byte
+   scalar prefix cost on the pressure probe. Continue with rooted
+   collection accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

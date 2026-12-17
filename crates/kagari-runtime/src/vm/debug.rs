@@ -7,7 +7,10 @@ use kagari_bytecode::{
     program::{DebugLocal, Origin},
     word::Opcode,
 };
-use kagari_exec::{abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity};
+use kagari_exec::{
+    abi::representation::SlotBank, exec_types::ConcreteFunctionIdentity,
+    layout::transport::GroupLayout,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{Ty, TyKind},
@@ -145,13 +148,7 @@ impl DebugPoint<'_, '_> {
             {
                 return Ok(WatchValue::UNAVAILABLE);
             }
-            // The observer sees a published frame. Only the requested
-            // snapshot needs a managed value and an actor-owned lease.
-            let value = self.execution.box_group(shape, words)?;
-            // SAFETY: no execution or collection between construction and registration.
-            return Ok(WatchValue::reference(ty, unsafe {
-                self.execution.heap.root(value)
-            }?));
+            return self.execution.watch_group(ty, shape, words);
         }
         match local.bank {
             SlotBank::Scalar => Ok(WatchValue::scalar_value(
@@ -184,6 +181,21 @@ impl DebugPoint<'_, '_> {
             .rev()
             .nth(depth)
             .copied()
+    }
+}
+
+impl Execution<'_> {
+    /// The live frame or parked chain roots all active components
+    /// through materialization. Only this observer owns the new snapshot.
+    pub(super) fn watch_group(
+        &mut self,
+        ty: Ty,
+        shape: GroupLayout,
+        words: GroupValue,
+    ) -> Result<WatchValue, Fault> {
+        let value = self.box_group(shape, words)?;
+        // SAFETY: no execution or collection before registration.
+        Ok(WatchValue::reference(ty, unsafe { self.heap.root(value) }?))
     }
 }
 

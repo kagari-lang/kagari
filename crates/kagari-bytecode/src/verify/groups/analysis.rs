@@ -1,6 +1,8 @@
 //! Connect parameter, result and operation nodes before assigning banks.
 
-use super::{Components, EXTERNAL, Frame, Signature, Site, captures::Captures, windows::Snapshot};
+use super::{
+    Components, EXTERNAL, Frame, Signature, Site, captures::Captures, parking, windows::Snapshot,
+};
 use crate::{
     program::{CompactProgram, CompactTarget},
     verify::{
@@ -165,15 +167,14 @@ pub(super) fn analyze(
         cancel.check()?;
         let id = FunctionRef::new(index);
         let mut shapes = Vec::new();
-        let mut watches = BTreeMap::new();
+        let mut uniform = BTreeMap::new();
         for (slot, ty) in body.refs.iter().enumerate() {
             cancel.check()?;
             if let SlotType::Cell(payload) = ty {
                 if shape(payload).is_some_and(|shape| !shape.has_root()) {
                     shared.cell(index, slot, graph);
                 }
-            } else if !body.is_async
-                && let SlotType::Value(ty) = ty
+            } else if let SlotType::Value(ty) = ty
                 && let Some(layout) = shape(ty)
             {
                 if shapes.is_empty() {
@@ -182,16 +183,25 @@ pub(super) fn analyze(
                 shapes[slot] = Some(layout);
             }
         }
-        if !body.is_async {
-            if !shapes.is_empty() {
-                for watch in &body.debug.locals {
-                    cancel.check()?;
-                    let slot = watch.slot as usize;
-                    if watch.bank == SlotBank::Ref && shapes[slot].is_some() {
-                        watches.entry(slot).or_insert_with(|| graph.node());
-                    }
+        if !shapes.is_empty() {
+            for watch in &body.debug.locals {
+                cancel.check()?;
+                let slot = watch.slot as usize;
+                if watch.bank == SlotBank::Ref && shapes[slot].is_some() {
+                    uniform.entry(slot).or_insert_with(|| graph.node());
                 }
             }
+            parking::constrain(
+                &program.park_liveness[index],
+                &shapes,
+                &mut uniform,
+                graph,
+                cancel,
+            )?;
+        }
+        // Async factories, awaited inputs and results use the existing
+        // managed ABI. A resume body can still own grouped locals.
+        if !body.is_async {
             // Earlier handles survive publication. Address-taking in this
             // image additionally opens the signature during discovery.
             let direct = !named.contains(&id) && ingress.direct(id, &body.identity);
@@ -243,7 +253,7 @@ pub(super) fn analyze(
                 Frame {
                     signature: signatures[index],
                     shapes,
-                    watches,
+                    uniform,
                     sites: BTreeMap::new(),
                 },
             );
@@ -638,25 +648,22 @@ impl Frame {
         graph: &mut Components,
         cancel: &CancellationToken,
     ) -> Result<(), Cancelled> {
-        // A watch can span a merge or a slot reuse. Until the debugger
-        // has PC-specific physical homes, every definition of a watched
-        // slot must use the same representation, including ingress.
-        if !self.watches.is_empty() {
-            for (&slot, &watch) in &self.watches {
+        // Watches and parked masks name logical slots across merges and
+        // reuse. Every definition must agree, including managed ingress.
+        if !self.uniform.is_empty() {
+            for (&slot, &node) in &self.uniform {
                 cancel.check()?;
                 if slot < flow.inputs[0] as usize {
-                    graph.join(watch, self.signature.params);
+                    graph.join(node, self.signature.params);
                 }
             }
             for block in 0..flow.len() {
                 for i in flow.operations(block) {
                     cancel.check()?;
                     for slot in roots::writes(&flow.operands.operations[i]) {
-                        if let Some(&watch) = self.watches.get(&slot) {
-                            graph.join(
-                                watch,
-                                self.sites.get(&i).map_or(EXTERNAL, |site| site.value),
-                            );
+                        if let Some(&node) = self.uniform.get(&slot) {
+                            graph
+                                .join(node, self.sites.get(&i).map_or(EXTERNAL, |site| site.value));
                         }
                     }
                 }

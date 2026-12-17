@@ -6,6 +6,7 @@
 mod analysis;
 mod assign;
 mod captures;
+mod parking;
 mod views;
 mod windows;
 
@@ -138,7 +139,7 @@ pub struct Groups {
     locals: Vec<BuiltinType>,
     outgoing: u16,
     actions: BTreeMap<usize, Action>,
-    watches: BTreeMap<u16, (u16, GroupLayout)>,
+    uniform: BTreeMap<u16, (u16, GroupLayout)>,
 }
 
 impl Groups {
@@ -150,7 +151,7 @@ impl Groups {
 
     /// Scalar home of a watched reference local with a uniform representation.
     pub fn watch(&self, slot: u16) -> Option<(u16, GroupLayout)> {
-        self.watches.get(&slot).copied()
+        self.uniform.get(&slot).copied()
     }
 
     /// Groups belonging to direct user arguments. A generated closure
@@ -223,7 +224,7 @@ struct Site {
 struct Frame {
     signature: Signature,
     shapes: Vec<Option<GroupLayout>>,
-    watches: BTreeMap<usize, usize>,
+    uniform: BTreeMap<usize, usize>,
     sites: BTreeMap<usize, Site>,
 }
 

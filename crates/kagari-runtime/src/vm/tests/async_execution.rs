@@ -801,13 +801,57 @@ fn parked_and_cold_futures_keep_v1_code_but_call_v3_before_releasing_the_lease()
     assert!(old_view.upgrade().is_none());
     assert!(old_lease.upgrade().is_some());
 
+    {
+        let location = vm.parked_location(&parked_task, 0).unwrap();
+        let lease = old_lease.upgrade().unwrap();
+        let body = lease.body(location.body).unwrap();
+        let mask = body.park(body.exec_pc(location.pc)).unwrap();
+        let slot = |name: &str| {
+            usize::from(
+                body.debug_locals()
+                    .iter()
+                    .find(|local| local.name == name)
+                    .unwrap()
+                    .slot,
+            )
+        };
+        let live =
+            |words: &[u64], i: usize| words.get(i / 64).is_some_and(|w| (w >> (i % 64)) & 1 != 0);
+        assert!(!live(mask.ref_mask(), slot("stamp")));
+        assert!(!live(mask.watch_mask(), slot("stamp")));
+        assert!(live(mask.ref_mask(), slot("ticket")));
+    }
+
+    // Read the v1 homes after v3 adoption. A debugger snapshot owns its
+    // wrapper independently, but its Ticket is the original script object.
+    let stamp = vm.watch_parked(&parked_task, 0, "stamp").unwrap();
+    let ticket = vm.watch_parked(&parked_task, 0, "ticket").unwrap();
+    let [stamp_slot, ticket_slot] = [&stamp, &ticket].map(|watch| {
+        let root = watch.root().expect("live parked value");
+        vm.heap.root_slot(root.root()).unwrap()
+    });
+    // SAFETY: both watch roots and the Ticket edge remain live here.
+    let owner = unsafe {
+        assert_eq!(vm.heap.layout_tag(stamp_slot).unwrap(), 0);
+        assert_eq!(vm.heap.scalars(stamp_slot).unwrap(), &[i64::MIN as u64]);
+        assert_eq!(vm.heap.layout_tag(ticket_slot).unwrap(), 1);
+        let [owner] = vm.heap.refs(ticket_slot).unwrap() else {
+            panic!("expected the original Ticket");
+        };
+        assert_eq!(vm.heap.scalars(*owner).unwrap(), &[17]);
+        *owner
+    };
     let abandoned_slot = vm.heap.root_slot(abandoned.root()).unwrap();
-    drop(abandoned);
-    // SAFETY: the slot was live when observed and there is no intervening sweep.
-    // All parked edges are registered, and the abandoned key is not reused.
+    drop((stamp, ticket, abandoned));
+    // SAFETY: all four weak keys were live when observed. Automatic sweeps
+    // are disabled and no dead key is reused after this collection.
     unsafe {
-        vm.heap
-            .collect_with_weak(&[], |marked| assert!(!marked.is_marked(abandoned_slot)))
+        vm.heap.collect_with_weak(&[], |marked| {
+            assert!(!marked.is_marked(abandoned_slot));
+            assert!(!marked.is_marked(stamp_slot), "parked scalar wrapper");
+            assert!(!marked.is_marked(ticket_slot), "parked mixed wrapper");
+            assert!(marked.is_marked(owner), "parked Ticket was lost");
+        })
     }
     .unwrap();
     assert!(old_lease.upgrade().is_some());

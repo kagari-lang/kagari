@@ -36,7 +36,9 @@ use crate::{
     host::{HostBindings, HostBorrow, HostFault, HostFieldBinding, HostSchema},
     vm::{
         Argument, CallFrame, Execution, ExecutionError, Fault, FaultOrigin, Location, RunOutcome,
-        RuntimeLimits, TypedRoot, Value, Vm, driver::DriveStatus, parking::ParkedChain,
+        RuntimeLimits, TypedRoot, Value, Vm,
+        driver::DriveStatus,
+        parking::{ParkedChain, ParkedWatch},
         scratch::Scratch,
     },
 };
@@ -535,20 +537,16 @@ fn scoped_host_at_await_is_omitted_for_watch_but_rejects_program_retention() {
                     ));
                 } else {
                     let chain = captured.unwrap();
-                    assert!(
-                        chain
-                            .watch(execution.heap, 0, "player")
-                            .unwrap()
-                            .ty()
-                            .is_none()
-                    );
-                    assert_eq!(
-                        chain
-                            .watch(execution.heap, 0, "marker")
-                            .unwrap()
-                            .scalar::<i32>(),
-                        Some(37)
-                    );
+                    let mut watch = |name| {
+                        let ParkedWatch::Ready(value) =
+                            chain.watch(execution.heap, 0, name).unwrap()
+                        else {
+                            panic!("unexpected group for {name}");
+                        };
+                        value
+                    };
+                    assert!(watch("player").ty().is_none());
+                    assert_eq!(watch("marker").scalar::<i32>(), Some(37));
                 }
             })
             .unwrap();
