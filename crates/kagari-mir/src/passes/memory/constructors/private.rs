@@ -1,7 +1,7 @@
 //! After local copies have folded, a fresh object may have only
 //! direct field reads and writes. Reuse ordinary local promotion for
 //! all joins and loops. No pointer or alias can observe the new home.
-use super::{Constructor, Layouts, Point, admit, admitted_struct_field, count_uses, same_type};
+use super::{Constructor, Layouts, Point, admit, admitted_storage_input, count_uses, same_type};
 use crate::{
     function::{MirFunction, MirLocal},
     ids::{LocalId, TempId},
@@ -113,8 +113,13 @@ fn promote_layer(
             continue;
         }
         let op = &function.blocks[block].instructions[pos];
-        let Some(Constructor::Struct { owner, fields }) =
-            admit(op, &function.semantic, layouts, admitted_struct_field, work)?
+        let Some(Constructor::Struct { owner, fields }) = admit(
+            op,
+            &function.semantic,
+            layouts,
+            admitted_storage_input,
+            work,
+        )?
         else {
             continue;
         };

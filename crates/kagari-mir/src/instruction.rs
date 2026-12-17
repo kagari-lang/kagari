@@ -461,7 +461,7 @@ pub enum Constant {
 }
 
 impl Constant {
-    pub(crate) fn tuple_index(&self) -> Option<usize> {
+    pub(crate) fn aggregate_index(&self) -> Option<usize> {
         match *self {
             Self::I32(n) => usize::try_from(n).ok(),
             Self::I64(n) => usize::try_from(n).ok(),

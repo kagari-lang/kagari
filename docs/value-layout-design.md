@@ -2091,6 +2091,85 @@ pair with reversed SSA IDs and cancels a later write. Full feature and
 platform matrices remain in CI. Revisit private literals before more
 persistent owners.
 
+#### VL4. Private literal arrays at constant indices (2026-12-17)
+
+After splitting stored values we still allocated two arrays per
+iteration for `[identity(saved[0])][0]` where saved was a fresh
+two-element literal. In 27e44ee66 they occupied two 32-byte slots.
+Shrinking the physical element again cannot compete with forwarding
+the original value. The checked index and complete use set were
+available in MIR. Direct projection used them only for tuples.
+
+Extend the existing [VL3 analysis](#vl3-private-components-through-block-arguments-2026-12-17)
+and its Rust MIR comparison. Arrays and tuples share an ordered list
+of evaluated SSA values. Require storage admission of every literal
+input even when unused. Only scalars qualify across potentially
+suspending bodies. In ordinary bodies the existing opaque-reference
+rule for stored fields permits forwarding the exact object or enum.
+The replacement must have the same semantic type. Check the actual
+index in each incoming list before removing any constructor. Preserve
+the original evaluation of trapping initializers, statement boundaries,
+managed allocation intervals, use counts and effect barriers. An
+unproved read, mutation, escaping use or zero-use allocation prevents
+elimination. Count each checked element against existing compilation
+work. No changes to persistent arrays, quotas or admission of external
+KBC. Existing artifacts keep executing their original allocations.
+
+**Release comparison.** Same hardware, toolchain, profiles and paired
+method as the preceding Buffer measurements. Recompile matching sources
+on each side. Use the [private literal controls](../benchmarks/README.md)
+with ordinary GC and a 4 KiB heap. In separate diagnostics, with
+summaries and regions off, storage falls from 20,000 objects and
+640,000 B to zero. The ARM64 loop has a direct call at offset 0x48,
+the pair reply on the stack and a checked sum. Projected PC 12 keeps
+the call and PC 23 the sum. No array operation, allocation helper or
+Runtime call survives. The dynamic-index control keeps exactly 10,000
+arrays, 320,000 B and the same 10,000 transfers. It distinguishes a
+removed literal from a lost storage optimization.
+
+| Probe | Paired ratio | Pair range |
+| --- | --- | --- |
+| Storage JIT | .074 | .070–.075 |
+| Storage JIT without expansion | .160 | .157–.161 |
+| Storage VM | .443 | .442–.445 |
+| Storage JIT, small heap | .073 | .071–.075 |
+| Storage JIT without expansion, small heap | .151 | .149–.154 |
+| Storage VM, small heap | .439 | .436–.443 |
+| Dynamic index JIT / VM | 1.002 / .999 | .985–1.013 / .993–1.005 |
+| Array tariff JIT / VM | .062 / .524 | .061–.062 / .514–.536 |
+
+Storage process medians in µs were 70.80/70.65/69.32/68.98 to
+4.94/5.17/5.18/5.19. Median worst sample fell 70.82→5.20. Cold source
+compile took 210.55→207.47 ms, stripped KBC 16,495→16,416 B, verification
+7.10→7.19 ms, VM setup 1.37→1.38 ms, JIT planning 75→81 µs, backend
+16.59→16.32 ms and inclusive setup 18.18→18.04 ms. Image text fell
+23,668→22,640 B and peak RSS was 46.84→46.81 MiB. Without expansion
+the checked [CLIF identity](../benchmarks/examples/raw_cranelift/groups.rs)
+uses one private call with a disjoint reply. After a two-order level
+screen, `none` gave 12.45/12.42/12.43/12.43 µs vs 12.54 in each
+Kagari process, 1.009× (1.008–1.010). Rechecking the earlier fixed
+array with the revised raw initializer gave 1.125× (1.123–1.157).
+
+For an independent application, change only the three four-number
+tuple delimiters to square brackets in a temporary copy of the
+[shipping fixture](../benchmarks/tests/fixtures/jit-shipping.kgr).
+Keep all pricing, checks and inputs. At 50,003 parcels the bill stays
+36,945,455. Objects fall from 50,003 to zero. JIT text falls 800→396 B.
+Against the unchanged tuple source on the same compiler, array syntax
+costs 1.000× (.970–1.003) JIT and 1.001× (.999–1.004) VM.
+
+Three compiler scenarios and four MIR projection and alias checks
+passed. The joined roster updates the selected original player from
+arrays of different lengths. Reading index one traps with the original
+span on the shorter route. LLVM 22.1.8 verified the stripped array
+tariff and emitted a Windows object. Two bank probes, 143 work routes
+and local repository gates passed. Broader CI remains open.
+
+The separate Vec growth and update probes still allocate a wrapper
+per method argument. A rooted receiver and a grouped value cannot
+currently share an incoming window. Study that boundary before
+changing collection code or allocation policy.
+
 ### Future value structs
 
 VL5 is a deferred language decision after NA09. A user-defined value

@@ -222,6 +222,16 @@ objects supplied by the harness. Repeat the [shipping tariff](tests/fixtures/jit
 with `quote 50003 36945455`. Set `KAGARI_CALL_VM=1` for uncounted
 interpreter timing and `KAGARI_CALL_HEAP_BYTES=4096` for pressure.
 
+For private literal arrays compare `storage 10000 49995000` with
+`raw_cranelift none --pair-identity` with summaries and regions off.
+Both retain a two-word call and checked sum. Use
+`sampled 10000 24990000` for a dynamic index that keeps the array.
+For [full-width elements](tests/fixtures/jit-readings.kgr) run
+`readings 10000 25000000` and `buffered 10000 49995000` against
+`raw_cranelift none --wide-array --latch` and
+`raw_cranelift none --wide-buffer --latch` respectively.
+`intervals` and `latency` both take `10000 25000000`.
+
 For [guarded keys](tests/fixtures/jit-keys.kgr), compare
 `keys -50003 0` with [handwritten CLIF](examples/raw_cranelift/keys.rs)
 using `raw_cranelift speed --keys --latch`. Both execute the two f64

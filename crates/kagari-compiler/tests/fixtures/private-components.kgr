@@ -26,6 +26,28 @@ pub fn joined(n: i32) -> i32 {
     left.hp * 2 + right.hp
 }
 
+pub fn selected(n: i32) -> i32 {
+    val left = Player { hp: 2 };
+    val right = Player { hp: 3 };
+    val team = if n < 0 {
+        [left, right]
+    } else {
+        [right, left, right]
+    };
+    val captain = team[1u64];
+    captain.hp += 4;
+    left.hp * 2 + right.hp
+}
+
+pub fn short(n: i32) -> i32 {
+    val options = if n < 0 {
+        [n]
+    } else {
+        [1, n]
+    };
+    options[1u64]
+}
+
 pub fn known(n: i32) -> i32 {
     val player = Player { hp: 0 };
     var i = 0;

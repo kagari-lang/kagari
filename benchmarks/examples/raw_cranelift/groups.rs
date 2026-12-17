@@ -17,6 +17,7 @@ use std::{array, iter::once};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Workload {
     Pairs,
+    PairIdentity,
     Tuples,
     NestedOption,
     Flow,
@@ -27,6 +28,7 @@ impl Workload {
     pub(super) fn case(self) -> (&'static str, i32, i32) {
         match self {
             Self::Mixed => ("mixed", 10_000, 49_995_000),
+            Self::PairIdentity => ("pair_identity", 10_000, 49_995_000),
             Self::Pairs => ("wide_pairs", 10_000, 49_995_000),
             Self::Tuples => ("wide_tuples", 10_000, 50_005_000),
             Self::NestedOption => ("nested_option", 10_000, 49_995_000),
@@ -223,6 +225,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             ],
             2,
         ),
+        Workload::PairIdentity => (vec![leaf(module, "identity", &PAIR, identity)], PAIR.len()),
         Workload::Pairs => (
             vec![
                 leaf(module, "choose", &[I64], choose),
@@ -270,7 +273,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             IntCC::Equal,
             IntCC::UnsignedLessThan,
         ),
-        Workload::Mixed | Workload::Pairs | Workload::Tuples => {
+        Workload::Mixed | Workload::Pairs | Workload::PairIdentity | Workload::Tuples => {
             (n, I32, IntCC::SignedLessThanOrEqual, IntCC::SignedLessThan)
         }
     };
@@ -331,10 +334,18 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
             b.switch_to_block(join);
             points
         }
-        Workload::Pairs => {
+        Workload::Pairs | Workload::PairIdentity => {
             let item = b.ins().sextend(I64, i);
-            let mut words = invoke(&mut b, calls[0], &[context, item, reply], PAIR);
-            for &callee in &calls[1..] {
+            let mut targets = calls.iter();
+            let mut words = if workload == Workload::Pairs {
+                let choose = *targets.next().unwrap();
+                invoke(&mut b, choose, &[context, item, reply], PAIR)
+            } else {
+                // Projecting both private arrays leaves just Some(i) and
+                // its non-inlined identity call before the checked sum.
+                [b.ins().iconst(I64, 0), item]
+            };
+            for &callee in targets {
                 words = invoke(&mut b, callee, &[context, words[0], words[1], reply], PAIR);
             }
             let absent = b.ins().icmp_imm_s(IntCC::NotEqual, words[0], 0);
@@ -358,7 +369,9 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     };
     let (total, overflow) = match workload {
         Workload::NestedOption | Workload::Flow => b.ins().uadd_overflow(sum, term),
-        Workload::Mixed | Workload::Pairs | Workload::Tuples => b.ins().sadd_overflow(sum, term),
+        Workload::Mixed | Workload::Pairs | Workload::PairIdentity | Workload::Tuples => {
+            b.ins().sadd_overflow(sum, term)
+        }
     };
     let step = b.create_block();
     let fault = b.ins().iconst(ty, -24);
@@ -377,7 +390,7 @@ pub(super) fn define(module: &mut impl Module, workload: Workload) -> FuncId {
     b.switch_to_block(exit);
     let result = match workload {
         Workload::NestedOption | Workload::Flow => b.ins().ireduce(I32, result),
-        Workload::Mixed | Workload::Pairs | Workload::Tuples => result,
+        Workload::Mixed | Workload::Pairs | Workload::PairIdentity | Workload::Tuples => result,
     };
     b.ins().return_(&[result]);
     b.seal_all_blocks();

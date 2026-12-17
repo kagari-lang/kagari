@@ -133,7 +133,7 @@ fn private_components_preserve_shared_identity_after_a_join() {
     let source = include_str!("../../../tests/fixtures/private-components.kgr");
     let input = common::program_ok(source);
     let (module, verified) = compile(&input, OptLevel::Release);
-    for name in ["known", "joined"] {
+    for name in ["known", "joined", "selected"] {
         let (function, code) = compiled_body(&module, &verified, name);
         assert!(
             !function
@@ -143,6 +143,7 @@ fn private_components_preserve_shared_identity_after_a_join() {
                 .any(|op| matches!(
                     op,
                     Instruction::MakeTuple { .. }
+                        | Instruction::MakeArray { .. }
                         | Instruction::ReadAggregateIndex { .. }
                         | Instruction::MakeEnum { .. }
                         | Instruction::TestEnumVariant { .. }
@@ -154,6 +155,8 @@ fn private_components_preserve_shared_identity_after_a_join() {
             !code.iter().any(|op| matches!(
                 op.opcode,
                 Opcode::MakeTuple
+                    | Opcode::MakeArrayRef
+                    | Opcode::ArrayGetRef
                     | Opcode::GetTupleFieldRef
                     | Opcode::GetTupleFieldScalar
                     | Opcode::MakeEnum
@@ -187,6 +190,7 @@ fn private_components_preserve_shared_identity_after_a_join() {
     for (name, cases) in [
         ("known", [(0, 0), (5, 5)]),
         ("joined", [(1, 13), (4, 29)]),
+        ("selected", [(-1, 11), (1, 15)]),
         ("escaping", [(-1, 9), (5, 8)]),
         // A backedge contributes a different variant after the first iteration.
         ("changing", [(1, 7), (3, 9)]),
@@ -200,6 +204,17 @@ fn private_components_preserve_shared_identity_after_a_join() {
             );
         }
     }
+    // A constant index can still fail on a shorter incoming array.
+    let short = linked.bind::<(i32,), i32>("short").unwrap();
+    assert_eq!(actor.call(short, (42,)).unwrap(), 42);
+    let error = actor.call(short, (-1,)).unwrap_err();
+    assert_eq!(error.kind(), RuntimeErrorKind::IndexOutOfBounds);
+    let span = error.location().unwrap().source().unwrap().span();
+    assert_eq!(
+        &source[span.start as usize..span.end as usize],
+        "options[1u64]"
+    );
+
     // The unused payload is still evaluated, even in the known arm.
     let known = linked.bind::<(i32,), i32>("known").unwrap();
     let trap = actor.call_with_cancel(known, (3,), &cancel).unwrap_err();

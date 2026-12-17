@@ -68,7 +68,7 @@ impl<'a> Definitions<'a> {
             return self.record(dst, Definition::Alias(src.temp), context);
         }
         let index = match instruction {
-            Instruction::LoadConst { constant, .. } => constant.tuple_index(),
+            Instruction::LoadConst { constant, .. } => constant.aggregate_index(),
             Instruction::ReadAggregateIndex { base, index, .. } if matches!(function.temp_type(base.temp), Some(MirTy::Value(ty)) if matches!(ty.kind(), TyKind::Tuple(_))) =>
             {
                 budget.scratch(self.tuple_reads.len() + 1, context)?;

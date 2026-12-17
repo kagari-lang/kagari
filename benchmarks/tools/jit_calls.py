@@ -25,6 +25,7 @@ CASES = {
     "writer": (TOTAL, 1, 0),
     "pairs": (TOTAL - N, 3, 0),
     "storage": (TOTAL - N, 1, 0),
+    "sampled": (sum(range(0, N, 2)) - N // 2, 1, 0),
     "tuples": (TOTAL, 3, 0),
     "nested": (TOTAL - N, 1, 0),
     "mixed": (TOTAL - N, 3, 0),
@@ -100,14 +101,14 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
             or int(entries[1]) != 1 + replays
             or f"OBSERVED,{1 + observed}" not in result.stdout.splitlines()):
         raise SystemExit(f"{label}\n{result.stdout}\n{result.stderr}")
-    if name in ("pairs", "tuples", "nested", "flow") and "JIT_HEAP,objects=0,bytes=0," not in warm:
+    if name in ("pairs", "tuples", "nested", "flow", "storage") and "JIT_HEAP,objects=0,bytes=0," not in warm:
         raise SystemExit(f"{label} allocated a wrapper\n{warm}")
     players = {"mixed": 1, "known": 1, "joined": 2, "quote": 0}.get(name)
     if players is not None and f"JIT_HEAP,objects={players}," not in warm:
         raise SystemExit(f"{label} expected only {players} player allocations\n{warm}")
-    # A surviving generic call transfers the element without a wrapper.
-    if name == "storage" and f"JIT_HEAP,objects={2 * n}," not in warm:
-        raise SystemExit(f"{label} expected only two arrays per iteration\n{warm}")
+    # A dynamic index retains the physical literal but no element boxes.
+    if name == "sampled" and f"JIT_HEAP,objects={n},bytes={32 * n}," not in warm:
+        raise SystemExit(f"{label} expected one two-slot array per iteration\n{warm}")
     if name == "positions" and "JIT_HEAP,objects=3," not in warm:
         raise SystemExit(f"{label} materialized a rejected point\n{warm}")
     if name == "keys":

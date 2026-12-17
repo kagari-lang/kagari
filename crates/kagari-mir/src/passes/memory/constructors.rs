@@ -58,7 +58,7 @@ struct Source<'a> {
 }
 
 enum Constructor<'a> {
-    Tuple(&'a [MirValue]),
+    Indexed(&'a [MirValue]),
     Enum {
         owner: &'a NominalTy,
         variant: usize,
@@ -203,11 +203,12 @@ fn find_projections(
             }
             match instruction {
                 Instruction::LoadConst { dst, constant } => {
-                    if let Some(index) = constant.tuple_index() {
+                    if let Some(index) = constant.aggregate_index() {
                         indices.insert(dst.temp, index);
                     }
                 }
-                Instruction::MakeTuple { dst, .. }
+                Instruction::MakeArray { dst, .. }
+                | Instruction::MakeTuple { dst, .. }
                 | Instruction::MakeEnum { dst, .. }
                 | Instruction::MakeStruct { dst, .. } => {
                     if let Some(constructor) = admit(
@@ -216,6 +217,8 @@ fn find_projections(
                         layouts,
                         if function.effects.may_suspend {
                             admitted_scalar
+                        } else if matches!(instruction, Instruction::MakeArray { .. }) {
+                            admitted_storage_input
                         } else {
                             admitted_component
                         },
@@ -382,6 +385,20 @@ fn admit<'a>(
     work: &mut Work<'_>,
 ) -> Result<Option<Constructor<'a>>, MirVerificationError> {
     match instruction {
+        Instruction::MakeArray {
+            element, elements, ..
+        } => {
+            // All initializers must already satisfy storage admission, even
+            // when only a single slot is read. Each projection checks the
+            // actual literal length, independently on every incoming edge.
+            for &input in elements {
+                work.charge(1)?;
+                if !field_ok(semantic, input, element) {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(Constructor::Indexed(elements)))
+        }
         Instruction::MakeTuple { dst, elements } => {
             let Some(TyKind::Tuple(types)) =
                 semantic.registers.get(&dst.temp.index()).map(Ty::kind)
@@ -394,7 +411,7 @@ fn admit<'a>(
                     .iter()
                     .zip(types)
                     .all(|(v, ty)| field_ok(semantic, *v, ty)))
-            .then_some(Constructor::Tuple(elements)))
+            .then_some(Constructor::Indexed(elements)))
         }
         Instruction::MakeEnum {
             enumeration,
@@ -458,9 +475,9 @@ fn admit<'a>(
     }
 }
 
-// All field inputs, including unprojected ones, must pass storage
+// All storage inputs, including unprojected ones, must pass storage
 // admission. Forward a reference itself, never a mutable referent.
-fn admitted_struct_field(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
+fn admitted_storage_input(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
     admitted_scalar(semantic, value, ty)
         || (opaque_storage_reference(ty)
             && value.ty == semantic_representation(ty)
@@ -471,7 +488,7 @@ fn admitted_struct_field(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> 
 // projected component and for a returned, unchanged enum payload.
 fn admitted_component(semantic: &SemanticSlots, value: MirValue, ty: &Ty) -> bool {
     match ty.kind() {
-        TyKind::Struct(_) | TyKind::Array(_) => admitted_struct_field(semantic, value, ty),
+        TyKind::Struct(_) | TyKind::Array(_) => admitted_storage_input(semantic, value, ty),
         _ => admitted_scalar(semantic, value, ty),
     }
 }
@@ -504,7 +521,7 @@ impl Constructor<'_> {
         indices: &HashMap<TempId, usize>,
     ) -> Option<Instruction> {
         let (dst, src) = match (self, projection) {
-            (Self::Tuple(fields), Instruction::ReadAggregateIndex { dst, index, .. }) => {
+            (Self::Indexed(fields), Instruction::ReadAggregateIndex { dst, index, .. }) => {
                 (*dst, *fields.get(*indices.get(&index.temp)?)?)
             }
             (
