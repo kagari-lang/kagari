@@ -18,7 +18,10 @@ use crate::{
     heap::ArrayKind,
     ids::FunctionRef,
     inline::ScalarExpr,
-    layout::{storage::PackedEnum, transport::ScalarGroup},
+    layout::{
+        storage::{ArrayStorage, PackedEnum},
+        transport::ScalarGroup,
+    },
     numeric_exec::payload::operation::{FloatType, ScalarOperation},
     operations::LoopPredicate,
     protocol_exec::hashing::ScalarHash,
@@ -309,14 +312,15 @@ pub enum JitInstruction {
         root: u32,
         length: ScalarOperand,
     },
-    /// Fixed array access. The exact verified element type fixes the stride.
+    /// Fixed array access. Storage supplies the physical stride independently
+    /// of the transfer bank. Even a packed enum uses a root immediate.
     Array {
         pc: usize,
         /// The live root supplies the base regardless of this proof.
         bounds: ArrayBounds,
         receiver: u32,
         index: u32,
-        kind: ArrayKind,
+        storage: ArrayStorage,
         transfer: Transfer,
     },
     /// Compact fields of the exact checked application. Wide layouts
@@ -886,7 +890,8 @@ impl Transfer {
     }
 
     /// The verified element layout fixes the bank and excludes Never.
-    pub fn matches_array(self, kind: ArrayKind) -> bool {
+    pub fn matches_array(self, storage: ArrayStorage) -> bool {
+        let kind = storage.logical();
         kind != ArrayKind::Never && (kind == ArrayKind::Ref) == self.is_root()
     }
 }

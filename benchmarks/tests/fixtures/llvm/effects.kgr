@@ -33,3 +33,14 @@ pub struct Saved {
 pub fn retain(previous: Option<char>, x: char) -> Saved {
     Saved { previous, current: Option::Some(x) }
 }
+
+pub enum Mark {
+    Empty,
+    Rune(char),
+    End,
+}
+
+pub fn replace(items: [Mark], value: Mark, index: u64) -> Mark {
+    items[1] = value;
+    items[index]
+}

@@ -17,6 +17,7 @@ use kagari_exec::{
     decode_limits::MAX_FUNCTIONS,
     heap::{self, ArrayKind, HAS_PAYLOAD, PAYLOAD_SHIFT, TAG_SHIFT},
     jit::AllocationLayout,
+    layout::storage::PackedEnum,
 };
 
 use self::arrays::ArrayLayout;
@@ -473,7 +474,20 @@ impl GcSlot {
         cfg!(target_pointer_width = "64") && self.0.raw.addr() & INLINE != 0
     }
 
-    pub(crate) fn inline_parts(self) -> Option<(u16, Option<u64>)> {
+    /// Zero and invalid payloads cannot become initialized roots.
+    #[inline(always)]
+    pub(crate) fn from_packed(layout: PackedEnum, bits: u64) -> Option<Self> {
+        let (tag, payload) = layout.decode(bits)?;
+        Self::inline_enum(tag, payload)
+    }
+
+    #[inline(always)]
+    pub(crate) fn to_packed(self, layout: PackedEnum) -> Option<u64> {
+        let (tag, payload) = self.inline_parts()?;
+        layout.encode(tag, payload)
+    }
+
+    pub(super) fn inline_parts(self) -> Option<(u16, Option<u64>)> {
         if !self.is_inline() {
             return None;
         }

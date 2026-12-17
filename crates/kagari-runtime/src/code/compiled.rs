@@ -1,3 +1,5 @@
+mod extents;
+
 use std::{collections::HashSet, mem, sync::Arc};
 
 #[cfg(feature = "jit-call-controls")]
@@ -14,9 +16,8 @@ use kagari_exec::{
     heap::ArrayKind,
     ids::FunctionRef,
     jit::{
-        Allocation, CallArgs, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp,
-        Intrinsic, JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport, NativeSsa,
-        ScalarOperand, ScalarTerminator,
+        Allocation, CallSite, CallTarget, Constructor, ConstructorKind, InstalledOp, Intrinsic,
+        JitBody, JitEntry, JitImage, JitInstruction, JitSlot, LeafExport, ScalarTerminator,
     },
     roots::LocalRoots,
 };
@@ -36,6 +37,7 @@ use crate::{
     vm::native::guard::GuardOperation,
 };
 
+use self::extents::Extents;
 use super::{
     ActiveSlot, BodyIndex, LinkError, PreparedFunc, SlotPlan,
     aot::AotMount,
@@ -298,10 +300,12 @@ impl CodePreparation<'_> {
                     })
                     .map(|slot| LeafExport::Slot(slot.index() as u32));
             }
+            let mut lengths = Extents::new(&body.ssa, body.ref_count);
             // A pending child can return without visiting Runtime. Match
             // acquisitions with distinct later releases in the same block.
             // Only a non-repeating entry may consume the surplus guaranteed
             // by every normal exit. Block zero is processed last.
+
             let mut guaranteed = None;
             for (index, block) in body.blocks.iter_mut().enumerate().rev() {
                 poll(cancel)?;
@@ -321,7 +325,6 @@ impl CodePreparation<'_> {
                     0
                 };
                 let mut failure = None;
-                let mut lengths = Vec::new();
                 let end = block.instructions.len();
                 for (offset, op) in block.instructions.iter_mut().rev().enumerate() {
                     poll(cancel)?;
@@ -352,13 +355,15 @@ impl CodePreparation<'_> {
                             }
                         }
                         // Native calls keep their own cancellation polls.
-                        JitInstruction::Call(CallSite {
-                            pc,
-                            target: CallTarget::Native(_),
-                            args,
-                            result,
-                            ..
-                        }) if !EXECUTION_CANCELLATION => {
+                        JitInstruction::Call(
+                            site @ CallSite {
+                                pc,
+                                target: CallTarget::Native(_),
+                                args,
+                                result,
+                                ..
+                            },
+                        ) if !EXECUTION_CANCELLATION => {
                             // Linking remaps the module import to its installed slot.
                             let pc = pc as usize;
                             let slot = prepared.instruction(pc).extension().function_target();
@@ -369,13 +374,11 @@ impl CodePreparation<'_> {
                                 && matches!(linked.result, PreparedNativeResult::Never)
                             {
                                 failure = Some(ScalarTerminator::NativeFailure { pc, trap_pc });
-                            } else if let Some(kind) = linked.primitive(slot, result, &mut leaves) {
-                                if let Some(binding) =
-                                    linked.bind_capacity(kind, args, &body.ssa, body.ref_count)
-                                {
-                                    lengths.push((end - offset, binding));
+                            } else {
+                                lengths.record(index, end - offset, site, &linked.invoker);
+                                if let Some(kind) = linked.primitive(slot, result, &mut leaves) {
+                                    *op = JitInstruction::Primitive { pc, kind, args };
                                 }
-                                *op = JitInstruction::Primitive { pc, kind, args };
                             }
                         }
                         _ => {}
@@ -385,71 +388,17 @@ impl CodePreparation<'_> {
                     block.instructions.pop();
                     block.terminator = end;
                 }
-                insert_bindings(&mut block.instructions, lengths, cancel)?;
                 if returns {
                     guaranteed = Some(guaranteed.unwrap_or(leaves).min(leaves));
                 }
             }
+            lengths.apply(&mut body.blocks, cancel)?;
         }
         Ok(())
     }
 }
 
-// Specialization walks backwards for Guard pairings. Insert all
-// successful capacity bindings in one forward pass through this block.
-fn insert_bindings(
-    ops: &mut Vec<JitInstruction>,
-    bindings: Vec<(usize, JitInstruction)>,
-    cancel: &CancellationToken,
-) -> Result<(), LinkError> {
-    if bindings.is_empty() {
-        return Ok(());
-    }
-    let mut out = Vec::with_capacity(ops.len() + bindings.len());
-    let mut bindings = bindings.into_iter().rev().peekable();
-    for (i, op) in ops.drain(..).enumerate() {
-        poll(cancel)?;
-        out.push(op);
-        if let Some((_, binding)) = bindings.next_if(|(after, _)| *after == i + 1) {
-            out.push(binding);
-        }
-    }
-    debug_assert!(bindings.next().is_none());
-    *ops = out;
-    Ok(())
-}
-
 impl PreparedNativeCall {
-    // Only the sealed allocator guarantees that the evaluated argument
-    // is exactly the successful result's immutable physical capacity.
-    fn bind_capacity(
-        &self,
-        kind: InstalledOp,
-        args: CallArgs,
-        ssa: &NativeSsa,
-        ref_count: usize,
-    ) -> Option<JitInstruction> {
-        let InstalledOp::NativeLeaf {
-            dst: Some(root), ..
-        } = kind
-        else {
-            return None;
-        };
-        let NativeInvoker::Buffer(PreparedBuffer {
-            operation: BufferMethod::New,
-            ..
-        }) = self.invoker
-        else {
-            return None;
-        };
-        ssa.unique_root(ref_count, root)?;
-        let count = ssa.operands[args.scalars.first as usize];
-        Some(JitInstruction::BindArrayLength {
-            root,
-            length: ScalarOperand::Slot(count),
-        })
-    }
-
     fn primitive(&self, slot: u32, result: JitSlot, leaves: &mut usize) -> Option<InstalledOp> {
         Some(match (&self.invoker, result) {
             (
@@ -501,7 +450,7 @@ impl PreparedNativeCall {
                 InstalledOp::NativeLeaf { slot, dst: None }
             }
             (NativeInvoker::Buffer(buffer), result) => {
-                match (buffer.operation, buffer.kind, result) {
+                match (buffer.operation, buffer.storage.logical(), result) {
                     (
                         BufferMethod::Copy
                         | BufferMethod::Release
@@ -516,7 +465,7 @@ impl PreparedNativeCall {
                         InstalledOp::Intrinsic(Intrinsic::Length, dst)
                     }
                     (BufferMethod::Read, ArrayKind::Ref, JitSlot::Root(dst)) => {
-                        match buffer.packed {
+                        match buffer.storage.packed() {
                             Some(layout) => InstalledOp::ReadPacked(layout, dst),
                             None => InstalledOp::ReadRoot(dst),
                         }
@@ -527,7 +476,8 @@ impl PreparedNativeCall {
                     {
                         InstalledOp::ReadScalar(element, dst)
                     }
-                    (BufferMethod::Write, element, JitSlot::Empty) => match buffer.packed {
+                    (BufferMethod::Write, element, JitSlot::Empty) => match buffer.storage.packed()
+                    {
                         Some(layout) => InstalledOp::WritePacked(layout),
                         None => InstalledOp::Write(element),
                     },
@@ -552,7 +502,16 @@ fn allocation(
     let tail = match site.kind {
         ConstructorKind::Struct => NativeTail::Struct(body.epoch()),
         ConstructorKind::Variant(tag) => NativeTail::Variant(tag),
-        ConstructorKind::RefArray => NativeTail::RefArray,
+        ConstructorKind::RefArray => {
+            // The reservation and initializer below require a full word for
+            // every edge. A packed tail needs the original constructor. Its
+            // Compact destination is a local, whereas site.dst is an SSA ID.
+            let dst = body.instruction(site.pc as usize).a();
+            if body.array_storage(dst).packed().is_some() {
+                return None;
+            }
+            NativeTail::RefArray
+        }
         // The verifier distinguished generated entries from named values.
         // Only a generated entry has a capture layout (even when empty)
         // and can pin the wire body. Named values need ordinary selection.

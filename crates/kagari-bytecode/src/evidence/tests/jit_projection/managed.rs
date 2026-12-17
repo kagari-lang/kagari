@@ -3,6 +3,7 @@ use super::*;
 use kagari_exec::{
     heap::ArrayKind,
     jit::{ArrayBounds, Constructor, ConstructorKind, Transfer},
+    layout::storage::ArrayStorage,
 };
 
 #[test]
@@ -184,7 +185,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             JitInstruction::Array {
                 bounds: ArrayBounds::InRange,
                 pc: 5,
-                kind: ArrayKind::I32,
+                storage: ArrayStorage::plain(ArrayKind::I32),
                 receiver: array,
                 index,
                 transfer: Transfer::WriteScalar(0),
@@ -192,7 +193,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             JitInstruction::Array {
                 bounds: ArrayBounds::InRange,
                 pc: 6,
-                kind: ArrayKind::I32,
+                storage: ArrayStorage::plain(ArrayKind::I32),
                 receiver: array,
                 index,
                 transfer: Transfer::ReadScalar(loaded),
@@ -217,7 +218,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             JitInstruction::Array {
                 bounds: ArrayBounds::Dynamic,
                 pc: 9,
-                kind: ArrayKind::Ref,
+                storage: ArrayStorage::plain(ArrayKind::Ref),
                 receiver: texts,
                 index,
                 transfer: Transfer::WriteRoot(other),
@@ -225,7 +226,7 @@ fn jit_projection_preserves_scalar_inputs_and_exact_root_returns() {
             JitInstruction::Array {
                 bounds: ArrayBounds::Dynamic,
                 pc: 10,
-                kind: ArrayKind::Ref,
+                storage: ArrayStorage::plain(ArrayKind::Ref),
                 receiver: texts,
                 index,
                 transfer: Transfer::ReadRoot(item),

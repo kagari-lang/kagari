@@ -520,6 +520,19 @@ impl<'a> Graph<'a> {
             .map(|binding| binding.abi)
     }
 
+    // The admitted catalog already owns the canonical IDs of both
+    // public and private declarations, including unused constructors.
+    pub(crate) fn definitions(&self) -> impl Iterator<Item = (&DefinitionId, &TypeDef)> {
+        let public = self
+            .public_types
+            .iter()
+            .filter_map(|(id, item)| match item {
+                PublicItem::Type(definition) => Some((id, definition)),
+                _ => None,
+            });
+        public.chain(self.private_types.iter().map(|(&id, &def)| (id, def)))
+    }
+
     pub(crate) fn public_type(&self, id: &DefinitionId, accessor: usize) -> Option<&'a PublicItem> {
         let item = self.public_types.get(id).copied()?;
         self.scope(accessor)

@@ -701,11 +701,17 @@ impl Execution<'_> {
                     | Word(
                         Opcode::GetStructFieldScalar
                         | Opcode::GetStructFieldRef
+                        | Opcode::GetEnumPayloadScalar
                         | Opcode::GetEnumPayloadRef
                         | Opcode::SetStructFieldScalar,
                     ) if registers.try_field(instruction, self.heap) => {}
-                    Word(Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar) => {
-                        if let Err(fault) = registers.array_access(self.heap, instruction) {
+                    Word(
+                        op @ (Opcode::ArrayGetScalar
+                        | Opcode::ArrayGetRef
+                        | Opcode::ArraySetScalar
+                        | Opcode::ArraySetRef),
+                    ) if op != Opcode::ArraySetRef || !needs_host_checks => {
+                        if let Err(fault) = registers.array_access(self.heap, body, instruction) {
                             self.publish_pc(pc);
                             return Err(fault);
                         }

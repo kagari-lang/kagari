@@ -9,7 +9,7 @@ use kagari_codegen::diagnostic::BackendCompileError;
 use kagari_exec::{
     abi::representation::ValueType,
     jit::{BlockParams, DirectCall, GroupResult, Home, JitBody, JitSlot, Join},
-    layout::transport::ScalarGroup,
+    layout::{storage::PackedEnum, transport::ScalarGroup},
 };
 use std::collections::BTreeMap;
 
@@ -41,13 +41,19 @@ enum Binding {
     RootWindow,
 }
 
+/// Non-root components available independently of the immediate word.
+/// Always keyed by an exact SSA definition within one instantiation.
+#[derive(Clone, Copy)]
+pub(super) enum EnumValue {
+    Constructed { tag: u16, bits: Option<ir::Value> },
+    Loaded { layout: PackedEnum, code: ir::Value },
+}
+
 pub(super) struct Flow<'a> {
     pub(super) blocks: Vec<ir::Block>,
     pub(super) body: &'a JitBody,
     values: Vec<Binding>,
-    // A decoded payload case has already produced its own test. These
-    // booleans belong to exact root definitions in this instantiation.
-    pub(super) payload_tests: BTreeMap<u32, (u16, ir::Value)>,
+    pub(super) enums: BTreeMap<u32, EnumValue>,
     // The current continuation handles the matched arm. Consume the
     // other edge at the immediate terminator, even if the test lives on.
     pub(super) pending_branch: Option<(u32, ir::Block)>,
@@ -130,7 +136,7 @@ impl<'a> Flow<'a> {
             blocks: Vec::with_capacity(body.blocks.len()),
             body,
             values,
-            payload_tests: BTreeMap::new(),
+            enums: BTreeMap::new(),
             pending_branch: None,
         };
         for index in 0..body.blocks.len() {

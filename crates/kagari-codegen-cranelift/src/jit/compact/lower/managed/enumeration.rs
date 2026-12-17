@@ -9,7 +9,7 @@ use kagari_exec::{
 };
 
 use super::BodyLowering;
-use crate::internal_error;
+use crate::{internal_error, jit::compact::lower::flow::EnumValue};
 
 impl BodyLowering<'_> {
     pub(in crate::jit::compact::lower) fn enumeration(
@@ -96,11 +96,13 @@ impl BodyLowering<'_> {
                 // Only scalar payloads in i32::MIN..=u32::MAX can
                 // enter the high 33 bits. Inputs are already canonical.
                 let prefix = empty_variant(tag);
+                let mut scalar = None;
                 let word = match payload {
                     EnumPayload::Empty => self.builder.ins().iconst(self.pointer, prefix),
                     EnumPayload::Root(args) => self.root_input(args, 0)?,
                     EnumPayload::Scalar(scalars) => {
                         let bits = self.argument_bits(self.scalar_input(scalars, 0)?)?;
+                        scalar = Some(bits);
                         let high = self
                             .builder
                             .ins()
@@ -110,6 +112,11 @@ impl BodyLowering<'_> {
                             .bor_imm_u(high, prefix | heap::HAS_PAYLOAD as i64)
                     }
                 };
+                if !matches!(payload, EnumPayload::Root(_)) {
+                    self.flow
+                        .enums
+                        .insert(dst, EnumValue::Constructed { tag, bits: scalar });
+                }
                 self.store_root(dst, word)?;
                 self.retire_staged()?;
                 return Ok(());
@@ -125,9 +132,26 @@ impl BodyLowering<'_> {
                     return self.write(dst, ValueType::Bool, yes);
                 }
                 if let Some(expected) = expected
-                    && let Some(&(tag, selected)) = self.flow.payload_tests.get(&receiver)
-                    && tag == expected
+                    && let Some(&EnumValue::Loaded { layout, code }) =
+                        self.flow.enums.get(&receiver)
                 {
+                    let selected = if let Some((tag, domain)) = layout.payload()
+                        && tag == expected
+                    {
+                        let bits = self.builder.ins().iadd_imm_s(code, -1 - i64::from(tag));
+                        self.builder.ins().icmp_imm_u(
+                            IntCC::UnsignedLessThan,
+                            bits,
+                            i64::from(domain.max_bits()) + 1,
+                        )
+                    } else {
+                        let raw = layout
+                            .encode(expected, None)
+                            .ok_or_else(|| internal_error("invalid packed discriminant"))?;
+                        self.builder
+                            .ins()
+                            .icmp_imm_u(IntCC::Equal, code, raw as i64)
+                    };
                     return self.write(dst, ValueType::Bool, selected);
                 }
                 let word = self.load_root(receiver)?;
@@ -182,7 +206,29 @@ impl BodyLowering<'_> {
 
     // Only admitted 64-bit immediates reach packed storage. Empty variants
     // have zero high bits, and Bool and Char payloads are unsigned.
-    pub(super) fn pack_enum(&mut self, layout: PackedEnum, word: ir::Value) -> ir::Value {
+    pub(super) fn pack_enum(
+        &mut self,
+        layout: PackedEnum,
+        src: Option<u32>,
+        word: ir::Value,
+    ) -> ir::Value {
+        match src.and_then(|id| self.flow.enums.get(&id)).copied() {
+            Some(EnumValue::Loaded {
+                layout: prior,
+                code,
+            }) if prior == layout => return code,
+            Some(EnumValue::Constructed { tag, bits }) => {
+                // The verified constructor also proves the payload domain.
+                let base = layout
+                    .encode(tag, bits.map(|_| 0))
+                    .expect("verified packed variant");
+                return match bits {
+                    Some(bits) => self.builder.ins().iadd_imm_s(bits, base as i64),
+                    None => self.builder.ins().iconst(types::I64, base as i64),
+                };
+            }
+            _ => {}
+        }
         let tag = self.enum_tag(word, TagStorage::Immediate);
         let Some((index, domain)) = layout.payload() else {
             return self.builder.ins().iadd_imm_s(tag, 1);
@@ -216,8 +262,8 @@ impl BodyLowering<'_> {
         self.builder.ins().iadd(code, extra)
     }
 
-    // Consume the physical code only after the vacancy guard. The payload
-    // occupies one contiguous interval, including the zero payload itself.
+    // Consume an initialized code (a fixed array or a guarded Buffer).
+    // The scalar interval includes the zero payload itself.
     pub(super) fn unpack_enum(
         &mut self,
         dst: u32,
@@ -225,6 +271,9 @@ impl BodyLowering<'_> {
         raw: ir::Value,
     ) -> ir::Value {
         let code = self.builder.ins().uextend(types::I64, raw);
+        self.flow
+            .enums
+            .insert(dst, EnumValue::Loaded { layout, code });
         let ordinal = self.builder.ins().iadd_imm_s(code, -1);
         let Some((index, domain)) = layout.payload() else {
             return self.inline_empty(ordinal);
@@ -241,7 +290,6 @@ impl BodyLowering<'_> {
         let value = self.builder.declare_var(types::I64);
         self.builder.def_var(value, bits);
         self.flow.bind_payload(dst, value);
-        self.flow.payload_tests.insert(dst, (index, present));
         let high = self
             .builder
             .ins()

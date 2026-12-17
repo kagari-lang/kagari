@@ -20,6 +20,7 @@ use kagari_exec::{
         reference::ReferenceAccess,
     },
     heap::ArrayKind,
+    layout::storage::PackedEnums,
     native_import::NativeImport,
     numeric_exec::payload::operation::FloatType,
 };
@@ -621,6 +622,7 @@ impl Adapter {
         import: &NativeImport,
         has_host_policy: bool,
         storage: &ManagedStorage,
+        packed_enums: &PackedEnums,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider_result = import
             .result_adapter
@@ -646,7 +648,12 @@ impl Adapter {
             }
             Self::Array(operation) if !has_host_policy && import.receiver_access.is_none() => {
                 let (prepared, encoding) = operation
-                    .prepare(&import.signature.params, provider_result, &import.callables)
+                    .prepare(
+                        &import.signature.params,
+                        provider_result,
+                        &import.callables,
+                        packed_enums,
+                    )
                     .ok_or(NativeLinkFault::Mismatch)?;
                 let invoker = if matches!(prepared.operation, ArrayOperation::Length)
                     && import.result_adapter.is_none()
@@ -658,7 +665,7 @@ impl Adapter {
                     && !matches!(provider_result.kind(), TyKind::Builtin(BuiltinType::Unit))
                     && import.result_adapter.is_none()
                 {
-                    NativeInvoker::Scalar(ScalarPrimitive::Read(prepared.kind))
+                    NativeInvoker::Scalar(ScalarPrimitive::Read(prepared.storage.logical()))
                 } else {
                     NativeInvoker::Array(prepared)
                 };
@@ -671,7 +678,7 @@ impl Adapter {
                     && import.callables.is_empty()
                     && import.result_adapter.is_none() =>
             {
-                let prepared = PreparedBuffer::new(*operation, import, storage)
+                let prepared = PreparedBuffer::new(*operation, import, packed_enums)
                     .ok_or(NativeLinkFault::Mismatch)?;
                 let encoding = if provider_result.is_never() {
                     ResultEncoding::Never
@@ -911,6 +918,7 @@ impl NativeBindings {
         import: &NativeImport,
         authored: &NativeDeclaration,
         storage: &ManagedStorage,
+        packed_enums: &PackedEnums,
     ) -> Result<(NativeInvoker, ResultEncoding), NativeLinkFault> {
         let provider = bindings
             .and_then(|bindings| bindings.providers.get(&authored.declaration))
@@ -922,9 +930,12 @@ impl NativeBindings {
         {
             return Err(NativeLinkFault::Mismatch);
         }
-        provider
-            .adapter
-            .prepare(import, authored.function.host_policy.is_some(), storage)
+        provider.adapter.prepare(
+            import,
+            authored.function.host_policy.is_some(),
+            storage,
+            packed_enums,
+        )
     }
 }
 

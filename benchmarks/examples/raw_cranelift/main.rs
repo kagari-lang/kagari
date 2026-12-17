@@ -10,7 +10,7 @@ mod packed;
 mod pressure;
 mod terrain;
 
-use self::{groups::Workload, terrain::Mode as TerrainMode};
+use self::{groups::Workload, packed::Storage, terrain::Mode as TerrainMode};
 use cranelift_codegen::{
     ir::{AbiParam, FuncRef, Type, Value, types::I32},
     settings::{self, Configurable, Flags},
@@ -201,7 +201,7 @@ enum Kernels {
     Terrain(TerrainMode),
     Joined,
     Keys,
-    Packed,
+    Packed(Storage),
     Ranges,
     Fields,
     Groups(Workload),
@@ -274,8 +274,8 @@ fn compile<const LATCH: bool>(
         Kernels::Keys => {
             ids.insert(keys::CASE.0, keys::define::<LATCH>(module));
         }
-        Kernels::Packed => {
-            ids.insert(packed::CASE.0, packed::define::<LATCH>(module));
+        Kernels::Packed(storage) => {
+            ids.insert(storage.case().0, packed::define::<LATCH>(module, storage));
         }
         Kernels::Joined => {
             ids.insert(joined::CASE.0, joined::define::<LATCH>(module));
@@ -428,7 +428,7 @@ fn oracle(name: &str, n: i32) -> i32 {
     match name {
         "terrain" | "inline_terrain" => return terrain::oracle(n),
         "keys_rejected" => return 0,
-        "packed" => return (0..n).step_by(2).map(|i| 1 + (i & 2)).sum(),
+        "packed" | "fixed" => return (0..n).step_by(2).map(|i| 1 + (i & 2)).sum(),
         "joined" => return 7 + (n / 2) * 11 + (n & 1) * 6,
         "fields_direct" => return (0..n).map(|i| 7 + 7 + (i + 1)).sum(),
         "integer_ranges" | "wide_pairs" | "mixed" => return (0..n).sum(),
@@ -640,7 +640,8 @@ fn main() {
             "--terrain" => Kernels::Terrain(TerrainMode::Called),
             "--inline-terrain" => Kernels::Terrain(TerrainMode::Inline),
             "--keys" => Kernels::Keys,
-            "--packed" => Kernels::Packed,
+            "--packed" => Kernels::Packed(Storage::Vacant),
+            "--fixed" => Kernels::Packed(Storage::Initialized),
             "--joined" => Kernels::Joined,
             "--wide-pairs" => Kernels::Groups(Workload::Pairs),
             "--wide-tuples" => Kernels::Groups(Workload::Tuples),
@@ -669,12 +670,12 @@ fn main() {
         Kernels::Fields => vec![FIELDS],
         Kernels::Ranges => vec![RANGES],
         Kernels::Increment => vec![INCREMENT],
-        Kernels::Packed => {
+        Kernels::Packed(storage) => {
             assert!(
                 overflow_checks && usize::BITS == 64 && cfg!(target_endian = "little"),
-                "checked little-endian 64-bit Buffer control"
+                "checked little-endian 64-bit array control"
             );
-            vec![packed::CASE]
+            vec![storage.case()]
         }
         Kernels::Joined | Kernels::Keys => {
             assert!(
@@ -753,10 +754,13 @@ fn main() {
         // address live, aligned storage or finalized functions of the exact
         // signature. No address escapes its call or outlives the module.
         match kernel {
-            "packed" => {
+            "packed" | "fixed" => {
                 let entry: unsafe extern "C" fn(i32, *mut packed::Buffer) -> i32 =
                     unsafe { mem::transmute(ptr) };
-                packed::run(check, entry);
+                let Kernels::Packed(storage) = group else {
+                    unreachable!()
+                };
+                packed::run(storage, check, entry);
             }
             "keys_rejected" => {
                 let entry: unsafe extern "C" fn(i32, *const Pair) -> i32 =

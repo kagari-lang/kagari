@@ -378,19 +378,13 @@ impl Guards {
                 continue;
             };
             for &subject in &subjects {
-                let mut guard = Guard { subject, fact };
+                let guard = Guard { subject, fact };
                 if !incoming[to].admit(guard, from, arm) {
                     continue;
                 }
                 for op in &block.instructions {
                     cancel.check()?;
                     proven.record(guard, op, &defs, &body.ssa.operands);
-                    if let JitInstruction::Copy { dst, src } = *op
-                        && guard.subject == src
-                        && matches!(guard.fact, Fact::IndexBelow(_))
-                    {
-                        guard.subject = dst;
-                    }
                 }
                 if matches!(
                     block.terminator,
@@ -565,8 +559,15 @@ impl Guard {
                 let Some(Definition::Count(count)) = defs.get(&receiver) else {
                     return false;
                 };
-                matches!(defs.get(count), Some(Definition::Widened(n)) if *n == limit)
-                    && matches!(defs.get(&index), Some(Definition::Widened(i)) if *i == self.subject)
+                // Either a direct signed index or a widened copy has
+                // the same bits after the proven nonnegative edge.
+                let index = original(index, defs);
+                let source = match defs.get(&index) {
+                    Some(Definition::Widened(i)) => original(*i, defs),
+                    _ => index,
+                };
+                source == self.subject
+                    && matches!(defs.get(count), Some(Definition::Widened(n)) if *n == limit)
             }
             _ => false,
         }
@@ -611,7 +612,7 @@ impl Guard {
                     }
                     _ => return None,
                 };
-                (yes, lhs, fact)
+                (yes, original(lhs, defs), fact)
             }
             ScalarTerminator::ForLoop {
                 predicate: LoopPredicate::Less,
@@ -772,7 +773,8 @@ impl Guard {
             if self.fact == Fact::Below(Limit::Length(value)) {
                 fact = Fact::Below(Limit::Length(param));
             } else if value == self.subject
-                || preserve_index && original(value, defs) == self.subject
+                || matches!(self.fact, Fact::Below(_) | Fact::IndexBelow(_))
+                    && original(value, defs) == self.subject
             {
                 // Two columns may copy the same guarded seed but advance
                 // independently. Each must meet its own backedge proofs.

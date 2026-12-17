@@ -7,7 +7,7 @@ use kagari_exec::heap::ArrayKind;
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    heap::{GcError, arrays::ArrayInit, roots::Root},
+    heap::{GcError, GcSlot, arrays::ArrayInit, roots::Root},
     vm::{Fault, Returned, TypedRoot},
 };
 
@@ -43,7 +43,9 @@ impl Conversion<'_, '_> {
         self.node(depth)?;
         let count = u32::try_from(values.len()).map_err(|_| Fault::ArrayTooLong)?;
         self.check_count(count as usize, depth + 1)?;
-        let kind = ArrayKind::for_element(&item);
+        // The conversion may belong to a retained call. Its declaration
+        // determines the element layout even without a Script constructor.
+        let storage = self.lease.packed_enums.array(&item);
         let mut next = |scope: &mut Self| -> Result<DtoValue, Fault> {
             scope.execution.check_cancel()?;
             let value = values.next().ok_or(Fault::InvalidAggregateLayout)?;
@@ -51,7 +53,7 @@ impl Conversion<'_, '_> {
             child.check(&item)?;
             Ok(child)
         };
-        let root = if kind == ArrayKind::Ref {
+        let root = if storage.physical() == ArrayKind::Ref {
             // Keep the inputs alive through all subsequent conversions. An
             // ordinary reference array cannot expose uninitialized slots.
             let mut roots = reserve(count as usize)?;
@@ -65,29 +67,27 @@ impl Conversion<'_, '_> {
         } else {
             // Fill private zeroed scalar storage directly, including packed
             // bytes. No wider per-element staging buffer is required.
-            let execution = &mut self.execution;
-            let slot = execution
-                .heap
-                .alloc_array(kind, count, |heap, bytes| {
-                    // SAFETY: the live argument banks and conversion roots cover
-                    // every edge at this allocation safepoint.
-                    unsafe {
-                        execution
-                            .scratch
-                            .poll_heap(heap, &execution.image.code, bytes)
-                    }
-                })
-                .map_err(allocation_error)?;
+            let slot = self
+                .execution
+                .allocate_array_storage(storage.physical(), count)?;
             // SAFETY: no safepoint separates allocation from rooting.
-            let root = unsafe { execution.heap.root(slot) }?;
+            let root = unsafe { self.execution.heap.root(slot) }?;
             for index in 0..count as usize {
-                let DtoValue::Scalar { bits, .. } = element(index, next(self))? else {
-                    return Err(Fault::InvalidAggregateLayout);
+                let child = element(index, next(self))?;
+                let heap = &mut self.execution.heap;
+                // Only checked immediates enter a packed tail. They cannot
+                // retain a Host capability or a scoped edge.
+                let bits = match (child, storage.packed()) {
+                    (DtoValue::Scalar { bits, .. }, None) => Ok(bits),
+                    (DtoValue::Ref(child, _), Some(layout)) => heap
+                        .root_slot(child.root())
+                        .and_then(|edge| edge.to_packed(layout).ok_or(GcError::InvalidSlot)),
+                    _ => Err(GcError::InvalidSlot),
                 };
-                // SAFETY: this private rooted array has the exact element
-                // kind just checked. The nonmoving heap preserves its slot
-                // through child conversions and checks the index and bits.
-                let write = unsafe { self.execution.heap.array_set_scalar(slot, index, bits) };
+                let bits = element(index, bits.map_err(Fault::from))?;
+                // SAFETY: the private rooted array retains this exact scalar
+                // layout across child conversions on the nonmoving heap.
+                let write = unsafe { heap.array_set_scalar(slot, index, bits) };
                 element(index, write.map_err(Fault::from))?;
             }
             root
@@ -151,7 +151,8 @@ impl Conversion<'_, '_> {
         self.check_count(len, depth + 1)?;
         self.execution.check_parkable(&[slot], false)?;
         let mut output = reserve(len)?;
-        if ArrayKind::for_element(&item) == ArrayKind::Ref {
+        let storage = self.lease.packed_enums.array(&item);
+        if storage.physical() == ArrayKind::Ref {
             let parent = Arc::new(DtoAncestor { root, parent });
             let mut children = reserve(len)?;
             for index in 0..len {
@@ -184,8 +185,18 @@ impl Conversion<'_, '_> {
             }
             for (index, bits) in snapshot.into_iter().enumerate() {
                 self.execution.check_cancel()?;
-                // SAFETY: the bits were read from this exact scalar bank.
-                let child = unsafe { self.execution.dto_child(&item, Returned::Scalar(bits)) };
+                // Packed elements have no edges. Recreate one immediate
+                // at a time from the snapshot, even if a visitor mutates
+                // the array through another alias between reads.
+                let value = match storage.packed() {
+                    Some(layout) => Returned::Ref(element(
+                        index,
+                        GcSlot::from_packed(layout, bits).ok_or(Fault::Heap(GcError::InvalidSlot)),
+                    )?),
+                    None => Returned::Scalar(bits),
+                };
+                // SAFETY: the snapshot holds exact scalars or checked immediates.
+                let child = unsafe { self.execution.dto_child(&item, value) };
                 let child = element(index, child)?;
                 output.push(element(index, decode(child, self, depth + 1))?);
             }

@@ -4,6 +4,8 @@ use alloc::string::String;
 
 use core::option::{None, Option, Some};
 
+static var SNAPSHOT: Option<[Option<bool>]> = None;
+
 static var FLAGS: Option<Buffer<Option<bool>>> = None;
 
 static var SAVED: Option<Buffer<String>> = None;
@@ -35,10 +37,25 @@ pub fn step() -> String {
                         Some(value) => value,
                         None => false
                     };
-                    first && absent && last
+                    val restored = match SNAPSHOT {
+                        Some(saved) => {
+                            saved[0] = saved[2];
+                            match saved[0] {
+                                Some(value) => value &&
+                                    match flags.read(0u64) {
+                                    Some(bit) => !bit,
+                                    None => false
+                                },
+                                None => false,
+                            }
+                        },
+                        None => false,
+                    };
+                    first && absent && last && restored
                 },
                 None => false,
             };
+            SNAPSHOT = None;
             FLAGS = None;
             SAVED = None;
             "C: {high}|{middle}|{low}|old={old}|flags={marker}"

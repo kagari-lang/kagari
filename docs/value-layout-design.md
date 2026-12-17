@@ -1238,12 +1238,11 @@ Empty cases take one code each in declaration order. A single scalar case
 occupies its own interval, including zero as a valid payload. Unicode
 surrogates remain invalid. Take the smallest unsigned byte, halfword or
 word covering the last code. Only immediate all-empty, bool and char
-applications qualify on 64-bit installations. The [linker](../crates/kagari-runtime/src/code/native/storage.rs)
-examines the verified declaration once during storage admission, even
-without constructor sites. It resolves a direct parameter by identity and
-position per application. A second field or payload variant disqualifies
+applications qualify on 64-bit installations. The original Buffer linker examined the verified declaration during
+storage admission, even without constructor sites. The shared proof below
+now resolves a direct parameter by identity and position per application. A second field or payload variant disqualifies
 packing without ending the Host containment check. Recursive fields need
-no expansion. Normalized application keys compare overlapping layouts at
+no expansion. The original comparison covered overlapping applications at
 publication. Frozen definitions and retained demands protect owners across
 intervening versions. No object points into an image table.
 
@@ -1251,8 +1250,8 @@ Only sealed operations can write these bytes. VM admission checks
 immediates before a destructive move. The JIT consumes verified canonical
 words. A vacant load faults after bounds and pending-write forwarding.
 The collector sees a scalar tail. Release and shrinking clear retired
-codes. Prefix conversion checks occupancy before allocation, then decodes
-into the existing rooted fixed-array representation. Char now fits the
+codes. Prefix conversion originally checked occupancy before allocation and
+decoded into rooted fixed arrays. The next step removes this conversion. Char now fits the
 existing 33-bit signed payload. LLVM consumes this scalar constructor
 directly or retains the window callback where staged roots need retirement.
 See the [Runtime contract](architecture/runtime.md) and
@@ -1377,11 +1376,168 @@ now checked with an exact array slice.
 
 Keep the split between a declaration proof and physical storage. The
 binding is available without expansion and for either payload position.
-The 10× case scales with capacity and keeps one owner. Next share
-declaration evidence with fixed arrays independent of provider imports,
-including DTO, reflection and offline projections. Other aggregate
-locations, nested spare codes, wide carriers, retained-live accounting,
-non-host targets and CI remain open. No KBC or ABI identifier changed.
+The 10× case scales with capacity and keeps one owner. No KBC or ABI
+identifier changed.
+
+#### VL4. Fixed arrays from declaration evidence (2026-12-17)
+
+An array of `Option<bool>` could arrive from a DTO, a repeat or a Buffer
+snapshot. The Buffer adapter knew the physical width but a program with
+only array parameters could lack both the import and the constructors.
+Moving the proof to the [verified catalog](../crates/kagari-bytecode/src/catalog/graph.rs)
+lets the VM, DTO, reflection, CLIF and offline LLVM projections use one
+[layout](../crates/kagari-exec/src/layout/storage.rs). Keep the Swift and
+Rust validity distinction above. Kagari must preserve vacancy on a Buffer
+and exclude it on a published fixed array. No source, SSA or machine
+preparation is added to interpretation. The independent Host containment
+walk and the complete declaration checks at reload remain necessary.
+One immutable recipe per eligible declaration replaces the Buffer-only
+map by application. The [replacement check](../crates/kagari-runtime/src/code/reload.rs)
+compares the parameter position, payload domain and tag order after
+relocation, even when an intermediate version has no importer.
+
+A prefix of three flags now fits a 16-byte owner. With a live Buffer and
+its parent a 48-byte quota admits the snapshot. At 32 bytes the same
+copy fails for capacity, but a hole still traps first. Check occupancy
+before allocating, then copy raw chunks. Heaps, adapters and both native
+backends retain the original bounds and publication points. A leased
+[VM record](../crates/kagari-runtime/src/code/control.rs) uses 16 bytes
+per packed local or scalar constructor local. Ordinary edge access
+continues to carry zero in the existing extension. The ARM64 segment
+reads the same checked layout without reconstructing an enum descriptor
+or leaving the register window. Other targets use Rust. See the
+[access contract](architecture/runtime.md#arrays-buffers-and-guards).
+
+**Performance diagnosis.** In the first implementation both compressed
+operations left the ARM64 segment, costing 1.404× on the fixed control.
+Staying in the segment brought this to 1.054×. Matching `Some(v)` still
+left it once per payload. The [payload reader](../crates/kagari-runtime/src/vm/dispatch/arm64/segment.s)
+now checks the presence bit, active variant and zero bank offset before
+extracting the signed field. The portable loop uses the same checked
+field reader as the effect path. Boxed data, invalid tags and Host
+checks retain their original path.
+
+The [seat reservation control](../benchmarks/tests/fixtures/jit-seating.kgr)
+copies 500 rows, sells adjacent seats without crossing aisles or row
+boundaries, then compares the trial against the original. Each row has
+16 new bookings. At first the JIT needed 1.157× with expansion and
+1.172× without it. Each check of an empty case in the middle-payload
+layout rebuilt a 64-bit word from one byte and masked out its tag again.
+Stores took a known variant, built a word and rediscovered the variant.
+This was lost producer information in CLIF lowering.
+
+* [Enum lowering](../crates/kagari-codegen-cranelift/src/jit/compact/lower/managed/enumeration.rs)
+  keeps a loaded code or evaluated constructor parts on the exact SSA
+  definition, through copies and expanded arguments. A predicate compares
+  directly against one code or a payload interval. Stores consume parts
+  or forward a matching code. An independent call still receives the
+  complete immediate. The facts are per instantiation and never survive
+  recompilation, a new definition or an unknown join.
+* [Installed extents](../crates/kagari-runtime/src/code/compiled/extents.rs)
+  attach only to single-writer roots. Success of from_fn or prefix copy
+  proves the count. Whole-array copies inherit the source count through
+  exact operands, including chained copies in different blocks. Keep
+  distinct identities, effects and allocation checks. Unresolved sources
+  use the header. The sparse propagation walk runs only for actual copy
+  candidates. The [shared guard solver](../crates/kagari-codegen/src/compact/guards.rs)
+  now follows the seed copied before the condition and accepts either
+  signed or widened indices on the proven nonnegative edge. This removed
+  redundant checks but left 1.078× on the unexpanded control.
+* The remaining predicate selected true and false after producing a
+  canonical comparison result. [Choice folding](../crates/kagari-codegen-cranelift/src/jit/compact/lower/ranges/choices.rs)
+  forwards such a result only for equal widths and the exact 1/0 arms.
+  An arbitrary nonzero condition still needs a select. All 22,000
+  unexpanded calls remain private.
+
+**Matched screen.** Use the machine, release flags, warmed caches,
+single worker, checked execution and AB BA BA AB process order in
+the Buffer screen above. Baseline af2ea0f1b compiled both fixtures once.
+Both builds used the exact stripped bytes. Run `jit-calls` on
+[jit-flags](../benchmarks/tests/fixtures/jit-flags.kgr) with
+`fixed 10000 10000` or on the seating fixture with `seating 10000 8000`.
+The VM and off controls use the switches above. The tight rows set
+KAGARI_CALL_HEAP_BYTES to 98304 and 220000 respectively. These caps
+fit both layouts but do not force identical collections. Each entry
+is a process median of eleven unobserved samples, in microseconds.
+Ratios use paired medians. The last time row compares the same fixed
+work to hand CLIF, and the compile row gives milliseconds for seven
+fresh source compilations per group.
+
+| Workload | Before | After | Ratio (range) |
+| --- | --- | --- | --- |
+| Fixed JIT | 20.69/20.3/20.29/20.31 | 19.31/18.95/18.97/18.96 | 0.9335 (0.9332–0.935) |
+| Fixed off | 20.71/20.27/20.3/20.9 | 19.31/18.95/18.95/18.97 | 0.933 (0.9075–0.9349) |
+| Fixed VM | 357.62/359.39/355.48/357.98 | 306.5/305.75/308.42/301.58 | 0.8539 (0.8424–0.8676) |
+| Fixed tight | 20.66/20.6/20.27/20.28 | 19.52/19.52/18.95/18.94 | 0.9399 (0.9339–0.9473) |
+| Seating JIT | 42.53/41.72/41.07/41.13 | 26.34/25.86/25.85/25.85 | 0.6242 (0.6193–0.6295) |
+| Seating off | 47.65/47.61/46.79/46.73 | 49.84/48.51/49.97/48.42 | 1.0412 (1.0189–1.0679) |
+| Seating VM | 1139.5/1140.53/1135.85/1140.51 | 1045.66/1041.23/1045.51/1022.66 | 0.9153 (0.8967–0.9205) |
+| Seating tight | 37.75/37.78/37.21/37.1 | 26.32/26.3/25.85/26.61 | 0.6968 (0.6947–0.7173) |
+| Buffer JIT | 20.58/20.56/20.59/20.55 | 20.5/20.64/20.58/20.52 | 0.999 (0.9963–1.0038) |
+| Buffer VM | 855.77/866.78/867.72/856.34 | 717.42/717.7/725.76/713.17 | 0.8346 (0.828–0.8383) |
+| Plain JIT | 10.72/10.56/10.57/10.48 | 11.14/10.85/10.84/10.84 | 1.0303 (1.0254–1.0391) |
+| Plain VM | 391.66/391.33/394.73/389.58 | 389.6/396.44/390.99/386.01 | 0.9928 (0.9905–1.0131) |
+| Vec JIT | 39.38/39.57/39.33/39.43 | 39.36/39.5/39.29/38.62 | 0.9986 (0.9795–0.9994) |
+| Vec VM | 2601.92/2582.19/2605.35/2561.35 | 2512.35/2511.97/2520.12/2467.98 | 0.9664 (0.9635–0.9728) |
+| Hand CLIF → fixed | 18.11/17.56/17.58/17.57 | 18.96/18.96/18.96/18.96 | 1.0787 (1.0474–1.0797) |
+| Cold source (ms) | 233.28/233.49/235.21/233.3 | 231.56/232.07/231.6/232.31 | 0.9933 (0.9847–0.9958) |
+
+The [hand control](../benchmarks/examples/raw_cranelift/packed.rs)
+initializes every byte to None, checks the complete postcondition and
+uses the same reverse bounds, decrement and sum faults at Compact PCs
+40, 37 and 52. Retain the earlier preallocated storage limitation. Of
+none, speed and speed_and_size with both loop placements in both orders,
+`raw_cranelift none --fixed --latch` gave the fastest median. The JIT
+retains the single repeat helper and the verified reverse bound, with
+one byte store and one byte load per item. The seat trial also retains
+one Native copy. Disabled expansion still costs 4.1% over baseline and
+one pair exceeded 5%. Its material calls must reconstruct the complete
+word, so keep this as a separate control.
+
+For fixed, verified decode took 16.56→16.68 ms, link 39.71→40.11 ms
+including code generation 36.48→36.86 ms, planning 113→122 µs. Text
+73624→73632 B covers the entire image. Process peak RSS 48.84→48.98
+MiB. Median worst batch 20.61→19.27 µs. For seating, verification took
+5.35→5.37 ms and link 3.64→3.40 ms including code generation 2.58→2.34
+ms, planning 25.2→27.1 µs. Text 3072→3152 B, peak RSS 45.92→46.15 MiB
+and worst batch 41.67→26.60 µs. Off text 3328→3604 B, worst 48.06→50.16
+µs. Stripped VM link 2.87→2.91 ms on plain and .984→1.010 ms on seating.
+Process RSS does not isolate compiler memory.
+
+**Work and checks.** With jit-dump and KAGARI_JIT_METRICS, fixed charged
+8008→1008 B at 1000 and 80008→10008 B at 10000 for one object.
+Seating charged 160016→20016 B for two. In the baseline warm call a
+collection traced the original 80008-byte array and visited 10000 slots.
+After packing that call needed no collection. A 20016 B quota triggered
+collection and reclaimed both previous arrays with zero edges. These
+are different trigger points. ARM64 KAGARI_JIT_DUMP of the active
+seating entry shows three SP-relative single loads/stores before and
+after with expansion and zero in each unexpanded entry. The unexpanded
+entry retains three direct sites and no Runtime transfers for those
+calls. Frame saves and shared fallback copies are excluded.
+
+The [route screen](../benchmarks/tools/jit_calls.py) passed 127 controls,
+including both scales, the plain bank and the independent trial with
+and without expansion. Verified [array callbacks](../crates/kagari/tests/fixtures/embedding/jit/array-bulk.kgr),
+overlap, alias separation, GC, quota and fault precedence, scalar choice
+validity, induction through copies, mixed ARM64 layouts, reflected reads
+and writes around Host rejection, SDK round trips, a retained snapshot
+across an intermediate publication, historical quota and actual JIT.
+LLVM 22.1.8 projected a stripped declaration-only signature and executed
+Unicode and fault checks. All changed fixtures passed formatting.
+Structure, Rust format, workspace and diagnostic Clippy and diff checks
+passed. The first Host test inspected the old pointer tail. It now
+asserts the rooted array identity, length, actual tag and mutation.
+The original test-only NativeTargets initializer and two qualified paths
+were repaired. Segment base access moved to the projection owner.
+
+**Decision.** Keep one declaration-derived encoding and the existing
+register ABI. It scales by element capacity and declaration count, needs
+no hot-path type search, and works without optimization. A differently
+ordered payload revealed the cost of materialization. Keep the off
+control and the live-byte distinction for the next layouts. Nested
+spare codes, persistent wide groups, fields, cells, captures, parked
+state, retained-live accounting, non-host coverage and CI remain open.
 
 ### Future value structs
 

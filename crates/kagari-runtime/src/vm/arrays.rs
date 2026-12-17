@@ -2,12 +2,20 @@ use std::slice;
 
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::word::{Opcode, read::PreparedInstruction};
-use kagari_exec::{abi::representation::SlotBank, heap::ArrayKind};
+use kagari_exec::{
+    abi::representation::SlotBank,
+    heap::ArrayKind,
+    layout::storage::{ArrayStorage, PackedEnum},
+};
 use kagari_types::ty::{Ty, TyKind};
 
 use crate::{
-    code::aggregate::FieldTag,
-    heap::{GcError, GcHeap, GcSlot, arrays::ArrayInit, roots::Root},
+    code::{PreparedFunc, aggregate::FieldTag},
+    heap::{
+        GcError, GcHeap, GcSlot,
+        arrays::{ArrayInit, ArrayValue},
+        roots::Root,
+    },
 };
 
 use super::{
@@ -28,12 +36,12 @@ impl Vm {
         let receiver = self.heap.root_slot(root.root()).map_err(Fault::from)?;
         cancel.check().map_err(|_| Fault::Cancelled)?;
         let index = tail_index(index)?;
-        let bank = SlotBank::for_value(ty);
         let value = match root.ty().kind() {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
+                let storage = self.active.code.packed_enums.array(element);
                 // SAFETY: the exact typed root is live and the array's bank matches.
-                unsafe { load_array_element(&self.heap, receiver, bank, index) }?
+                unsafe { load_array_element(&self.heap, receiver, storage, index) }?
             }
             TyKind::Tuple(items) => {
                 let position = TuplePosition::checked(items, index, ty, cancel)?;
@@ -68,11 +76,12 @@ impl Vm {
             TyKind::Array(element) => {
                 check_reflection_type(element, ty)?;
                 let value = self.reflect_argument(ty, value)?;
+                let packed = self.active.code.packed_enums.array(element).packed();
                 self.with_execution([0, 0], cancel, |execution| {
                     execution.check_reflected_store(value)?;
                     // SAFETY: checked operands stay rooted. Bounds and ordinary
                     // Host storage checks run before the store commits.
-                    unsafe { execution.store_array_element(receiver, index, value) }
+                    unsafe { execution.store_array_element(receiver, index, value, packed) }
                 })?;
                 root.root().clone()
             }
@@ -198,27 +207,48 @@ impl Execution<'_> {
         count: u32,
         bank: SlotBank,
     ) -> Result<(), Fault> {
-        let count = count as usize;
+        let storage = self.body(frame).array_storage(dst);
         let object = match bank {
             SlotBank::Ref => {
-                // The managed layout is exactly one ordinary reference tail.
-                // Preserve allocation pressure and quota faults before Host checks.
-                self.poll_tail([count, 0])?;
+                // Poll for the physical stride before borrowing the input
+                // window. Quota faults still precede Host checks.
+                let upcoming = self.heap.upcoming_array_bytes(storage.physical(), count)?;
+                // SAFETY: all local or staged inputs remain rooted in the frame.
+                unsafe { self.poll_heap(upcoming) }?;
                 let start = frame.ref_base as usize + base as usize;
-                let refs = &self.scratch.refs[start..start + count];
+                let refs = &self.scratch.refs[start..start + count as usize];
                 self.reject_host_storage(refs)?;
-                // SAFETY: the frame still roots every admitted input edge.
-                // No second safepoint between admission and publication.
-                unsafe {
-                    self.heap
-                        .init_array(ArrayInit::Refs(refs), |_, _| Ok::<_, Fault>(()))
-                }?
+                if let Some(layout) = storage.packed() {
+                    // Zero is private until every slot holds an initialized
+                    // enum. Cancellation cannot collect or publish a prefix.
+                    let array = self
+                        .heap
+                        .alloc_array(layout.kind(), count, |_, _| Ok::<_, Fault>(()))?;
+                    for (index, &child) in refs.iter().enumerate() {
+                        if index.is_multiple_of(1024) {
+                            self.check_cancel()?;
+                        }
+                        // SAFETY: the private tail and admitted input are both
+                        // live. No safepoint precedes publication.
+                        unsafe {
+                            self.heap
+                                .array_set_element_ref(array, index, child, Some(layout))
+                        }?;
+                    }
+                    array
+                } else {
+                    // SAFETY: the frame still roots every admitted input edge.
+                    unsafe {
+                        self.heap
+                            .init_array(ArrayInit::Refs(refs), |_, _| Ok::<_, Fault>(()))
+                    }?
+                }
             }
             SlotBank::Scalar => {
                 let start = frame.scalar_base as usize + base as usize;
-                let kind = self.body(frame).array_kind(dst);
                 let (roots, scalars) = self.scratch.roots_and_scalars(&self.image.code);
-                let init = ArrayInit::Scalars(kind, &scalars[start..start + count]);
+                let init =
+                    ArrayInit::Scalars(storage.physical(), &scalars[start..start + count as usize]);
                 // SAFETY: the outgoing banks retain all inputs until publication.
                 unsafe {
                     self.heap
@@ -242,16 +272,23 @@ impl Execution<'_> {
         let scalars = frame.scalar_base as usize;
         let count = u32::try_from(self.scratch.scalars[scalars + count as usize])
             .map_err(|_| Fault::ArrayTooLong)?;
+        let storage = self.body(frame).array_storage(dst);
         let value = match bank {
             SlotBank::Ref => {
                 let value = self.scratch.refs[refs + src as usize];
                 self.reject_host_storage(&[value])?;
-                ArrayInit::RepeatRef(value, count)
+                match ArrayValue::element_ref(value, storage.packed())? {
+                    ArrayValue::Ref(edge) => ArrayInit::RepeatRef(edge, count),
+                    ArrayValue::Scalar(bits) => {
+                        ArrayInit::RepeatScalar(storage.physical(), bits, count)
+                    }
+                }
             }
-            SlotBank::Scalar => {
-                let kind = self.body(frame).array_kind(dst);
-                ArrayInit::RepeatScalar(kind, self.scratch.scalars[scalars + src as usize], count)
-            }
+            SlotBank::Scalar => ArrayInit::RepeatScalar(
+                storage.physical(),
+                self.scratch.scalars[scalars + src as usize],
+                count,
+            ),
         };
         // SAFETY: a reference input stays in its verified frame local through
         // the poll, even when the instruction has a zero count. Checked ingress
@@ -275,6 +312,7 @@ impl Execution<'_> {
     pub(super) fn set_array_ref(
         &mut self,
         frame: CallFrame,
+        body: &PreparedFunc,
         instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
         let registers = self.scratch.registers(frame);
@@ -282,7 +320,14 @@ impl Execution<'_> {
         let index = tail_index(registers.scalars[instruction.b() as usize])?;
         let edge = registers.refs[instruction.c() as usize];
         // SAFETY: both verified operands stay rooted until the checked store.
-        unsafe { self.store_array_element(array, index, Returned::Ref(edge)) }
+        unsafe {
+            self.store_array_element(
+                array,
+                index,
+                Returned::Ref(edge),
+                body.array_packing(instruction),
+            )
+        }
     }
 
     // Both operands are rooted, with the exact verified element type.
@@ -292,11 +337,12 @@ impl Execution<'_> {
         array: GcSlot,
         index: usize,
         value: Returned,
+        packed: Option<PackedEnum>,
     ) -> Result<(), Fault> {
         match value {
             Returned::Ref(edge) => {
                 self.reject_host_storage(slice::from_ref(&edge))?;
-                unsafe { self.heap.array_set_ref(array, index, edge) }
+                unsafe { self.heap.array_set_element_ref(array, index, edge, packed) }
             }
             Returned::Scalar(bits) => unsafe { self.heap.array_set_scalar(array, index, bits) },
             Returned::Group(_) => return Err(Fault::InvalidAggregateLayout),
@@ -308,11 +354,13 @@ impl Execution<'_> {
 
 impl Registers<'_> {
     /// The interpreter and projected effects consume the same linked operand.
-    /// Only reference stores require the retention policy in `store_array_element`.
+    /// Reference stores enter here only when the actor has issued no Host
+    /// handles. Other stores use the retention policy in `store_array_element`.
     #[inline(always)]
     pub(super) fn array_access(
         &mut self,
         heap: &mut GcHeap,
+        body: &PreparedFunc,
         instruction: &PreparedInstruction,
     ) -> Result<(), Fault> {
         let array = self.refs[instruction.a() as usize];
@@ -326,8 +374,17 @@ impl Registers<'_> {
         // active bank slots are live. Nothing collects or reenters during access.
         match instruction.opcode() {
             Opcode::ArrayGetRef => {
-                self.refs[value as usize] =
-                    unsafe { heap.array_ref(array, index) }.map_err(array_fault)?;
+                self.refs[value as usize] = unsafe {
+                    heap.array_element_ref(array, index, body.array_packing(instruction))
+                }
+                .map_err(array_fault)?;
+            }
+            Opcode::ArraySetRef => {
+                let edge = self.refs[value as usize];
+                unsafe {
+                    heap.array_set_element_ref(array, index, edge, body.array_packing(instruction))
+                }
+                .map_err(array_fault)?;
             }
             Opcode::ArrayGetScalar => {
                 self.scalars[value as usize] =
@@ -358,16 +415,18 @@ pub(super) fn tail_index(bits: u64) -> Result<usize, Fault> {
     Ok(u32::try_from(bits).map_err(|_| Fault::ArrayIndexOutOfBounds)? as usize)
 }
 
-// `array` must stay live and `bank` must be its verified element bank.
+// `array` must stay live and `storage` must be its verified element layout.
 unsafe fn load_array_element(
     heap: &GcHeap,
     array: GcSlot,
-    bank: SlotBank,
+    storage: ArrayStorage,
     index: usize,
 ) -> Result<Returned, Fault> {
-    match bank {
-        SlotBank::Ref => unsafe { heap.array_ref(array, index) }.map(Returned::Ref),
-        SlotBank::Scalar => unsafe { heap.array_scalar(array, index) }.map(Returned::Scalar),
+    match storage.logical() {
+        ArrayKind::Ref => {
+            unsafe { heap.array_element_ref(array, index, storage.packed()) }.map(Returned::Ref)
+        }
+        _ => unsafe { heap.array_scalar(array, index) }.map(Returned::Scalar),
     }
     .map_err(array_fault)
 }

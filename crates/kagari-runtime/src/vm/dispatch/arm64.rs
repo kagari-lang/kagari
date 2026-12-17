@@ -44,7 +44,7 @@ pub(super) unsafe fn advance<'a>(
     _heap: &mut GcHeap,
     needs_host_checks: bool,
 ) -> &'a [PreparedInstruction] {
-    let (first, constants) = body.segment_bases();
+    let (first, constants, arrays) = body.segment_bases();
     // SAFETY: instruction verification proves the lanes (including staged
     // destinations), fallthroughs and constant indices. The linker has
     // converted targets to ordinals in this same immutable record array.
@@ -57,6 +57,7 @@ pub(super) unsafe fn advance<'a>(
             registers.refs.as_mut_ptr().cast(),
             constants,
             u32::from(needs_host_checks),
+            arrays,
         )
     }
     .cast::<PreparedInstruction>();
@@ -106,6 +107,9 @@ macro_rules! segment {
             inline_payload = const (heap::INLINE | heap::HAS_PAYLOAD),
             payload_shift = const heap::PAYLOAD_SHIFT,
             ref_kind = const ArrayKind::Ref as u16,
+            byte_kind = const ArrayKind::U8 as u16,
+            half_kind = const ArrayKind::U16 as u16,
+            word_kind = const ArrayKind::U32 as u16,
             bool_kind = const ArrayKind::Bool as u16,
             i32_kind = const ArrayKind::I32 as u16,
             cancellation = const EXECUTION_CANCELLATION as u8,
@@ -127,6 +131,7 @@ unsafe extern "C" fn run(
     refs: *mut c_void,
     constants: *const u8,
     needs_host_checks: u32,
+    arrays: *const u8,
 ) -> *const u8 {
     segment! {
         LoadImmI => immediate,
@@ -157,6 +162,7 @@ unsafe extern "C" fn run(
         MulI32Imm => mul_imm,
         GetStructFieldScalar => scalar_field,
         GetStructFieldRef => ref_field,
+        GetEnumPayloadScalar => enum_scalar,
         GetEnumPayloadRef => enum_ref,
         TestEnumVariant => test,
         ArrayGetScalar => array_scalar,

@@ -1,0 +1,46 @@
+use core::array;
+
+enum Seat {
+    Available,
+    Booked(bool),
+    Aisle,
+}
+
+fn available(seat: Seat) -> bool {
+    match seat {
+        Seat::Available => true,
+        _ => false,
+    }
+}
+// Each row has two banks separated by an aisle. Count adjacent pairs
+// sold in a trial plan. Existing and provisional bookings stay distinct.
+pub fn seating(n: i32) -> i32 {
+    val seats = [Seat::Available; n as u64];
+    var row = 0;
+    while row + 20 <= n {
+        seats[row + 4] = Seat::Booked(true);
+        seats[row + 9] = Seat::Aisle;
+        seats[row + 15] = Seat::Booked(true);
+        row += 20;
+    }
+    val trial = seats.copy();
+    var i = 1;
+    while i < n {
+        if i % 20 != 0 && available(trial[i - 1]) && available(trial[i]) {
+            trial[i - 1] = Seat::Booked(false);
+            trial[i] = Seat::Booked(false);
+        }
+        i += 1;
+    }
+    var sold = 0;
+    while i > 0 {
+        i -= 1;
+        match trial[i] {
+            Seat::Booked(existing) => if !existing && available(seats[i]) {
+                sold += 1;
+            },
+            _ => (),
+        }
+    }
+    sold
+}

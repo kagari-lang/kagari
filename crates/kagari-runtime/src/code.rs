@@ -1,7 +1,7 @@
 //! Private linking of verified KBC2 bodies into immutable execution images.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -35,7 +35,10 @@ use kagari_exec::{
     exec_types::{ConcreteFunctionIdentity, named::NamedDeclaration},
     heap::ArrayKind,
     ids::FunctionRef,
-    layout::transport::GroupLayout,
+    layout::{
+        storage::{ArrayStorage, PackedEnums},
+        transport::GroupLayout,
+    },
     native_bundle::UpdateMode,
     numeric_exec::payload::operation::ScalarOperation,
     roots::LocalRoots,
@@ -50,7 +53,7 @@ use self::{
     closure_tags::ClosureTags,
     compiled::{CodePreparation, CompiledCode, ProjectionFacts},
     constants::Constants,
-    control::Projection,
+    control::{ArraySite, Projection},
     demand::{PublicationDemands, RetainedDemands},
     entry::{CollectionBindings, EntryLink},
     fixed::FixedSelection,
@@ -315,6 +318,7 @@ pub(super) struct CodeLease {
     // A successful link must fill every inherited named slot; only staging has holes.
     active_funcs: Box<[ActiveSlot]>,
     pub(super) aggregates: AggregateContracts,
+    pub(super) packed_enums: PackedEnums,
     pub(super) dto_schemas: DtoSchemas,
     pub(super) collections: CollectionBindings,
     pub(super) compiled: CompiledCode,
@@ -618,7 +622,7 @@ impl StagedProgram {
             None => 0,
         };
         let facts = ReloadFacts::capture(program, cancel)?;
-        let plan = ReloadPlan::new(previous, &facts, program, cancel)?;
+        let plan = ReloadPlan::new(previous, &facts, &product, cancel)?;
         if let Some(base) = previous {
             plan.check(&base.reload, &facts, &root, cancel)?;
         }
@@ -658,6 +662,7 @@ impl StagedProgram {
             groups,
             managed_views,
             layouts,
+            packed_enums,
             decoded,
             owners,
             vtable_abis,
@@ -699,14 +704,21 @@ impl StagedProgram {
         )?;
         if let Some(base) = previous {
             aggregates.check_reload(&base.image.code.aggregates, &plan, cancel)?;
-            providers.check_reload(base.image.native_storage(), &plan, cancel)?;
+            plan.check_array_layouts(&base.image.code.packed_enums, &packed_enums, cancel)?;
         }
         let mut natives = AdmittedNatives::link(
             &program,
             providers,
             previous.map(|base| &base.reload.native_slots),
             &plan,
-            &NativeTargets::new(&program, &slots, &interface_link, &aggregates, cancel)?,
+            &NativeTargets::new(
+                &program,
+                &slots,
+                &interface_link,
+                &aggregates,
+                &packed_enums,
+                cancel,
+            )?,
             cancel,
         )?;
         natives.require_calls(&program, &owners, &decoded, cancel)?;
@@ -774,6 +786,7 @@ impl StagedProgram {
                     statics: &static_slots,
                     module: &program.modules[owner],
                     linked: &mut modules[owner],
+                    packed_enums: &packed_enums,
                     interfaces: &mut interface_link,
                     natives: &natives.imports[owner],
                 },
@@ -847,6 +860,7 @@ impl StagedProgram {
                     bodies: bodies.into_boxed_slice(),
                     active_funcs,
                     aggregates,
+                    packed_enums,
                     dto_schemas,
                     collections,
                     compiled,
@@ -929,6 +943,7 @@ struct BodyLink<'a, 'module> {
     statics: &'a StaticSlots,
     module: &'a CompactModule,
     linked: &'a mut LinkModule<'module>,
+    packed_enums: &'a PackedEnums,
     interfaces: &'a mut InterfaceLink<'module>,
     natives: &'a [NativeAdmission],
 }
@@ -986,8 +1001,9 @@ pub(super) struct PreparedFunc {
     aggregate_sites: Box<[AggregateSite]>,
     numeric_sites: Box<[ScalarOperation]>,
     hash_plans: Box<[Option<HashPlan>]>,
-    /// Only scalar array constructors need more than the opcode's bank.
-    array_kinds: Box<[Option<ArrayKind>]>,
+    /// Sorted by local, excluding ordinary reference arrays. Reads and
+    /// writes carry their compact table index in the prepared record.
+    array_sites: Box<[ArraySite]>,
     closure_sites: Box<[Option<ClosureSite>]>,
     interface_calls: Box<[InterfaceCall]>,
     interface_views: Box<[Option<ViewId>]>,
@@ -1013,7 +1029,7 @@ impl PreparedFunc {
         let mut aggregate_sites = Vec::new();
         let mut numeric_sites = Vec::new();
         let mut hash_plans = Vec::new();
-        let mut array_kinds = Vec::new();
+        let mut arrays = BTreeMap::new();
         let mut closure_sites = Vec::new();
         let interface_calls = body
             .interface_calls
@@ -1093,17 +1109,20 @@ impl PreparedFunc {
                 Operands::MakeArray { dst, .. } | Operands::Abc { a: dst, .. }
                     if matches!(
                         instruction.opcode,
-                        Opcode::MakeArrayScalar | Opcode::ArrayRepeatScalar
+                        Opcode::MakeArrayScalar
+                            | Opcode::ArrayRepeatScalar
+                            | Opcode::MakeArrayRef
+                            | Opcode::ArrayRepeatRef
+                            | Opcode::ArrayGetRef
+                            | Opcode::ArraySetRef
                     ) =>
                 {
-                    if array_kinds.is_empty() {
-                        array_kinds.resize(body.refs.len(), None);
-                    }
-                    let ty = body.refs[dst as usize].semantic_type();
-                    let element = ty
-                        .array_element()
-                        .expect("verified scalar array destination");
-                    array_kinds[dst as usize] = Some(ArrayKind::for_element(element));
+                    arrays.entry(dst).or_insert_with(|| {
+                        let element = body.refs[dst as usize]
+                            .array_element()
+                            .expect("verified array");
+                        link.packed_enums.array(element)
+                    });
                 }
                 Operands::CallClosure { receiver, .. } => {
                     if closure_sites.is_empty() {
@@ -1186,11 +1205,17 @@ impl PreparedFunc {
         }
         let groups = facts.groups;
         let frame = FrameLayout::new(&body, &facts);
+        let array_sites: Box<[_]> = arrays
+            .into_iter()
+            .filter(|(_, storage)| *storage != ArrayStorage::plain(ArrayKind::Ref))
+            .map(|(local, storage)| ArraySite { local, storage })
+            .collect();
         let projection = Projection::link(
             &body,
             facts,
             &frame,
             &aggregate_sites,
+            &array_sites,
             &mut numeric_sites,
             cancel,
         )?;
@@ -1245,7 +1270,7 @@ impl PreparedFunc {
             aggregate_sites: aggregate_sites.into_boxed_slice(),
             numeric_sites: numeric_sites.into_boxed_slice(),
             hash_plans: hash_plans.into_boxed_slice(),
-            array_kinds: array_kinds.into_boxed_slice(),
+            array_sites,
             closure_sites: closure_sites.into_boxed_slice(),
             interface_calls,
             interface_views: interface_views.into_boxed_slice(),
@@ -1276,10 +1301,6 @@ impl PreparedFunc {
     /// Metadata for non-field aggregate operations.
     pub(super) fn aggregate_site(&self, index: u32) -> AggregateSite {
         self.aggregate_sites[index as usize]
-    }
-
-    pub(super) fn array_kind(&self, dst: u32) -> ArrayKind {
-        self.array_kinds[dst as usize].expect("linked scalar array destination")
     }
 
     pub(super) fn hash_plan(&self, source: u32) -> &HashPlan {
@@ -1315,14 +1336,6 @@ impl PreparedFunc {
     /// Operand of a prepared scalar Host field instruction, not a wire descriptor.
     pub(super) fn host_field(&self, index: u32) -> &BoundHostField {
         self.host_fields.get(index)
-    }
-
-    /// Borrow the first record and the selected module's constant storage.
-    /// A verified scalar load addresses the u64 at byte 8 of a 16-byte
-    /// tagged entry. Neither pointer may outlive the current body loan.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
-    pub(super) fn segment_bases(&self) -> (*const PreparedInstruction, *const u8) {
-        (self.suffix(ExecPc(0)).as_ptr(), self.constants_ptr())
     }
 }
 

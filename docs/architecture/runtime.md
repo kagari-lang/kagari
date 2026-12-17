@@ -551,8 +551,8 @@ with the same name. It checks stored fields and enum payloads transitively
 for Host values, not unused type arguments. Managed ingress still requires
 live, retainable values of the exact type, including behind opaque owners.
 
-On 64-bit targets a Buffer of an enum with empty cases and at most
-one single bool or char payload can store a
+On 64-bit targets fixed arrays and Buffers whose enum elements have
+empty cases and at most one bool or char payload can store a
 [compact code](../../crates/kagari-exec/src/layout/storage.rs).
 Its argument and result remain ordinary managed immediates. Choose
 the smallest unsigned 1, 2 or 4 byte stride that holds the complete
@@ -561,10 +561,15 @@ case takes one code starting at 1. The payload case takes the interval
 for its scalar bits, preserving invalid Unicode values as holes.
 For example, with `Some(bool)` before `None`, codes 1, 2 and 3 mean
 `Some(false)`, `Some(true)` and `None`. These tails have no GC edges.
-The linker derives the same encoding from frozen declarations and
-actual type arguments even when no constructor was emitted. It compares
-overlapping applications by declaration correspondence at publication.
-There are no per-value descriptor references to retain or reclaim.
+[Verification](../../crates/kagari-bytecode/src/verify.rs) derives one
+recipe per eligible public or private declaration. An application
+resolves its direct parameter in the verified type environment. No
+constructor, provider import or source file is required. Publication
+compares recipes under declaration correspondence, including intervening
+images with no array operations. A leased body keeps its own linked
+layouts. Objects carry their stride in the header and hold no pointers
+into the image. DTO conversion uses its leased type environment and
+reflection checks the exact declared type before inspecting storage.
 
 The [Core adapter](../../crates/kagari-runtime/src/vm/native/array_access.rs)
 allocates one private, traceable array for `from_fn`. The Native argument window
@@ -591,11 +596,16 @@ supplies the provider. Entry and exit checks, root retirement and result
 publication still belong to [Native execution](../../crates/kagari-runtime/src/vm/native.rs).
 
 For a fixed array the verifier establishes exact operand types, including
-parameters. The [interpreter](../../crates/kagari-runtime/src/vm/dispatch.rs#L499-L505)
-and projected effects share [one non-collecting access](../../crates/kagari-runtime/src/vm/arrays.rs#L257-L294).
-Reads and scalar writes report their original fault without retry. A negative
-or oversized index cannot wrap to a live slot. The physical header selects the
-width and scalar admission rules; reference writes still check Host retention.
+parameters. The [interpreter](../../crates/kagari-runtime/src/vm/dispatch.rs)
+and projected effects share [non-collecting access](../../crates/kagari-runtime/src/vm/arrays.rs).
+A negative or oversized index cannot wrap to a live slot. An ordinary
+reference access carries zero in the prepared extension. A packed access
+selects a [linked record](../../crates/kagari-runtime/src/code/control.rs)
+in the same body. The ARM64 segment checks extent, physical kind, tag
+and scalar domain before committing. A failed guard leaves the original
+instruction and operands for Rust. Writes requiring Host checks return
+to Rust before mutation. Fixed arrays admit only initialized slots at
+publication, so a verified machine-code read needs no vacancy branch.
 
 Scalar slots use their physical width and start at zero in a fresh buffer.
 Managed slots start vacant. A vacant slot is not a valid element, including
@@ -603,8 +613,10 @@ an inline enum: reading it fails. GC follows object edges, skipping vacancies
 and immediates. Releasing a range or retiring a shifted tail clears managed edges
 and compact enum codes. Ordinary scalar storage keeps its bytes.
 Converting a compact Buffer prefix to an array checks for vacancies
-before allocation and decodes into a private rooted-element array.
-The caller publishes it before any collecting operation.
+before allocation. The fresh array uses the identical stride and receives
+the initialized bytes in cancellation-aware chunks. No element needs
+an intermediate root. The caller publishes the independent snapshot
+before any collecting operation.
 Copy checks both ranges and physical kinds before an overlap-safe move that
 also preserves vacancies. Only a buffer may receive vacancies or release slots.
 Fixed arrays accept copies from complete arrays of the same type after both

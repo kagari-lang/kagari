@@ -9,12 +9,31 @@ use kagari_bytecode::{
         read::{Dispatch, InstructionWords, PreparedInstruction},
     },
 };
-use kagari_exec::numeric_exec::payload::operation::ScalarOperation;
+use kagari_exec::{
+    heap::ArrayKind,
+    layout::storage::{ArrayStorage, PackedEnum},
+    numeric_exec::payload::operation::ScalarOperation,
+};
+use std::mem::offset_of;
 
 use super::{
     ActiveSlot, BodyFacts, ClosureTarget, ExecPc, LinkError, PreparedFunc,
     aggregate::AggregateSite, frame::FrameLayout, inline::InlineAction,
     interfaces::InterfaceTables, numeric, poll,
+};
+
+/// Sorted by local. The segment and the portable loop share both the
+/// one-based index in each access record and the complete element layout.
+#[repr(C)]
+#[derive(Debug)]
+pub(super) struct ArraySite {
+    pub(super) local: u32,
+    pub(super) storage: ArrayStorage,
+}
+
+const _: () = {
+    assert!(size_of::<ArraySite>() == 16);
+    assert!(offset_of!(ArraySite, storage) == 4);
 };
 
 /// Rank of the first start in a 32-word block, and one bit per start. No
@@ -213,6 +232,7 @@ impl Projection {
         facts: BodyFacts<'_>,
         frame: &FrameLayout,
         aggregate_sites: &[AggregateSite],
+        array_sites: &[ArraySite],
         numeric_sites: &mut Vec<ScalarOperation>,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
@@ -251,6 +271,16 @@ impl Projection {
                         record.dispatch = Dispatch::EnumPortable;
                     }
                     _ => {}
+                }
+            } else if matches!(op.opcode, Opcode::ArrayGetRef | Opcode::ArraySetRef) {
+                // These ABC operations carry no wire extension. A zero
+                // payload keeps the ordinary managed edge path table-free.
+                if let Ok(site) = array_sites.binary_search_by_key(&record.a(), |s| s.local) {
+                    record.replace_action(
+                        record.dispatch,
+                        [record.a(), record.b(), record.c()],
+                        site as u32 + 1,
+                    );
                 }
             } else if op.opcode == Opcode::Switch {
                 let table = &body.switches[view.index() as usize];
@@ -318,6 +348,35 @@ impl Projection {
 }
 
 impl PreparedFunc {
+    /// Borrow the first record, module constants and linked array sites.
+    /// A verified scalar load addresses the u64 at byte 8 of a 16-byte
+    /// tagged entry. No pointer may outlive the current body loan.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64", not(miri)))]
+    pub(crate) fn segment_bases(&self) -> (*const PreparedInstruction, *const u8, *const u8) {
+        (
+            self.suffix(ExecPc(0)).as_ptr(),
+            self.constants_ptr(),
+            self.array_sites.as_ptr().cast(),
+        )
+    }
+
+    /// Resolve the layout of an array constructor, including the temporary
+    /// string array used by concatenation.
+    pub(crate) fn array_storage(&self, dst: u32) -> ArrayStorage {
+        self.array_sites
+            .binary_search_by_key(&dst, |s| s.local)
+            .map_or(ArrayStorage::plain(ArrayKind::Ref), |i| {
+                self.array_sites[i].storage
+            })
+    }
+
+    /// A reference transfer uses the layout of its own leased body.
+    #[inline]
+    pub(crate) fn array_packing(&self, op: &PreparedInstruction) -> Option<PackedEnum> {
+        let site = op.extension().bits().checked_sub(1)?;
+        self.array_sites[site as usize].storage.packed()
+    }
+
     /// Start or redirect sequential execution within this body.
     #[inline]
     pub(crate) fn suffix(&self, pc: ExecPc) -> &[PreparedInstruction] {

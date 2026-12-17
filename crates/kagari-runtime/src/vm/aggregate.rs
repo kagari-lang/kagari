@@ -693,6 +693,23 @@ impl Registers<'_> {
         let (expected, offset) = field_operand(instruction);
         let parent = self.refs[instruction.a() as usize];
         let slot = instruction.b() as usize;
+        if instruction.opcode() == Opcode::GetEnumPayloadScalar {
+            // SAFETY: the bank roots this exact enum. The ordinary reader
+            // checks the active tag and bank offset before publication.
+            let Ok(Returned::Scalar(bits)) = (unsafe {
+                read_field(
+                    heap,
+                    parent,
+                    FieldTag::Enum(expected),
+                    SlotBank::Scalar,
+                    offset,
+                )
+            }) else {
+                return false;
+            };
+            self.scalars[slot] = bits;
+            return true;
+        }
         if instruction.opcode() == Opcode::GetEnumPayloadRef && instruction.flags_c() != 0 {
             if parent.is_null() || parent.is_inline() {
                 return false;

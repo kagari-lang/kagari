@@ -586,9 +586,9 @@ impl<'a> BodyLowering<'a> {
                 bounds,
                 receiver,
                 index,
-                kind,
+                storage,
                 transfer,
-            } => self.array(pc, receiver, index, kind, transfer, bounds)?,
+            } => self.array(pc, receiver, index, storage, transfer, bounds)?,
             JitInstruction::Equal {
                 pc,
                 dst,

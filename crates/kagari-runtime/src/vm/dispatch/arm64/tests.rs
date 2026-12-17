@@ -1,6 +1,7 @@
 use kagari_base::cancellation::CancellationToken;
 use kagari_bytecode::{
     program::{Origin, PcOrigin},
+    verify::VerifiedCompactProgram,
     word::{Opcode, Operands},
 };
 use kagari_exec::{abi::native_call::EXECUTION_CANCELLATION, heap::ArrayKind, ids::FunctionRef};
@@ -252,14 +253,109 @@ fn host_checks_stop_at_each_reference_store_after_the_scalar_prefix() {
     }
 }
 
+fn enum_program(cancel: &CancellationToken) -> VerifiedCompactProgram {
+    verify(authored(
+        "compact-kernel-enum-segment.kgr",
+        include_str!("../../../../tests/fixtures/compact-kernel-enum-segment.kgr"),
+        cancel,
+    ))
+}
+
+#[test]
+fn packed_array_segment_commits_the_store_only_after_the_checked_read() {
+    let cancel = CancellationToken::default();
+    let product = enum_program(&cancel);
+    let [phase, flag, rune] = ["phase", "flag", "rune"].map(|name| function(&product, name).0);
+    let image = StagedProgram::link(product, &cancel).unwrap();
+
+    // Independent physical oracles. In Sample, the payload interval falls
+    // between two empty variants. The last code is outside the interval.
+    let slot = |tag, payload| GcSlot::inline_enum(tag, payload).unwrap();
+    let missing = (1, slot(0, None));
+    let zero = (2, slot(1, Some(0)));
+    let expired = slot(2, None);
+    let phases = [missing, (2, slot(1, None))];
+    let flags = [missing, zero, (3, slot(1, Some(1))), (4, expired)];
+    let runes = [
+        missing,
+        zero,
+        (0x110001, slot(1, Some(char::MAX as u64))),
+        (0x110002, expired),
+    ];
+    for (entry, kind, states) in [
+        (phase, ArrayKind::U8, phases.as_slice()),
+        (flag, ArrayKind::U8, flags.as_slice()),
+        (rune, ArrayKind::U32, runes.as_slice()),
+    ] {
+        let body = image.image.function(entry).unwrap();
+        let start = body.suffix(body.entry_pc);
+        let probe = |i: usize, indices: [u64; 2], host: bool, stop: Opcode| {
+            let (old, previous) = states[i];
+            let (new, next) = states[(i + 1) % states.len()];
+            let mut heap = GcHeap::new();
+            let mut literal = |kind, codes: [u64; 2]| {
+                // SAFETY: occupied codes of the exact linked type. No
+                // collection intervenes before inspection.
+                unsafe {
+                    heap.init_array(
+                        ArrayInit::Scalars(kind, &codes),
+                        |_, _| Ok::<_, GcError>(()),
+                    )
+                }
+                .unwrap()
+            };
+            let array = literal(kind, [new, old]);
+            let [refs, scalars] = body.bank_extents;
+            let mut registers = Registers {
+                refs: &mut vec![GcSlot::NULL; refs],
+                scalars: &mut vec![0; scalars],
+            };
+            // The flag body uses two byte arrays with different codecs.
+            // Its first access must index the second layout, then the first.
+            let other = (entry == flag).then(|| literal(ArrayKind::U8, [2, 1]));
+            if let Some(phases) = other {
+                registers.refs[..3].copy_from_slice(&[phases, array, next]);
+            } else {
+                registers.refs[..2].copy_from_slice(&[array, next]);
+            }
+            registers.scalars[..2].copy_from_slice(&indices);
+            // SAFETY: complete verified banks with the live array and an
+            // immediate replacement. No Host handles are actually present.
+            let rest = unsafe { advance(body, start, &mut registers, &mut heap, host) };
+            let at = start.iter().position(|op| op.opcode() == stop).unwrap();
+            assert_eq!(body.position(rest), body.position(&start[at..]));
+            let committed = stop == Opcode::ReturnRef;
+            if committed {
+                assert_eq!(registers.refs[rest[0].a() as usize], previous);
+            }
+            // SAFETY: the noncollecting segment preserves the array.
+            unsafe {
+                assert_eq!(heap.array_scalar(array, 0).unwrap(), new);
+                assert_eq!(
+                    heap.array_scalar(array, 1).unwrap(),
+                    if committed { new } else { old }
+                );
+                if let Some(phases) = other {
+                    assert_eq!(heap.array_scalar(phases, 1).unwrap(), 2);
+                }
+            }
+        };
+        for i in 0..states.len() {
+            probe(i, [1, 1], false, Opcode::ReturnRef);
+        }
+        if entry == rune {
+            let wide = (1 << 32) + 1;
+            probe(2, [1, 1], true, Opcode::ArraySetRef);
+            probe(2, [wide, 1], false, Opcode::ArrayGetRef);
+            probe(2, [1, wide], false, Opcode::ArraySetRef);
+        }
+    }
+}
+
 #[test]
 fn enum_immediates_preserve_signedness_and_direct_publication_retires_the_root() {
     let cancel = CancellationToken::default();
-    let product = verify(authored(
-        "compact-kernel-enum-segment.kgr",
-        include_str!("../../../../tests/fixtures/compact-kernel-enum-segment.kgr"),
-        &cancel,
-    ));
+    let product = enum_program(&cancel);
     let [empty, signed, unsigned, direct] =
         ["empty", "signed", "unsigned", "direct"].map(|name| function(&product, name).0);
     let image = StagedProgram::link(product, &cancel).unwrap();

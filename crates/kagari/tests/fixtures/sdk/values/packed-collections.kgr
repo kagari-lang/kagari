@@ -1,9 +1,13 @@
+use core::option::Option;
+
 use game::{Inventory, restock};
 
 static var CALLS: i32 = 0;
 
 pub fn update(value: Inventory, mode: i32) -> Inventory {
     CALLS += 1;
+    value.glyphs[3] = value.glyphs[2];
+    value.flags[2] = Option::Some(true);
     val raw: u8 = value.bytes[1];
     value.bytes[0] = raw;
     value.items = restock(value.items);

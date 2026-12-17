@@ -113,7 +113,19 @@ impl Merge {
         if let Some((index, x, y)) = self.selection {
             let mut cursor = FuncCursor::new(func);
             cursor.goto_inst(self.branch);
-            let selected = cursor.ins().select(self.test, x, y);
+            // brif accepts arbitrary nonzero words. Only forward a
+            // comparison, whose result is already the canonical 0 or 1.
+            let dfg = &cursor.func.dfg;
+            let selected = if dfg.value_type(x) == dfg.value_type(self.test)
+                && constant(dfg, x) == Some(1)
+                && constant(dfg, y) == Some(0)
+                && let ValueDef::Result(inst, 0) = dfg.value_def(self.test)
+                && matches!(dfg.insts[inst].opcode(), Opcode::Icmp | Opcode::Fcmp)
+            {
+                self.test
+            } else {
+                cursor.ins().select(self.test, x, y)
+            };
             let mut indices = 0..;
             destination.update_args(&mut func.dfg.value_lists, |old| {
                 if indices.next() == Some(index) {

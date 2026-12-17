@@ -120,6 +120,17 @@ fn check_buffer_elements(
         }
     }
 
+    if usize::BITS == 64 {
+        // The snapshot has room for one more 16-byte owner, including
+        // its initialized three-byte tail. A pointer tail would exceed it.
+        let mut actor = program.runtime(RuntimeLimits {
+            max_heap_bytes: 48,
+            ..Default::default()
+        });
+        let flags = actor.call_struct(&make, (8,), cancel).unwrap();
+        assert!(actor.call_method(&flags, &snapshot, (3,)).unwrap());
+    }
+
     let mut actor = program.runtime(Default::default());
     let flags = actor.call_struct(&make, (8,), cancel).unwrap();
     assert_eq!(actor.jit_entries(), u64::from(jit));

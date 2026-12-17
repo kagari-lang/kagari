@@ -1,6 +1,6 @@
 //! Access to exact fixed arrays rooted in the outgoing Native window.
 
-use kagari_exec::heap::ArrayKind;
+use kagari_exec::{heap::ArrayKind, layout::storage::ArrayStorage};
 use std::sync::Arc;
 
 use crate::{
@@ -62,27 +62,29 @@ impl<'call> NativeCtx<'call, '_> {
         prepared: PreparedArray,
         [refs, scalars]: [usize; 2],
     ) -> Result<NativeOutput, NativeFault> {
+        let storage = prepared.storage;
         let value = match prepared.operation {
             ArrayOperation::Length => NativeValue::Scalar(self.array_length_at(refs)?),
-            ArrayOperation::FromFn => return self.array_from_fn(prepared.kind, refs, scalars),
-            ArrayOperation::Index if prepared.kind != ArrayKind::Ref => {
+            ArrayOperation::FromFn => return self.array_from_fn(storage, refs, scalars),
+            ArrayOperation::Index if storage.logical() != ArrayKind::Ref => {
                 NativeValue::Scalar(self.scalar_array_index([refs, scalars])?)
             }
             ArrayOperation::Index => {
                 let array = self.execution.scratch.refs[refs];
                 let index = tail_index(self.execution.scratch.scalars[scalars])?;
                 let heap = &mut self.execution.heap;
-                // SAFETY: the exact reference array is rooted through registration.
-                let element = unsafe { heap.array_ref(array, index) }.map_err(array_fault)?;
-                // SAFETY: the array keeps the edge live until root registration.
+                // SAFETY: the rooted array uses this exact installed layout.
+                let element = unsafe { heap.array_element_ref(array, index, storage.packed()) }
+                    .map_err(array_fault)?;
+                // SAFETY: the array retains any real edge until root registration.
                 NativeValue::Ref(unsafe { heap.root(element) }?)
             }
             ArrayOperation::Fill => {
                 let exec = self.execution;
-                let input = if prepared.kind == ArrayKind::Ref {
+                let input = if storage.logical() == ArrayKind::Ref {
                     let edge = exec.scratch.refs[refs + 1];
                     exec.reject_host_storage(&[edge])?;
-                    ArrayValue::Ref(edge)
+                    ArrayValue::element_ref(edge, storage.packed())?
                 } else {
                     ArrayValue::Scalar(exec.scratch.scalars[scalars])
                 };
@@ -95,7 +97,7 @@ impl<'call> NativeCtx<'call, '_> {
                 let count = self.array_length_at(refs)? as u32;
                 let exec = self.execution;
                 let source = exec.scratch.refs[refs];
-                let target = exec.allocate_array_storage(prepared.kind, count)?;
+                let target = exec.allocate_array_storage(storage.physical(), count)?;
                 // SAFETY: the source is a complete array rooted across the poll.
                 // Copy and register the fresh allocation without a safepoint.
                 unsafe {
@@ -134,7 +136,7 @@ impl<'call> NativeCtx<'call, '_> {
 
     fn array_from_fn(
         self,
-        kind: ArrayKind,
+        storage: ArrayStorage,
         refs: usize,
         scalars: usize,
     ) -> Result<NativeOutput, NativeFault> {
@@ -142,10 +144,11 @@ impl<'call> NativeCtx<'call, '_> {
         let count =
             u32::try_from(exec.scratch.scalars[scalars]).map_err(|_| Fault::ArrayTooLong)?;
         let make = exec.scratch.refs[refs];
+        let kind = storage.logical();
         // A Never callback can only terminate by diverging or trapping.
         // Admit an empty tail so the first invocation owns that behavior.
         let capacity = if kind == ArrayKind::Never { 0 } else { count };
-        let array = exec.allocate_array_storage(kind, capacity)?;
+        let array = exec.allocate_array_storage(storage.physical(), capacity)?;
         // SAFETY: root the private array before the first callback. GC skips
         // vacant edges and traces the initialized prefix. On any exit the root
         // is dropped without exposing the partially filled array to Script.
@@ -161,7 +164,10 @@ impl<'call> NativeCtx<'call, '_> {
                 Value::Ref(child) if kind == ArrayKind::Ref => {
                     let edge = exec.heap.root_slot(child.root())?;
                     exec.reject_host_storage(&[edge])?;
-                    unsafe { exec.heap.array_set_ref(array, i as usize, edge) }?;
+                    unsafe {
+                        exec.heap
+                            .array_set_element_ref(array, i as usize, edge, storage.packed())
+                    }?;
                 }
                 Value::Scalar(bits) if !matches!(kind, ArrayKind::Ref | ArrayKind::Never) => {
                     unsafe { exec.heap.array_set_scalar(array, i as usize, bits) }?;

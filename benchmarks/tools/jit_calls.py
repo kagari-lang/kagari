@@ -58,13 +58,18 @@ def probe(worker, artifact, name, summaries, regions, *, n, total, observed, exp
     call_helpers = [line for line in warm.splitlines() if line.startswith("JIT_HELPER,Call")]
     expected_helpers = []
     replays = 0
-    if name in ("flags", "plain"):
+    if name in ("flags", "fixed", "plain", "seating"):
         # Only allocation crosses the Native boundary. At these aligned
         # capacities the entire owner charge is the header plus the tail.
-        stride = 1 if name == "flags" else 4
-        if f"JIT_HEAP,objects=1,bytes={8 + n * stride}," not in warm:
-            raise SystemExit(f"{label} unexpected Buffer storage\n{warm}")
-        expected_helpers = ["JIT_HELPER,CallNative,1"]
+        stride = 4 if name == "plain" else 1
+        owners = 2 if name == "seating" else 1
+        if f"JIT_HEAP,objects={owners},bytes={owners * (8 + n * stride)}," not in warm:
+            raise SystemExit(f"{label} unexpected array storage\n{warm}")
+        if name in ("fixed", "seating"):
+            if "JIT_HELPER,ArrayRepeatRef,1" not in warm.splitlines():
+                raise SystemExit(f"{label} expected one repeat constructor\n{warm}")
+        if name != "fixed":
+            expected_helpers = ["JIT_HELPER,CallNative,1"]
     if name == "keys" and n > 0 and regions:
         # A failed reservation may replay only keys -> offset (wire 3,
         # PC 38). Every replay must reach offset's original MakeStruct.
@@ -224,9 +229,18 @@ def main():
         elements = compile_source(worker, SOURCE.with_name("jit-flags.kgr"), base)
         for n in (1_000, 10_000):
             probe(worker, elements, "flags", True, True, n=n, total=n, observed=0, expected=0)
+            probe(worker, elements, "fixed", True, True, n=n, total=n, observed=0, expected=0)
         probe(worker, elements, "flags", False, False, n=n, total=n, observed=0, expected=0)
+        probe(worker, elements, "fixed", False, False, n=n, total=n, observed=0, expected=0)
         probe(worker, elements, "plain", True, True, n=n, total=n * (n - 1) // 2,
               observed=0, expected=0)
+
+        # Per row, 19 checks of the left seat, 9 of its neighbour and
+        # 16 against the original reservation list after the trial.
+        seats = compile_source(worker, SOURCE.with_name("jit-seating.kgr"), base)
+        for enabled in (True, False):
+            probe(worker, seats, "seating", enabled, enabled, n=10_000, total=8_000,
+                  observed=44 * 500, expected=0 if enabled else 44 * 500)
 
         # Every sample evaluates the predicate. The framed consumer only
         # needs to run on success when its factory can defer materialization.

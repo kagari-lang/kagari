@@ -11,6 +11,7 @@ use kagari_exec::{
         ArrayBounds, CallArgs, FieldLayout, FieldShape, JitSlot, JitTrap, ScalarOperand,
         ScalarSnapshot, Transfer,
     },
+    layout::storage::{ArrayStorage, PackedEnum},
 };
 use std::fmt::Write;
 
@@ -158,13 +159,14 @@ inactive{pc}:"
         pc: usize,
         receiver: u32,
         index: u32,
-        kind: ArrayKind,
+        storage: ArrayStorage,
         transfer: Transfer,
         bounds: ArrayBounds,
     ) -> Result<(), BackendCompileError> {
-        if !transfer.matches_array(kind) {
+        if !transfer.matches_array(storage) {
             return Err(invalid("invalid managed array transfer"));
         }
+        let kind = storage.physical();
         let base = self.load_root(receiver)?;
         let position = self.pack(index, &format!("%position{pc}"))?;
         if bounds != ArrayBounds::InRange && !self.guards.in_range(pc) {
@@ -204,7 +206,116 @@ inactive{pc}:"
             kind.width() * 8
         )
         .unwrap();
-        self.transfer(pc, transfer, Some(kind))
+        match (storage.packed(), transfer) {
+            (None, _) => self.transfer(pc, transfer, Some(kind)),
+            (Some(layout), Transfer::ReadRoot(dst)) => self.load_packed(pc, layout, dst),
+            (Some(layout), Transfer::WriteRoot(src)) => self.store_packed(pc, layout, src),
+            _ => Err(invalid("packed enum requires root transfer")),
+        }
+    }
+
+    // A fixed array is fully initialized. It has integer storage
+    // (!14) even though the verified transfer names a root immediate.
+    fn load_packed(
+        &mut self,
+        pc: usize,
+        layout: PackedEnum,
+        dst: u32,
+    ) -> Result<(), BackendCompileError> {
+        let width = layout.kind().width() * 8;
+        let tag_shift = heap::TAG_SHIFT;
+        let payload_shift = heap::PAYLOAD_SHIFT;
+        writeln!(
+            self.ir,
+            "  %raw{pc} = load i{width}, ptr %address{pc}, !tbaa !14
+  %code{pc} = zext i{width} %raw{pc} to i64
+  %ord{pc} = sub i64 %code{pc}, 1"
+        )
+        .unwrap();
+        // Each ordinal after the payload moves by its extra codes.
+        // Unsigned subtraction also excludes all earlier ordinals
+        // from the payload interval. The unselected arm may wrap.
+        let ordinal = if let Some((tag, domain)) = layout.payload() {
+            let extra = domain.max_bits();
+            let prefix = heap::INLINE | heap::HAS_PAYLOAD | (usize::from(tag) << tag_shift);
+            writeln!(
+                self.ir,
+                "  %distance{pc} = sub i64 %ord{pc}, {tag}
+  %present{pc} = icmp ule i64 %distance{pc}, {extra}
+  %high{pc} = shl i64 %distance{pc}, {payload_shift}
+  %full{pc} = or i64 %high{pc}, {prefix}
+  %before{pc} = icmp ult i64 %ord{pc}, {tag}
+  %adjusted{pc} = sub i64 %ord{pc}, {extra}
+  %ordinal{pc} = select i1 %before{pc}, i64 %ord{pc}, i64 %adjusted{pc}"
+            )
+            .unwrap();
+            format!("%ordinal{pc}")
+        } else {
+            format!("%ord{pc}")
+        };
+        writeln!(
+            self.ir,
+            "  %tagbits{pc} = shl i64 {ordinal}, {tag_shift}
+  %empty{pc} = or i64 %tagbits{pc}, {}",
+            heap::INLINE,
+        )
+        .unwrap();
+        let word = if layout.payload().is_some() {
+            writeln!(
+                self.ir,
+                "  %immediateword{pc} = select i1 %present{pc}, i64 %full{pc}, i64 %empty{pc}"
+            )
+            .unwrap();
+            format!("%immediateword{pc}")
+        } else {
+            format!("%empty{pc}")
+        };
+        writeln!(self.ir, "  %child{pc} = inttoptr i64 {word} to ptr").unwrap();
+        self.define_root(dst, &format!("%child{pc}"))
+    }
+
+    fn store_packed(
+        &mut self,
+        pc: usize,
+        layout: PackedEnum,
+        src: u32,
+    ) -> Result<(), BackendCompileError> {
+        let width = layout.kind().width() * 8;
+        let tag_shift = heap::TAG_SHIFT;
+        let payload_shift = heap::PAYLOAD_SHIFT;
+        let child = self.load_root(src)?;
+        writeln!(
+            self.ir,
+            "  %immediateword{pc} = ptrtoint ptr {child} to i64
+  %shifted{pc} = lshr i64 %immediateword{pc}, {tag_shift}
+  %ordinal{pc} = and i64 %shifted{pc}, {}
+  %basecode{pc} = add i64 %ordinal{pc}, 1",
+            u16::MAX,
+        )
+        .unwrap();
+        // Empty variants have zero high bits. The payload variants
+        // admitted by the storage contract have unsigned values.
+        let code = if let Some((tag, domain)) = layout.payload() {
+            writeln!(
+                self.ir,
+                "  %high{pc} = lshr i64 %immediateword{pc}, {payload_shift}
+  %after{pc} = icmp ugt i64 %ordinal{pc}, {tag}
+  %extra{pc} = select i1 %after{pc}, i64 {}, i64 %high{pc}
+  %code{pc} = add i64 %basecode{pc}, %extra{pc}",
+                domain.max_bits(),
+            )
+            .unwrap();
+            format!("%code{pc}")
+        } else {
+            format!("%basecode{pc}")
+        };
+        writeln!(
+            self.ir,
+            "  %raw{pc} = trunc i64 {code} to i{width}
+  store i{width} %raw{pc}, ptr %address{pc}, !tbaa !14"
+        )
+        .unwrap();
+        Ok(())
     }
 
     /// Fields use canonical words. Arrays use their packed element type.

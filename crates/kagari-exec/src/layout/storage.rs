@@ -7,11 +7,15 @@ use crate::{
     declarations::{TypeDef, TypeDefKind},
     heap::ArrayKind,
 };
-use kagari_base::cancellation::{CancellationToken, Cancelled};
+use kagari_base::{
+    cancellation::{CancellationToken, Cancelled},
+    identity::definition::DefinitionId,
+};
 use kagari_types::{
     scalar::BuiltinType,
     ty::{NominalTy, Ty, TyKind},
 };
+use std::{collections::HashMap, mem::offset_of};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Domain {
@@ -38,78 +42,186 @@ impl Domain {
     }
 }
 
-/// Declaration-local evidence for every closed application. Only the
-/// sole payload's type can depend on the supplied arguments.
-pub struct PackedEnumTemplate<'a> {
-    definition: &'a TypeDef,
-    payload: Option<u16>,
+/// The verified element type determines the logical bank. The tail
+/// width and GC scan policy follow physical storage. The ARM64 interpreter
+/// reads this record directly from a linked local. No serialized form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(C)]
+pub struct ArrayStorage {
+    kind: ArrayKind,
+    last: u16,
+    payload: u32,
+    extra: u32,
 }
 
-impl<'a> PackedEnumTemplate<'a> {
-    /// Visit all declared payloads for storage admission, even after a
-    /// second payload or a wider shape rules out packing.
-    pub fn inspect(
-        definition: &'a TypeDef,
-        cancel: &CancellationToken,
-        mut visit: impl FnMut(&'a [Ty]),
-    ) -> Result<Option<Self>, Cancelled> {
-        cancel.check()?;
-        let mut candidate = (definition.kind == TypeDefKind::Enum
-            && definition.variants.len() <= usize::from(u16::MAX) + 1)
-            .then_some(Self {
-                definition,
-                payload: None,
-            });
-        for (i, variant) in definition.variants.iter().enumerate() {
-            cancel.check()?;
-            visit(&variant.payload);
-            match (&mut candidate, variant.payload.as_slice()) {
-                (_, []) | (None, _) => {}
-                (Some(template), [_]) if template.payload.is_none() => {
-                    template.payload = Some(i as u16);
-                }
-                _ => candidate = None,
-            }
+// Both sentinels are beyond every u16 variant ordinal. All ordinals
+// in an empty-only application compare below NO_PAYLOAD.
+const NO_PAYLOAD: u32 = 1 << 16;
+const PLAIN: u32 = u32::MAX;
+const _: () = {
+    assert!(size_of::<ArrayStorage>() == 12);
+    assert!(offset_of!(ArrayStorage, kind) == 0);
+    assert!(offset_of!(ArrayStorage, last) == 2);
+    assert!(offset_of!(ArrayStorage, payload) == 4);
+    assert!(offset_of!(ArrayStorage, extra) == 8);
+};
+
+impl ArrayStorage {
+    pub const fn plain(kind: ArrayKind) -> Self {
+        Self {
+            kind,
+            last: 0,
+            payload: PLAIN,
+            extra: 0,
         }
-        Ok(candidate)
     }
 
-    /// Resolve only the direct parameter of this exact verified declaration.
-    /// No constructor or instantiated layout need have been emitted.
-    pub fn for_application(&self, application: &NominalTy) -> Option<PackedEnum> {
-        let def = self.definition;
-        if def.generic_params.len() != application.arguments.len()
-            || !application.associated_types.is_empty()
+    #[inline]
+    pub fn logical(self) -> ArrayKind {
+        if self.payload == PLAIN {
+            self.kind
+        } else {
+            ArrayKind::Ref
+        }
+    }
+
+    #[inline]
+    pub fn physical(self) -> ArrayKind {
+        self.kind
+    }
+
+    #[inline]
+    pub fn packed(self) -> Option<PackedEnum> {
+        (self.payload != PLAIN).then_some(PackedEnum(self))
+    }
+}
+
+impl From<PackedEnum> for ArrayStorage {
+    fn from(layout: PackedEnum) -> Self {
+        layout.0
+    }
+}
+
+/// Declaration evidence shared by all consumers of an admitted program.
+/// The sole payload's domain can depend on a direct type parameter.
+/// No reachable constructor, storage provider or source metadata is needed.
+#[derive(Debug, Default)]
+pub struct PackedEnums(HashMap<DefinitionId, PackedEnumTemplate>);
+
+impl PackedEnums {
+    /// Inspect each public and private definition once. A missing entry
+    /// keeps the ordinary element representation for every application.
+    pub fn derive<'a>(
+        types: impl Iterator<Item = (&'a DefinitionId, &'a TypeDef)>,
+        cancel: &CancellationToken,
+    ) -> Result<Self, Cancelled> {
+        let mut templates = HashMap::new();
+        if cfg!(target_pointer_width = "64") {
+            for (id, definition) in types {
+                cancel.check()?;
+                if let Some(template) = PackedEnumTemplate::inspect(definition, cancel)? {
+                    templates.insert(id.clone(), template);
+                }
+            }
+        }
+        Ok(Self(templates))
+    }
+
+    /// Reload compares the declaration templates after ID correspondence.
+    pub fn templates(&self) -> impl Iterator<Item = (&DefinitionId, PackedEnumTemplate)> {
+        self.0.iter().map(|(id, &template)| (id, template))
+    }
+
+    /// Physical storage of a verified fixed array or sealed Buffer element.
+    pub fn array(&self, element: &Ty) -> ArrayStorage {
+        if let TyKind::Enum(app) = element.kind()
+            && let Some(template) = self.0.get(&app.declaration)
+            && let Some(layout) = template.resolve(app)
         {
+            return ArrayStorage::from(layout);
+        }
+        ArrayStorage::plain(ArrayKind::for_element(element))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Fixed(Domain),
+    Parameter(usize),
+}
+
+/// A closed layout recipe. Parameter positions are local to the
+/// declaring enum and remain meaningful across a definition remap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PackedEnumTemplate {
+    arity: usize,
+    variants: u32,
+    payload: Option<(u16, Field)>,
+}
+
+fn domain(ty: &Ty) -> Option<Domain> {
+    match ty.kind() {
+        TyKind::Builtin(BuiltinType::Bool) => Some(Domain::Bool),
+        TyKind::Builtin(BuiltinType::Char) => Some(Domain::Char),
+        _ => None,
+    }
+}
+
+impl PackedEnumTemplate {
+    fn inspect(def: &TypeDef, cancel: &CancellationToken) -> Result<Option<Self>, Cancelled> {
+        if def.kind != TypeDefKind::Enum
+            || def.variants.is_empty()
+            || def.variants.len() > usize::from(u16::MAX) + 1
+        {
+            return Ok(None);
+        }
+        let mut payload = None;
+        for (index, variant) in def.variants.iter().enumerate() {
+            cancel.check()?;
+            let field = match variant.payload.as_slice() {
+                [] => continue,
+                [ty] if payload.is_none() => ty,
+                _ => return Ok(None),
+            };
+            let source = match field.kind() {
+                TyKind::Parameter(param)
+                    if def.generic_params.get(param.position) == Some(param) =>
+                {
+                    Field::Parameter(param.position)
+                }
+                _ => {
+                    let Some(domain) = domain(field) else {
+                        return Ok(None);
+                    };
+                    Field::Fixed(domain)
+                }
+            };
+            payload = Some((index as u16, source));
+        }
+        Ok(Some(Self {
+            arity: def.generic_params.len(),
+            variants: def.variants.len() as u32,
+            payload,
+        }))
+    }
+
+    fn resolve(self, app: &NominalTy) -> Option<PackedEnum> {
+        if app.arguments.len() != self.arity || !app.associated_types.is_empty() {
             return None;
         }
-        let variants = def.variants.len() as u32;
-        let Some(tag) = self.payload else {
-            return PackedEnum::new(variants, None);
+        let payload = match self.payload {
+            None => None,
+            Some((tag, Field::Fixed(domain))) => Some((tag, domain)),
+            Some((tag, Field::Parameter(index))) => Some((tag, domain(&app.arguments[index])?)),
         };
-        let field = &def.variants[usize::from(tag)].payload[0];
-        let value = match field.kind() {
-            TyKind::Parameter(param) if def.generic_params.get(param.position) == Some(param) => {
-                &application.arguments[param.position]
-            }
-            _ => field,
-        };
-        let domain = match value.kind() {
-            TyKind::Builtin(BuiltinType::Bool) => Domain::Bool,
-            TyKind::Builtin(BuiltinType::Char) => Domain::Char,
-            _ => return None,
-        };
-        PackedEnum::new(variants, Some((tag, domain)))
+        PackedEnum::new(self.variants, payload)
     }
 }
 
 /// A tag interval with at most one expanded scalar domain. Unassigned
 /// Unicode encodings within the interval remain invalid on both paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PackedEnum {
-    variants: u32,
-    payload: Option<(u16, Domain)>,
-}
+pub struct PackedEnum(ArrayStorage);
 
 impl PackedEnum {
     pub fn new(variants: u32, payload: Option<(u16, Domain)>) -> Option<Self> {
@@ -118,36 +230,50 @@ impl PackedEnum {
         {
             return None;
         }
-        Some(Self { variants, payload })
+        let (payload, extra) = payload.map_or((NO_PAYLOAD, 0), |(key, domain)| {
+            (u32::from(key), domain.max_bits())
+        });
+        // The largest code is at most 65536 + U+10FFFF.
+        let kind = match variants + extra {
+            0..=255 => ArrayKind::U8,
+            256..=65535 => ArrayKind::U16,
+            _ => ArrayKind::U32,
+        };
+        Some(Self(ArrayStorage {
+            kind,
+            last: (variants - 1) as u16,
+            payload,
+            extra,
+        }))
     }
 
     pub fn variants(self) -> u32 {
-        self.variants
+        u32::from(self.0.last) + 1
     }
 
+    #[inline]
     pub fn payload(self) -> Option<(u16, Domain)> {
-        self.payload
+        let domain = match self.0.extra {
+            0 => return None,
+            1 => Domain::Bool,
+            _ => Domain::Char,
+        };
+        Some((self.0.payload as u16, domain))
     }
 
     #[inline]
     pub fn kind(self) -> ArrayKind {
-        // The largest code is at most 65536 + U+10FFFF.
-        let last = self.variants + self.payload.map_or(0, |(_, domain)| domain.max_bits());
-        match last {
-            0..=255 => ArrayKind::U8,
-            256..=65535 => ArrayKind::U16,
-            _ => ArrayKind::U32,
-        }
+        self.0.kind
     }
 
     /// Reject invalid bank words before any write or shift.
     #[inline(always)]
     pub fn encode(self, tag: u16, payload: Option<u64>) -> Option<u64> {
-        if u32::from(tag) >= self.variants {
+        if tag > self.0.last {
             return None;
         }
         let base = u64::from(tag) + 1;
-        match (self.payload, payload) {
+        match (self.payload(), payload) {
             (Some((key, domain)), Some(bits)) if key == tag && domain.valid(bits) => {
                 Some(base + bits)
             }
@@ -162,7 +288,7 @@ impl PackedEnum {
     #[inline(always)]
     pub fn decode(self, bits: u64) -> Option<(u16, Option<u64>)> {
         let mut ordinal = bits.checked_sub(1)?;
-        if let Some((tag, domain)) = self.payload
+        if let Some((tag, domain)) = self.payload()
             && ordinal >= u64::from(tag)
         {
             let value = ordinal - u64::from(tag);
@@ -171,7 +297,7 @@ impl PackedEnum {
             }
             ordinal -= u64::from(domain.max_bits());
         }
-        (ordinal < u64::from(self.variants)).then_some((ordinal as u16, None))
+        (ordinal < u64::from(self.variants())).then_some((ordinal as u16, None))
     }
 }
 

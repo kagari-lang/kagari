@@ -28,6 +28,7 @@ use kagari_exec::{
         ConcreteFunctionIdentity, InterfaceTableApplication, PublicItem, named::NamedContract,
     },
     ids::FunctionRef,
+    layout::storage::PackedEnums,
     native_import::{
         NativeImport,
         callables::{NativeCallableApplication, NativeCallableOrigin},
@@ -137,15 +138,6 @@ impl<'a> NativeProviders<'a> {
     ) -> Result<Self, LinkError> {
         let storage = storage::link(program, bindings.map(NativeBindings::storage), cancel)?;
         Ok(Self { bindings, storage })
-    }
-
-    pub(super) fn check_reload(
-        &self,
-        previous: &ManagedStorage,
-        plan: &ReloadPlan,
-        cancel: &CancellationToken,
-    ) -> Result<(), LinkError> {
-        storage::check_reload(previous, &self.storage, plan, cancel)
     }
 
     pub(super) fn has_buffer(&self) -> bool {
@@ -333,6 +325,7 @@ fn owner_imports<'a>(
 pub(super) struct NativeTargets<'a> {
     functions: &'a SlotPlan,
     aggregates: &'a AggregateContracts,
+    packed_enums: &'a PackedEnums,
     declarations: HashMap<&'a DefinitionId, &'a NativeDeclaration>,
     exact: HashMap<&'a ConcreteFunctionIdentity, BodyIndex>,
     tables: HashMap<&'a InterfaceTableApplication, u32>,
@@ -346,6 +339,7 @@ impl<'a> NativeTargets<'a> {
         functions: &'a SlotPlan,
         interfaces: &InterfaceLink<'_>,
         aggregates: &'a AggregateContracts,
+        packed_enums: &'a PackedEnums,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
         let mut sources = HashMap::new();
@@ -428,6 +422,7 @@ impl<'a> NativeTargets<'a> {
         Ok(Self {
             functions,
             aggregates,
+            packed_enums,
             declarations,
             exact,
             tables,
@@ -453,10 +448,11 @@ impl<'a> NativeTargets<'a> {
         let Some(&authored) = self.declarations.get(&import.instance.declaration) else {
             return Ok(PendingImport::unavailable(NativeLinkFault::Unsupported));
         };
-        let (invoker, encoding) = match NativeBindings::link(bindings, import, authored, storage) {
-            Ok(linked) => linked,
-            Err(error) => return Ok(PendingImport::unavailable(error)),
-        };
+        let (invoker, encoding) =
+            match NativeBindings::link(bindings, import, authored, storage, self.packed_enums) {
+                Ok(linked) => linked,
+                Err(error) => return Ok(PendingImport::unavailable(error)),
+            };
         if matches!(invoker, NativeInvoker::Task(_)) && !self.task_storage {
             return Ok(PendingImport::unavailable(NativeLinkFault::Mismatch));
         }
@@ -882,6 +878,7 @@ mod tests {
         };
         let aggregates = AggregateContracts::default();
         let mut targets = NativeTargets {
+            packed_enums: &Default::default(),
             functions: &functions,
             aggregates: &aggregates,
             declarations: Default::default(),

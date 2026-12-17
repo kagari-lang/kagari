@@ -4,7 +4,7 @@
 //! No operation lends a tail or roots a returned slot across a safepoint.
 
 use crate::scalar::Scalar;
-use kagari_exec::heap::ArrayKind;
+use kagari_exec::{heap::ArrayKind, layout::storage::PackedEnum};
 
 use super::{
     GcError, GcHeap, GcSlot,
@@ -36,6 +36,20 @@ pub(super) fn admits(kind: ArrayKind, bits: u64) -> bool {
 pub(crate) enum ArrayValue {
     Scalar(u64),
     Ref(GcSlot),
+}
+
+impl ArrayValue {
+    /// Encode a logical reference before the first mutation of a physical tail.
+    #[inline]
+    pub(crate) fn element_ref(child: GcSlot, packed: Option<PackedEnum>) -> Result<Self, GcError> {
+        match packed {
+            Some(layout) => child
+                .to_packed(layout)
+                .map(Self::Scalar)
+                .ok_or(GcError::InvalidSlot),
+            None => Ok(Self::Ref(child)),
+        }
+    }
 }
 
 /// Complete inputs for a fixed array. Only private storage may contain holes.
@@ -131,6 +145,26 @@ impl GcHeap {
         unsafe { self.allocate_array(kind, count, Some(init), poll) }
     }
 
+    /// A reference window must be polled before borrowing its elements for
+    /// Host checks and initialization. Account for the actual physical tail.
+    pub(crate) fn upcoming_array_bytes(
+        &self,
+        kind: ArrayKind,
+        count: u32,
+    ) -> Result<usize, GcError> {
+        Ok(self.array_pressure(&ArrayLayout::new(kind, count)?))
+    }
+
+    fn array_pressure(&self, layout: &ArrayLayout) -> usize {
+        // Large blocks contribute pressure even on unbounded heaps.
+        let size = layout.complete.size();
+        if size > SLOT_SIZES[SLOT_SIZES.len() - 1] {
+            size
+        } else {
+            self.upcoming_object_bytes(layout.complete)
+        }
+    }
+
     // The initializer must match the layout and retain its inputs through poll.
     unsafe fn allocate_array<E: From<GcError>>(
         &mut self,
@@ -141,16 +175,9 @@ impl GcHeap {
     ) -> Result<GcSlot, E> {
         let layout = ArrayLayout::new(kind, count);
         // Preserve the pre-allocation safepoint even on target layout overflow.
-        // Large individual blocks contribute pressure even on unbounded heaps;
-        // small slots use the ordinary page-stride quota policy.
-        let upcoming = layout.as_ref().map_or(0, |layout| {
-            let size = layout.complete.size();
-            if size > SLOT_SIZES[SLOT_SIZES.len() - 1] {
-                size
-            } else {
-                self.upcoming_object_bytes(layout.complete)
-            }
-        });
+        let upcoming = layout
+            .as_ref()
+            .map_or(0, |layout| self.array_pressure(layout));
         poll(self, upcoming)?;
         let layout = layout?;
         let (ptr, large) = self.reserve_object_storage(layout.complete)?;
@@ -182,6 +209,24 @@ impl GcHeap {
         unsafe { slot.array()?.reference(index) }
     }
 
+    /// Read a logical reference. Packed elements are immutable immediates.
+    /// # Safety
+    /// The live receiver has the linked layout. Publish any returned edge
+    /// before the next safepoint or replacement.
+    #[inline]
+    pub(crate) unsafe fn array_element_ref(
+        &self,
+        slot: GcSlot,
+        index: usize,
+        packed: Option<PackedEnum>,
+    ) -> Result<GcSlot, GcError> {
+        let Some(layout) = packed else {
+            return unsafe { self.array_ref(slot, index) };
+        };
+        let bits = unsafe { self.array_scalar(slot, index) }?;
+        GcSlot::from_packed(layout, bits).ok_or(GcError::InvalidSlot)
+    }
+
     /// # Safety
     /// The caller must own mutable access to this live, exact scalar storage.
     #[inline]
@@ -197,6 +242,7 @@ impl GcHeap {
     /// # Safety
     /// The receiver must be live and writable. The child must be an admitted
     /// exact element with the same edge and lifetime contract as `alloc`.
+    #[inline]
     pub(crate) unsafe fn array_set_ref(
         &mut self,
         slot: GcSlot,
@@ -204,6 +250,23 @@ impl GcHeap {
         child: GcSlot,
     ) -> Result<(), GcError> {
         unsafe { slot.array()?.insert(index, 0, ArrayValue::Ref(child)) }
+    }
+
+    /// # Safety
+    /// The live receiver must be writable with this exact layout. The child
+    /// has passed the same retention checks as an ordinary reference store.
+    #[inline]
+    pub(crate) unsafe fn array_set_element_ref(
+        &mut self,
+        slot: GcSlot,
+        index: usize,
+        child: GcSlot,
+        packed: Option<PackedEnum>,
+    ) -> Result<(), GcError> {
+        match ArrayValue::element_ref(child, packed)? {
+            ArrayValue::Scalar(bits) => unsafe { self.array_set_scalar(slot, index, bits) },
+            ArrayValue::Ref(edge) => unsafe { self.array_set_ref(slot, index, edge) },
+        }
     }
 
     /// # Safety

@@ -10,13 +10,10 @@ use kagari_base::{
     cancellation::CancellationToken,
     identity::{ModuleIdentity, definition::DefinitionId},
 };
-use kagari_exec::{
-    declarations::{
-        TypeDeclaration, TypeDef, TypeDefKind,
-        native::{NativeStorageLayout, is_buffer_declaration},
-        verify::type_definition_valid,
-    },
-    layout::storage::PackedEnum,
+use kagari_exec::declarations::{
+    TypeDeclaration, TypeDef, TypeDefKind,
+    native::{NativeStorageLayout, is_buffer_declaration},
+    verify::type_definition_valid,
 };
 use kagari_types::ty::{Ty, TyKind};
 use thiserror::Error;
@@ -135,9 +132,6 @@ pub(crate) struct ManagedStorage {
     views: HashSet<(ModuleIdentity, TypeId)>,
     // Buffer<T> uses typed GC arrays, not a Rust payload or a tag per T.
     buffer: Option<Arc<TypeDef>>,
-    // Linked enum applications only. Include the managed fallback so a
-    // successor cannot silently change an existing element stride.
-    pub(crate) buffer_enums: HashMap<Ty, Option<PackedEnum>>,
 }
 
 impl ManagedStorage {

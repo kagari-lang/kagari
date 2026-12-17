@@ -43,7 +43,7 @@ use kagari_exec::{
     decode_limits::MAX_INSTRUCTIONS,
     exec_types::{InterfaceTable, PublicItem},
     ids::FunctionRef,
-    layout::{EnumLayout, StructLayout},
+    layout::{EnumLayout, StructLayout, storage::PackedEnums},
     native_import::NativeImport,
     statics::StaticDescriptor,
 };
@@ -226,6 +226,7 @@ pub struct VerifiedCompactProgram {
     iterations: HashMap<FunctionRef, Iteration>,
     groups: HashMap<FunctionRef, groups::Groups>,
     managed_views: Vec<FunctionRef>,
+    pub(crate) packed_enums: PackedEnums,
     layouts: Vec<ModuleLayout>,
     decoded: Vec<Vec<DecodedInstruction>>,
     known_receivers: Vec<KnownReceiver>,
@@ -254,6 +255,8 @@ pub struct VerifiedCompactParts {
     /// Additional physical bodies in preparation order, each naming its
     /// original wire declaration. They never introduce a callable identity.
     pub managed_views: Vec<FunctionRef>,
+    /// Admitted element domains, retained by the owning code lease.
+    pub packed_enums: PackedEnums,
     pub layouts: Vec<ModuleLayout>,
     /// Each entry is in word-PC order and indexed by program-wide `FunctionRef`.
     pub decoded: Vec<Vec<DecodedInstruction>>,
@@ -378,6 +381,8 @@ impl VerifiedCompactProgram {
             evidence_digest,
             cancel,
         )?;
+        let packed_enums = PackedEnums::derive(product.graph().definitions(), cancel)
+            .map_err(|_| VerifyError::Cancelled)?;
         program.update_evidence = evidence;
 
         let layouts = program
@@ -396,6 +401,7 @@ impl VerifiedCompactProgram {
             groups: HashMap::new(),
             managed_views: Vec::new(),
             field_reuses,
+            packed_enums,
             layouts,
             program,
             decoded,
@@ -408,6 +414,11 @@ impl VerifiedCompactProgram {
             park_liveness,
             self_tail_calls,
         })
+    }
+
+    /// Array and Buffer layouts for this exact verified product.
+    pub fn packed_enums(&self) -> &PackedEnums {
+        &self.packed_enums
     }
 
     /// Execution bodies after binding. Extra views share the original
@@ -505,6 +516,7 @@ impl VerifiedCompactProgram {
             iterations: self.iterations,
             groups: self.groups,
             managed_views: self.managed_views,
+            packed_enums: self.packed_enums,
             layouts: self.layouts,
             decoded: self.decoded,
             known_receivers: self.known_receivers,

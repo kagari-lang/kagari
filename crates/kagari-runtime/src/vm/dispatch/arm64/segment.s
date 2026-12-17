@@ -1,5 +1,5 @@
 // Leaf AAPCS64. x0 first record, x1 current, x2 scalar bank, x3 ref bank,
-// x4 constants, w5 Host storage checks, x6 stride, x7 table base,
+// x4 constants, w5 Host storage checks, x6 array sites, x7 table base,
 // x8-x17 and d0-d1 temporary. Keep w5 intact through every handler.
 // Keep x1 on the current record through the last fallible check.
 
@@ -26,7 +26,6 @@
 .endm
 
     adr x7, Lkg_table
-    mov x6, #12
     kg_fetch
 
 Lkg_stop:
@@ -378,7 +377,8 @@ Lkg_back:
 .endif
 Lkg_jump:
     ldr w12, [x1]
-    umaddl x1, w12, w6, x0
+    mov w13, #12
+    umaddl x1, w12, w13, x0
     kg_fetch
 
 Lkg_true:
@@ -447,7 +447,7 @@ Lkg_branch_eq:
 Lkg_array_ref:
     kg_array
     cmp w14, #{ref_kind}
-    b.ne Lkg_stop
+    b.ne Lkg_packed_read
     ldr x13, [x12, x10, lsl #3]
     cbz x13, Lkg_stop
     str x13, [x3, x11, lsl #3]
@@ -485,10 +485,97 @@ Lkg_array_set_ref:
     cbnz w5, Lkg_stop
     kg_array
     cmp w14, #{ref_kind}
-    b.ne Lkg_stop
+    b.ne Lkg_packed_write
     ldr x13, [x3, x11, lsl #3]
     cbz x13, Lkg_stop
     str x13, [x12, x10, lsl #3]
+    kg_next
+
+// Only the linker writes the one-based ArraySite index. Check the
+// physical width before touching the initialized scalar tail.
+// w15 last tag, w16 payload tag (65536 if absent), w17 extra codes.
+.macro kg_array_site
+    ldr w9, [x1]
+    cbz w9, Lkg_stop
+    sub w9, w9, #1
+    add x9, x6, x9, lsl #4
+    ldrh w8, [x9, #4]
+    cmp w14, w8
+    b.ne Lkg_stop
+    ldrh w15, [x9, #6]
+    ldp w16, w17, [x9, #8]
+.endm
+
+// After the domain bound also reject Unicode surrogates D800..DFFF.
+.macro kg_valid_payload
+    lsr w9, w8, #11
+    cmp w9, #27
+    b.eq Lkg_stop
+.endm
+
+Lkg_packed_read:
+    kg_array_site
+    cmp w14, #{byte_kind}
+    b.ne 1f
+    ldrb w13, [x12, x10]
+    b 3f
+1:  cmp w14, #{half_kind}
+    b.ne 2f
+    ldrh w13, [x12, x10, lsl #1]
+    b 3f
+2:  cmp w14, #{word_kind}
+    b.ne Lkg_stop
+    ldr w13, [x12, x10, lsl #2]
+3:  cbz w13, Lkg_stop
+    sub w13, w13, #1
+    subs w8, w13, w16
+    b.lo 4f
+    cmp w8, w17
+    b.ls 5f
+    sub w13, w13, w17
+4:  cmp w13, w15
+    b.hi Lkg_stop
+    lsl x13, x13, #{tag_shift}
+    orr x13, x13, #{inline_tag}
+    b 6f
+5:  kg_valid_payload
+    lsl x13, x16, #{tag_shift}
+    orr x13, x13, x8, lsl #{payload_shift}
+    orr x13, x13, #{inline_payload}
+6:  str x13, [x3, x11, lsl #3]
+    kg_next
+
+Lkg_packed_write:
+    kg_array_site
+    ldr x13, [x3, x11, lsl #3]
+    tbz x13, #0, Lkg_stop
+    ubfx x9, x13, #{tag_shift}, #16
+    cmp w9, w15
+    b.hi Lkg_stop
+    cmp w9, w16
+    b.eq 1f
+    tbnz x13, #1, Lkg_stop
+    csel w8, w17, wzr, hi
+    add w13, w9, w8
+    b 2f
+1:  tbz x13, #1, Lkg_stop
+    lsr x8, x13, #{payload_shift}
+    cmp x8, x17
+    b.hi Lkg_stop
+    kg_valid_payload
+    add w13, w16, w8
+2:  add w13, w13, #1
+    cmp w14, #{byte_kind}
+    b.ne 3f
+    strb w13, [x12, x10]
+    kg_next
+3:  cmp w14, #{half_kind}
+    b.ne 4f
+    strh w13, [x12, x10, lsl #1]
+    kg_next
+4:  cmp w14, #{word_kind}
+    b.ne Lkg_stop
+    str w13, [x12, x10, lsl #2]
     kg_next
 
 // Only packed fields. Wide tails and other shapes always return.
@@ -524,6 +611,22 @@ Lkg_array_set_ref:
 .endif
     add x12, x12, #8
 .endm
+
+// Extract an immediate scalar without leaving the register window.
+// The linked operand is (expected variant, bank offset). A boxed
+// receiver or an inactive payload still belongs to the ordinary reader.
+Lkg_enum_scalar:
+    kg_ab
+    ldr x12, [x3, x9, lsl #3]
+    tbz x12, #0, Lkg_stop
+    tbz x12, #1, Lkg_stop
+    ldr w13, [x1]
+    ubfx x14, x12, #{tag_shift}, #16
+    cmp w13, w14, lsl #16
+    b.ne Lkg_stop
+    asr x12, x12, #{payload_shift}
+    str x12, [x2, x10, lsl #3]
+    kg_next
 
 // Only a verified single reference variant can have a nonzero C marker.
 // A null or empty immediate must fault in Rust before publishing a value.
@@ -625,6 +728,8 @@ Lkg_test:
     kg_next
 
 .purgem kg_field
+.purgem kg_valid_payload
+.purgem kg_array_site
 .purgem kg_array
 .purgem kg_header
 .purgem kg_branch

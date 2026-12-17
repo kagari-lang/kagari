@@ -25,7 +25,11 @@ use kagari_exec::{
 };
 use kagari_sema::db::SemanticDb;
 use kagari_source::{source::SourceFile, source_database::SourceSnapshot};
-use kagari_types::{scalar::BuiltinType, ty::Ty, visibility::Visibility};
+use kagari_types::{
+    scalar::BuiltinType,
+    ty::{Ty, TyKind},
+    visibility::Visibility,
+};
 
 use crate::{
     code::{Bindings, BodyIndex, LinkError, NamedEntry, ProgramImage, StagedProgram},
@@ -601,18 +605,29 @@ fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() 
     let player = vm.host_root(handle, schema.ty()).unwrap();
     let initial = run_ref(&mut vm, &saved, &[], &cancel);
     let initial_slot = vm.heap.root_slot(initial.root()).unwrap();
-    // SAFETY: the original one-element array is live in its external root.
-    let &[original] = (unsafe { vm.heap.refs(initial_slot) }).unwrap() else {
-        panic!("expected a one-element array");
+    let TyKind::Array(label) = initial.ty().kind() else {
+        panic!("expected an array of labels");
     };
+    // SAFETY: the external root keeps the original array alive.
+    assert_eq!(unsafe { vm.heap.array_len(initial_slot) }.unwrap(), 1);
+    let reflected = |vm: &mut Vm| {
+        let Value::Ref(value) = vm.reflect_get_index(&initial, 0, label, &cancel).unwrap() else {
+            panic!("expected a label");
+        };
+        let slot = vm.heap.root_slot(value.root()).unwrap();
+        // SAFETY: the reflected result keeps a boxed or immediate enum live.
+        let tag = unsafe { vm.heap.layout_tag(slot) }.unwrap();
+        (value, tag)
+    };
+    let (original, tag) = reflected(&mut vm);
+    assert_eq!(tag, 0);
 
     let result = probe_storage_operand(&mut vm, &mutate, Opcode::ArraySetRef, &player, &cancel);
     assert_host_storage(&vm.active, result, Opcode::ArraySetRef);
     let current = run_ref(&mut vm, &saved, &[], &cancel);
     let current = vm.heap.root_slot(current.root()).unwrap();
     assert_eq!(current, initial_slot);
-    // SAFETY: the array is still live under the Ready static root.
-    assert_eq!(unsafe { vm.heap.refs(current) }.unwrap(), &[original]);
+    assert_eq!(reflected(&mut vm).1, 0);
     assert_eq!(
         run_scalar(&mut vm, &read, &[Argument::Ref(&player)], &cancel),
         31
@@ -632,6 +647,13 @@ fn host_storage_rejection_preserves_an_existing_array_element_and_static_root() 
         run_scalar(&mut vm, &read, &[Argument::Ref(&player)], &cancel),
         32
     );
+
+    vm.run_named(&mutate, &[Argument::Ref(&player)], &cancel)
+        .unwrap();
+    assert_eq!(reflected(&mut vm).1, 1);
+    vm.reflect_set_index(&initial, 0, (label, Argument::Ref(&original)), &cancel)
+        .unwrap();
+    assert_eq!(reflected(&mut vm).1, 0);
 }
 
 #[test]

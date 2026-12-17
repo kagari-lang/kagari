@@ -10,7 +10,7 @@ use kagari_exec::{
         ArrayBounds, CallArgs, Constructor, ConstructorKind, EnumOp, EnumPayload, FieldLayout,
         FieldShape, JitInstruction, TagStorage, Transfer,
     },
-    layout::StructLayout,
+    layout::{StructLayout, storage::PackedEnums},
 };
 use kagari_types::ty::TyKind;
 use std::collections::{HashMap, hash_map::Entry};
@@ -28,6 +28,7 @@ use crate::{
 pub(super) struct Layouts<'a> {
     owner: u32,
     module: &'a ModuleLayout,
+    packed_enums: &'a PackedEnums,
     structures: &'a [StructLayout],
     function: &'a CompactFunction,
     tuples: HashMap<u32, TailPlan>,
@@ -42,6 +43,7 @@ impl<'a> Layouts<'a> {
         Self {
             owner: owner.index() as u32,
             module: program.layout(owner),
+            packed_enums: program.packed_enums(),
             structures: &program.program().modules[owner.index()].structures,
             function,
             tuples: HashMap::new(),
@@ -266,8 +268,8 @@ impl<'a> Layouts<'a> {
                 let element = self.function.refs[receiver as usize]
                     .array_element()
                     .expect("verified array");
-                let kind = ArrayKind::for_element(element);
-                if kind == ArrayKind::Never {
+                let storage = self.packed_enums.array(element);
+                if storage.logical() == ArrayKind::Never {
                     return Ok(None);
                 }
                 let transfer = match opcode {
@@ -281,7 +283,7 @@ impl<'a> Layouts<'a> {
                     bounds: ArrayBounds::Dynamic,
                     receiver,
                     index,
-                    kind,
+                    storage,
                     transfer,
                 })
             }

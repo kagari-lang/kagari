@@ -485,6 +485,38 @@ fn offline_scalar_enum_constructors_remain_selected() {
 }
 
 #[test]
+fn offline_packed_array_uses_the_declared_stride_without_a_constructor() {
+    let cancel = CancellationToken::default();
+    let verified = stripped(EFFECTS, &cancel);
+    let wire = effect_wire(&verified, "replace");
+    let bodies = project_image(&verified, CallPolicy::Canonical, &cancel).unwrap();
+    let module = emit_ir(&bodies, Unsupported::Reject, &cancel).unwrap();
+    let (_, rest) = module
+        .ir
+        .split_once(&format!("define i32 @{}(", symbol(wire as u32)))
+        .unwrap();
+    let (entry, _) = rest.split_once("\n}").unwrap();
+    // Both elements use integer memory even though the argument and result
+    // are roots. There is no Mark constructor in this stripped program.
+    for (opcode, operation) in [
+        (Opcode::ArraySetRef, "store i32"),
+        (Opcode::ArrayGetRef, "load i32"),
+    ] {
+        let pc = verified
+            .instructions(FunctionRef::new(wire))
+            .unwrap()
+            .iter()
+            .find(|op| op.opcode == opcode)
+            .unwrap()
+            .start_pc;
+        assert!(entry.contains(&format!("%address{pc} = getelementptr i32,")));
+        assert!(entry.lines().any(|line| line.contains(operation)
+            && line.contains(&format!("ptr %address{pc}, !tbaa !14"))));
+    }
+    assert!(!entry.contains("%callbackeffect"));
+}
+
+#[test]
 #[ignore = "requires KAGARI_LLVM_BIN with LLVM 22.1.8 and a local linker"]
 fn effects_renew_local_results_and_constructor_arguments() {
     let cancel = CancellationToken::default();
@@ -605,6 +637,53 @@ fn effects_renew_local_results_and_constructor_arguments() {
         assert_ne!(word & heap::HAS_PAYLOAD, 0);
         assert_eq!((word >> heap::TAG_SHIFT) as u16, tag);
         assert_eq!((word as i64) >> heap::PAYLOAD_SHIFT, input as i64);
+    }
+    let id = effect_wire(&verified, "replace");
+    let ops = verified.instructions(FunctionRef::new(id)).unwrap();
+    let at = |opcode| ops.iter().find(|op| op.opcode == opcode).unwrap();
+    let ret = at(Opcode::ReturnRef);
+    let Operands::A { a: result } = ret.operands else {
+        panic!("reference result")
+    };
+    // SAFETY: the verified export has the Compact ABI and remains loaded.
+    let replace = unsafe {
+        *library
+            .get::<JitEntryFn>(symbol(id as u32).as_bytes())
+            .unwrap()
+    };
+    let rune = |bits: usize| {
+        (bits << heap::PAYLOAD_SHIFT) | (1 << heap::TAG_SHIFT) | heap::INLINE | heap::HAS_PAYLOAD
+    };
+    let end = (2 << heap::TAG_SHIFT) | heap::INLINE;
+    for (input, code, index) in [
+        (heap::INLINE, 1, 1),
+        (rune(0), 2, 1),
+        (rune(0x10ffff), 0x110001, 1),
+        (end, 0x110002, 1),
+        (end, 0x110002, (1u64 << 32) + 1),
+    ] {
+        let mut items = Array::new(ArrayKind::U32, [1u32, 7, 2]);
+        let mut storage = Storage::new(bodies[id].as_ref().unwrap());
+        storage.roots[0] = ptr::from_mut(&mut items).cast();
+        storage.roots[1] = ptr::without_provenance_mut(input);
+        storage.scalars[0] = index;
+        // SAFETY: the initialized tail and canonical immediate stay live.
+        let (status, out, pc) = unsafe { storage.run_leaf(replace) };
+        assert_eq!(items.elements, [1, code, 2]);
+        assert_eq!(out, [UNTOUCHED; 4]);
+        if index == 1 {
+            assert_eq!((status, pc), (JIT_STATUS_OK, ret.start_pc));
+            assert_eq!(storage.roots[result as usize].addr(), input);
+        } else {
+            assert_eq!(pc, usize::MAX);
+            assert_eq!(
+                JitTrap::from_status(status),
+                Some((
+                    JitTrap::ArrayIndexOutOfBounds,
+                    at(Opcode::ArrayGetRef).start_pc
+                ))
+            );
+        }
     }
 }
 

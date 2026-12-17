@@ -2,8 +2,7 @@
 
 use kagari_exec::{
     declarations::native::{BufferMethod, is_buffer_declaration},
-    heap::ArrayKind,
-    layout::storage::PackedEnum,
+    layout::storage::{ArrayStorage, PackedEnums},
     native_import::{NativeImport, callables::NativeCallableApplication},
 };
 use kagari_types::{
@@ -13,7 +12,7 @@ use kagari_types::{
 
 use std::slice;
 
-use super::binding::{ResultEncoding, storage::ManagedStorage};
+use super::binding::ResultEncoding;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ArrayOperation {
@@ -29,7 +28,7 @@ pub(crate) enum ArrayOperation {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreparedArray {
     pub(crate) operation: ArrayOperation,
-    pub(crate) kind: ArrayKind,
+    pub(crate) storage: ArrayStorage,
 }
 
 impl ArrayOperation {
@@ -38,6 +37,7 @@ impl ArrayOperation {
         params: &[Ty],
         result: &Ty,
         selected: &[NativeCallableApplication],
+        packed_enums: &PackedEnums,
     ) -> Option<(PreparedArray, ResultEncoding)> {
         if !selected.is_empty() {
             return None;
@@ -69,7 +69,7 @@ impl ArrayOperation {
         }
         let prepared = PreparedArray {
             operation: self,
-            kind: ArrayKind::for_element(element),
+            storage: packed_enums.array(element),
         };
         // An array of Never can exist, but its checked index can only fail.
         // Length still returns an ordinary scalar value.
@@ -85,22 +85,16 @@ impl ArrayOperation {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreparedBuffer {
     pub(crate) operation: BufferMethod,
-    pub(crate) packed: Option<PackedEnum>,
-    // Logical carrier at the sealed Native boundary.
-    pub(crate) kind: ArrayKind,
+    pub(crate) storage: ArrayStorage,
 }
 
 impl PreparedBuffer {
-    pub(crate) fn physical(self) -> ArrayKind {
-        self.packed.map_or(self.kind, PackedEnum::kind)
-    }
-
     /// The verified declaration fixes all operand positions and equalities.
     /// Read the instantiated element type once at link time.
     pub(crate) fn new(
         operation: BufferMethod,
         import: &NativeImport,
-        storage: &ManagedStorage,
+        packed_enums: &PackedEnums,
     ) -> Option<Self> {
         if BufferMethod::for_id(&import.instance.declaration)? != operation {
             return None;
@@ -117,14 +111,9 @@ impl PreparedBuffer {
             return None;
         }
         let item = buffer.single_argument()?;
-        let packed = match item.kind() {
-            TyKind::Enum(_) => *storage.buffer_enums.get(item)?,
-            _ => None,
-        };
         Some(Self {
             operation,
-            kind: ArrayKind::for_element(item),
-            packed,
+            storage: packed_enums.array(item),
         })
     }
 }

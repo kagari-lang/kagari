@@ -285,6 +285,9 @@ impl<'a> BodyLowering<'a> {
                 if let Some(at) = self.flow.admission(src) {
                     flow.set_admission((body.param_count + index) as u32, Some(at));
                 }
+                if let Some(&value) = self.flow.enums.get(&src) {
+                    flow.enums.insert((body.param_count + index) as u32, value);
+                }
                 let src = self.flow.root(src)?;
                 if let Some(&Root::Fields(group)) = self.root_bindings.get(src as usize) {
                     root_bindings.push(Root::Fields(group));

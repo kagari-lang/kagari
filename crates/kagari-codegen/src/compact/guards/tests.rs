@@ -5,6 +5,7 @@ use kagari_exec::{
         BlockParams, CallArgs, JitBlock, JitSlot, Join, JumpKind, NativeSsa, ScalarSnapshot,
         Transfer,
     },
+    layout::storage::ArrayStorage,
 };
 
 fn block(instructions: Vec<JitInstruction>, terminator: ScalarTerminator) -> JitBlock {
@@ -81,7 +82,7 @@ fn guarded_loop() -> JitBody {
         bounds: ArrayBounds::Dynamic,
         receiver: 8,
         index: 9,
-        kind: ArrayKind::I32,
+        storage: ArrayStorage::plain(ArrayKind::I32),
         transfer: Transfer::ReadScalar(10),
     };
     let mut header = check(1, 3, 6, 2);
@@ -271,7 +272,7 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
             bounds: ArrayBounds::Dynamic,
             receiver: 4,
             index: 7,
-            kind: ArrayKind::I32,
+            storage: ArrayStorage::plain(ArrayKind::I32),
             transfer: Transfer::ReadScalar(8),
         },
     ];
@@ -302,6 +303,21 @@ fn a_signed_loop_needs_nonnegative_indices_and_the_same_widened_extent() {
     };
     body.overflow = OverflowPolicy::Wrapping;
     assert!(proven(&body));
+    let set_index = |body: &mut JitBody, id| {
+        let JitInstruction::Array { index, .. } = &mut body.blocks[2].instructions[1] else {
+            unreachable!()
+        };
+        *index = id;
+    };
+    // Copying the seed before the comparison leaves the same proof
+    // on the incoming column, even without an intervening move.
+    let seed = body.blocks[1].instructions.pop().unwrap();
+    body.blocks[0].instructions.push(seed);
+    set_index(&mut body, 6);
+    assert!(proven(&body));
+    set_index(&mut body, 1);
+    assert!(!proven(&body));
+    set_index(&mut body, 7);
     body.blocks[2].terminator = latch(6, 2);
     assert!(!proven(&body));
     body.overflow = OverflowPolicy::Checked;

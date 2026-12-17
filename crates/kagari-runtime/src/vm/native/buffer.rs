@@ -1,10 +1,7 @@
 //! Sealed Alloc Buffer primitives. The caller supplies a verified live argument
 //! window and must publish the returned carrier before another safepoint.
 
-use kagari_exec::{
-    declarations::native::BufferMethod as BufferOperation, heap::ArrayKind,
-    layout::storage::PackedEnum,
-};
+use kagari_exec::{declarations::native::BufferMethod as BufferOperation, heap::ArrayKind};
 
 use crate::{
     heap::{GcError, GcHeap, GcSlot, arrays::ArrayValue},
@@ -21,7 +18,7 @@ impl Execution<'_> {
         prepared: PreparedBuffer,
         [refs, scalars]: [usize; 2],
     ) -> Result<Returned, Fault> {
-        let kind = prepared.kind;
+        let kind = prepared.storage.logical();
         // New has no receiver; Capacity has no scalar arguments. Only access
         // the bank coordinates established by the selected signature.
         let receiver = || self.scratch.refs[refs];
@@ -34,7 +31,7 @@ impl Execution<'_> {
                     return Err(Fault::Trap);
                 }
                 return self
-                    .allocate_array_storage(prepared.physical(), count)
+                    .allocate_array_storage(prepared.storage.physical(), count)
                     .map(Returned::Ref);
             }
             BufferOperation::ToArray => {
@@ -49,18 +46,15 @@ impl Execution<'_> {
             }
             BufferOperation::Read => {
                 let at = index(0)?;
-                if let Some(packed) = prepared.packed {
-                    // SAFETY: this rooted Buffer stores its enum in unsigned slots.
-                    let bits =
-                        unsafe { self.heap.array_scalar(receiver(), at) }.map_err(buffer_fault)?;
-                    return unpack(packed, bits).map(Returned::Ref);
-                }
                 // SAFETY: linking fixes the element bank. The receiver retains
                 // the edge until the caller publishes it without a safepoint.
                 return match kind {
-                    ArrayKind::Ref => unsafe { self.heap.array_ref(receiver(), at) }
-                        .map(Returned::Ref)
-                        .map_err(buffer_fault),
+                    ArrayKind::Ref => unsafe {
+                        self.heap
+                            .array_element_ref(receiver(), at, prepared.storage.packed())
+                    }
+                    .map(Returned::Ref)
+                    .map_err(buffer_fault),
                     _ => {
                         let bits = unsafe { self.heap.array_scalar(receiver(), at) }
                             .map_err(buffer_fault)?;
@@ -82,16 +76,14 @@ impl Execution<'_> {
                     let child = self.scratch.refs[refs + 1];
                     // A checked immediate cannot retain Host state or
                     // a scoped borrow. Inspect graphs only for real edges.
-                    if let Some(packed) = prepared.packed {
-                        let (tag, payload) = child.inline_parts().ok_or(Fault::Trap)?;
-                        ArrayValue::Scalar(packed.encode(tag, payload).ok_or(Fault::Trap)?)
-                    } else {
+                    if prepared.storage.packed().is_none() {
                         // Transparent Host fields are forbidden, and opaque owners
                         // may hide scoped capabilities. Inspect only the incoming graph.
                         self.reject_host_storage(&[child])?;
                         self.check_parkable(&[child], false)?;
-                        ArrayValue::Ref(child)
                     }
+                    ArrayValue::element_ref(child, prepared.storage.packed())
+                        .map_err(buffer_fault)?
                 } else {
                     ArrayValue::Scalar(self.scratch.scalars[scalars + value_offset])
                 };
@@ -132,15 +124,15 @@ impl Execution<'_> {
             return Err(Fault::ArrayIndexOutOfBounds);
         }
         const CHUNK: usize = 1024;
-        let kind = prepared.kind;
+        let kind = prepared.storage.logical();
         if kind == ArrayKind::Ref {
             for start in (0..count).step_by(CHUNK) {
                 self.check_cancel()?;
                 for index in start..start.saturating_add(CHUNK).min(count) {
                     // Check vacancies before allocating. Only sealed writes
-                    // introduce nonzero enum codes, so decode them once below.
+                    // introduce nonzero codes. The copy preserves them verbatim.
                     // SAFETY: the linked layout fixes the rooted source bank.
-                    if prepared.packed.is_some() {
+                    if prepared.storage.packed().is_some() {
                         if unsafe { self.heap.array_scalar(source, index) }.map_err(buffer_fault)?
                             == 0
                         {
@@ -153,7 +145,7 @@ impl Execution<'_> {
             }
         }
         let count = u32::try_from(count).map_err(|_| Fault::ArrayIndexOutOfBounds)?;
-        let target = self.allocate_array_storage(kind, count)?;
+        let target = self.allocate_array_storage(prepared.storage.physical(), count)?;
         if kind != ArrayKind::Unit {
             for start in (0..count as usize).step_by(CHUNK) {
                 self.check_cancel()?;
@@ -162,22 +154,9 @@ impl Execution<'_> {
                 // checks cannot collect. The fresh target remains private until
                 // every slot is initialized, including immediate enum carriers.
                 unsafe {
-                    if let Some(packed) = prepared.packed {
-                        for index in start..start + len {
-                            let bits = self
-                                .heap
-                                .array_scalar(source, index)
-                                .map_err(buffer_fault)?;
-                            let child = unpack(packed, bits)?;
-                            self.heap
-                                .array_set_ref(target, index, child)
-                                .map_err(buffer_fault)?;
-                        }
-                    } else {
-                        self.heap
-                            .array_copy(source, start, target, start, len)
-                            .map_err(buffer_fault)?;
-                    }
+                    self.heap
+                        .array_copy(source, start, target, start, len)
+                        .map_err(buffer_fault)?;
                 }
             }
         }
@@ -205,23 +184,17 @@ impl PreparedBuffer {
                     heap.array_copy(receiver, first, refs[1], second, tail_index(scalars[2])?)
                 }
                 BufferOperation::Release => {
-                    heap.array_release(receiver, first, second, self.packed.is_some())
+                    heap.array_release(receiver, first, second, self.storage.packed().is_some())
                 }
                 BufferOperation::Swap => heap.array_swap(receiver, first, second),
                 BufferOperation::ShiftLeft => {
-                    heap.array_shift_left(receiver, first, second, self.packed.is_some())
+                    heap.array_shift_left(receiver, first, second, self.storage.packed().is_some())
                 }
                 _ => return Err(Fault::InvalidEntry),
             }
         }
         .map_err(buffer_fault)
     }
-}
-
-#[inline(always)]
-fn unpack(packed: PackedEnum, bits: u64) -> Result<GcSlot, Fault> {
-    let (tag, payload) = packed.decode(bits).ok_or(Fault::Trap)?;
-    GcSlot::inline_enum(tag, payload).ok_or(Fault::Trap)
 }
 
 fn buffer_fault(error: GcError) -> Fault {
@@ -236,6 +209,7 @@ fn buffer_fault(error: GcError) -> Fault {
 #[cfg(test)]
 mod tests {
     use kagari_base::cancellation::CancellationToken;
+    use kagari_exec::layout::storage::ArrayStorage;
     #[cfg(target_pointer_width = "64")]
     use kagari_exec::layout::storage::{Domain, PackedEnum};
 
@@ -259,8 +233,7 @@ mod tests {
     fn plain(kind: ArrayKind) -> PreparedBuffer {
         PreparedBuffer {
             operation: New,
-            kind,
-            packed: None,
+            storage: ArrayStorage::plain(kind),
         }
     }
 
@@ -357,10 +330,10 @@ mod tests {
 
     #[cfg(target_pointer_width = "64")]
     #[test]
-    fn packed_enum_preserves_holes_across_overlapping_moves_and_unpacks_the_prefix() {
+    fn packed_enum_preserves_holes_across_overlapping_moves_and_copies_the_prefix() {
         let buffer = PreparedBuffer {
-            packed: Some(PackedEnum::new(2, Some((0, Domain::Char))).unwrap()),
-            ..plain(ArrayKind::Ref)
+            storage: ArrayStorage::from(PackedEnum::new(2, Some((0, Domain::Char))).unwrap()),
+            operation: New,
         };
         with_buffer(buffer, 1025, |exec| {
             let none = GcSlot::inline_enum(1, None).unwrap();
@@ -397,7 +370,12 @@ mod tests {
             unsafe {
                 assert_eq!(exec.heap.array_scalar(receiver, 1021).unwrap(), 0x110000);
                 for (i, slot) in [some, some, none, none].into_iter().enumerate() {
-                    assert_eq!(exec.heap.array_ref(snapshot, 1021 + i).unwrap(), slot);
+                    assert_eq!(
+                        exec.heap
+                            .array_element_ref(snapshot, 1021 + i, buffer.storage.packed())
+                            .unwrap(),
+                        slot
+                    );
                 }
             }
             call(exec, buffer, ShiftLeft, &[1021, 3]).unwrap();

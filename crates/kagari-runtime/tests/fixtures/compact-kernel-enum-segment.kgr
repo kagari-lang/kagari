@@ -19,3 +19,27 @@ fn unsigned(value: u32) -> Sample<u32> {
 fn direct(value: [i32]) -> Sample<[i32]> {
     Sample::Value(value)
 }
+
+enum Phase {
+    Idle,
+    Ready
+}
+
+fn phase(items: [Phase], read: u64, write: u64, next: Phase) -> Phase {
+    val previous = items[read];
+    items[write] = next;
+    previous
+}
+
+fn flag(phases: [Phase], items: [Sample<bool>], i: u64, j: u64, next: Sample<bool>) -> Sample<bool> {
+    val previous = items[i];
+    items[j] = next;
+    phases[j] = phases[0];
+    previous
+}
+
+fn rune(items: [Sample<char>], read: u64, write: u64, next: Sample<char>) -> Sample<char> {
+    val previous = items[read];
+    items[write] = next;
+    previous
+}

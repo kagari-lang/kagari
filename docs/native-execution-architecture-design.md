@@ -6596,8 +6596,14 @@ concurrent builds or tracing. Keep historical Windows results separate.
    on acceptance. Full CD took .870 of baseline. [VL4 Buffer storage](value-layout-design.md#vl4-sealed-buffer-elements-and-placement-after-binding-2026-12-17)
    now shares the fixed-array capacity proof and uses one byte for
    Option of bool. At 10,000 items the JIT scans took .798 of baseline
-   and 1.094× matched CLIF, VM 1.048 of baseline. Continue with fixed
-   arrays and retained storage accounting. Apply the layout
+   and 1.094× matched CLIF, VM 1.048 of baseline.
+   [Fixed arrays](value-layout-design.md#vl4-fixed-arrays-from-declaration-evidence-2026-12-17)
+   now share that stride through admission, execution, conversion and
+   reload. The fixed scan took .934 of baseline JIT, 1.079× matched
+   CLIF and .854 of baseline VM. The reservation trial took .624 JIT
+   or 1.041 with 22,000 real calls, and .915 VM. Keep that off control.
+   Continue with compositional niches and persistent groups, then
+   retained storage accounting. Apply the layout
    plan's [measurement gates](value-layout-design.md#measurement-gates).
 8. **P2 — remaining allocation and GC costs.** Recount necessary
    allocations, slow reservations, collections and retained bytes after

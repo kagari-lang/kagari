@@ -11,7 +11,7 @@ use kagari_base::{
         references::{DefinitionReferenceError, DefinitionReferences},
     },
 };
-use kagari_bytecode::program::CompactProgram;
+use kagari_bytecode::{program::CompactProgram, verify::VerifiedCompactProgram};
 use kagari_exec::{
     decode_limits::MAX_TABLE_RECORDS,
     exec_types::{
@@ -25,6 +25,7 @@ use kagari_exec::{
         },
     },
     exports::ProgramExports,
+    layout::storage::PackedEnums,
     updates::DemandEnvelope,
 };
 use kagari_types::ty::TyKind;
@@ -168,18 +169,18 @@ impl<'a> Inventory<'a> {
     }
 
     fn add(&mut self, value: &impl DefinitionReferences) -> Result<(), LinkError> {
-        value.visit_definition_ids(
-            &mut |id| {
-                if !self.ids.contains(id) {
-                    if self.ids.len() >= MAX_TABLE_RECORDS {
-                        return Err(DefinitionReferenceError::LimitExceeded);
-                    }
-                    self.ids.insert(id.clone());
-                }
-                Ok(())
-            },
-            self.cancel,
-        )?;
+        let cancel = self.cancel;
+        value.visit_definition_ids(&mut |id| self.insert(id), cancel)?;
+        Ok(())
+    }
+
+    fn insert(&mut self, id: &DefinitionId) -> Result<(), DefinitionReferenceError> {
+        if !self.ids.contains(id) {
+            if self.ids.len() >= MAX_TABLE_RECORDS {
+                return Err(DefinitionReferenceError::LimitExceeded);
+            }
+            self.ids.insert(id.clone());
+        }
         Ok(())
     }
 }
@@ -188,9 +189,10 @@ impl ReloadPlan {
     pub(super) fn new(
         base: Option<&StagedProgram>,
         candidate: &ReloadFacts,
-        program: &CompactProgram,
+        product: &VerifiedCompactProgram,
         cancel: &CancellationToken,
     ) -> Result<Self, LinkError> {
+        let program = product.program();
         let mut correspondence = DeclarationCorrespondence::new();
         let (previous, history) = if let Some(base) = base {
             let old = Self::previous_inventory(base, cancel)?;
@@ -202,6 +204,10 @@ impl ReloadPlan {
             (Projection::default(), DemandEnvelope::default())
         };
         let mut new = Inventory::new(candidate, cancel)?;
+        for (id, _) in product.packed_enums().templates() {
+            poll(cancel)?;
+            new.insert(id)?;
+        }
         new.add(&program.update_evidence)?;
         for body in &program.functions {
             poll(cancel)?;
@@ -230,11 +236,43 @@ impl ReloadPlan {
         })
     }
 
+    /// Frozen public and private definitions preserve applications even
+    /// when no operation in the successor constructs or accesses an array.
+    /// Compare recipes by declaration so phantom arguments and the presence
+    /// of a particular Native import cannot affect compatibility.
+    pub(super) fn check_array_layouts(
+        &self,
+        previous: &PackedEnums,
+        current: &PackedEnums,
+        cancel: &CancellationToken,
+    ) -> Result<(), LinkError> {
+        let mut next = HashMap::new();
+        for (id, template) in current.templates() {
+            poll(cancel)?;
+            let key = self.candidate.normalize(id, cancel)?;
+            if next.insert(key, template).is_some() {
+                return Err(LinkError::IncompatibleAggregateLayout(id.clone()));
+            }
+        }
+        for (id, old) in previous.templates() {
+            poll(cancel)?;
+            let key = self.previous.normalize(id, cancel)?;
+            if next.get(&key) != Some(&old) {
+                return Err(LinkError::IncompatibleAggregateLayout(id.clone()));
+            }
+        }
+        Ok(())
+    }
+
     fn previous_inventory<'a>(
         base: &StagedProgram,
         cancel: &'a CancellationToken,
     ) -> Result<Inventory<'a>, LinkError> {
         let mut old = Inventory::new(&base.reload.facts, cancel)?;
+        for (id, _) in base.image.code.packed_enums.templates() {
+            poll(cancel)?;
+            old.insert(id)?;
+        }
         old.add(&base.reload.static_evidence)?;
         // Authors already belong to the named declaration inventory.
         for (_, body) in &base.reload.fixed_bodies.records {

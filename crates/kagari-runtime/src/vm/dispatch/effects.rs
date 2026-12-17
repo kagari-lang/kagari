@@ -64,8 +64,8 @@ impl Execution<'_> {
             Opcode::ArrayGetScalar | Opcode::ArrayGetRef | Opcode::ArraySetScalar => self
                 .scratch
                 .registers(frame)
-                .array_access(self.heap, instruction)?,
-            Opcode::ArraySetRef => self.set_array_ref(frame, instruction)?,
+                .array_access(self.heap, body, instruction)?,
+            Opcode::ArraySetRef => self.set_array_ref(frame, body, instruction)?,
             Opcode::DisplayString => {
                 self.display_string(frame, instruction.a(), instruction.b())?;
             }

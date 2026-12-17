@@ -245,9 +245,9 @@ impl<'a> Function<'a> {
                 bounds,
                 receiver,
                 index,
-                kind,
+                storage,
                 transfer,
-            } => self.array(pc, receiver, index, kind, transfer, bounds)?,
+            } => self.array(pc, receiver, index, storage, transfer, bounds)?,
             JitInstruction::CopyRoot { dst, src } => {
                 let value = self.load_root(src)?;
                 self.define_root(dst, &value)?;

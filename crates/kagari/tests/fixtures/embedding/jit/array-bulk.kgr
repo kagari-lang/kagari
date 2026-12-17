@@ -1,5 +1,11 @@
 use core::array;
 
+enum Symbol {
+    Missing,
+    Value(char),
+    End,
+}
+
 struct Cell {
     var value: u64
 }
@@ -59,6 +65,34 @@ pub fn build() -> i32 {
     val bytes = array::from_fn(4, |i| i as u8);
     bytes.copy_within(1, 0, 3);
     if bytes[0] != 1u8 || bytes[2] != 3u8 || log.value != 129u64 {
+        return 0;
+    }
+    val symbols = array::from_fn(
+        3,
+        |i| {
+            if i == 0u64 {
+                Symbol::Value('\u{10ffff}')
+            } else {
+                Symbol::Missing
+            }
+        }
+    );
+    val saved = symbols.copy();
+    symbols.fill(Symbol::End);
+    saved.copy_within(0, 1, 2);
+    val letter = match saved[1] {
+        Symbol::Value(c) => c,
+        _ => '\0',
+    };
+    val absent = match saved[2] {
+        Symbol::Missing => true,
+        _ => false,
+    };
+    val filled = match symbols[1] {
+        Symbol::End => true,
+        _ => false,
+    };
+    if letter != '\u{10ffff}' || !absent || !filled {
         return 0;
     }
     bytes.fill(255u8);

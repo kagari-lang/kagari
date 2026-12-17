@@ -240,11 +240,21 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
         Granted(Item),
     }
 
+    // Script moves these values through the array without constructing
+    // the registered enum. Its declaration must suffice for both codecs.
+    #[derive(Clone, Debug, PartialEq, KagariValue)]
+    enum Glyph {
+        Empty,
+        Rune(char),
+    }
+
     #[derive(Clone, Debug, PartialEq, KagariValue)]
     struct Inventory {
         items: Vec<Item>,
         featured: Option<Item>,
         reward: Reward,
+        glyphs: Vec<Glyph>,
+        flags: Vec<Option<bool>>,
         bytes: Vec<u8>,
         slots: Box<[i32]>,
         waiting: VecDeque<i32>,
@@ -270,6 +280,13 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
         items: vec![Item { count: 2 }, Item { count: 7 }],
         featured: Some(Item { count: 4 }),
         reward: Reward::Granted(Item { count: 11 }),
+        glyphs: vec![
+            Glyph::Empty,
+            Glyph::Rune('\0'),
+            Glyph::Rune(char::MAX),
+            Glyph::Empty,
+        ],
+        flags: vec![None, Some(false), None],
         bytes: vec![0, 0xff, 0x80, 0],
         slots: Box::new([20, 5]),
         waiting: VecDeque::from([9, 1]),
@@ -279,6 +296,8 @@ fn packed_collections_round_trip_and_reject_duplicate_outputs() -> kagari::Resul
         badges: HashSet::from([42, 11, 27]),
     };
     let mut expected = input.clone();
+    expected.glyphs[3] = Glyph::Rune(char::MAX);
+    expected.flags[2] = Some(true);
     expected.bytes[0] = 0xff;
     expected.items.push(Item { count: 9 });
     expected.items[0].count += 17 + 5 + 9 + 3;
